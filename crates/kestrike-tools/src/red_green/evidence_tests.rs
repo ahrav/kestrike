@@ -58,7 +58,16 @@ const NETWORK_WAIT: Duration = Duration::from_secs(2);
 /// and SMB once [`LEASE_WAIT`] has passed.
 #[cfg(target_os = "linux")]
 pub(crate) fn write_leased(file: &fs::File, shown: &Path) -> bool {
-    write_leased_within(file, shown, LEASE_WAIT, &on_a_network_file_system)
+    write_leased_acting(file, shown, &|| {})
+}
+
+#[cfg(target_os = "linux")]
+fn write_leased_acting(file: &fs::File, shown: &Path, at_first_refusal: &dyn Fn()) -> bool {
+    let networked = |file: &fs::File| {
+        at_first_refusal();
+        on_a_network_file_system(file)
+    };
+    write_leased_within(file, shown, LEASE_WAIT, &networked)
 }
 
 #[cfg(target_os = "linux")]
@@ -91,8 +100,8 @@ fn write_leased_within(
         match error.raw_os_error() {
             Some(libc::EINVAL) => return false,
             Some(libc::EAGAIN) => {
-                let network = *classified.get_or_insert_with(|| networked(file));
                 let waited = began.elapsed();
+                let network = *classified.get_or_insert_with(|| networked(file));
                 if network && waited >= limit.min(NETWORK_WAIT) {
                     return false;
                 }
@@ -144,21 +153,29 @@ impl Lease {
 
     /// # Panics
     ///
-    /// `take_behind_refusal` panics if opening `path` fails, if [`write_leased_within`] panics or
-    /// if `at_first_refusal` panics.
+    /// `take_behind_refusal` panics if opening `path` fails, if [`write_leased_within`] panics, if
+    /// `at_first_refusal` panics, or if `F_SETLEASE` grants the lease before `at_first_refusal`
+    /// runs.
     pub(crate) fn take_behind_refusal(
         path: &Path,
         at_first_refusal: impl FnOnce(),
     ) -> Option<Self> {
         let file = fs::File::open(path).expect("the leased file opens");
-        let at_first_refusal = Cell::new(Some(at_first_refusal));
-        let networked = |file: &fs::File| {
-            if let Some(act) = at_first_refusal.take() {
+        let pending = Cell::new(Some(at_first_refusal));
+        let granted = write_leased_acting(&file, path, &|| {
+            if let Some(act) = pending.take() {
                 act();
             }
-            on_a_network_file_system(file)
-        };
-        write_leased_within(&file, path, LEASE_WAIT, &networked).then(|| Self::holding(file))
+        });
+        if !granted {
+            return None;
+        }
+        assert!(
+            pending.take().is_none(),
+            "{}: F_SETLEASE granted the lease with no refusal ahead of the grant",
+            path.display()
+        );
+        Some(Self::holding(file))
     }
 
     fn holding(file: fs::File) -> Self {
@@ -845,6 +862,63 @@ fn a_refusal_on_a_network_file_system_is_retried_and_reads_as_no_lease_past_its_
         "the lease is granted once the other description closes"
     );
     closer.join().expect("the closer ends");
+}
+
+/// `mknodat` creates the inode; the requester's `open` creates its sole open file description.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lease_granted_with_no_refusal_ahead_of_it_is_a_panic_that_names_the_file() {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    let scratch = Scratch::new("red-green-lease");
+    let path = scratch.0.join("leased.txt");
+    mknodat(
+        CWD,
+        &path,
+        FileType::RegularFile,
+        Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("the file is made");
+    let ran = Cell::new(false);
+    let taken = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Lease::take_behind_refusal(&path, || ran.set(true)).is_some()
+    }));
+    match taken {
+        Ok(false) => {
+            eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+        }
+        Ok(true) => panic!("the request returned a lease where it met no other description"),
+        Err(payload) => {
+            assert_eq!(
+                payload.downcast_ref::<String>(),
+                Some(&format!(
+                    "{}: F_SETLEASE granted the lease with no refusal ahead of the grant",
+                    path.display()
+                ))
+            );
+            assert!(!ran.get(), "the grant comes ahead of the closure");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_request_behind_a_classifier_that_outlasts_the_bound_is_granted() {
+    let Some((_scratch, path)) = leasable() else {
+        return;
+    };
+    let other = Cell::new(Some(fs::File::open(&path).expect("the file opens")));
+    let file = fs::File::open(&path).expect("the file opens");
+    let limit = Duration::from_millis(20);
+    let slow = |_: &fs::File| {
+        drop(other.take());
+        std::thread::sleep(2 * limit);
+        false
+    };
+    assert!(
+        write_leased_within(&file, &path, limit, &slow),
+        "the lease is granted once the other description closes"
+    );
 }
 
 /// An announcement through links nested past `DEPTH` is an error, where a chain of `DEPTH` links resolves.

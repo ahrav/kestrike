@@ -1,7 +1,5 @@
 //! The cases exercise [`sources`] against a scratch Git repository.
 
-#[cfg(target_os = "linux")]
-use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::os::unix::ffi::OsStrExt;
@@ -1424,13 +1422,8 @@ fn a_second_write_lease_on_a_built_file_is_taken_once_its_other_open_file_descri
     assert!(lease.broken(), "the check opens the leased file");
     checked.expect("the leased file reads at the commit's bytes");
     let other = File::open(&full).expect("the file opens");
-    let refused = Cell::new(false);
-    let lease = Lease::take_behind_refusal(&full, || {
-        refused.set(true);
-        drop(other);
-    })
-    .expect("the lease is taken again");
-    assert!(refused.get(), "the other description refuses the request");
+    let lease =
+        Lease::take_behind_refusal(&full, || drop(other)).expect("the lease is taken again");
     let checked = checkout.checked(&head);
     assert!(lease.broken(), "the check opens the leased file");
     checked.expect("the leased file reads at the commit's bytes");
