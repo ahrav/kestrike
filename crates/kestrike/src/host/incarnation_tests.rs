@@ -152,6 +152,8 @@ enum Start {
     Bursts,
     /// Takes the client, drops it with the lane it started, and fails.
     Drops,
+    /// Takes the client, drops it with the lane it started, and unwinds.
+    Loses,
     /// Starts, and hands over a lane with a job outstanding.
     Busy,
 }
@@ -556,6 +558,10 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             Start::Drops => {
                 drop(inline());
                 Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            }
+            Start::Loses => {
+                drop(inline());
+                panic!("the lane's start unwinds behind its take of the client")
             }
             Start::Busy => {
                 let mut lane = inline();
@@ -2366,6 +2372,12 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             Exit::Rerun(Rerun::Unwound),
             unstarted,
         ),
+        (
+            Start::Loses,
+            linked(),
+            Exit::Rerun(Rerun::Unwound),
+            unstarted,
+        ),
     ] {
         let (world, link) = (World::warm(false), Link::default());
         let drive = Drive {
@@ -2384,7 +2396,8 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             (events, Stopped::Custody(Ok(())), None),
             "{start:?}"
         );
-        assert_eq!(ending.client.is_some(), start != Start::Drops, "{start:?}");
+        let lost = matches!(start, Start::Drops | Start::Loses);
+        assert_eq!(ending.client.is_some(), !lost, "{start:?}");
         let unread = if events == started { 1 } else { 2 };
         assert_eq!(
             ran.readings + unread,
@@ -2810,6 +2823,10 @@ fn a_release_whose_last_driver_call_unwinds_ends_unwound_through_the_stop() {
     assert_eq!(
         (ending.stopped, ending.left),
         (Stopped::Custody(Err(())), None)
+    );
+    assert!(
+        ending.client.is_some(),
+        "the client the failed start left in its place returns"
     );
 }
 

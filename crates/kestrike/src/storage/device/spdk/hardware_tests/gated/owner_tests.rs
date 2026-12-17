@@ -4848,7 +4848,12 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
         (tenured.ended.as_deref()).is_some_and(|ended| ended.contains("first publish read")),
         "{tenured:?}"
     );
-    assert!(record(&setup, "cell-gated.1")["first_publish"].is_null());
+    let start = record(&setup, "cell-gated.1");
+    assert_eq!(
+        start.get("first_publish"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
 }
 
 /// An accepted tenure whose store lane's end unwound is no clean tenure, through the tenure's own result. The
@@ -4907,7 +4912,12 @@ fn a_tenure_served_to_its_stop_whose_store_lane_s_end_unwound_ends_naming_the_la
         "{tenured:?}"
     );
     assert!(shard_record(&setup).checkpoint.is_some());
-    assert!(record(&setup, "cell-gated.1")["first_publish"].is_null());
+    let start = record(&setup, "cell-gated.1");
+    assert_eq!(
+        start.get("first_publish"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
 }
 
 #[test]
@@ -5777,7 +5787,8 @@ fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_refused_ahe
 
 /// The vetting step holds the records of the incarnation's role read to the ones the sizing read. The
 /// preparation sizes this host as an owner over records its checks pass, and the role is unchanged, so the role
-/// passes. Where the shard record changes between the tenure's two reads to a page cap the sizing refuses, or a
+/// passes. Where the shard record changes between the tenure's two reads to a page cap the sizing refuses, or the
+/// volume record to another layout, or a
 /// coverage page saturates there, or the page is gone from the store there, the step refuses ahead of the fresh
 /// sequence: the tenure is coded `sizing`, by the page check's own code, or by the store's code for the page's
 /// read, with no driver start, no attempt in the shard record, and the store's records and the host-local
@@ -5810,6 +5821,14 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_refused_ahead_of_its_s
         client.replace(&read, page).unwrap();
     }
     let saturated = std::fs::read(store_file(&twin, "page-1-0")).unwrap();
+    let twin = owner_setup();
+    seeded_with(&twin, |_, volume| volume.layout.units += 1, (true, true));
+    let bound = crate::failover::fresh::tests::local_record()
+        .binding()
+        .volume
+        .clone();
+    let volume_file = format!("volume-{bound}");
+    let relaid = std::fs::read(store_file(&twin, &volume_file)).unwrap();
 
     let arena = shape().arena(TestPlatform::heap(4096));
     // Each row puts the bytes it names into the store's file between the tenure's two reads, or removes the
@@ -5817,6 +5836,7 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_refused_ahead_of_its_s
     // regression.
     let rows = [
         ("shard-1", Some(&capped), "sizing"),
+        (volume_file.as_str(), Some(&relaid), "sizing"),
         ("page-1-0", Some(&saturated), "sizing-pages"),
         ("page-1-0", None, "StoreError::Regression"),
     ];
