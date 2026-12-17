@@ -21,6 +21,7 @@ use crate::hit_gate::Refusal;
 use crate::json::{Text, Value};
 use crate::kani::top::{CEILING, LEVEL, ceiling};
 use crate::readiness::{Reached, open_beneath};
+use crate::red_green::tree::blob_id;
 use crate::research_artifacts::tree_entries;
 
 /// The most bytes of a path the rule reads, which bounds every walk it starts. The bound is the
@@ -274,13 +275,17 @@ impl Side<'_> {
     /// skipped or unmerged, whose bytes that comparison does not read, by the repository's own
     /// index. An entry that ends in `/` holds the files under its directory alone, and any other
     /// entry the file of its name and the files under it. Behind those answers each regular file
-    /// that the commit's tree lists there is held to its bytes and its execute bit: the blob as
-    /// Git stores it, read by [`bound_blob`] through no index, no filter and no conversion of
-    /// the checkout, and the mode of its entry, against the working file's bytes and its
+    /// that the commit's tree lists there is held to its bytes and its execute bit: the id its
+    /// entry lists, which is the digest of the blob as Git stores it, against the digest of the
+    /// working file's bytes by [`stored_as`], through no index, no filter and no conversion of
+    /// the checkout, and the mode of its entry against the working file's
     /// owner's execute bit, both of one descriptor, so a file the working tree lacks, holds as
     /// a link or as no regular file, or holds with other bytes or another execute bit is named
     /// whatever Git's comparison makes of it and whatever the repository is set to read of a
-    /// mode. An entry the commit lists as a link is held to its target: the blob's bytes, read
+    /// mode. The listing is the one Git child of that comparison, however many files it lists:
+    /// no object is read for a file, so the comparison's time does not grow by a child for each
+    /// file a project freezes. An entry the commit lists as a link is held to its target: the
+    /// blob's bytes, read
     /// once, against the target of the link that stands at the name. A file or a link that the
     /// commit lists there under a name the rule reads as no path, one that is no UTF-8 or is
     /// not [`below`], is named as one the rule cannot compare: the rule opens no file by
@@ -293,8 +298,9 @@ impl Side<'_> {
     ///
     /// `changed` returns a crash where Git cannot make the comparison or one of the listings,
     /// where a listing ends well and warns of an entry it could not read: such a listing is
-    /// no whole one, and its silence shows no file; and the crash of [`bound_blob`] and the
-    /// fault of [`Side::working`] for a file whose bytes and execute bit are compared.
+    /// no whole one, and its silence shows no file; a crash for a listed file or link whose
+    /// record gives no id; and the fault of [`Side::working`] for a file whose bytes and
+    /// execute bit are compared.
     pub(super) fn changed(
         &self,
         entries: &[String],
@@ -363,9 +369,10 @@ impl Side<'_> {
             return Ok(marked);
         }
         // Behind Git's three answers, each regular file that the commit's tree lists at or under
-        // an entry is held to its blob's bytes as Git stores them, read through no index, no
-        // filter and no conversion, and to its entry's execute bit, against the working file's
-        // bytes and its owner's execute bit as the rule reads a file.
+        // an entry is held to the id its entry lists, the digest of its blob's bytes as Git
+        // stores them, by the digest of the working file's bytes as the rule reads a file,
+        // through no index, no filter and no conversion, and to its entry's execute bit by the
+        // working file's owner's.
         let listing = [
             &LISTING[..2],
             &["-r"],
@@ -409,16 +416,30 @@ impl Side<'_> {
                 }
                 continue;
             }
-            let stored = bound_blob(self.top, &own, commit, name, entry)?;
+            let listed = entry.id.as_deref().ok_or_else(unlisted)?;
             let ran = record.starts_with(b"100755");
             let held = tree.working(name)?;
-            if !held.is_some_and(|(bytes, runs)| bytes == stored && runs == ran) {
+            if !held.is_some_and(|(bytes, runs)| runs == ran && stored_as(listed, &bytes)) {
                 let how = "is not held with the bytes and the execute bit of the base's entry: the working tree lacks it, holds no regular file there, or holds other bytes or another execute bit";
                 return Ok(Some((shown(name), how)));
             }
         }
         Ok(None)
     }
+}
+
+/// `stored_as` tells whether `bytes` are the content of the blob that a tree lists under `id`.
+/// Git names a blob by the digest of its header and its content, SHA-1 in 40 hexadecimal digits
+/// and SHA-256 in 64, so bytes with the listed id are the bytes Git stores, whether or not the
+/// repository holds the object, and no Git child reads it. An id of another length is no id of
+/// a blob, and no bytes are stored under it.
+fn stored_as(id: &[u8], bytes: &[u8]) -> bool {
+    let digest = match id.len() {
+        40 => blob_id::<sha1::Sha1>(bytes),
+        64 => blob_id::<sha2::Sha256>(bytes),
+        _ => return false,
+    };
+    digest.as_bytes() == id
 }
 
 /// The working tree of a checkout: its [`Side`], and what only a tree is asked.

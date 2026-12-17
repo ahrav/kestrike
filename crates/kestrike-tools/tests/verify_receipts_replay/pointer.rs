@@ -1944,6 +1944,9 @@ const CASES: &[Case] = &[
     Case { name: "a ledger the command names, whose file the base holds with a credited row and whose path no list names",
         falsifier: "a run that names its ledgers holds a ledger outside the list to no file of the base, and refuses its standing credit as one that enters",
         base: &[ROW_CREDITED], ..BASE_E },
+    Case { name: "a frozen file that stands as the base holds it, beside a credited row, in a repository that names its objects by SHA-256",
+        falsifier: "a frozen file is held to its entry's id as a digest of 40 digits alone, so a credit in a repository of longer ids is refused over a file nobody changed",
+        long: true, base: &[ROW_CREDITED], ..BASE_E },
 ];
 
 #[test]

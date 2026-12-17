@@ -23,7 +23,7 @@ use crate::args::Parsed;
 use crate::environ::Environ;
 use crate::json::{self, Object, Text, Value};
 use crate::measurement_frame::test_support::shell_word;
-use crate::measurement_frame::tracked_tree::{commit, environ, git, repository};
+use crate::measurement_frame::tracked_tree::{commit, environ, git, repository, starts};
 use crate::paths::tests::Scratch;
 
 fn object(text: &str) -> Object {
@@ -972,6 +972,64 @@ fn the_frozen_paths_are_compared_with_a_base_alike_under_each_pathspec_mode() {
     for mode in [None].into_iter().chain(modes) {
         assert_eq!(said(mode), [differs.as_str()], "{mode:?}");
     }
+}
+
+/// The frozen comparison holds each regular file the base lists to the id of its entry, the
+/// digest of the blob's bytes, and starts no Git child for the file: no child of a run names a
+/// frozen file's blob or its path at the base, however many files the base lists. The working
+/// file's own bytes are what is held: behind a clean filter that gives Git's comparison the
+/// base's bytes for a rewritten file, the file is refused by name, with no child for it.
+#[test]
+fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
+    const CATALOG: &str =
+        r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
+    const NAMES: [&str; 3] = ["one.md", "two words.md", "three.md"];
+    let row = br#"{"rows": [{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r --job workspace --record unit-one"}]}"#;
+    let frozen = NAMES.map(|name| format!("verification/e/statements/{name}"));
+    let mut files: Vec<(&str, &[u8])> = vec![
+        (LINE, row),
+        (
+            "verification/e/project.yaml",
+            b"frozen_paths:\n  - verification/e/statements/\n",
+        ),
+        (".gitattributes", b"*.md filter=kept\n"),
+        ("verification/obligations.json", CATALOG.as_bytes()),
+    ];
+    let statement = &b"the statement\n"[..];
+    files.extend(frozen.iter().map(|path| (path.as_str(), statement)));
+    let scratch = repository("pointer-frozen-children", &files);
+    let top = scratch.0.as_path();
+    let base = commit(top, "base");
+    let catalog = json::parse(CATALOG).unwrap();
+    let bin = Scratch::new("pointer-frozen-children-bin");
+    let log = bin.0.join("git.log");
+    let given = stand_in(&bin.0, &log, "");
+    let stored = blob_id(top, &base, &frozen[0]);
+    let said = || {
+        let _ = fs::remove_file(&log);
+        let quint = Runner::new(Starts::own(top));
+        let named = [OsString::from(LINE)];
+        let pointed = judgment(top, &given, &catalog, &quint, &named, Some(&base)).unwrap();
+        let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+        let said: Vec<String> = pointed.refusals.iter().map(said).collect();
+        let at_base = |line: &String, path: &String| line.ends_with(&format!("{base}:{path}"));
+        let names =
+            |line: &String| line.contains(&stored) || frozen.iter().any(|path| at_base(line, path));
+        let started = starts(&log);
+        assert!(started.iter().any(|line| line.contains("ls-tree -r")));
+        let children: Vec<String> = started.into_iter().filter(names).collect();
+        (said, children)
+    };
+    assert_eq!(said(), (Vec::new(), Vec::new()));
+
+    let clean = "printf 'the statement\\n'";
+    git(top, &["config", "filter.kept.clean", clean]);
+    fs::write(top.join(&frozen[1]), "another statement\n").unwrap();
+    let differs = format!(
+        "ledger-change: {LINE}: \"{}\", under the base's frozen_paths, is not held with the bytes and the execute bit of the base's entry: the working tree lacks it, holds no regular file there, or holds other bytes or another execute bit, and these rows read credited: r",
+        frozen[1]
+    );
+    assert_eq!(said(), (vec![differs], Vec::new()));
 }
 
 /// The count of the numbers in the member that makes a ledger of the case below wide: the
