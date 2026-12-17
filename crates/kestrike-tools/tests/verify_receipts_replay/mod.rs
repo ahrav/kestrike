@@ -24,7 +24,7 @@ use crate::pre_push_checks::push::{BINARY, Tool, finished};
 mod pointer;
 mod runner;
 pub(crate) use runner::manifests;
-use runner::{Seam, control, document, escaping, planting, refusing, replayed};
+use runner::{Seam, control, document, escaping, manifesting, planting, refusing, replayed};
 
 /// Removes its directory on drop.
 struct Removed(PathBuf);
@@ -130,6 +130,11 @@ fn the_runner_refuses_a_document_it_cannot_vouch_for_before_it_starts_the_tool()
 #[test]
 fn the_runner_plants_no_member_through_a_symbolic_link() {
     planting(&CommandLine, "aggregate", CHILDREN);
+}
+
+#[test]
+fn the_runner_writes_no_manifest_through_a_symbolic_link() {
+    manifesting(&CommandLine);
 }
 
 #[test]
