@@ -1,0 +1,281 @@
+//! The hosted client's configuration: one owned value, and the checks a start runs on it ahead of any native step.
+//!
+//! Invariants owned by this module:
+//!
+//! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
+//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`] and the endpoint's shape by [`EndpointConfig::validate`], the validators the bring-up and the engine themselves run. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool for the puts' source slots, a table of at least the request slots, and a mappings path that names a `mappings` file.
+//! - THE TABLE'S BUFFERS ARE THE START'S FIRST CHARGE: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and charges it `entries × (metadata_cap + body_cap)` bytes, the bytes of the buffers the completion table then allocates from the same values, ahead of that allocation and of any native step. A product that overflows or passes the limit is refused as the configuration's, naming `entries`, with nothing allocated. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges the buffers a second time.
+//! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
+//!
+//! Three refusals are not this module's, since the code that judges them needs what a start acquires. The engine's client checks its batch, its session caps' ranges and the receive pool it is given inside its own construction, which takes the transport: a control reserve below the transport's receive ring plus the client's batch is refused there, on the polling thread behind the bring-up's stages. The bring-up's payload pool refuses a zero descriptor count at its own stage, and its view stage a reserve the receive pool's count does not exceed, which this module's call of the endpoint's validator refuses first. So a configuration meets `ring + batch <= reserve < receive count`: the right half is refused here, ahead of any native step, and the left half at the start's driver stage, behind the ordered release of what the start acquired.
+
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use super::super::bringup::DataplaneConfig;
+use super::super::dma::DmaPolicy;
+use crate::net::driver::Limits;
+use crate::net::driver::table::Table;
+use crate::net::{
+    CONFIRM_REPEATS, ClientConfig, ClientRequest, EndpointConfig, EndpointConfigError,
+    PacketPoolError, ValidEndpointConfig,
+};
+use crate::storage::{
+    BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded, HugepageSize, NodeMask,
+    PoolKind, PoolSpec,
+};
+
+/// The dataplane's bring-up value, owned: the fields of [`DataplaneConfig`], whose receive ring's bound is the count of the packet receive pool, and the limit of the budget the bring-up's stages charge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dataplane {
+    /// The arena's pools: the packet kinds, and the `ReadResponse` buffers the puts' fragments leave from.
+    pub pools: Vec<PoolSpec>,
+    pub page: HugepageSize,
+    pub nodes: NodeMask,
+    /// Receive buffers the view keeps from data use: at least the port's receive ring plus the client's batch, and below the receive pool's count.
+    pub reserve: u32,
+    /// Descriptors of the payload pool; the payload pool's stage refuses zero.
+    pub descriptors: u32,
+    /// Datagrams one transport call carries at most.
+    pub batch: usize,
+    /// This host's base UDP port.
+    pub port: u16,
+    pub hugepage_dir: PathBuf,
+    pub dma: DmaPolicy,
+    /// The deadline of each in-place recovery of the port.
+    pub recovery: Duration,
+    /// The deadline of the release's watched steps together.
+    pub teardown: Duration,
+    /// Each peer's address and base UDP port.
+    pub peers: Vec<(Ipv4Addr, u16)>,
+    /// The bytes the start may charge, the limit of its one budget: the completion table's buffers first, then the bring-up's stages, the client's memory and the driver.
+    pub engine_bytes: usize,
+}
+
+impl Dataplane {
+    /// The bring-up's borrowed form of this value.
+    pub fn config(&self) -> DataplaneConfig<'_> {
+        let receive = |pool: &&PoolSpec| pool.kind == PoolKind::PacketReceive;
+        DataplaneConfig {
+            arena: self.arena(),
+            receive: self.pools.iter().find(receive).map_or(0, |pool| pool.count),
+            reserve: self.reserve,
+            descriptors: self.descriptors,
+            batch: self.batch,
+            port: self.port,
+            hugepage_dir: &self.hugepage_dir,
+            dma: self.dma,
+            recovery: self.recovery,
+            teardown: self.teardown,
+            peers: &self.peers,
+        }
+    }
+
+    fn arena(&self) -> BufferConfig<'_> {
+        BufferConfig {
+            hugepage: self.page,
+            nodes: self.nodes,
+            pools: &self.pools,
+        }
+    }
+}
+
+/// What one hosted client starts from.
+///
+/// The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, beside the entries' fixed fields. The start charges that product, `entries × (metadata_cap + body_cap)` bytes, to its budget of `dataplane.engine_bytes` first, ahead of the allocation and of any native step, and refuses a product that overflows or passes the budget as a configuration error that names `entries`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Config {
+    pub dataplane: Dataplane,
+    /// The `mappings` file of the state directory `kestrike-bind` wrote for this host's network device, as an absolute path. The start holds that directory's lock while the dataplane is up.
+    pub mappings: PathBuf,
+    /// The principal the runtime authenticates as, with its key and the key's epoch.
+    pub principal: u32,
+    pub key: [u8; 32],
+    pub key_epoch: u32,
+    /// The engine's client configuration, one for every peer in the dataplane's order. This runtime serves one owner endpoint, so one peer and one client.
+    pub clients: Vec<ClientConfig>,
+    /// Requests the handle holds at once: the entries of the completion table, and of the driver's.
+    pub entries: u32,
+    /// The caps every get asks with and every put's lengths stay within; each entry owns one buffer of both.
+    pub metadata_cap: u32,
+    pub body_cap: u32,
+    /// The longest the polling thread sleeps between two turns while it holds no request, in microseconds: the period at which an idle runtime services its device. Zero polls without sleeping.
+    pub idle_sleep_us: u64,
+}
+
+/// The key stays out of every printed form.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("dataplane", &self.dataplane)
+            .field("mappings", &self.mappings)
+            .field("principal", &self.principal)
+            .field("key_epoch", &self.key_epoch)
+            .field("clients", &self.clients)
+            .field("entries", &self.entries)
+            .field("metadata_cap", &self.metadata_cap)
+            .field("body_cap", &self.body_cap)
+            .field("idle_sleep_us", &self.idle_sleep_us)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a configuration was refused; [`field`](Self::field) names the field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    /// The arena's own validator refused the dataplane's pools, page size or nodes.
+    Arena(BufferConfigError),
+    /// The mappings path is relative or names no `mappings` file; or, at the start, the lock of its directory could not be taken, the file could not be read, or it records another host's or another boot's devices, as the text says.
+    Mappings(String),
+    /// The clients are not one client for the dataplane's one peer.
+    Clients,
+    /// The client authenticates as another principal than the runtime's.
+    Principal,
+    /// The engine's endpoint validator refused the shape the client and the dataplane give: the client's slot cap as the request slots, the client's batch, and the dataplane's pools and reserve.
+    Endpoint(EndpointConfigError),
+    /// The client's bootstrap resends do not exceed the engine's CONFIRM repeats, so a handshake that an owner's restart interrupted could never start afresh.
+    BootstrapAttempts,
+    /// The arena holds no `ReadResponse` buffer. A hosted client puts, and its uploads leave from source slots of that pool: one slot for each of its buffers, up to the 65,536 a frame's slot index names. The engine itself admits a client with no source slot, which can only read.
+    Sources,
+    /// Fewer entries than the client's request slots.
+    Entries,
+    /// The entries' buffers do not fit the start's budget: `entries × (metadata_cap + body_cap)` bytes overflow, where `requested` reads `usize::MAX`, or pass what `dataplane.engine_bytes` leaves.
+    EntryBytes(EngineBudgetExceeded),
+}
+
+impl ConfigError {
+    /// The field of [`Config`] the refusal names, a nested one by its path.
+    pub fn field(&self) -> &'static str {
+        match self {
+            Self::Arena(BufferConfigError::EmptyNodeMask) => "dataplane.nodes",
+            Self::Arena(_) => "dataplane.pools",
+            Self::Mappings(_) => "mappings",
+            Self::Clients => "clients",
+            Self::Principal => "principal",
+            Self::Endpoint(EndpointConfigError::Batch) => "clients.batch",
+            Self::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve)) => {
+                "dataplane.reserve"
+            }
+            Self::Endpoint(
+                EndpointConfigError::MissingKind(_)
+                | EndpointConfigError::ReceiveRoom { .. }
+                | EndpointConfigError::Receive(_),
+            ) => "dataplane.pools",
+            Self::Endpoint(_) => "clients.caps",
+            Self::BootstrapAttempts => "clients.bootstrap_attempts",
+            Self::Sources => "dataplane.pools",
+            Self::Entries | Self::EntryBytes(_) => "entries",
+        }
+    }
+}
+
+/// A configuration that passed every check, with the endpoint's validated shape and the start's budget, which holds the charge of the completion table's buffers and nothing else.
+#[derive(Debug, Clone)]
+pub(crate) struct Valid {
+    pub(crate) config: Config,
+    pub(crate) endpoint: ValidEndpointConfig<ClientRequest>,
+    pub(crate) budget: EngineBudget,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether a negative control on this thread planted the unjudged reserve.
+    pub(super) static RESERVE_UNJUDGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl Valid {
+    /// The caps of the completion table and of the driver.
+    pub(crate) fn limits(&self) -> Limits {
+        Limits {
+            metadata_cap: self.config.metadata_cap,
+            body_cap: self.config.body_cap,
+        }
+    }
+
+    /// The completion table, built from the entries and the caps whose product the budget was charged.
+    pub(crate) fn table(&self) -> Table {
+        Table::new(self.config.entries, self.limits())
+    }
+}
+
+impl Config {
+    /// Checks the value: the whole of what a start refuses ahead of any native step, but for the mappings' lock and file, which the start reads.
+    ///
+    /// # Errors
+    ///
+    /// The first failing check, in the order of [`ConfigError`]'s variants.
+    pub(crate) fn validate(self) -> Result<Valid, ConfigError> {
+        let arena = (self.dataplane.arena().validate()).map_err(ConfigError::Arena)?;
+        if !self.mappings.is_absolute() || !crate::soak::names_mappings(&self.mappings) {
+            let refusal = format!(
+                "{:?} is no absolute path of a `mappings` file",
+                self.mappings
+            );
+            return Err(ConfigError::Mappings(refusal));
+        }
+        let [client] = self.clients[..] else {
+            return Err(ConfigError::Clients);
+        };
+        if self.dataplane.peers.len() != 1 {
+            return Err(ConfigError::Clients);
+        }
+        if client.principal != self.principal {
+            return Err(ConfigError::Principal);
+        }
+        // CALLED, NOT COPIED: the engine's own validator judges the request slots, the batch against the reserve, the packet pools and the reserve against the receive count.
+        let receive_reserve = self.dataplane.reserve;
+        // A negative control's planted defect: the reserve reaches the validator as the least one it admits, so the value's own reserve is let through unjudged.
+        #[cfg(test)]
+        let receive_reserve = if RESERVE_UNJUDGED.get() {
+            client.batch
+        } else {
+            receive_reserve
+        };
+        let shape = EndpointConfig {
+            peers: 1,
+            request_slots: client.caps.slots,
+            peer_requests: client.caps.slots,
+            receive_reserve,
+            batch: client.batch,
+        };
+        let endpoint = shape.validate(&arena).map_err(ConfigError::Endpoint)?;
+        if client.bootstrap_attempts <= CONFIRM_REPEATS {
+            return Err(ConfigError::BootstrapAttempts);
+        }
+        if arena.pool(PoolKind::ReadResponse).count == 0 {
+            return Err(ConfigError::Sources);
+        }
+        if self.entries < client.caps.slots {
+            return Err(ConfigError::Entries);
+        }
+        // THE TABLE'S BUFFERS ARE THE START'S FIRST CHARGE: the budget is new here, so the charge is held against the stated limit whole.
+        let mut budget = EngineBudget::new(self.dataplane.engine_bytes);
+        self.charge_entries(&mut budget)?;
+        Ok(Valid {
+            config: self,
+            endpoint,
+            budget,
+        })
+    }
+
+    /// Charges `budget` the bytes of the completion table's buffers, `entries × (metadata_cap + body_cap)`, by checked arithmetic.
+    ///
+    /// # Errors
+    ///
+    /// `EntryBytes` for a product that overflows `usize` or passes what `budget` has left; `budget` is unchanged.
+    pub(crate) fn charge_entries(&self, budget: &mut EngineBudget) -> Result<(), ConfigError> {
+        let room = u64::from(self.metadata_cap) + u64::from(self.body_cap);
+        let bytes = (room.checked_mul(u64::from(self.entries)))
+            .and_then(|bytes| usize::try_from(bytes).ok());
+        // A product that overflows is refused uncharged, as a request for the largest count.
+        let Some(bytes) = bytes else {
+            return Err(ConfigError::EntryBytes(EngineBudgetExceeded {
+                limit: budget.limit(),
+                used: budget.used(),
+                requested: usize::MAX,
+            }));
+        };
+        budget.charge(bytes).map_err(ConfigError::EntryBytes)
+    }
+}

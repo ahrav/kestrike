@@ -66,16 +66,16 @@ impl Timer for Monotonic {
 /// A request the table took: its ticket, and the time of the call's entry, for a put its lend's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "a request's terminal, and with it its entry, is reached through its ticket alone"]
-pub(crate) struct Submitted {
-    pub(crate) ticket: Ticket,
-    pub(crate) attempted_us: u64,
+pub struct Submitted {
+    pub ticket: Ticket,
+    pub attempted_us: u64,
 }
 
 /// A refused call, which queued no request and issued no ticket, with the time of the call's entry, for a put its lend's. A refused put returns its lent entry, and a `Busy` refusal is counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Refused {
-    pub(crate) cause: Refusal,
-    pub(crate) attempted_us: u64,
+pub struct Refused {
+    pub cause: Refusal,
+    pub attempted_us: u64,
 }
 
 /// What the polling thread publishes at the end of a turn, for the request it holds for `entry`.
@@ -136,6 +136,22 @@ impl<T: Timer> Shared<T> {
     /// Returns a lent buffer unused.
     pub(crate) fn unlend(&self, lent: Lent) {
         self.lock().unlend(lent);
+    }
+
+    /// Refuses a put ahead of its queueing and returns its lent buffer, so the entry is free again: `Stopped` once admission is closed, the order [`Table::put`] keeps, else `Invalid`.
+    pub(crate) fn refuse(&self, lent: Lent) -> Refused {
+        let attempted_us = lent.attempted_us();
+        let mut table = self.lock();
+        let cause = if table.closed() {
+            Refusal::Stopped
+        } else {
+            Refusal::Invalid
+        };
+        table.unlend(lent);
+        Refused {
+            cause,
+            attempted_us,
+        }
     }
 
     /// Queues `request` for `key` with the lent buffer, as [`Table::put`] does, and signals the polling thread.
