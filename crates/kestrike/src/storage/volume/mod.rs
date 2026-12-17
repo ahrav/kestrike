@@ -55,7 +55,9 @@ pub use authority::{
 #[cfg(test)]
 mod bootstrap_deadline_tests;
 #[cfg(test)]
-pub(crate) use bootstrap_deadline_tests::fallback_drops;
+pub(crate) use bootstrap_deadline_tests::{
+    COUNT as REMOVAL_TENURE_OBJECTS, REMOVED as REMOVAL_TENURE_REMOVED, removal_tenure,
+};
 #[cfg(test)]
 mod bootstrap_tests;
 pub(crate) mod checkpoint;

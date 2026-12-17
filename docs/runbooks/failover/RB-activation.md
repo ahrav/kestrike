@@ -468,10 +468,10 @@ default build opens the gate, and step 13 decides it.
   confirming read, and a cold bootstrap with its RESET writes and retries; the bound is adopted against that figure
   with its margin: `TBD - BLOCKS EXECUTION`. A sealed warm attempt over the SPDK driver's native fake through the
   real tick keeps its overdue slot read loading behind a native poll that returns its whole effective budget and
-  stages nothing, applies the read at the next pick and opens warm with the gate's two root reads, the shard record
-  keeping its checkpoint named; its medium is a tenure's checkpoint and suffix block copied into the fake's sector
-  map, its attach carries the sealed verdict of an `nvme` record, and the gate opens on the driver's single-reach
-  statement
+  stages nothing, applies the read at the next pick and opens warm with the gate's two root reads, writing nothing to
+  the medium and restoring each checkpoint object but the one the suffix removes; its medium is a tenure's checkpoint
+  and suffix block copied into the fake's sector map, its attach carries the sealed verdict of an `nvme` record, and
+  the gate opens on the driver's single-reach statement
   (`storage::device::spdk::reach_tests::an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm`).
   Three cases stand beside it: over the native fake the SPDK driver
   reads `drained` false behind a poll that returns its whole effective budget and stages nothing, and true behind
@@ -484,9 +484,9 @@ default build opens the gate, and step 13 decides it.
   the overdue probe read stays outstanding and applies at the next pick
   (`storage::device::spdk::reach_tests::an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next`).
   They compose because the deadline check reads every outstanding bootstrap command alike, warm or cold
-  (`Volume::deadline` in `storage/volume/metadata.rs`). The four cases read the test platform's scripted clock
-  samples and show no figure of the bound; until the real-device measurement stands, no gate rests on the bound
-  over the SPDK driver.
+  (`Volume::deadline` in `storage/volume/metadata.rs`). The three bootstrap cases read the test platform's scripted
+  clock samples, the driver's case reads no clock, and the four show no figure of the bound; until the real-device
+  measurement stands, no gate rests on the bound over the SPDK driver.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders,
   a composition that drops meets the first four conditions, and every `Unbrought` that a `bring_up` returns
   reaches `fall_back`. A change that opens a production gate of a sealed kind carries the bootstrap deadline's

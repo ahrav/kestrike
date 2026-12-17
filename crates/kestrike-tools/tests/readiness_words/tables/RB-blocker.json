@@ -667,7 +667,7 @@
            "until the clock passes that reading",
            "until its own ticket forwards the word",
            "The three cases that show this on the SPDK driver",
-          "stands in no test of this tree"]},
+           "stands in no test of this tree"]},
   {"case": "a_committed_blocker_runbook_states_the_bring_up_s_end_on_an_unloadable_load_and_the_warm_gate_s_one_read_of_a_sealed_slot",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A volume whose stored format this build refuses"}],
