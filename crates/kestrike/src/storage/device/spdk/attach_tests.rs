@@ -888,6 +888,7 @@ pub(crate) enum Live {
     Nmic1,
     NoQpair,
     DetachRefused,
+    Unconnected,
 }
 
 pub(crate) fn recorded_attach(
@@ -898,7 +899,9 @@ pub(crate) fn recorded_attach(
     let recorded = RECORDED[row];
     let setup = recorded_setup(&recorded, bdf);
     let scripted = match live {
-        Live::Recorded | Live::DetachRefused | Live::Nmic1 | Live::NoQpair => recorded,
+        Live::Recorded | Live::DetachRefused | Live::Nmic1 | Live::NoQpair | Live::Unconnected => {
+            recorded
+        }
         Live::Serial(serial) => Recorded { serial, ..recorded },
         Live::VolatileCache => Recorded {
             fields: Fields {
@@ -930,6 +933,9 @@ pub(crate) fn recorded_attach(
         SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     }
     assert!(attached().remove(bdf));
+    if let Live::Unconnected = live {
+        SCRIPT.with_borrow_mut(|script| script.controller = None);
+    }
     setup
 }
 

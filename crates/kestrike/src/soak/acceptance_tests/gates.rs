@@ -210,3 +210,45 @@ fn a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ah
         },
     );
 }
+
+const SETUP_LIMIT: Duration = Duration::from_secs(30);
+
+#[test]
+fn a_connect_whose_steps_each_stay_inside_the_setup_limit_outruns_the_attach_s_deadline_and_parks_the_owner()
+ {
+    child(
+        "gates::a_connect_whose_steps_each_stay_inside_the_setup_limit_outruns_the_attach_s_deadline_and_parks_the_owner",
+        || {
+            let rows = [
+                (Live::Recorded, "0000:5d:0e.0"),
+                (Live::Unconnected, "0000:5d:0e.1"),
+            ];
+            for (live, bdf) in rows {
+                let step = apart_live(bdf, live, move |hooks| {
+                    let deadlines = hooks.deadlines.clone();
+                    Scripted::on_connect(Box::new(move || {
+                        let steps = [12, 24, 36].map(Duration::from_secs);
+                        let expired = clocked(&deadlines, Deadline::Attach, |clock| {
+                            steps.map(|reading| clock.wake_at(reading))
+                        });
+                        assert!(steps[0] < SETUP_LIMIT && steps[2] - steps[1] < SETUP_LIMIT);
+                        assert!(steps[1] < PHASE && PHASE < steps[2]);
+                        assert_eq!(expired, [false, false, true]);
+                    }));
+                });
+                let log = parked(
+                    &step,
+                    bdf,
+                    "the attach outlived its deadline at its connect",
+                );
+                assert_eq!(log, [Call::ConnectOptions, Call::Connect], "{bdf}");
+                assert_eq!(
+                    step.written(),
+                    "",
+                    "{bdf}: the late connect printed nothing"
+                );
+                assert_eq!(began(&step.deadlines), [Deadline::Attach], "{bdf}");
+            }
+        },
+    );
+}
