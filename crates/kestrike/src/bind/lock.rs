@@ -13,6 +13,15 @@
 //!   it so from an acquisition's open until no guard is held, including under
 //!   maintenance that runs as the directory's owner. `acquire` compares the
 //!   entry with the file it locked once, as its last lookup.
+//! - LOCK-FILE: the `bind.lock` file is its directory's owner's, with mode
+//!   `0o600`, so no other user can open it and hold the lock against the
+//!   directory's owner. `acquire` makes the file with that mode. On the
+//!   descriptor it opened it refuses, with [`LockOwnerRefusal`], a file
+//!   whose owner is another user than the opened directory's, whoever the
+//!   caller is, so root takes a lock the directory's owner made. Once it
+//!   holds the lock it sets a mode other than `0o600` to `0o600`: a lock
+//!   file of the directory's owner that an earlier acquisition left at a
+//!   wider mode is taken and tightened, and refuses no caller.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
@@ -61,7 +70,7 @@ use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::held_directory::HeldDirectory;
@@ -72,6 +81,9 @@ pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
 
 const LOCK_NAME: &str = "bind.lock";
+
+/// LOCK-FILE: the mode of an owner lock's file.
+const LOCK_MODE: u32 = 0o600;
 
 fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -141,7 +153,11 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
-    ///   fails the open with `ENXIO`.
+    ///   fails the open with `ENXIO`. Ahead of the lock's attempt, `PermissionDenied` that carries
+    ///   [`LockOwnerRefusal`] for a lock file whose owner is another user than the opened directory's, and
+    ///   the error of either metadata read.
+    /// - The error of the mode's change, where the held lock file's mode is not `0o600` and the caller may
+    ///   not change it.
     /// - The error of `fs::canonicalize` on `state_dir`, then the lookup error of the canonical path or of
     ///   `state_dir`, each `NotFound` for a path that names no entry by then.
     /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
@@ -151,10 +167,23 @@ impl OwnerLock {
     ///   took, as after a replacement of the entry during the call.
     ///
     /// When a check that follows the lock fails, `acquire` calls the lock file's `unlock` and returns the
-    /// check's error. A successful unlock ends the lock for each process that inherited the open file.
+    /// check's error; the mode's change counts among those checks. A successful unlock ends the lock for each process that inherited the open file.
     /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
     /// file closes. A `bind.lock` entry the call created stays in the opened directory.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
+        Self::acquire_for(state_dir, None)
+    }
+
+    /// [`acquire`](Self::acquire) with `owner` as the user the lock file is to be owned by, so a test can
+    /// exercise the refusal of another owner's lock file in a directory of its own.
+    #[cfg(test)]
+    pub(super) fn acquire_expecting_owner(state_dir: &Path, owner: u32) -> io::Result<Self> {
+        Self::acquire_for(state_dir, Some(owner))
+    }
+
+    /// [`acquire`](Self::acquire), with the opened directory's owner as the lock file's expected owner where
+    /// `owner` is `None`.
+    fn acquire_for(state_dir: &Path, owner: Option<u32>) -> io::Result<Self> {
         // `Path::parent` returns an empty path for a bare file name. `HeldDirectory::open` needs `.` to open
         // the current directory in that case.
         let given = if state_dir.as_os_str().is_empty() {
@@ -169,8 +198,24 @@ impl OwnerLock {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
-        let canonical = match Self::checked(given, &directory, &file) {
+        let file = directory.entry(OsStr::new(LOCK_NAME), flags, LOCK_MODE)?;
+        // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
+        let found = file.metadata()?;
+        let owner = match owner {
+            Some(owner) => owner,
+            None => directory.metadata()?.uid(),
+        };
+        if found.is_file() && found.uid() != owner {
+            let refusal = LockOwnerRefusal {
+                owner: found.uid(),
+                directory: owner,
+            };
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
+        }
+        let file = locked(file)?;
+        let canonical = match Self::tightened(&file, found.mode())
+            .and_then(|()| Self::checked(given, &directory, &file))
+        {
             Ok(canonical) => canonical,
             Err(error) => {
                 // A successful `unlock` releases the lock for all descriptors that share the open file
@@ -186,6 +231,15 @@ impl OwnerLock {
             named,
             _one_thread: std::marker::PhantomData,
         })
+    }
+
+    /// LOCK-FILE: sets the mode of `file`, the lock file whose lock the caller holds and whose mode read
+    /// `mode` at its open, to `0o600` where it is another.
+    fn tightened(file: &File, mode: u32) -> io::Result<()> {
+        if mode & 0o7777 == LOCK_MODE {
+            return Ok(());
+        }
+        file.set_permissions(fs::Permissions::from_mode(LOCK_MODE))
     }
 
     /// `checked` requires the caller to hold the lock on `file`. It returns the canonical path of `given`
@@ -264,6 +318,35 @@ impl OwnerLock {
         Mappings::read_in_where(&self.directory, OsStr::new(MAPPINGS_NAME), accept)
     }
 }
+
+/// The refusal of an owner lock whose file another user owns than the directory it stands in, which
+/// [`OwnerLock::acquire`] returns inside an error of kind `PermissionDenied`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockOwnerRefusal {
+    /// The owner of the opened lock file.
+    pub owner: u32,
+    /// The owner the lock file is held to: the opened directory's.
+    pub directory: u32,
+}
+
+impl LockOwnerRefusal {
+    /// The refusal `error` carries, where it carries one.
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+impl std::fmt::Display for LockOwnerRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { owner, directory } = self;
+        write!(
+            f,
+            "the lock file {LOCK_NAME} is owned by user {owner}, not by user {directory}, the owner of its directory"
+        )
+    }
+}
+
+impl std::error::Error for LockOwnerRefusal {}
 
 /// A device's lock, held as long as the open file it was taken on. A caller that gives a thread its own descriptor
 /// table drops the guard on that thread, since the file's descriptor stands in that table.

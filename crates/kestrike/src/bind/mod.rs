@@ -250,6 +250,8 @@ mod lock_contention_tests;
 #[cfg(test)]
 mod lock_directory_tests;
 #[cfg(test)]
+mod lock_file_tests;
+#[cfg(test)]
 mod lock_link_tests;
 #[cfg(test)]
 mod lock_state_path_tests;
@@ -356,7 +358,7 @@ pub(crate) use identity::{
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
-pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
+pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record};

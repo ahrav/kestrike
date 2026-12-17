@@ -17,7 +17,11 @@
 //! another working directory than the steps beside it. A start removes and
 //! replaces the entries `ready` and `end` there and their staging names
 //! `ready.tmp` and `end.tmp`, and keeps the lock file `bind.lock`; keep no
-//! other file under those names. `<bind dir>` is the directory
+//! other file under those names. The lock file of `<dir>`, and of
+//! `<bind dir>`, is its directory's owner's, with mode 0600: a step that
+//! takes a lock refuses a lock file another user owns, and sets a lock
+//! file that stands at another mode, as an earlier build left it, to 0600
+//! once it holds the lock. `<bind dir>` is the directory
 //! `kestrike-bind` wrote for the client's ENI, and the mappings file is its
 //! `mappings` entry. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
