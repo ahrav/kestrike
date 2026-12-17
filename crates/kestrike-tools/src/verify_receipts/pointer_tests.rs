@@ -12,8 +12,12 @@ use super::contract_tests::{blob_id, crash, stand_in};
 use super::fault::Fault;
 use super::pointer::{judgment, shown};
 use super::pointer_frozen::frozen_paths;
-use super::pointer_items::{Item, Items, Registered, differing, record_items, rest_items};
-use super::pointer_links::{JUDGE_FORM, Selection, check, judge, judge_of, linked, names_catalog};
+use super::pointer_items::{
+    Item, Items, LINKED, Registered, differing, record_items, rest_items, row_items,
+};
+use super::pointer_links::{
+    JUDGE_FORM, Selection, assumed, check, judge, judge_of, linked, names_catalog,
+};
 use super::pointer_sides::{Tree, below, plain};
 use super::quint_cases::Runner;
 use super::report::Refusal;
@@ -210,6 +214,63 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
         assert_eq!(linked_by(other), None, "{other}");
     }
     assert_eq!(linked(&object(r#"{"intent": "a text"}"#)), None);
+}
+
+/// A row names a record it assumes among its `assumptions` by the words that open a property's
+/// `intent.ref`. Each such assumption gives the id behind those words, in the member's order
+/// and as it is written; an assumption in other words names none; a row with no such member
+/// assumes none; and a member that is no list of texts is read as no list, never as a row that
+/// assumes none. Each assumed record is an item of the row's links under its own name, behind
+/// the record the judge names, and one the catalog lacks is an item with no bytes.
+#[test]
+fn a_row_s_assumed_records_are_read_in_one_form_and_compared_under_their_own_names() {
+    let read = |assumptions: &str| {
+        let row = object(&format!(r#"{{"assumptions": {assumptions}}}"#));
+        assumed(&row).map(|ids| ids.join("|"))
+    };
+    assert_eq!(assumed(&object("{}")), Some(Vec::new()));
+    for (assumptions, ids) in [
+        ("[]", Some("")),
+        (r#"["one caller"]"#, Some("")),
+        (
+            r#"["verification/obligations.json, record a", "one caller",
+ "verification/obligations.json, record b c"]"#,
+            Some("a|b c"),
+        ),
+        (
+            r#"["see verification/obligations.json, record a"]"#,
+            Some(""),
+        ),
+        (r#""verification/obligations.json, record a""#, None),
+        (r#"["verification/obligations.json, record a", 1]"#, None),
+        ("null", None),
+    ] {
+        assert_eq!(read(assumptions).as_deref(), ids, "{assumptions}");
+    }
+    let scratch = Scratch::new("pointer-assumed");
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"}, {"id": "a", "job": "miri"}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let side = Registered::tree(Tree::new(&scratch.0, &environ).side, &catalog);
+    let row = object(
+        r#"{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job workspace --record r",
+ "assumptions": ["verification/obligations.json, record a", "one caller",
+  "verification/obligations.json, record gone"]}"#,
+    );
+    let items = row_items(&side, &row).unwrap();
+    let held = |id: &str| Item::Bytes(Some(format!(r#"{{"id": "{id}", "job": "miri"}}"#).into()));
+    let named: Vec<&str> = items.iter().map(|(name, _)| name.as_str()).collect();
+    let names = [
+        LINKED,
+        r#"the assumed record "a""#,
+        r#"the assumed record "gone""#,
+    ];
+    assert_eq!(named, names);
+    assert_eq!(items[1].1, held("a"));
+    assert_eq!(items[2].1, Item::Bytes(None));
+    let formless = object(r#"{"assumptions": "verification/obligations.json, record a"}"#);
+    let items = row_items(&side, &formless).unwrap();
+    assert_eq!(items, vec![(LINKED.to_owned(), Item::Bytes(None))]);
 }
 
 /// A text names the catalog where it holds the catalog's path as a path of its own, with or
@@ -513,7 +574,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let tree = Tree::new(top, &environ);
     let side = Registered::tree(tree.side, &catalog);
     let mut items = Vec::new();
-    record_items(&side, Some("r"), &mut items).unwrap();
+    record_items(&side, Some("r"), LINKED, &mut items).unwrap();
     let held = |name: &str| {
         items
             .iter()
@@ -535,7 +596,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let again = json::parse(again).unwrap();
     let side = Registered::tree(tree.side, &again);
     let mut items = Vec::new();
-    record_items(&side, Some("r"), &mut items).unwrap();
+    record_items(&side, Some("r"), LINKED, &mut items).unwrap();
     assert_eq!(items.len(), 3, "{items:?}");
     // The working tree's side crashes on a case with no expected outcome whichever way it was
     // made: a side with no commit is the working tree's, with or without a catalog lent to it.
@@ -547,7 +608,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let unlent = Registered::at(tree.side);
     let lacked = r#"{"cases": {}}"#;
     fs::write(&expected, lacked).unwrap();
-    assert!(record_items(&unlent, Some("r"), &mut Vec::new()).is_err());
+    assert!(record_items(&unlent, Some("r"), LINKED, &mut Vec::new()).is_err());
 }
 
 /// The cases the lane withholds from credit are read from the rule's own copy of the

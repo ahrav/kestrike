@@ -30,7 +30,7 @@ use super::evidence::named;
 use super::fault::Fault;
 use super::pointer_frozen::frozen_paths;
 use super::pointer_ledgers::{Kind, beside, entry, held};
-use super::pointer_links::{JUDGE_FORM, Judge, REF_FORM, Selection, judge, record, text, texts};
+use super::pointer_links::{JUDGE_FORM, Judge, Selection, assumed, judge, record, text, texts};
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated};
@@ -485,18 +485,11 @@ fn stated<'a>(
             "the row {id} holds a mutant whose old or new text holds a line feed: a mutant is one line"
         )));
     }
-    let assumptions = match row.get("assumptions") {
-        None => Vec::new(),
-        listed => texts(listed).ok_or_else(|| {
-            refusal(format!(
-                "the assumptions of the row {id} are no list of texts"
-            ))
-        })?,
-    };
-    let assumed = assumptions
-        .iter()
-        .filter_map(|named| named.strip_prefix(REF_FORM));
-    let assumed: Vec<&str> = assumed.collect();
+    let assumed = assumed(row).ok_or_else(|| {
+        refusal(format!(
+            "the assumptions of the row {id} are no list of texts"
+        ))
+    })?;
     if !assumed.is_empty() && text(row, "strength") != Some("sampled") {
         return Err(refusal(format!(
             "the row {id} assumes a record, which a row of strength sampled alone may"

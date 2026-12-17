@@ -19,7 +19,7 @@ use std::path::Path;
 use super::json::{self, Object, Value};
 use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
 use super::{ADMIT, CommandLine};
-use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Write};
+use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Without, Write};
 
 /// The checkout the fixture copies the Quint models, the binder's runner and the binder's record
 /// from.
@@ -197,6 +197,9 @@ fn set(value: &mut Value, path: &str, new: Value) {
 enum Edit {
     /// Sets the member at a path of [`set`] in a JSON file to a JSON text.
     Set(&'static str, &'static str, &'static str),
+    /// Takes out of the array under a name of a JSON file the one item whose `id` is the last
+    /// text.
+    Without(&'static str, &'static str, &'static str),
     Write(&'static str, &'static str),
     /// Writes bytes that are no text.
     Bytes(&'static str, &'static [u8]),
@@ -223,6 +226,17 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
             Set(path, at, new) => {
                 let mut value = json::parse(&read(path)).expect("the edited file is JSON");
                 set(&mut value, at, parsed(&placed(new)));
+                write(top, path, &json::line(&value));
+            }
+            Without(path, list, id) => {
+                let mut value = json::parse(&read(path)).expect("the edited file is JSON");
+                let Value::Array(items) = member(&value, list) else {
+                    panic!("{path} holds the array {list}");
+                };
+                let other = |item: &&Value| *member(item, "id") != Value::String(id.into());
+                let kept: Vec<Value> = items.iter().filter(other).cloned().collect();
+                assert_eq!(kept.len() + 1, items.len(), "{path} holds {id} once");
+                set(&mut value, list, Value::Array(kept));
                 write(top, path, &json::line(&value));
             }
             Write(path, text) => write(top, path, &placed(text)),
@@ -754,6 +768,40 @@ const NAMED_BASE: &[Edit] = &[
     Set(E, "rows/1/status", CREDITED),
 ];
 const NAMED_EDIT: &[Edit] = &[Append(NAMED_FROZEN, "changed\n")];
+/// The fixture's second row as a sampled row that assumes the catalog's record `ledger-one`
+/// beside an assumption that names no record; a change of that record; that record taken out
+/// of the catalog and out of the list of records with no control, as the admission holds a
+/// record's removal; and the two refusals of a credited row over an assumed record that the
+/// catalog no longer holds, the head's and the comparison's with the merge base.
+const ASSUMES: &[Edit] = &[
+    Set(E, "rows/1/strength", r#""sampled""#),
+    Set(
+        E,
+        "rows/1/assumptions",
+        r#"["one caller", "verification/obligations.json, record ledger-one"]"#,
+    ),
+];
+const ASSUMED_EDIT: &[Edit] = &[Set(
+    CATALOG,
+    "records/2/reference",
+    r#""another reference""#,
+)];
+const ASSUMED_REMOVED: &[Edit] = &[
+    Without(CATALOG, "records", "ledger-one"),
+    Write("verification/control-less.json", "[\n  \"unit-two\"\n]\n"),
+];
+const ASSUMED_GONE: &[(&str, &str, &str)] = &[
+    (
+        "ledger-link",
+        ROW,
+        "its assumptions name the record \"ledger-one\", which verification/obligations.json lacks$",
+    ),
+    (
+        "ledger-change",
+        ROW,
+        "the assumed record \"ledger-one\" differs from the base's, where the row reads credited, and the head's row does not read open$",
+    ),
+];
 
 /// The table: each falsifier of PT1 to PT4 and of the readings beside them (what a named file
 /// is, the list of ledgers, the entries the rule cannot read as a link), refused by name.
@@ -1404,6 +1452,32 @@ const CASES: &[Case] = &[
         head: &[FROZEN_EDIT],
         refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, differs from the base, and these rows read credited: e-release-keeps-the-record, e-unit-one-holds$"),
             ("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths of verification/e/named.yaml, differs from the base, and these rows, whose judges name that project file, read credited: e-unit-one-holds$")], ..BASE_E },
+    Case { name: "a record that a credited sampled row assumes leaves the catalog",
+        falsifier: "PT1, PT4: a row reads credited where the catalog no longer holds a record its assumptions name, on which the command row gives no verdict",
+        base: &[ASSUMES, ROW_CREDITED], head: &[ASSUMED_REMOVED],
+        refused: ASSUMED_GONE, ..BASE_E },
+    Case { name: "a row assumes a record of the catalog",
+        falsifier: "PT1: a row that assumes a record the catalog holds is refused",
+        head: &[ASSUMES], ..ON_E },
+    Case { name: "a row assumes a record the catalog lacks",
+        falsifier: "PT1: a row passes whose assumptions name a record that is none of the catalog",
+        head: &[&[Set(E, "rows/1/assumptions", r#"["verification/obligations.json, record no-such-record"]"#)]],
+        refused: &[("ledger-link", ROW, "its assumptions name the record \"no-such-record\", which verification/obligations.json lacks$")], ..ON_E },
+    Case { name: "a row's assumptions are a text that names a record",
+        falsifier: "an assumed record that the rule cannot read as a link passes",
+        head: &[&[Set(E, "rows/1/assumptions", r#""verification/obligations.json, record no-such-record""#)]],
+        refused: &[("ledger-no-link", ROW, "its assumptions are no list of texts, so the rule reads no record they name$")], ..ON_E },
+    Case { name: "a changed assumed record under a credited row",
+        falsifier: "PT4: a credited row passes where a record its assumptions name changed",
+        base: &[ASSUMES, ROW_CREDITED], head: &[ASSUMED_EDIT],
+        refused: &[("ledger-change", ROW, "the assumed record \"ledger-one\" differs from the base's, where the row reads credited")], ..BASE_E },
+    Case { name: "a changed assumed record under a row that reads open again",
+        falsifier: "PT4: the reset that passes is refused over an assumed record",
+        base: &[ASSUMES, ROW_CREDITED], head: &[ASSUMED_EDIT, ROW_OPEN], ..BASE_E },
+    Case { name: "a row comes to read credited beside a change of a record it assumes",
+        falsifier: "PT4: a row's first credit passes where a record its assumptions name differs from the base's",
+        base: &[ASSUMES], head: &[ASSUMED_EDIT, ROW_CREDITED],
+        refused: &[("ledger-change", ROW, "the row comes to read credited, and the assumed record \"ledger-one\" differs from the base's")], ..BASE_E },
     Case { name: "a linked property of another status than held-bounded rises beside another edit",
         falsifier: "PT4: a base status that is no credit counts as one, and a first credit passes beside another edit",
         base: &[&[Set(F, STATUS, r#""undecided""#)]], head: &[CREDIT, &[Set(F, "hypotheses", r#"["h"]"#)]],

@@ -1,8 +1,10 @@
 //! The forms by which a ledger entry names a record of the obligation catalog. A row names its
 //! selection in its `judge`, a lane-backed property its record in its `intent.ref`, and a held
-//! property's `check` names the record with the commit its lane judged. [`record`] finds the
-//! named record in a catalog. [`judge_of`] is the one reading of a judge's words: the pointer
-//! rule and the command `row` both take a row's judge through it.
+//! property's `check` names the record with the commit its lane judged. A row may also name,
+//! among its `assumptions`, a record under which another lane holds its check. [`record`] finds
+//! the named record in a catalog. [`judge_of`] is the one reading of a judge's words and
+//! [`assumed`] the one reading of the records a row assumes: the pointer rule and the command
+//! `row` both take a row's judge and its assumed records through them.
 
 use std::collections::HashSet;
 
@@ -191,6 +193,23 @@ pub(super) fn judge_of(written: &str) -> Option<Judge<'_>> {
 /// `judge` reads the `judge` of `row` through [`judge_of`].
 pub(super) fn judge(row: &Object) -> Option<Judge<'_>> {
     judge_of(text(row, "judge")?)
+}
+
+/// `assumed` is each record that the `assumptions` of `row` name, in their order: the id
+/// behind [`REF_FORM`] of each assumption that opens with those words, by which a row names the
+/// record under which another lane holds its check. An assumption in other words names no
+/// record. A row with no such member assumes none, and `None` is a member that is no list of
+/// texts, of which no record is read. An id is taken as it is written, white space and control
+/// characters with it, so the pointer rule shows one quoted.
+pub(super) fn assumed(row: &Object) -> Option<Vec<&str>> {
+    let Some(listed) = row.get("assumptions") else {
+        return Some(Vec::new());
+    };
+    let assumptions = texts(Some(listed))?;
+    let ids = assumptions
+        .iter()
+        .filter_map(|named| named.strip_prefix(REF_FORM));
+    Some(ids.collect())
 }
 
 /// `reference` is the `intent.ref` of `property` where it is a text.

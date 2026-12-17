@@ -5,10 +5,10 @@
 //! evidence form the credit job writes. [`judgment`] reads the set of ledgers as one value,
 //! judges each at the head and, with a base, against the merge base. The rule reads a row's link
 //! to a `workspace` or a `quint` record, a row's selection of exact tests for the `workspace`
-//! lane and a property's link to a `quint` record, and refuses every other link until its
-//! reading is added: [`row_gap`] holds the jobs a row links, [`property_gap`] the lane whose
-//! target and evidence form a property is held to, and the items module the items that lane's
-//! credit is compared by.
+//! lane, a row's link to each record its `assumptions` name and a property's link to a `quint`
+//! record, and refuses every other link until its reading is added: [`row_gap`] holds the jobs
+//! a row links, [`property_gap`] the lane whose target and evidence form a property is held to,
+//! and the items module the items that lane's credit is compared by.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -20,7 +20,7 @@ use super::pointer_frozen::{frozen, project_beside};
 use super::pointer_items::{Registered, differing, listed_case, property_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
-    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, Selection, UNCHECKED, check, judge, linked,
+    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, Selection, UNCHECKED, assumed, check, judge, linked,
     names_catalog, reference, text, texts,
 };
 use super::pointer_sides::{Tree, plain};
@@ -127,13 +127,34 @@ fn withheld(tree: &Registered, linked: &str, record: &Object) -> Result<Option<S
     }))
 }
 
+/// `assumed_gap` says why a record that the `assumptions` of `row` name does not resolve in
+/// the working tree's catalog, for a row whose judge's own link resolves: the member is no list
+/// of texts, so the rule reads no record of it, or the catalog lacks a record it names, the
+/// first such in the member's order. The command `row` gives no verdict on such a row, so no
+/// credit stands over one.
+fn assumed_gap(tree: &Registered, row: &Object) -> Result<Option<Gap>, Fault> {
+    let Some(assumed) = assumed(row) else {
+        let reason = "its assumptions are no list of texts, so the rule reads no record they name";
+        return Ok(Some(Gap::Refused(NO_LINK, reason.into())));
+    };
+    for id in assumed {
+        if tree.record(id)?.is_none() {
+            let id = shown(id);
+            let reason = format!("its assumptions name the record {id}, which {CATALOG} lacks");
+            return Ok(Some(Gap::Refused(LINK, reason)));
+        }
+    }
+    Ok(None)
+}
+
 /// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog:
 /// its judge names another ledger or row than its own or a project file that is no file of the
 /// tree, its record is none of the catalog under the named job, or its exact tests are selected
 /// for another lane than `workspace`. It also says why a row that reads `credited` stands over
 /// a Quint record with a case the lane withholds from credit, whether or not that case's block
 /// changed against a base, or with a case the Quint runner lists not once or whose expected
-/// outcome is not the entry the lane pins for it.
+/// outcome is not the entry the lane pins for it. A row that it refuses for none of these is
+/// held to the records its `assumptions` name, by [`assumed_gap`].
 fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Option<Gap>, Fault> {
     let tree = head.registered;
     let Some(named) = judge(row) else {
@@ -170,7 +191,7 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
             }
             Selection::Record(linked) => {
                 let Some(record) = record.filter(|_| credited) else {
-                    return Ok(None);
+                    return assumed_gap(tree, row);
                 };
                 let withheld = withheld(tree, linked, record)?;
                 let gap = match withheld {
@@ -178,14 +199,14 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
                     None => tree.unpinned(record, head.quint.cases()?)?,
                 };
                 let Some(reason) = gap else {
-                    return Ok(None);
+                    return assumed_gap(tree, row);
                 };
                 reason
             }
             Selection::Exact { .. } if job != WORKSPACE => format!(
                 "its judge selects exact tests, which the rule reads for the job {WORKSPACE} alone"
             ),
-            Selection::Exact { .. } => return Ok(None),
+            Selection::Exact { .. } => return assumed_gap(tree, row),
         }
     };
     Ok(Some(Gap::Refused(LINK, reason)))

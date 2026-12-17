@@ -13,7 +13,7 @@ use super::checker::{Checker, QUINT};
 use super::fault::Fault;
 use super::pointer::shown as quoted;
 use super::pointer_ledgers::entry;
-use super::pointer_links::{judge, linked, record, reference, text, texts};
+use super::pointer_links::{assumed, judge, linked, record, reference, text, texts};
 use super::pointer_sides::Side;
 use super::quint_cases::Listed;
 use super::records::records_of;
@@ -367,19 +367,24 @@ pub(super) fn rest_items(row: &Object) -> Items {
     rest.into_iter().map(item).collect()
 }
 
-/// `record_items` adds the record `id` names in the side's catalog, whole, and for a Quint
-/// record the expected outcome and the block of each of its [`cases`]. The record's own item
-/// holds every place a case is named at, so a case named again adds no item.
+/// The name of the item that holds the record an entry links: a row's by its judge, and a
+/// property's by its `intent.ref`.
+pub(super) const LINKED: &str = "the obligation record";
+
+/// `record_items` adds the record `id` names in the side's catalog, whole, under `name`, and
+/// for a Quint record the expected outcome and the block of each of its [`cases`]. The record's
+/// own item holds every place a case is named at, so a case named again adds no item.
 pub(super) fn record_items(
     side: &Registered,
     id: Option<&str>,
+    name: &str,
     items: &mut Items,
 ) -> Result<(), Fault> {
     let record = match id {
         Some(id) => side.record(id)?,
         None => None,
     };
-    items.push(("the obligation record".into(), shown(record)));
+    items.push((name.to_owned(), shown(record)));
     let Some(Value::Object(record)) = record else {
         return Ok(());
     };
@@ -394,13 +399,19 @@ pub(super) fn record_items(
     Ok(())
 }
 
-/// `row_items` is the items of a row's link: the record its judge names, none for a selection
+/// `row_items` is the items of a row's links: the record its judge names, none for a selection
 /// of exact tests, and, for a Quint record, the expected outcome and the block of each case it
-/// names.
+/// names; and behind them the same of each record its `assumptions` name, by [`assumed`], each
+/// under the name `the assumed record <id>`, the id quoted. A row whose `assumptions` are no
+/// list of texts adds none: the head's own rule refuses it.
 pub(super) fn row_items(side: &Registered, row: &Object) -> Result<Items, Fault> {
     let mut items = Vec::new();
     let named = judge(row).and_then(|named| named.record());
-    record_items(side, named, &mut items)?;
+    record_items(side, named, LINKED, &mut items)?;
+    for id in assumed(row).unwrap_or_default() {
+        let name = format!("the assumed record {}", quoted(id));
+        record_items(side, Some(id), &name, &mut items)?;
+    }
     Ok(items)
 }
 
@@ -423,7 +434,7 @@ pub(super) fn property_items(
         let held = target.and_then(|target| target.get(name));
         items.push((format!("its target's {name}"), shown(held)));
     }
-    record_items(side, linked(property), &mut items)?;
+    record_items(side, linked(property), LINKED, &mut items)?;
     for path in texts(target.and_then(|target| target.get("paths"))).unwrap_or_default() {
         items.push((format!("the file {path}"), Item::File(path.to_owned())));
     }
