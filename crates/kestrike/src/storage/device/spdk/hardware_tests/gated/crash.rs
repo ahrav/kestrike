@@ -1843,7 +1843,12 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// [`Lacking`] names it: the invalidation in flight that [`misses`] takes, or the owed fill that [`owing`] reads.
 /// A miss of that fill's key fails the cycle as a miss that [`misses`] counts as failing does, and the report
 /// counts it in `missed_failing` and outside `missed_noted`, the count that is held to `missed_fills`: the key
-/// is no filled key of the ledger, so the standing check counts no missed fill for it. [`misses`] takes the rows
+/// is no filled key of the ledger, so the standing check counts no missed fill for it. A filled key that the
+/// admitted reuse record names as missed is judged as a key whose first read by the standing check missed is,
+/// also where that read found the key: `reuse` read the miss behind the same recovery, and a miss of an owed
+/// fill fails the cycle at whichever of the two reads it was met. The report counts such a key in
+/// `missed_failing` or `missed_passing` and outside `missed_noted`, which holds what the standing check's own
+/// reads missed. [`misses`] takes the rows
 /// of each interrupted start's session inside its `owed`, and every row of the session of a clean start: a start
 /// of `opens` below the latest interrupted one that is no interrupted start, whose tenure ended in a clean stop
 /// that settled each act its owner acknowledged. A fill of a tenure that stopped clean so stays owed behind each
@@ -1899,9 +1904,18 @@ pub(super) fn ruled(
     };
     let (failing, passing) = misses(ledger, &sessions, missed, flight);
     let (noted, counted) = (failing + passing, report["missed_fills"].as_u64());
+    // A key that the admitted reuse record names as missed and that the standing check's first read found:
+    // `reuse` read that miss behind the same recovery, so it is judged as a miss of the standing check's read
+    // is, beside the count held to `missed_fills`, which holds only what that check's own reads missed.
+    let found: BTreeSet<u64> = (reused.into_iter())
+        .flat_map(|reused| reused.missed.iter().copied())
+        .filter(|key| !missed.contains(key))
+        .collect();
+    let (unserved, excused) = misses(ledger, &sessions, &found, flight);
+    let passing = passing + excused;
     // The owed fill that the ledger lacks is no filled key of the ledger, so neither count of missed fills reads
     // its key: its miss fails beside the misses that `misses` counts, outside the count held to `missed_fills`.
-    let failing = failing + u64::from(lost.is_some_and(|key| missed.contains(&key)));
+    let failing = failing + unserved + u64::from(lost.is_some_and(|key| missed.contains(&key)));
     let unrecorded = interrupted.iter().find(|start| {
         let acted = |line: &Line| Some(line.session) == start.session;
         start.record.is_none() && ledger.lines.iter().any(acted)

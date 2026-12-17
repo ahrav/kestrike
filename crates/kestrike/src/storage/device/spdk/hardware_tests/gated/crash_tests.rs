@@ -3444,6 +3444,86 @@ fn a_reuse_record_at_a_refused_start_or_at_an_ordinal_with_no_open_record_change
     }
 }
 
+/// A miss of an owed fill that the reuse of a recovery recorded fails the cycle also where the key is served at
+/// the check. Start 1 fills and is killed with every act owed. At start 2 the reuse reads a miss of one filled
+/// key and its record names the key; the standing check then reads the pattern's bytes at every key. The same
+/// recorded miss passes and is counted where the record of start 1 counts no act as owed.
+#[test]
+fn an_owed_miss_that_the_reuse_record_holds_fails_the_check_where_the_key_is_served_at_its_read() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        sent,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    let key = first_filled(exercise);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (reused, owed, unowed), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+            let missing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Changing {
+                    call,
+                    miss: Some(key),
+                    other: None,
+                    sent: None,
+                })
+            };
+            let reused = reusing(exercise, own_euid(), missing, &mut clock_us);
+            let owed = check_with(exercise, None, 2);
+            let record = Record::read(dir, base, 1).unwrap();
+            let mut record = record.expect("the answer to the fill's ask");
+            record.owed = 0;
+            state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
+            (reused, owed, check_with(exercise, None, 2))
+        });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        (reused, &tally.missed, tally.other.is_empty()),
+        (0, &vec![key], true),
+        "the reuse read a miss of the key and its record names it: {tally:?}"
+    );
+    let counts = |report: &Value| {
+        [
+            "missed_fills",
+            "missed_noted",
+            "missed_failing",
+            "missed_passing",
+        ]
+        .map(|member| report[member].as_u64())
+    };
+    let (exit, result, report) = owed;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:missed-fill")),
+        "the reuse record holds the miss of a fill that start 1 owes: {report}"
+    );
+    assert_eq!(
+        counts(&report),
+        [Some(0), Some(0), Some(1), Some(0)],
+        "the standing check read the key served, so its count holds no miss, and the recorded miss fails: \
+         {report}"
+    );
+    let (exit, result, report) = unowed;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), counts(&report)),
+        (0, Some(true), [Some(0), Some(0), Some(0), Some(1)]),
+        "the same recorded miss with no act owed passes and is counted: {report}"
+    );
+}
+
 /// `reuse_meeting` runs `reuse` over a connection that answers the read of `other`, where one is named, with
 /// other bytes than the owner's, and returns its exit.
 fn reuse_meeting(exercise: &Exercise, other: Option<u64>) -> i32 {
