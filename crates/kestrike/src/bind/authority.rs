@@ -472,11 +472,12 @@ impl OwnerLock {
         Ok(())
     }
 
-    /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory: its type, owner
-    /// and mode are read from the held descriptor, and the state directory's path, read without following a final
-    /// link, must name that directory by device and inode. The answer describes the directory and the path at
-    /// these two reads. The lock's record reads, writes and removals that follow the check resolve their names in
-    /// the held directory, whatever directory the path names by then.
+    /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
+    /// the file system type, owner and mode from the held descriptor and requires the state directory path's own
+    /// final entry to match the held directory by device and inode. The check rejects the directory before record
+    /// access if the type read fails or `local_fs::local` rejects the type. The check establishes the directory and
+    /// path conditions only at the time of the reads. The lock's record reads, writes and removals that follow the
+    /// check resolve their names in the held directory, whatever directory the path names by then.
     ///
     /// Before walking the path, the check rejects a saved path that [`volatile`] classifies as volatile and a
     /// held directory that [`held_volatile`] classifies as volatile. `volatile` checks the saved path first:
@@ -486,6 +487,9 @@ impl OwnerLock {
     pub(crate) fn check_authority_directory(&self) -> Result<u32, AdmissionError> {
         let refused = |_| AdmissionError::StateDirectory;
         let held = self.directory().metadata().map_err(refused)?;
+        if !self.directory().is_local() {
+            return Err(AdmissionError::StateDirectory);
+        }
         durable(volatile(self.state_dir()))?;
         durable(held_volatile(self.directory()))?;
         #[cfg(test)]

@@ -38,7 +38,11 @@ use crate::bind::STATUS_BYTES;
 /// only where `fstatfs` reports the
 /// process file system and `fstat` a regular file, and it refuses any other
 /// number ahead of the `seccomp` call. An owned number is the open's new
-/// descriptor where the kernel answered the open.
+/// descriptor where the kernel answered the open. A filter in force that
+/// answers a status `open` in the kernel's place can return the number of a
+/// regular procfs file that another value owns; that number passes both
+/// probes. If `install` adopts the descriptor, its `Status` closes it on
+/// drop, after any count read that `install` makes through it.
 ///
 /// When a listener install fails the count or link check, `install` writes
 /// the premise and each read's result
@@ -103,8 +107,16 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
             first.number
         );
     }
-    let [first, second] = [first, second].map(|opened| opened.and_then(Opened::adopted));
-    let before = first.and_then(|first| counted(&first));
+    let [first, second] = [first, second].map(|opened| {
+        // SAFETY: each number is what its own `open` returned, and no call
+        // has closed either since. When both opens succeed, the assertion
+        // requires distinct descriptor numbers. An `open` that the kernel
+        // runs returns a new descriptor that its caller alone owns; a
+        // filter that answers `open` in the kernel's place can return a
+        // descriptor that another value owns and that passes both probes.
+        opened.and_then(|opened| unsafe { opened.adopted() })
+    });
+    let before = first.and_then(|first| counted(first.file()));
     let (before, second) = match (before, second) {
         (Ok(before), Ok(second)) => (before, second),
         (before, second) => panic!(
@@ -124,7 +136,7 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
             "premise: this thread installs a seccomp filter: {}",
             io::Error::last_os_error()
         );
-        let after = counted(&second);
+        let after = counted(second.file());
         drop(second);
         assert!(
             added(before, &after),
@@ -143,7 +155,7 @@ pub(crate) fn install(filter: &[libc::sock_filter], flags: libc::c_ulong) -> Opt
     // can name a listener the process already holds. A call that installs
     // `filter` raises the thread's count of filters by one, and the link of
     // a listener's descriptor is `anon_inode:seccomp notify`.
-    let after = counted(&second);
+    let after = counted(second.file());
     drop(second);
     let named = link_of(listener);
     let notifies = matches!(&named, Ok(name) if name.as_os_str() == "anon_inode:seccomp notify");
@@ -169,18 +181,16 @@ pub(crate) fn added(before: u64, after: &io::Result<u64>) -> bool {
 }
 
 /// The number that an open of the calling thread's status returned, and
-/// whether `fstatfs` reports the process file system for it and `fstat` a
-/// regular file. `Opened` records the raw number; `adopted` creates the
-/// owning `File`.
+/// what `fstatfs` and `fstat` reported for it. `Opened` records the raw
+/// number; `adopted` creates the owning `File`.
 struct Opened {
     number: RawFd,
-    regular_procfs: bool,
+    regular_procfs: io::Result<bool>,
 }
 
-/// Opens the calling thread's status and records the number the open
-/// returns and whether `fstatfs` and `fstat` both succeed on it and
-/// identify a regular procfs file. `opened` leaves any descriptor named by
-/// that number open.
+/// Opens the calling thread's status. `opened` stores probe failures in
+/// `Opened::regular_procfs`; only an `open` failure makes `opened` return
+/// `Err`. `opened` leaves any descriptor named by the returned number open.
 fn opened() -> io::Result<Opened> {
     let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
     // SAFETY: `open` reads the NUL-terminated `STATUS`, which is static.
@@ -188,53 +198,68 @@ fn opened() -> io::Result<Opened> {
     if number < 0 {
         return Err(io::Error::last_os_error());
     }
-    let mut system = MaybeUninit::<libc::statfs>::zeroed();
-    let mut kind = MaybeUninit::<libc::stat>::zeroed();
-    // SAFETY: each call takes `number` by value and writes one record into
-    // storage sized for it.
-    let checked = unsafe {
-        (
-            libc::fstatfs(number, system.as_mut_ptr()),
-            libc::fstat(number, kind.as_mut_ptr()),
+    Ok(Opened {
+        number,
+        regular_procfs: probed(number),
+    })
+}
+
+fn probed(number: RawFd) -> io::Result<bool> {
+    let failed = |call: &str| {
+        let error = io::Error::last_os_error();
+        io::Error::new(
+            error.kind(),
+            format!("the status open returned {number}, whose {call} fails: {error}"),
         )
     };
+    let mut system = MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `fstatfs` takes `number` by value and writes one `statfs`
+    // into `system`, storage sized for it.
+    if unsafe { libc::fstatfs(number, system.as_mut_ptr()) } != 0 {
+        return Err(failed("fstatfs"));
+    }
+    let mut kind = MaybeUninit::<libc::stat>::zeroed();
+    // SAFETY: `fstat` takes `number` by value and writes one `stat` into
+    // `kind`, storage sized for it.
+    if unsafe { libc::fstat(number, kind.as_mut_ptr()) } != 0 {
+        return Err(failed("fstat"));
+    }
     // SAFETY: both records start zeroed, and all-zero bytes form a valid
     // `statfs` and a valid `stat`.
     let (system, kind) = unsafe { (system.assume_init(), kind.assume_init()) };
     let regular = kind.st_mode & libc::S_IFMT == libc::S_IFREG;
     let procfs = i128::from(system.f_type) == i128::from(libc::PROC_SUPER_MAGIC);
-    Ok(Opened {
-        number,
-        regular_procfs: checked == (0, 0) && procfs && regular,
-    })
+    Ok(procfs && regular)
 }
 
 impl Opened {
-    /// Wraps the number in the `File` that owns it where both checks
-    /// passed. On `InvalidData`, `adopted` leaves any descriptor named by
-    /// `number` open.
-    fn adopted(self) -> io::Result<Status> {
+    /// `adopted` takes ownership of `number` when the probes identify a
+    /// regular file on procfs. A failed probe returns its error, and a file
+    /// of another kind returns `InvalidData`; each leaves any descriptor
+    /// named by `number` open.
+    ///
+    /// # Safety
+    ///
+    /// `File::from_raw_fd` requires exclusive ownership of the descriptor
+    /// named by `number`: no other value owns it, and no call has closed it
+    /// since its open returned it.
+    unsafe fn adopted(self) -> io::Result<Status> {
         let number = self.number;
-        if !self.regular_procfs {
+        if !self.regular_procfs? {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("the status open returned {number}, which names no regular file of procfs"),
             ));
         }
-        // SAFETY: an `open` that the kernel runs returns a new descriptor that
-        // its caller alone owns. A filter that answers `open` in the kernel's
-        // place can return an existing regular procfs descriptor that passes
-        // both checks.
+        // SAFETY: the caller upholds this function's contract for `number`.
         Ok(Status(Some(unsafe { File::from_raw_fd(number) })))
     }
 }
 
 struct Status(Option<File>);
 
-impl std::ops::Deref for Status {
-    type Target = File;
-
-    fn deref(&self) -> &File {
+impl Status {
+    fn file(&self) -> &File {
         self.0
             .as_ref()
             .expect("a status holds its file until it drops")
