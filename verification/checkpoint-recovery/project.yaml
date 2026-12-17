@@ -1,0 +1,38 @@
+system: kestrike
+scope:
+  - crates/kestrike, the paths of checkpoint capture, the journal, checkpoint publication, recovery, invalidation, buffer and extent lifetimes and the planned handoff
+out_of_scope:
+  - the network transport, the client runtime, the C interface, host identity and deployment
+  - a second verification of a property that a standing check holds
+  - optimization of the fast path beyond its targets
+fault_model:
+  - the owner crashes while a capture pass or a checkpoint publication is in flight
+  - a mutation lands while a capture pass runs
+  - the owner crashes after it acknowledged an invalidation
+  - an invalidation's outcome is unknown at a crash or at a transfer
+  - a checkpoint unit or a journal block is corrupted or unreadable at recovery
+  - an operation completes after its request was cancelled, failed or timed out
+  - a planned handoff withdraws the owner and the transfer write lands
+  - the transfer write of a planned handoff is refused, or its outcome is unknown
+tools:
+  - rust 1.99.0
+trusted_base:
+  - the statement texts of verification/checkpoint-recovery/ledger.json
+  - the Rust compiler the repository pins
+  - the simulated device and the store double, which stand for the device and the store below their seams
+  - the row judge and the tool launcher
+  - the grader that runs the row judge, writes the receipts and sets status
+  - each standing check that an excluded entry cites, with the tools its lane pins
+  - the external assumptions that a row or an entry names
+  - outside the trusted base and with no claim, the relation between a deployed owner and the owner that test builds compose, and the relation between a binary and its source
+frozen_paths:
+  - .cargo/
+  - .github/workflows/agent-checks.yml
+  - Cargo.lock
+  - Cargo.toml
+  - crates/kestrike-tools/src/tools/judge_row/
+  - scripts/rust-lane.sh
+  - scripts/tool.sh
+  - verification/checkpoint-recovery/findings-policy.md
+  - verification/checkpoint-recovery/project.yaml
+freeze: the full id of the commit of main that names the first freeze, once the first rows stand open

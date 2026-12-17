@@ -1,0 +1,26 @@
+system: kestrike
+commit: 430275f9df4520fac3c0244232bde336efae994f
+test_commands:
+  - kestrike | CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike --test {stem}
+limits:
+  - model_fix_rounds 2
+  - build_budget_s 2700
+  - check_timeout_s 900
+  - test_timeout_s 2700
+scope:
+  - quint/
+  - tla/
+  - crates/kestrike/src/storage/
+  - crates/kestrike/src/failover/
+  - crates/kestrike/src/host/
+out_of_scope:
+  - the network transport, the client runtime, the C interface, host identity and deployment
+trusted_base:
+  - the formal binary at the pinned digest
+  - Quint 0.33.0 and Apalache 0.62.1 as verification/quint/expected.json pins them
+  - the models under quint/ and tla/, which are written by hand
+tools:
+  - quint 0.33.0
+  - formal 0.1.0
+judge_builds:
+  - formal 0.1.0 aarch64-unknown-linux-gnu sha256:ea3cdb370018874081a34fb253f5d53b737f13879028ed5cf17bc2415b83fe08
