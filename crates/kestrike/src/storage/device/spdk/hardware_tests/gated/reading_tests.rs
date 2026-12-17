@@ -238,6 +238,7 @@ fn settled_as(write: u64, start: u64, bytes: &[u8]) -> Judged {
         later: Vec::new(),
         whole: false,
         unqualified: false,
+        due: None,
     }
 }
 
@@ -757,12 +758,16 @@ impl Stored {
 }
 
 impl Medium for Stored {
+    /// A unit past the medium's bytes reads whole, as bytes of another content.
     fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String> {
         if self.refused == Some(start) {
             return Err("Other errno 52".to_owned());
         }
         let from = start as usize;
-        into.copy_from_slice(&self.bytes[from..from + PIECE]);
+        match self.bytes.get(from..from + PIECE) {
+            Some(unit) => into.copy_from_slice(unit),
+            None => into.fill(0xee),
+        }
         Ok(match self.short {
             Some((at, count)) if at == start => count,
             _ => PIECE,
@@ -783,6 +788,7 @@ fn the_read_function_holds_each_settled_piece_to_its_digest_and_a_short_read_as_
     assert_eq!(settled.len(), 5);
     let whole = Observed {
         read: 5,
+        touched: 0,
         neither: 0,
         failed: None,
         unread: None,
@@ -864,6 +870,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
         road: Road::Kernel,
         writer: Some(1),
         writes: Some(sha256_of(&nine_pieces())),
+        due: 9,
         settled: 9,
         unjudged: 0,
         overlapped: 0,
@@ -873,6 +880,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
         profiles: vec![attached_profile()],
         observed: Observed {
             read,
+            touched: 0,
             neither: 0,
             failed,
             unread,
@@ -961,9 +969,9 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         "record": "cell-reading", "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2,
         "started": launch(2),
         "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "writes": record,
-        "settled": 9, "unjudged": 0, "overlapped": 0, "whole": [], "by_piece": [], "same": [],
+        "due": 9, "settled": 9, "unjudged": 0, "overlapped": 0, "whole": [], "by_piece": [], "same": [],
         "profiles": [attached_profile()],
-        "read": 9,
+        "read": 9, "touched": 0,
         "neither": 0, "failed": null, "unread": null,
     });
     assert_eq!(stated, members, "the report's members");
@@ -2778,6 +2786,84 @@ fn a_report_with_a_piece_read_as_neither_image_agrees_with_the_check_s_replay() 
     );
 }
 
+/// Every piece the record names under a write the device took or may have taken is read, also where the
+/// record holds no image of it. The record here is a completed write of two pieces and, behind it, one
+/// qualified write of four pieces with no recorded terminal on a range that no completed write stands under:
+/// the ordinary shape of a fill's first write at a cut. The reading compares the two settled pieces and reads
+/// the four others, which it judges by nothing. Where the medium gives no read of the range's first piece,
+/// or a short one, the reading is left unmade: its report states the piece unread and the check reads
+/// `check:reading`. Read whole, the four pieces fail nothing whatever they hold, and the report counts them as
+/// read and not compared. A record with no such write has no such piece, and its report says so.
+#[test]
+fn a_first_write_to_fresh_space_with_no_terminal_is_read_and_judged_by_nothing() {
+    let (stood, fresh) = (pieces_of(0x10, 2), pieces_of(0x40, 4));
+    let at = 4 * UNIT;
+    assert!(
+        qualified(at, fresh.len() as u64),
+        "a write the profile qualifies"
+    );
+    let settled = [write(0, 0, &stood), completed(0, true)];
+    let lines = [&settled[..], &[write(1, at, &fresh)]].concat();
+    let laid = |lines: &[Value]| {
+        let scratch = Scratch::new();
+        tenured(scratch.path(), 1);
+        started(scratch.path(), 2);
+        std::fs::write(scratch.path().join(WRITES), record(lines)).unwrap();
+        scratch
+    };
+    let counted = |report: &Report| {
+        let line: Value = serde_json::from_str(report.line().trim_end()).unwrap();
+        let count = |member: &str| line[member].as_u64();
+        ["due", "settled", "read", "touched", "unjudged"].map(count)
+    };
+    // Any bytes at the fresh range: the image holds the settled pieces and nothing of the write in flight.
+    let scratch = laid(&lines);
+    let (report, (ok, reason)) = read_back(scratch.path(), (0, &stood), Some(at));
+    assert_eq!(
+        (ok, reason.as_str()),
+        (false, UNREAD),
+        "no read of the first piece of a write in flight on fresh space: {report:?}"
+    );
+    let why = report
+        .observed
+        .unread
+        .clone()
+        .expect("the piece is stated unread");
+    assert!(why.contains(&format!("the piece at byte {at}")), "{why}");
+    assert_eq!(
+        counted(&report),
+        [Some(6), Some(2), Some(2), Some(0), Some(4)],
+        "six pieces due, the two compared ones read"
+    );
+    // A short read of such a piece is no read of it either.
+    let scratch = laid(&lines);
+    let mut medium = Stored::of(&stood);
+    medium.short = Some((at, PIECE - 1));
+    let read = |judged: &[Judged]| observed(&mut medium, judged);
+    let short = taken(scratch.path(), &start(2), Road::Kernel, read).unwrap();
+    let (result, _) = checked(scratch.path(), None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD), "a short read: {short:?}");
+    // The first control: the reads given. The four pieces are read and compared with nothing.
+    let scratch = laid(&lines);
+    let (report, (ok, reason)) = read_back(scratch.path(), (0, &stood), None);
+    assert_eq!((ok, reason.as_str()), (true, "Warm"), "{report:?}");
+    assert_eq!(
+        counted(&report),
+        [Some(6), Some(2), Some(2), Some(4), Some(4)],
+        "four pieces read and not compared"
+    );
+    assert_eq!(report.observed.failed, None);
+    // The second control: a record with no write in flight on fresh space holds no such piece.
+    let scratch = laid(&settled);
+    let (report, (ok, reason)) = read_back(scratch.path(), (0, &stood), None);
+    assert_eq!((ok, reason.as_str()), (true, "Warm"), "{report:?}");
+    assert_eq!(
+        counted(&report),
+        [Some(2), Some(2), Some(2), Some(0), Some(0)],
+        "no piece that the record holds no image of"
+    );
+}
+
 /// One row of a write with no recorded terminal over a completed write of the same range: what it shows, the
 /// range's start, the completed write's bytes, the later write's and the image the medium holds, the first
 /// piece that fails, by its write and its place, or none, and the count of the pieces that read as neither
@@ -3067,7 +3153,7 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
     );
     let line: Value = serde_json::from_str(report.line().trim_end()).unwrap();
     assert_eq!(line["overlapped"], json!(1));
-    let told = "{overlapped} pieces under two unresolved writes, not read; \\";
+    let told = "{overlapped} pieces under two unresolved writes, judged by nothing; \\";
     assert_eq!(include_str!("reading.rs").matches(told).count(), 1);
 
     let under = pieces_of(0x10, 2);
@@ -3750,6 +3836,7 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
         road,
         writer: Some(1),
         writes: Some(sha256_of(&record)),
+        due: count + stated.touched.len() as u64,
         settled: count,
         unjudged: stated.unjudged,
         overlapped: stated.overlapped,
@@ -3759,6 +3846,7 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
         profiles: stated.profiles,
         observed: Observed {
             read: count,
+            touched: stated.touched.len() as u64,
             neither: 0,
             failed: None,
             unread: None,
@@ -4234,6 +4322,7 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
     let report = standing(&state).unwrap().expect("the start's report");
     let every = Observed {
         read: 3,
+        touched: 0,
         neither: 0,
         failed: None,
         unread: None,
