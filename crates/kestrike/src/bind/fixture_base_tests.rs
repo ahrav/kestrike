@@ -227,14 +227,8 @@ fn the_selection_judges_the_owner_by_one_overflow_reading_and_reads_no_type_behi
     let open = dir_at(&own.0, "open", 0o777);
     let stand_in = dir_at(&own.0, "home", 0o700);
     let other = kernel.wrapping_add(1).max(1);
-    let walked = select_on(
-        &open,
-        Some(&stand_in),
-        kernel,
-        Some(&format!("{other}\n")),
-        &type_of,
-    )
-    .expect_err("the effective user's levels refuse another owner");
+    let walked = select_on(&open, None, kernel, Some(&format!("{other}\n")), &type_of)
+        .expect_err("a base that others can write refuses every owner");
     assert!(
         walked.starts_with("scratch base ") && !walked.contains(OVERFLOW_UID),
         "the temporary base's walk refuses at one of its levels: {walked}"
