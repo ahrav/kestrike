@@ -98,6 +98,12 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
     }
+
+    /// The owner lock the open was handed, as the tenure borrows it for as long as it lives.
+    #[cfg(test)]
+    pub(super) fn lock(&self) -> Option<&'s OwnerLock> {
+        self._lock
+    }
 }
 
 fn waited<'a, R: Rig<'a>, T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {

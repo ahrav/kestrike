@@ -408,7 +408,7 @@ fn the_open_retires_the_owner_file_ahead_of_its_attach() {
     shut(&mut rig, tenure.unwrap().volume).unwrap();
 }
 
-/// Under the owner lock of its state directory the open acts in the directory that lock holds. Another private directory takes the state directory's path inside the open's reading of its gate, between the admission and the owner file's retirement: that directory keeps its owner file byte for byte, the owner file retired is the held directory's, and the tenure's directory is the path through the lock's descriptor, closed by the directory itself, which still leads to the held directory once that directory is renamed again. A directory the lock does not hold is refused by the cell's words with no session drawn, by the open and through the frame, which hands the lock on. The held directory, the other one and the names they move to are children of one directory that stays in place and that the case's guard removes, whatever names they stand at when the case ends. The case does not run where the cell's binding file stands in its start form, in which every act goes by name.
+/// Under the owner lock of its state directory the open acts in the directory that lock holds. Another private directory takes the state directory's path inside the open's reading of its gate, between the admission and the owner file's retirement: that directory keeps its owner file byte for byte, the owner file retired is the held directory's, the tenure borrows the lock the case handed, and the tenure's directory is the path through the lock's descriptor, closed by the directory itself, which still leads to the held directory once that directory is renamed again. A directory the lock does not hold is refused by the cell's words with no session drawn, by the open and through the frame, which hands the lock on. The held directory, the other one and the names they move to are children of one directory that stays in place and that the case's guard removes, whatever names they stand at when the case ends. The case does not run where the cell's binding file stands in its start form, in which every act goes by name.
 #[test]
 fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_file() {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -472,6 +472,8 @@ fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_f
     };
     let (_, tenure) = open(&mut rig, Some(&lock), &held, &plan, &storage, &mut swap);
     let tenure = tenure.unwrap();
+    let kept = tenure.lock().is_some_and(|kept| std::ptr::eq(kept, &lock));
+    assert!(kept, "the tenure borrows the lock the case handed");
     assert_eq!(identity(&moved), locked, "premise: the swap ran");
     let kept = std::fs::read(held.join(state::OWNER)).map_err(|error| error.kind());
     assert_eq!(
