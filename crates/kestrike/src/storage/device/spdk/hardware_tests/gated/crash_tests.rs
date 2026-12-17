@@ -8435,3 +8435,52 @@ fn kill_reads_the_records_of_the_state_directory_it_holds_where_its_state_path_n
          over that directory and releases the device once"
     );
 }
+
+/// `kill` hands the directory that its release's settle step admitted under the owner lock to the standing
+/// stop's comparison with the directory the kill holds.
+#[test]
+fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_than_the_kill_holds()
+{
+    let (cycle, other) = (Cycle::new(), Cycle::new());
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
+    // One kill of the cycle's unit whose release frees the device and answers with `admitted`: its exit, the
+    // count of releases, and whether it printed the `KILL` line and the release's `RELEASE` line.
+    let run = |admitted: Option<(u64, u64)>| {
+        let units = Signalled(vec![unit.clone()], true, launched.clone());
+        let (releases, mut out) = (Cell::new(0_u32), Vec::new());
+        let release = |_: &str, _: u64, line: &mut Vec<u8>| {
+            releases.set(releases.get() + 1);
+            line.extend_from_slice(b"RELEASE {\"kernel_read\":\"ok\"}\n");
+            (Ok(()), admitted)
+        };
+        let custody = (Some(FIRST_BOOT), false);
+        let own = || Ok(release);
+        let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
+        let out = String::from_utf8(out).unwrap();
+        let lines = ["KILL", "RELEASE"].map(|tag| tagged(&out, tag).is_some());
+        (exit, releases.get(), lines)
+    };
+    let (own, another) = (
+        released_in(dir, Ok(())).1,
+        released_in(other.dir(), Ok(())).1,
+    );
+    assert!(
+        own.is_some() && another.is_some() && own != another,
+        "premise: the two state directories differ in device or inode"
+    );
+    assert_eq!(
+        [run(own), run(None), run(another)],
+        [
+            (0, 1, [true, true]),
+            (0, 1, [true, true]),
+            (1, 1, [true, true])
+        ],
+        "each row signals the unit, releases the device once and prints both lines. A settle step that \
+         admitted the directory the kill holds, and one that admitted none, pass; one that admitted another \
+         directory is a cut behind the release that ran"
+    );
+}
