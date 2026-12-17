@@ -721,6 +721,7 @@ fn taken(
         road,
         cap,
         stated: None,
+        launch: launched(dir, by.ordinal),
     };
     reading::taken(dir, &under, read)
 }
@@ -4183,6 +4184,55 @@ fn a_record_cut_back_between_the_two_roads_leaves_the_kernel_road_s_report_and_n
         };
         assert_eq!(verdict(&result), (false, UNREAD), "cut {cut}");
     }
+}
+
+/// The report through the driver states the start record the owner admitted when it found the reading owed,
+/// and no record put at the ordinal behind that. Here another start's record, of the same ordinal and
+/// another clock reading, replaces the start's own between the owner's look and the reads through the
+/// driver. The reads are those of the start whose record the owner admitted: the report states that record's
+/// digest, the record that stands is another's, and the check reads `check:reading`. A report stamped from
+/// the record that stands at its publish would credit one start's reads to the other, and pass.
+#[test]
+fn the_attached_road_s_report_states_the_start_record_the_owner_admitted_and_no_later_one() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, doubled, mut owed, settled) = owing(&setup, &arena, &fresh);
+    let dir = setup.state.as_path();
+    let admitted = launched(dir, 2).expect("the start's record");
+    let another = start_record(&base(dir), 2, SECOND_BOOT, (2, None, None), true);
+    state::publish(dir, &record_name("start", 2), another.as_bytes()).unwrap();
+    let swapped = launched(dir, 2).expect("the other start's record");
+    assert_ne!(admitted, swapped, "another start of the same ordinal");
+    let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
+    let (attached, ticked) = (Rc::clone(&devices), Rc::clone(&devices));
+    rig.watch = Some(Box::new(move |control| {
+        attached.borrow_mut().extend(control.cloned());
+    }));
+    owed.turn = Box::new(move || {
+        for control in ticked.borrow().iter() {
+            control.tick(u32::MAX);
+        }
+    });
+    let run = Run {
+        pattern: super::commands::counted(&acts()),
+        ..Run::of(2)
+    };
+    let arming = Arming::Owed(owed);
+    let (second, _) = hold::tenured(&mut rig, doubled, arming, By(&setup, run));
+    assert_ne!(second.open, Opened::Refused, "{second:?}");
+    let report = standing(dir).unwrap().expect("the attached road's report");
+    let read = (report.road, report.observed.read);
+    assert_eq!(read, (Road::Attach, settled.len() as u64), "{report:?}");
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(
+        verdict(&result),
+        (false, UNREAD),
+        "one start's reads are no reading of another: the report states {:?}, the record that \
+         stands is {swapped}",
+        report.started
+    );
+    assert_eq!(report.started, Some(admitted), "the admitted record");
 }
 
 const UNWOUND: &str = "storage::device::spdk::hardware_tests::gated::reading_tests::\

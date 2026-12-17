@@ -346,7 +346,11 @@ ordinal left owes nothing. Where the report states a writes record, the owner ta
 while that record stands, by the start its header states and the digest of its bytes, and the second road
 replays that record alone: no command of the cell writes the record between a start's bind step and its
 owner's adapter, so a record that changed between the two roads leaves the first road's report standing with
-what it left unread, or a report of the second road that states the record as not the first road's. A start
+what it left unread, or a report of the second road that states the record as not the first road's. On either
+road the report states the digest of the start record that was read once, ahead of the reads: by the start
+at its bind step, and by the owner when it finds the reading owed. Nothing reads the record again at the
+publish, so a start record put at the ordinal behind that is not the one the report names, and `check` holds
+the report to the record that stands. A start
 that reuses a standing bind runs no
 bind step and reads nothing, and its owner then owes no reading.
 

@@ -1129,6 +1129,11 @@ pub(crate) struct Under<'u> {
     /// is the second road behind one that stated a record: the reading replays that record alone, and a
     /// record that stands in its place counts as one that did not replay.
     pub(crate) stated: Option<&'u (u64, String)>,
+    /// The SHA-256 of the start record that was admitted for `by` ahead of the reads ([`launched`]), or
+    /// `None` where it did not read. The report states this digest: the reading makes no second read of the
+    /// start record at its publish, so a record put at the ordinal behind the admission is not the one the
+    /// report names.
+    pub(crate) launch: Option<String>,
 }
 
 /// `taken` makes one reading for the start and by the road of `under`: it replays the writes record of `dir`,
@@ -1185,7 +1190,7 @@ pub(crate) fn taken(
     let (settled, unjudged, overlapped) = counts;
     let report = Report {
         by: by.clone(),
-        started: launched(dir, by.ordinal),
+        started: under.launch.clone(),
         road,
         writer,
         writes,
@@ -1471,6 +1476,8 @@ impl Prebind {
             cycle: self.cycle,
             ordinal,
         };
+        // The start record the reader is admitted by, read once, ahead of the reads: the report states it.
+        let launch = launched(dir, ordinal);
         let (host, namespace, serial) = (host.clone(), self.namespace.clone(), serial.to_owned());
         let (open, bound, wait) = (Arc::clone(&self.open), self.bound, Arc::clone(&self.wait));
         let cap = self.bytes;
@@ -1520,6 +1527,7 @@ impl Prebind {
             road,
             cap,
             stated: None,
+            launch,
         };
         told_of(&taken(dir, &under, read));
     }
@@ -1536,6 +1544,9 @@ pub(crate) struct Owed {
     /// its bytes: the reading through the driver replays that record alone. `None` where that report states
     /// none, its record not having replayed.
     stated: Option<(u64, String)>,
+    /// The digest of the start record that stood for `by` when the reading was found owed, which the
+    /// report through the kernel's node states: the report through the driver states the same.
+    launch: Option<String>,
     pub(crate) turn: Box<dyn Fn()>,
 }
 
@@ -1554,7 +1565,9 @@ fn recorded_as(dir: &Path) -> Option<(u64, String)> {
 /// does not state the digest of the start record that stands for `by` ([`launched`]), where a piece of it
 /// failed, and where it left nothing unread. A report that another start of the same ordinal left states
 /// another start record's digest: it owes this start nothing, as the check passes no such report, so a start
-/// that ran no bind step gets no reading on the word of an earlier start's.
+/// that ran no bind step gets no reading on the word of an earlier start's. The digest admitted here goes
+/// with the owed reading to its publish, so the report through the driver names the start record this look
+/// found and none put at the ordinal behind it.
 ///
 /// It returns `None` as well where the report states a writes record, by its writer and the digest of its
 /// bytes, and that is not the record that stands. No command of the cell writes the record between a
@@ -1573,6 +1586,7 @@ pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
         dir: dir.to_path_buf(),
         by: by.clone(),
         stated,
+        launch,
         turn: Box::new(std::hint::spin_loop),
     })
 }
@@ -1747,6 +1761,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
                 road: Road::Attach,
                 cap,
                 stated: owed.stated.as_ref(),
+                launch: owed.launch.clone(),
             };
             told_of(&taken(&owed.dir, &under, read));
             drop(guard);
