@@ -1638,6 +1638,7 @@ fn a_published_record_of_the_word_share_states_a_capture_that_agrees_with_the_wo
     assert_eq!(shared(&|_| {}), share_withheld());
 }
 
+/// A record that states the word `share` beside a `capture.cut` that is a text is refused: a cut tenure's arm states the word `cut`.
 #[test]
 fn a_capture_arm_withheld_as_share_beside_a_capture_cut_is_refused() {
     let cut = shared(&|record| record["capture"]["cut"] = "capture-end".into());
@@ -1645,6 +1646,7 @@ fn a_capture_arm_withheld_as_share_beside_a_capture_cut_is_refused() {
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
+/// A record that states the word `share` beside a `capture.judge` that is a text is refused: the capture judge runs only for an arm that stands.
 #[test]
 fn a_capture_arm_withheld_as_share_beside_a_refusal_of_the_capture_judge_is_refused() {
     let judge = shared(&|record| record["capture"]["judge"] = "made: refused".into());
@@ -1652,6 +1654,7 @@ fn a_capture_arm_withheld_as_share_beside_a_refusal_of_the_capture_judge_is_refu
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
+/// A record that states the word `share` beside a `capture.pass.intact` of false is refused: such an arm states the word `pass`.
 #[test]
 fn a_capture_arm_withheld_as_share_beside_a_pass_that_did_not_end_intact_is_refused() {
     let pass = shared(&|record| record["capture"]["pass"]["intact"] = false.into());
@@ -1659,6 +1662,7 @@ fn a_capture_arm_withheld_as_share_beside_a_pass_that_did_not_end_intact_is_refu
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
+/// A record that states the word `share` beside a `capture.samples_sha256` of null is refused: such an arm states the word `samples`.
 #[test]
 fn a_capture_arm_withheld_as_share_beside_a_capture_digest_of_null_is_refused() {
     let digest = shared(&|record| record["capture"]["samples_sha256"] = Value::Null);
@@ -1666,6 +1670,7 @@ fn a_capture_arm_withheld_as_share_beside_a_capture_digest_of_null_is_refused() 
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
+/// Sets `length_us` and `in_flight_us` of the capture span at index `at` of `record`.
 fn spanned(record: &mut Value, at: usize, length: u64, flown: u64) {
     let span = &mut record["capture"]["spans"][at];
     (span["length_us"], span["in_flight_us"]) = (length.into(), flown.into());
@@ -1687,6 +1692,7 @@ fn a_capture_arm_withheld_as_share_beside_two_spans_at_exactly_95_percent_is_ref
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
+/// One span a microsecond under 95 percent, the steady or the saturation, beside the other at exactly 95 percent reads `judged:capture-withheld`, also where the cross-products exceed `u64::MAX`.
 #[test]
 fn a_capture_arm_withheld_as_share_beside_one_span_a_microsecond_under_95_percent_reads_capture_withheld()
  {
@@ -1758,8 +1764,10 @@ fn a_capture_arm_withheld_as_share_states_the_two_spans_of_a_tenure_with_no_cut(
     }
 }
 
+/// The text of a pass's own early end that the cases of `capture.pass.ended` set: a refused proof, as the tenure states it.
 const EARLY: &str = "capture-proof Released";
 
+/// A record of exit 0 that states its capture arm as printed is refused where its `capture.pass.ended` is a text and where the member is absent.
 #[test]
 fn a_printed_capture_arm_beside_a_pass_ended_that_is_not_null_is_refused() {
     let dir = holding();
@@ -1781,6 +1789,7 @@ fn a_printed_capture_arm_beside_a_pass_ended_that_is_not_null_is_refused() {
     assert_eq!(changed(state, &|_| {}), ok, "the whole record once more");
 }
 
+/// A record of exit 0 and no cut that states the word `share` is refused where its `capture.pass.ended` is a text and where the member is absent.
 #[test]
 fn a_capture_arm_withheld_as_share_beside_a_pass_ended_that_is_not_null_is_refused() {
     let text = shared(&|record| record["capture"]["pass"]["ended"] = EARLY.into());
@@ -1793,6 +1802,7 @@ fn a_capture_arm_withheld_as_share_beside_a_pass_ended_that_is_not_null_is_refus
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
+/// A `capture.pass.ended` that is a text beside a `capture.cut` of null is refused at exit 0 and at exit 1, where the same record without that text reads `judged:lines` and `judged:cut`.
 #[test]
 fn a_capture_cut_of_null_beside_a_pass_ended_that_is_a_text_is_refused_at_every_exit() {
     let dir = holding();
@@ -1822,6 +1832,7 @@ fn a_capture_cut_of_null_beside_a_pass_ended_that_is_a_text_is_refused_at_every_
     assert_eq!(exit, (1, None), "exit 1: an early end beside no cut");
 }
 
+/// A published record of a run whose pass ended early states one text under `capture.cut` and `capture.pass.ended`, withholds its capture arm with the word `cut` and reads `judged:lines`.
 #[test]
 fn a_run_whose_pass_ended_early_states_both_texts_and_reads_judged_lines() {
     let run = Run::new(Some(FIRST_US + 600_000));

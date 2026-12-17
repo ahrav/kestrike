@@ -341,7 +341,7 @@ fn capture_stands(record: &Value, cut: bool) -> Result<(), String> {
     }
 }
 
-/// At every exit, `ended_stands` requires a present, non-null `capture.cut` when `capture.pass.ended` is a string.
+/// At every exit, `ended_stands` requires a present, non-null `capture.cut` when `capture.pass.ended` is a string. The capture tenure states as its cut the cut that ended its run or, where none did, the pass's own early end, so no run writes an early end beside a cut of null.
 fn ended_stands(record: &Value) -> Result<(), String> {
     let capture = &record["capture"];
     if capture["pass"]["ended"].is_string() && capture["cut"].is_null() {
