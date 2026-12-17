@@ -2,7 +2,9 @@
 //! commit holds under the same id when a `contract-change` row new to the register names the
 //! record. [`base_contract`] reads the base from the checkout's own repository: each Git child runs
 //! under `-C <top>` with `GIT_DIR`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` removed from its
-//! environment. Both hold each record to the catalog's shape rule through [`malformed`] before
+//! environment, and without the variables that set Git's pathspec mode, so those modes change no
+//! judgment and end no admission. Both hold each record to the catalog's shape rule through
+//! [`malformed`] before
 //! they read a member of it, so an `id` and an `invariant` that are compared are texts of a record
 //! the rule admits. Each side is judged under the fuzz lanes of its own inventory: the tree's
 //! records under the tree's, the base's under those of the merge base.
@@ -12,15 +14,15 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, Output, Stdio};
 
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
-use super::register::{Files, register_rows, strict_json};
+use super::register::{Files, register_rows, try_strict_json};
 use super::report::Refusal;
 use super::shared::{Crash, READ_LIMIT};
 use crate::environ::{Environ, remove};
-use crate::json::{Object, Text, Value};
+use crate::json::{Object, Text, Unfit, Value};
 use crate::research_artifacts::{Entry, tree_entries};
 use crate::selector::qualified_lanes;
 use crate::text::{strip_str, text};
@@ -159,16 +161,15 @@ pub struct Base {
     pub rows: HashSet<Text>,
 }
 
-/// `git_read` starts `git -C <top> <args>` through [`git::spawned`] in `environ` without the
+/// `git_ended` starts `git -C <top> <args>` through [`git::spawned`] in `environ` without the
 /// `GIT_PLACES` variables, with piped standard output and standard error and the caller's standard
-/// input, waits for it once and returns its standard output when it exits 0, and `None` for any
-/// other end.
+/// input, waits for it once and returns its end: its exit status and both streams.
 ///
 /// # Errors
 ///
-/// `git_read` returns the crash `git <first argument> cannot run: <error>` when the start or the
+/// `git_ended` returns the crash `git <first argument> cannot run: <error>` when the start or the
 /// wait for the output fails.
-fn git_read(top: &Path, environ: &Environ, args: &[&OsStr]) -> Result<Option<Vec<u8>>, Crash> {
+pub(super) fn git_ended(top: &Path, environ: &Environ, args: &[&OsStr]) -> Result<Output, Crash> {
     let mut given = environ.clone();
     for name in GIT_PLACES {
         remove(&mut given, name);
@@ -181,7 +182,7 @@ fn git_read(top: &Path, environ: &Environ, args: &[&OsStr]) -> Result<Option<Vec
             .stderr(Stdio::piped());
         Ok(())
     });
-    let done = started.and_then(Child::wait_with_output).map_err(|error| {
+    started.and_then(Child::wait_with_output).map_err(|error| {
         let word = Text::from_os(args.first().copied().unwrap_or_default());
         Crash::new(text!(
             "git ",
@@ -189,7 +190,21 @@ fn git_read(top: &Path, environ: &Environ, args: &[&OsStr]) -> Result<Option<Vec
             " cannot run: ",
             Fault::system(Path::new("git"), &error).reason()
         ))
-    })?;
+    })
+}
+
+/// `git_read` returns the standard output of [`git_ended`] when Git exits 0, and `None` for any
+/// other end. The pointer rule reads each commit through it.
+///
+/// # Errors
+///
+/// `git_read` returns the crash of [`git_ended`].
+pub(super) fn git_read(
+    top: &Path,
+    environ: &Environ,
+    args: &[&OsStr],
+) -> Result<Option<Vec<u8>>, Crash> {
+    let done = git_ended(top, environ, args)?;
     Ok(done.status.success().then_some(done.stdout))
 }
 
@@ -217,14 +232,82 @@ fn listed_blob(entry: &Entry) -> Result<&[u8], String> {
     }
 }
 
-/// `held_json` reads `held`, the bytes of a file of a base's tree, as UTF-8 through
-/// [`strict_json`] with the [`READ_LIMIT`] bound. Its error is the reason the file is unreadable.
-fn held_json(held: &[u8]) -> Result<Value, String> {
-    if held.len() as u64 > READ_LIMIT {
-        return Err(oversize());
+/// Why a path that a commit's tree lists twice is unreadable.
+pub(super) const LISTED_TWICE: &str = "the tree lists it twice";
+
+/// `bound_blob` returns the bytes of the blob that `entry` lists for the path `name` of `commit`,
+/// read only as the one object the path names: a regular file of at most [`READ_LIMIT`] bytes
+/// whose listed id `rev-parse` gives for the path and `cat-file -t` calls a blob. A listing of
+/// another object, and an id that Git would peel to a blob, are therefore no file.
+///
+/// # Errors
+///
+/// `bound_blob` returns the crash `unreadable <name> at <commit>: <reason>` for an entry that
+/// fails one of those tests, `unreadable <name> at <commit>` where Git cannot print the blob, and
+/// the crash of [`git_read`].
+pub(super) fn bound_blob(
+    top: &Path,
+    environ: &Environ,
+    commit: &str,
+    name: &str,
+    entry: &Entry,
+) -> Result<Vec<u8>, Crash> {
+    let unreadable = || text!("unreadable ", name, " at ", commit);
+    let refused = |reason: &str| Crash::new(text!(unreadable(), ": ", reason));
+    let id = OsStr::from_bytes(listed_blob(entry).map_err(|reason| refused(&reason))?);
+    let answers = |words: &[&OsStr], answer: &[u8]| -> Result<bool, Crash> {
+        let said = git_read(top, environ, words)?;
+        Ok(said.as_deref().map(<[u8]>::trim_ascii) == Some(answer))
+    };
+    let path = format!("{commit}:{name}");
+    let named = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &path,
+    ]
+    .map(OsStr::new);
+    if !answers(&named, id.as_bytes())? {
+        return Err(refused(
+            "its path names another object than its listed entry",
+        ));
     }
-    let text = str::from_utf8(held).map_err(|error| error.to_string())?;
-    strict_json(text)
+    if !answers(&[OsStr::new("cat-file"), OsStr::new("-t"), id], b"blob")? {
+        return Err(refused("its listed object is no blob"));
+    }
+    let printed = git_read(
+        top,
+        environ,
+        &[OsStr::new("cat-file"), OsStr::new("blob"), id],
+    )?;
+    printed.ok_or_else(|| Crash::new(unreadable()))
+}
+
+/// `held_json` reads `held`, the bytes of a file of a commit's tree or of the working tree, as
+/// UTF-8 through [`strict_json`](super::register::strict_json) with the [`READ_LIMIT`] bound, by
+/// [`try_held_json`]. Its error is the reason the file is unreadable, a reservation the
+/// allocator refuses among them.
+pub(super) fn held_json(held: &[u8]) -> Result<Value, String> {
+    try_held_json(held).unwrap_or_else(|unfit| Err(unfit.to_string()))
+}
+
+/// `try_held_json` reads what [`held_json`] reads, in one parse, through [`try_strict_json`].
+/// The inner result is [`held_json`]'s for every file whose read finds room.
+///
+/// # Errors
+///
+/// The outer error is the reader's refused reservation, which says nothing of what the file
+/// holds. The pointer rule reads a file that is no strict JSON as a document its side lacks,
+/// and passes this error on as a fault of the run.
+pub(super) fn try_held_json(held: &[u8]) -> Result<Result<Value, String>, Unfit> {
+    if held.len() as u64 > READ_LIMIT {
+        return Ok(Err(oversize()));
+    }
+    match str::from_utf8(held) {
+        Ok(text) => try_strict_json(text),
+        Err(error) => Ok(Err(error.to_string())),
+    }
 }
 
 /// `base_invariants` returns the `invariant` of each record of `catalog`, a base's catalog, under
@@ -257,16 +340,22 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
     Ok(invariants)
 }
 
+/// `base_contract` reads the contract of the merge base of `base` and `HEAD`. Its Git children
+/// run in `environ` without the variables that set Git's pathspec mode: Git refuses the listing
+/// of a tree by its paths under the glob mode and under the mode that folds case, and each path
+/// the listing names is one the tool wrote, to be read as it is written.
+///
 /// # Errors
 ///
 /// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
 /// commit, when the commit shares no history with `HEAD`, when the tree, the catalog or the
 /// inventory cannot be read, when either file exceeds [`READ_LIMIT`] bytes, contains invalid
-/// UTF-8 or fails [`strict_json`], and when the catalog fails [`records_of`] or holds an item
+/// UTF-8 or fails `strict_json`, and when the catalog fails [`records_of`] or holds an item
 /// the shape rule fails: that crash ends in `record`, the item's name and the sentence of the
 /// failed rule. It returns a `UnicodeDecodeError` [`Fault`] when Git prints a commit id
 /// containing invalid UTF-8.
 pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base, Fault> {
+    let environ = &git::without_pathspec_modes(environ.clone());
     let shown = || python::repr_3_9(&Value::String(Text::from_os(base)));
     let mut word = base.to_owned();
     word.push("^{commit}");
@@ -312,34 +401,9 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
         };
         let refused = |reason: String| Crash::new(text!(unreadable(name), ": ", reason));
         if found.next().is_some() {
-            return Err(refused("the tree lists it twice".to_owned()));
+            return Err(refused(LISTED_TWICE.to_owned()));
         }
-        let id = OsStr::from_bytes(listed_blob(entry).map_err(refused)?);
-        let answers = |words: &[&OsStr], answer: &[u8]| -> Result<bool, Crash> {
-            let said = git_read(top, environ, words)?;
-            Ok(said.as_deref().map(<[u8]>::trim_ascii) == Some(answer))
-        };
-        let path = format!("{commit}:{name}");
-        let named = [
-            OsStr::new("rev-parse"),
-            verify,
-            quiet,
-            end,
-            OsStr::new(&path),
-        ];
-        if !answers(&named, id.as_bytes())? {
-            let reason = "its path names another object than its listed entry";
-            return Err(refused(reason.to_owned()));
-        }
-        if !answers(&[OsStr::new("cat-file"), OsStr::new("-t"), id], b"blob")? {
-            return Err(refused("its listed object is no blob".to_owned()));
-        }
-        let bytes = git_read(
-            top,
-            environ,
-            &[OsStr::new("cat-file"), OsStr::new("blob"), id],
-        )?
-        .ok_or_else(|| Crash::new(unreadable(name)))?;
+        let bytes = bound_blob(top, environ, commit, name, entry)?;
         held_json(&bytes).map(Some).map_err(refused)
     };
     let mut invariants = HashMap::new();
