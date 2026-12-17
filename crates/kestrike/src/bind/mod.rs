@@ -113,7 +113,11 @@
 //!   reads as the calling thread's effective user, with all group and other
 //!   permission bits cleared. That user must differ from the kernel's
 //!   overflow user ID, and the caller must be able to read
-//!   `/proc/sys/kernel/overflowuid`. A bind refuses a device
+//!   `/proc/sys/kernel/overflowuid`. [`prepare_state_dir`] and
+//!   [`private_state_dir`] reject a state directory when the reported owner
+//!   of any checked entry matches the overflow user ID, or when reading
+//!   `/proc/sys/kernel/overflowuid` fails to yield a user ID. A bind refuses
+//!   a device
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.

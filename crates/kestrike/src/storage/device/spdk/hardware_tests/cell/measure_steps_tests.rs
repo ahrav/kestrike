@@ -868,7 +868,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         " ".repeat(1024 * 1024)
     );
     std::fs::write(&workload, &padded).unwrap();
-    let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
+    let long = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let targets = scratch.path().join("targets.json");
@@ -886,10 +886,10 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
                   as an unreadable targets file does.";
     assert!(USAGE.replace('\n', " ").contains(stated));
     std::fs::write(&targets, &padded).unwrap();
-    let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
+    let long = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
-    let special = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
+    let special = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     assert!(!state.exists());
 }
@@ -945,7 +945,7 @@ fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
     std::fs::write(&workload, populous).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
-    let refused = checked(&|name| whole.get(name).cloned().map(Into::into))
+    let refused = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .err()
         .unwrap();
     let named = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
@@ -4389,7 +4389,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let mut whole = super::measure_tests::variables(&scratch.path().join("absent/../state"));
     let inside = state.join("cell-tape").to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
-    let spelled = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
+    let spelled = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
 }
 
@@ -5531,7 +5531,7 @@ fn the_ebs_binder_binds_through_the_binder_and_admits_through_the_device_file() 
     let forwards = [
         "->Result<Option<Recorded>,Unbound>{Binder::bind(self,serial,manifest,allow_no_iommu)}",
         "->Result<(OwnerLock,Environment),Untenured>{bound(state,binding,boot,cpus)}",
-        "->Result<Recorded,String>{Binder::release(self,serial,whole)}",
+        "->Result<Recorded,String>{Binder::release(self,serial,whole,left)}",
         "->Result<(),String>{binding::attached(kind)}",
     ];
     for forward in forwards {
@@ -5617,7 +5617,7 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
-    std::fs::create_dir(&state).unwrap();
+    super::owner_tests::private(&state);
     let inputs = inputs(&state);
     let mappings = Record::sample();
     let (recorded, _) = mappings.standing(Check::Boot).unwrap();

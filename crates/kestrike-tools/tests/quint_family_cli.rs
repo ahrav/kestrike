@@ -9,15 +9,23 @@ use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::quint_check::{Outcome, WITHIN, ended, observed, scratch, tool, tree};
+use crate::quint_check::{Outcome, WITHIN, ended, head_read, observed, scratch, tool, tree};
 use crate::restart::{bounded, executable, waitable};
 
 const FROZEN: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
 const RUNNER: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
+
+/// Each tuple identifies a refused run by family, case name, and declared state count.
+const SHORT_TRACES: [(&str, &str, usize); 3] = [
+    ("creation", "creation-run-create-then-replay-reached", 10),
+    ("creation", "creation-run-racing-creations-reached", 14),
+    ("creation", "creation-run-attach-once-reached", 13),
+];
 
 /// The declared paths serve as exact keys in the recorded blob map.
 #[derive(Clone, Copy)]
@@ -155,13 +163,24 @@ fn required_rows(record: &Object, refusals: &[Refusal<'_>]) -> bool {
         .eq(ids.iter().map(String::as_str))
 }
 
+/// The digest covers the child's exit status and log after row overrides for each refusal row and each
+/// run row that [`SHORT_TRACES`] pins for the recording's family.
 fn refusal_stimuli(record: &Object) -> String {
+    let family = record.get("family").map(text);
+    let pinned = |name: &str| {
+        SHORT_TRACES
+            .iter()
+            .any(|(of, case, _)| Some(*of) == family && *case == name)
+    };
     let probes = array(member(record, "rows"))
         .iter()
         .filter_map(|row| {
             let row = object(row);
             let id = member(row, "id");
-            if text(id).starts_with("run-") {
+            if text(id)
+                .strip_prefix("run-")
+                .is_some_and(|name| !pinned(name))
+            {
                 return None;
             }
             let selected = array(member(row, "names"));
@@ -209,7 +228,11 @@ fn cargo_for<'a>(record: &'a Object, selected: &str) -> Result<Option<&'a str>, 
         .map(object)
         .find(|row| text(member(row, "id")) == id)
         .ok_or("the selected case has no passing recording")?;
-    let [result] = array(member(object(member(row, "results")), "results")) else {
+    let results = array(member(object(member(row, "results")), "results"));
+    if results.is_empty() && code(member(row, "code")) == 1 {
+        return Ok(None);
+    }
+    let [result] = results else {
         return Err("the passing recording has no single result");
     };
     let words = array(member(object(result), "command"));
@@ -238,7 +261,10 @@ fn install_cargo(root: &Path, name: &str, script: &str, command: &mut Command) {
 fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome {
     let directory = scratch(text(member(record, "quint")));
     let root = &directory.0;
-    executable(&root.join("bin/git"), text(member(record, "git")));
+    executable(
+        &root.join("bin/git"),
+        &head_read(text(member(record, "git"))),
+    );
     executable(
         &root.join("bin/python3"),
         "#!/bin/sh\necho 'unexpected Python bridge' >&2\nexit 99\n",
@@ -379,6 +405,92 @@ pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(
         return Err("output entries or bytes");
     }
     Ok(())
+}
+
+/// The runner's judge counts one trace state per `HEADER` match.
+static HEADER: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?m)^State \d+: ").expect("a pattern"));
+
+fn trace_refusal(name: &str, held: usize, declared: &str) -> Option<String> {
+    if held < 2 {
+        return Some(format!("{name}: the violation holds in the initial state"));
+    }
+    (held.to_string() != declared).then(|| {
+        format!(
+            "{name}: the violation's trace holds {held} states, not states 1 to {declared} in order"
+        )
+    })
+}
+
+fn short_traces(top: &Path, family: &str, record: &Object) -> BTreeMap<String, String> {
+    let cases = kestrike_tools::quint_check::DISPATCH
+        .cases(&top.join("quint"))
+        .unwrap();
+    let declared: BTreeMap<&str, String> = cases
+        .iter()
+        .map(|case| case.fields())
+        .filter(|f| f.family == family)
+        .filter_map(|f| Some((f.name.as_str(), f.trace.as_ref()?.to_string())))
+        .collect();
+    let logs = object(member(record, "logs"));
+    let short = |row: &Value| {
+        let row = object(row);
+        let name = text(member(row, "id")).strip_prefix("run-")?;
+        let declared = declared.get(name)?;
+        let [_, log] = array(row.get("override").or_else(|| logs.get(name))?) else {
+            panic!("a case log has one exit status and text")
+        };
+        let held = HEADER.find_iter(text(log)).count();
+        trace_refusal(name, held, declared).map(|reason| (name.to_owned(), reason))
+    };
+    array(member(record, "rows"))
+        .iter()
+        .filter_map(short)
+        .collect()
+}
+
+fn departed(top: &Path, family: &str, record: &Object) -> Result<BTreeMap<String, String>, String> {
+    let pinned: BTreeMap<String, String> = SHORT_TRACES
+        .iter()
+        .filter(|(of, ..)| *of == family)
+        .filter_map(|(_, name, declared)| {
+            let reason = trace_refusal(name, 2, &declared.to_string())?;
+            Some(((*name).to_owned(), reason))
+        })
+        .collect();
+    let found = short_traces(top, family, record);
+    if found != pinned {
+        return Err(format!(
+            "{family}: the run rows with a short trace are {found:?}, not the pinned {pinned:?}"
+        ));
+    }
+    Ok(found)
+}
+
+fn note_names(note: Option<&str>, short: &BTreeMap<String, String>) -> Result<(), String> {
+    if note.is_some_and(|note| note.contains(FROZEN)) == short.is_empty() {
+        return Err(
+            "a note names the frozen commit where a row holds the runner's refusal of a short trace"
+                .into(),
+        );
+    }
+    let named = |name: &&String| note.is_some_and(|note| note.contains(&format!("`run-{name}`")));
+    match short.keys().find(|name| !named(name)) {
+        Some(name) => Err(format!("run-{name}: the note names no such row")),
+        None => Ok(()),
+    }
+}
+fn short_trace_refused(row: &Object, name: &str, reason: &str) -> bool {
+    let record = object(member(row, "results"));
+    let mut failure = Object::new();
+    failure.insert("case", Value::String(name.into()));
+    failure.insert("reason", Value::String(reason.into()));
+    code(member(row, "code")) == 1
+        && text(member(row, "stdout")) == format!("Evidence: {{dir}}/out\nRUN  {name}\n")
+        && text(member(row, "stderr")) == format!("quint-check: {reason}\n")
+        && array(member(record, "results")).is_empty()
+        && member(record, "complete") == &Value::Bool(false)
+        && member(record, "failure") == &Value::Object(failure)
 }
 
 fn refusal_matches(row: &Object, refusal: &Refusal<'_>) -> bool {
@@ -534,6 +646,9 @@ fn check_at(
             "session roster differs"
         );
     }
+    let short = departed(top, family, record).unwrap_or_else(|reason| panic!("{reason}"));
+    let note = record.get("note").map(text);
+    note_names(note, &short).unwrap_or_else(|reason| panic!("{family}: {reason}"));
     let completed = rows.iter().map(|value| {
         let row = object(value);
         let id = text(member(row, "id"));
@@ -543,9 +658,16 @@ fn check_at(
         let results = array(member(object(member(row, "results")), "results"));
         if let Some(name) = id.strip_prefix("run-") {
             assert_eq!(selected, [name]);
-            assert_eq!(code(member(row, "code")), 0);
-            assert_eq!(results.len(), 1);
-            assert_eq!(text(member(object(&results[0]), "case")), name);
+            if let Some(reason) = short.get(name) {
+                assert!(
+                    short_trace_refused(row, name, reason),
+                    "{id}: the row holds another end than the refusal of its short trace"
+                );
+            } else {
+                assert_eq!(code(member(row, "code")), 0);
+                assert_eq!(results.len(), 1);
+                assert_eq!(text(member(object(&results[0]), "case")), name);
+            }
         } else {
             assert!(results.is_empty());
             let expected = refusals
@@ -1006,4 +1128,217 @@ fn the_cargo_stand_in_reads_the_selected_report_from_another_working_directory()
     assert_eq!(found.code, Some(3));
     assert_eq!(found.out, "arg=test\narg=--lib\n");
     assert_eq!(found.err, "selected Cargo report\n");
+}
+
+const CREATION: &str = include_str!("quint_creation_cli_recorded.json");
+const ATTACH_ONCE: &str = "creation-run-attach-once-reached";
+
+fn recording(document: &str) -> Object {
+    object(&json::parse_unique(document).unwrap()).clone()
+}
+
+/// A violation log with the runner's marker, outcome and search summary, and `states` states labelled in
+/// order.
+fn violation_log(states: usize) -> String {
+    let trace: String = (1..=states)
+        .map(|at| format!("State {at}: <action>\n/\\ count = {at}\n"))
+        .collect();
+    format!(
+        "[violation] Found an issue\nError: Invariant q_inv is violated.\n{states} states generated, \
+         {states} distinct states found, 0 states left on queue\n{trace}"
+    )
+}
+
+fn relogged(record: &Object, name: &str, log: &str) -> Object {
+    let mut record = record.clone();
+    let Some(Value::Object(logs)) = record.get_mut("logs") else {
+        panic!("the recording holds its logs")
+    };
+    let Some(Value::Array(pair)) = logs.get_mut(name) else {
+        panic!("the recording holds the log of {name}")
+    };
+    pair[1] = Value::String(log.into());
+    record
+}
+
+#[test]
+fn a_log_of_one_state_maps_to_the_initial_state_refusal_and_a_longer_one_to_the_count_s() {
+    let record = recording(CREATION);
+    let top = tree();
+    let with = |log: &str| {
+        short_traces(&top, "creation", &relogged(&record, ATTACH_ONCE, log)).remove(ATTACH_ONCE)
+    };
+    let initial = format!("{ATTACH_ONCE}: the violation holds in the initial state");
+    let counted = |held: usize| {
+        format!(
+            "{ATTACH_ONCE}: the violation's trace holds {held} states, not states 1 to 13 in order"
+        )
+    };
+    assert_eq!(with(&violation_log(1)), Some(initial.clone()));
+    assert_eq!(with(&violation_log(0)), Some(initial));
+    assert_eq!(with(&violation_log(2)), Some(counted(2)));
+    assert_eq!(with(&violation_log(14)), Some(counted(14)));
+    assert_eq!(with(&violation_log(13)), None);
+    let noted = format!("State graph ready\n{}", violation_log(13));
+    assert_eq!(with(&noted), None);
+}
+
+fn counted(name: &str, held: usize, declared: usize) -> String {
+    format!(
+        "{name}: the violation's trace holds {held} states, not states 1 to {declared} in order"
+    )
+}
+
+#[test]
+fn the_run_rows_with_a_short_trace_are_the_three_pinned_creation_rows_and_no_other() {
+    let top = tree();
+    let creation = recording(CREATION);
+    let pinned: BTreeMap<String, String> = [
+        ("creation-run-attach-once-reached", 13),
+        ("creation-run-create-then-replay-reached", 10),
+        ("creation-run-racing-creations-reached", 14),
+    ]
+    .into_iter()
+    .map(|(name, declared)| (name.to_owned(), counted(name, 2, declared)))
+    .collect();
+    assert_eq!(departed(&top, "creation", &creation), Ok(pinned));
+    let whole = relogged(&creation, ATTACH_ONCE, &violation_log(13));
+    let refused = departed(&top, "creation", &whole).unwrap_err();
+    let (found, _) = refused
+        .split_once(", not the pinned ")
+        .expect("the refusal lists the rows found, then the pinned ones");
+    assert!(
+        found.starts_with("creation: the run rows with a short trace are {")
+            && !found.contains(ATTACH_ONCE),
+        "{refused}"
+    );
+    let one = relogged(&creation, ATTACH_ONCE, &violation_log(1));
+    assert!(departed(&top, "creation", &one).is_err());
+    let fill = recording(include_str!("quint_fill_cli_recorded.json"));
+    assert_eq!(departed(&top, "fill", &fill), Ok(BTreeMap::new()));
+    let twin = "fill-run-replacement-reached";
+    let short = relogged(&fill, twin, &violation_log(2));
+    let refused = departed(&top, "fill", &short).unwrap_err();
+    let named = format!("{:?}", counted(twin, 2, 8));
+    assert!(
+        refused.contains(&named) && refused.ends_with("not the pinned {}"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_stimuli_digest_covers_the_log_of_a_pinned_run_row_and_of_no_other_run_row() {
+    let creation = recording(CREATION);
+    let frozen = refusal_stimuli(&creation);
+    let pinned = relogged(&creation, ATTACH_ONCE, &violation_log(13));
+    assert_ne!(refusal_stimuli(&pinned), frozen);
+    let other = relogged(&creation, "creation-run-attach-once", "another log\n");
+    assert_eq!(refusal_stimuli(&other), frozen);
+}
+
+fn run_row<'a>(record: &'a Object, name: &str) -> &'a Object {
+    let id = format!("run-{name}");
+    array(member(record, "rows"))
+        .iter()
+        .map(object)
+        .find(|row| text(member(row, "id")) == id)
+        .expect("the recording holds the run row")
+}
+
+#[test]
+fn a_short_trace_row_holds_each_member_of_the_runner_s_refusal() {
+    let creation = recording(CREATION);
+    let row = run_row(&creation, ATTACH_ONCE);
+    let reason = counted(ATTACH_ONCE, 2, 13);
+    assert!(short_trace_refused(row, ATTACH_ONCE, &reason));
+    let results = |row: &mut Object, key: &str, value: Value| {
+        let Some(Value::Object(record)) = row.get_mut("results") else {
+            panic!("a row holds its result record")
+        };
+        record.insert(key, value);
+    };
+    let failure = |row: &mut Object, key: &str| {
+        let Some(Value::Object(record)) = row.get_mut("results") else {
+            panic!("a row holds its result record")
+        };
+        let Some(Value::Object(failure)) = record.get_mut("failure") else {
+            panic!("a refused row holds its failure")
+        };
+        failure.insert(key, Value::String("another".into()));
+    };
+    let passed = run_row(&creation, "creation-run-attach-once");
+    let credited = member(object(member(passed, "results")), "results").clone();
+    let differs = |member: &str, change: &dyn Fn(&mut Object)| {
+        let mut other = row.clone();
+        change(&mut other);
+        assert!(
+            !short_trace_refused(&other, ATTACH_ONCE, &reason),
+            "{member}"
+        );
+    };
+    differs("code", &|row| {
+        row.insert("code", member(passed, "code").clone())
+    });
+    differs("stdout", &|row| {
+        row.insert(
+            "stdout",
+            Value::String(format!("RUN  {ATTACH_ONCE}\n").into()),
+        )
+    });
+    differs("stderr", &|row| {
+        row.insert("stderr", Value::String("".into()))
+    });
+    differs("results", &|row| results(row, "results", credited.clone()));
+    differs("complete", &|row| {
+        results(row, "complete", Value::Bool(true))
+    });
+    differs("failure case", &|row| failure(row, "case"));
+    differs("failure reason", &|row| failure(row, "reason"));
+    assert!(!short_trace_refused(
+        row,
+        ATTACH_ONCE,
+        &counted(ATTACH_ONCE, 3, 13)
+    ));
+    assert!(!short_trace_refused(
+        passed,
+        "creation-run-attach-once",
+        &reason
+    ));
+}
+
+#[test]
+fn a_note_names_the_frozen_commit_and_each_departing_row_and_no_commit_without_one() {
+    let short: BTreeMap<String, String> =
+        [("f-run-a-reached".to_owned(), "refused".to_owned())].into();
+    let none = BTreeMap::new();
+    let row = "The row `run-f-run-a-reached` holds the runner's refusal";
+    let whole = format!("{row} of the log frozen at {FROZEN}.");
+    let frozen = Err(
+        "a note names the frozen commit where a row holds the runner's refusal of a short trace"
+            .to_owned(),
+    );
+    assert_eq!(note_names(Some(&whole), &short), Ok(()));
+    assert_eq!(note_names(None, &none), Ok(()));
+    assert_eq!(note_names(Some(row), &none), Ok(()));
+    assert_eq!(note_names(Some(row), &short), frozen);
+    assert_eq!(note_names(None, &short), frozen);
+    assert_eq!(note_names(Some(&whole), &none), frozen);
+    assert_eq!(
+        note_names(Some(&format!("A row departs from {FROZEN}.")), &short),
+        Err("run-f-run-a-reached: the note names no such row".to_owned())
+    );
+}
+
+#[test]
+fn a_refused_run_row_takes_no_cargo_relay_and_a_pass_needs_its_one_result() {
+    let record = |code: u8| {
+        recording(&format!(
+            r#"{{"cargo":"relay","rows":[{{"id":"run-probe","code":{code},"results":{{"results":[]}}}}]}}"#
+        ))
+    };
+    assert_eq!(cargo_for(&record(1), "probe"), Ok(None));
+    assert_eq!(
+        cargo_for(&record(0), "probe"),
+        Err("the passing recording has no single result")
+    );
 }
