@@ -181,6 +181,56 @@ fn discard_with(fault: Option<(RecordStep, i32)>) -> (bool, Result<(), Option<i3
     )
 }
 
+/// An `ErrnoOn` fails the sync of the directory it names. A removal in
+/// another directory consumes the `ErrnoOn` and records `Pass` for
+/// `DirectorySync`.
+#[test]
+fn a_sync_failure_scripted_for_one_directory_passes_a_removal_in_another() {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = Fixture::new(4096);
+    let named = fixture.state_dir();
+    let other = named.join("other");
+    let records = [other.join("record"), named.join("record")];
+    let written = fs::create_dir_all(&other).is_ok()
+        && (records.iter()).all(|path| fs::write(path, b"format=1\n").is_ok());
+    let meta = fs::metadata(&named).unwrap();
+    let on_named = Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device: meta.dev(),
+        inode: meta.ino(),
+    };
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::DirectorySync, on_named); 2],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let discarded = (records.each_ref())
+        .map(|path| Mappings::discard(path).map_err(|error| error.raw_os_error()));
+    let script = SCRIPT.take().expect("the script stays installed");
+    let present = records.map(|path| path.exists());
+    drop(fixture);
+    assert!(written, "premise: both files exist before their discards");
+    assert_eq!(
+        discarded,
+        [Ok(()), Err(Some(libc::EIO))],
+        "the removal in the named directory returns the scripted errno, and the other succeeds"
+    );
+    let removal = |synced: Scripted| {
+        [
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, None),
+            (RecordStep::DirectorySync, Some(synced)),
+        ]
+    };
+    assert_eq!(
+        script.reached,
+        [removal(Scripted::Pass), removal(on_named)].concat(),
+        "the sync of the other directory stands as `Pass`, the named directory's as the `ErrnoOn`"
+    );
+    assert_eq!(script.outcomes.len(), 0, "each sync consumed one outcome");
+    assert_eq!(present, [false, false], "both files are unlinked");
+}
+
 /// `Mappings::discard` returns the directory's open or sync error, and the
 /// file it names is gone by then.
 #[test]
