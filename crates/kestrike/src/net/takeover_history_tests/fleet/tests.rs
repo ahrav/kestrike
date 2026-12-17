@@ -456,7 +456,7 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_106_110_118_and_119()
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_108_110_118_and_119()
 {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
@@ -466,14 +466,14 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_1
             71, 72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99,
             100, 101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48,
             49, 60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87,
-            88, 89, 106, 90
+            88, 89, 106, 90, 107, 108
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 90);
+    assert_eq!(identities.len(), 92);
 }
 
 #[test]
@@ -2339,7 +2339,7 @@ fn a_restart_that_unwinds_inside_recover_fails_the_incarnation() {
     let mut refusals = crate::failover::fresh::Refusals::default();
     let _ = owners::incarnate(
         (cell, fleet.topology.members[member], cell.pair),
-        (fleet.round, hosts::run(member, 0)),
+        (fleet.round, fleet.run_or_start(member, 0)),
         &grounds,
         &mut client,
         (&mut local, &mut plane, &mut refusals),
@@ -4447,8 +4447,12 @@ fn a_first_fresh_activation_drops_each_status_a_wait_published_on_the_displaced_
         let waiter = 1;
         let placement = fleet.cells[at].placement;
         assert!(placement.owner != waiter && placement.standby != waiter);
-        let status =
-            crate::host::link::Status::idle(shard, lost, hosts::run(waiter, at), Phase::Standby);
+        let status = crate::host::link::Status::idle(
+            shard,
+            lost,
+            fleet.run_or_start(waiter, at),
+            Phase::Standby,
+        );
         let host = fleet.topology.members[waiter].host;
         fleet.cells[at].published.borrow_mut().push((host, status));
         fleet.run_hosts(live, slots)?;

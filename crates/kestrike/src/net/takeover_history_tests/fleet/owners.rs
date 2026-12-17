@@ -236,17 +236,19 @@ fn unread<S: Store, L: WatermarkLog>(
     shard: crate::net::ownership::Shard,
 ) -> StoreError {
     let (alarm, unavailable) = read_state(client);
-    match (before.0, alarm) {
-        (Alarm::Clear, Alarm::Clear) if unavailable > before.1 => StoreError::Unavailable,
-        (Alarm::Clear, Alarm::Clear) => {
+    if before.0 != Alarm::Clear {
+        return StoreError::Withdrawn;
+    }
+    match alarm {
+        Alarm::Clear if unavailable > before.1 => StoreError::Unavailable,
+        Alarm::Clear => {
             panic!("a role read failed and left no alarm and no unavailable read on its client")
         }
-        (Alarm::Clear, Alarm::Regression | Alarm::Checkpoint) => {
+        Alarm::Regression | Alarm::Checkpoint => {
             StoreError::Regression(Regression::Value(Key::Shard(shard)))
         }
-        (Alarm::Clear, Alarm::Namespace) => StoreError::Namespace,
-        (Alarm::Clear, Alarm::Log) => StoreError::Log,
-        (_, _) => StoreError::Withdrawn,
+        Alarm::Namespace => StoreError::Namespace,
+        Alarm::Log => StoreError::Log,
     }
 }
 
@@ -260,7 +262,9 @@ fn unread<S: Store, L: WatermarkLog>(
 /// for the take. That reading takes the status as the link side would, and the cell's supervision log
 /// ([`Supervised::Starting`]) keeps the run and the phase it carried with the store requests and the reservation
 /// commands the volume counted between the incarnation's start and the take, which the Starting-order oracle
-/// reads. Every reading of the turn clock is the round's time.
+/// reads. The store requests are the reads and writes of the shard's record and of the volume's record, the two
+/// records the role read reads, and the log keeps the same two counts at the return of the role read and the
+/// sequence ([`Supervised::Recovered`]). Every reading of the turn clock is the round's time.
 pub(super) fn incarnate_read<'w, S, L, R, K>(
     (cell, of, pair): (&Cell, Member, Pair),
     (round, run): (u64, Run),
@@ -308,9 +312,11 @@ where
         plane,
         refusals,
     };
-    // What the volume counted when the incarnation started: the store's requests and the reservation commands.
+    // What the volume counted when the incarnation started: the store's requests for the two records the role
+    // read reads, reads and writes alike, and the reservation commands.
     let counted = || {
-        let requests = cell.world.records.0.borrow().received();
+        let store = cell.world.records.0.borrow();
+        let requests = store.requests(&Key::Shard(shard)) + store.requests(&Key::Volume(volume));
         (requests, cell.world.reservation.borrow().log.len())
     };
     let from = counted();
@@ -345,7 +351,13 @@ where
     cell.mark(of.host, recovery);
     // The fencer reads its clock only inside `begin`.
     drop(released);
-    let recovered = Supervised::Recovered { host: of.host, run };
+    let (requests, commands) = counted();
+    let recovered = Supervised::Recovered {
+        host: of.host,
+        run,
+        requests: requests - from.0,
+        commands: commands - from.1,
+    };
     cell.supervised.borrow_mut().push(recovered);
     let named = |role| matches!(role, Role::Restart).then(|| tenure_at(Target::of(&stored)));
     match begun {
@@ -459,7 +471,7 @@ pub(super) enum Stood<'w> {
 /// period, and the period skips the assertion for that exit.
 pub(super) fn stand_by<'w, S, L>(
     (cell, of, pair): (&Cell, Member, Pair),
-    (round, store): (u64, &crate::storage::store::sim::Shared),
+    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
     grounds: &'w Grounds,
     (client, local): (&mut Client<S, L>, &Stored),
     (witness, early, acked): (
@@ -538,7 +550,7 @@ where
         nominations: || witness.take(),
         now: || read_at,
         status: &status,
-        run: super::hosts::run(0, 0),
+        run,
         // The fleet's detector window is one round.
         window_us: ROUND_US,
         recovery: &mut recovery,
@@ -1430,7 +1442,7 @@ impl Fleet<'_> {
             let exit = WAITS.with(|grounds| {
                 let stood = stand_by(
                     (cell, of, pair),
-                    (self.round, &self.store),
+                    ((self.round, self.run_or_start(member, at)), &self.store),
                     grounds,
                     (&mut client, &local),
                     (None, early, None),
@@ -1563,7 +1575,7 @@ impl Fleet<'_> {
             let exit = WAITS.with(|grounds| {
                 let stood = stand_by(
                     (&self.cells[at], of, pair),
-                    (self.round, &self.store),
+                    ((self.round, self.run_or_start(member, at)), &self.store),
                     grounds,
                     (&mut client, &local),
                     (None, false, None),

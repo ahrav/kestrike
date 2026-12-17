@@ -25,7 +25,7 @@ use crate::failover::report::Phase as OwnerPhase;
 use crate::failover::report::{self, BuildIdentity, Gauge};
 use crate::host::HostGate;
 use crate::host::agent::{Agent, HostSample, Inputs as AgentInputs, Keys, Synced};
-use crate::host::link::{Inbound, Incarnation, Run, Status as LinkStatus};
+use crate::host::link::{Inbound, Run, Status as LinkStatus};
 use crate::oracle::Tenure;
 use crate::storage::store::sim::{Faulted, MemLog, Shared};
 use crate::storage::store::{Client, Key};
@@ -280,6 +280,12 @@ pub(crate) enum Scenario {
     ColdFallback {
         damaged: bool,
     },
+    /// The owner process of s1 on H0 ([`KILLED`](super::supervised::KILLED)) is killed once H0's tenures
+    /// acknowledged their workload: its tenure drops with no quiesce while H0 and its other two owners run on.
+    /// The supervisor of the process reads the end under no label, hands the final status the process left over
+    /// to the volume's cell, and its core starts the next incarnation with the next number; that incarnation
+    /// restarts s1 on H0 and serves its retained set. No standby takes a shard over: H0's agent keeps reporting.
+    SupervisedKill,
 }
 
 /// The rounds H0 of [`Scenario::ZonePaused`] runs after its pause heals before its zone stops.
@@ -474,6 +480,7 @@ impl Scenario {
             Self::EarlierFormat { .. } => 50,
             Self::StandbyAcrossFlip => 51,
             Self::ColdFallback { .. } => 52,
+            Self::SupervisedKill => 53,
         };
         let cell = match self {
             Self::Crash(cell) => cell.code(),
@@ -758,7 +765,8 @@ impl Scenario {
             | Self::PartitionLoss
             | Self::PartitionLossAt
             | Self::OwnerPause
-            | Self::OwnerIsolation => verdict != "settle or blocker",
+            | Self::OwnerIsolation
+            | Self::SupervisedKill => verdict != "settle or blocker",
             Self::Restart(_) | Self::Takeover(_) => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
             }
@@ -1073,6 +1081,12 @@ impl Scenario {
                 scope: vec![0],
                 action: Action::Pause,
                 heal: Some(PAUSE_ROUNDS),
+            }],
+            Self::SupervisedKill => vec![Episode {
+                trigger: Trigger::When(acknowledged_on_h0),
+                scope: Vec::new(),
+                action: Action::Kill(super::supervised::KILLED),
+                heal: None,
             }],
             Self::OwnerIsolation => vec![Episode {
                 trigger: Trigger::When(acknowledged_on_h0),
@@ -3190,6 +3204,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (taken.len() >= 3, TAKEOVERS),
             (log.withdrawals.len() >= 3, WITHDRAWN),
         ],
+        Scenario::SupervisedKill => super::supervised::kill_witnesses(report),
         Scenario::StoreUnknown(_)
         | Scenario::PageRegressed
         | Scenario::RecordRegressed
@@ -3802,6 +3817,11 @@ impl<'c> Fleet<'c> {
         }
         let host = &mut self.hosts[member];
         host.agent = Some(agent);
+        // A boot behind the first is a return: the stop ended the host's supervisors with its processes.
+        let returned = host.boot > 1;
+        if returned {
+            self.reset_supervisors(member);
+        }
         self.witnessed.retain(|&(of, _), _| of != member);
         self.restart_boot(member);
         self.list_instance(member, InstanceState::Running);
@@ -4352,7 +4372,6 @@ impl<'c> Fleet<'c> {
         // The flat-progress plant freezes the counters of each tenure status the host publishes, with one command
         // pending, from its first turn.
         let flat = self.config.planted_at(Plant::FlatProgress, member);
-        let pid = |at: usize| run(member, at);
         let cells = self.cells.len();
         let mut statuses: Vec<LinkStatus> = Vec::new();
         for (slot, serving) in live.iter().enumerate() {
@@ -4375,7 +4394,7 @@ impl<'c> Fleet<'c> {
                 hidden.push(LinkStatus::idle(
                     shard,
                     volume,
-                    pid(at),
+                    self.run_or_start(member, at),
                     OwnerPhase::Withdrawn,
                 ));
                 continue;
@@ -4395,7 +4414,12 @@ impl<'c> Fleet<'c> {
             statuses.push(LinkStatus {
                 entry: Some(entry),
                 ended: Some(report::Ended::Held),
-                ..LinkStatus::idle(shard, volume, pid(at), OwnerPhase::Held)
+                ..LinkStatus::idle(
+                    shard,
+                    volume,
+                    self.run_or_start(member, at),
+                    OwnerPhase::Held,
+                )
             });
         }
         self.planted |= unrecorded_holds;
@@ -4417,7 +4441,7 @@ impl<'c> Fleet<'c> {
             let cell = &self.cells[parked.at];
             let (shard, volume) = (cell.placement.shard, cell.placement.volume);
             if self.config.planted_at(Plant::ParkedWithdraws, parked.at) {
-                let pid = pid(parked.at);
+                let pid = self.run_or_start(member, parked.at);
                 statuses.push(LinkStatus::idle(shard, volume, pid, OwnerPhase::Withdrawn));
                 published = true;
             }
@@ -4432,7 +4456,12 @@ impl<'c> Fleet<'c> {
             statuses.push(LinkStatus {
                 entry: Some(entry),
                 ended: Some(report::Ended::Held),
-                ..LinkStatus::idle(shard, volume, pid(parked.at), OwnerPhase::Held)
+                ..LinkStatus::idle(
+                    shard,
+                    volume,
+                    self.run_or_start(member, parked.at),
+                    OwnerPhase::Held,
+                )
             });
             published = true;
         }
@@ -4456,7 +4485,7 @@ impl<'c> Fleet<'c> {
                 .find_map(|&(of, status)| (of == host).then_some(status));
             let status = match waited {
                 Some(status) if status.target == Some(target) => {
-                    let (pid, incarnation) = pid(at);
+                    let (pid, incarnation) = self.run_or_start(member, at);
                     LinkStatus {
                         pid,
                         incarnation,
@@ -4465,7 +4494,12 @@ impl<'c> Fleet<'c> {
                 }
                 _ => LinkStatus {
                     target: Some(target),
-                    ..LinkStatus::idle(shard, volume, pid(at), OwnerPhase::Standby)
+                    ..LinkStatus::idle(
+                        shard,
+                        volume,
+                        self.run_or_start(member, at),
+                        OwnerPhase::Standby,
+                    )
                 },
             };
             statuses.push(status);
@@ -4477,6 +4511,20 @@ impl<'c> Fleet<'c> {
             {
                 statuses.push(status);
             }
+        }
+        // Each status of a run carries the exit label its start carried, the label of the run ahead of it; a held
+        // and a parked status keep the label of their own exit.
+        for status in &mut statuses {
+            let at = (self.cells.iter()).position(|cell| cell.placement.shard == status.shard);
+            if let (None, Some(at)) = (status.ended, at) {
+                status.ended = self.behind(member, at, status.incarnation);
+            }
+        }
+        // A final status a supervisor handed over stands in its volume's cell until this take, which reads one
+        // status a volume: the status a process of that volume built this turn waits for the next one.
+        for status in self.handed_over(member) {
+            statuses.retain(|built| built.volume != status.volume);
+            statuses.push(status);
         }
         // The statuses pushed from here on are the fleet's own: one `Withdrawn` for each publication that stopped.
         let stopped = statuses.len();
@@ -4495,7 +4543,7 @@ impl<'c> Fleet<'c> {
             |parked: &&super::handoff::Parked| parked.member == member && parked.last.is_none();
         for parked in self.parks.iter().filter(restarts) {
             let shard = self.cells[parked.at].placement.shard;
-            let pid = pid(parked.at);
+            let pid = self.run_or_start(member, parked.at);
             // The `Withdrawn` that follows the ended wait's last status is the wait's, not the park's.
             let parks = |status: &&LinkStatus| status.shard == shard && status.run() == pid;
             if statuses[..stopped].iter().any(|status| parks(&status)) {
@@ -4541,7 +4589,12 @@ impl<'c> Fleet<'c> {
             completions: if flat { 0 } else { count },
             pending: u64::from(flat),
             entry,
-            ..LinkStatus::idle(placement.shard, volume, run(member, at), phase)
+            ..LinkStatus::idle(
+                placement.shard,
+                volume,
+                self.run_or_start(member, at),
+                phase,
+            )
         }
     }
 
@@ -4631,6 +4684,7 @@ impl<'c> Fleet<'c> {
                 Effect::Plane(zone, on) => self.plane(zone, on),
                 Effect::ReconcilerCrash(r) => self.crash_reconciler(r),
                 Effect::Rerun(at) => self.rerun_held(at),
+                Effect::Kill(at) => self.kill(live, at)?,
                 Effect::KeepCommand(at) => self.cells[at].keeps.set(true),
                 Effect::ForgeReport(member) => self.forging.push(member),
                 Effect::ReconcilerRead(at, namespace) => {
@@ -5331,6 +5385,10 @@ impl<'c> Fleet<'c> {
         exit: &crate::host::Exit,
         after_loss: bool,
     ) {
+        // A view period that ended `Stopped` ends no process: its wait goes on.
+        if *exit != crate::host::Exit::Stopped {
+            self.note_exit(member, at, exit);
+        }
         if matches!(exit, crate::host::Exit::Rerun(_)) {
             // The refusal is a first one until the rerun of a refused incarnation marks it (`Fleet::rerun_refused`).
             self.refuse_first((at, member), (self.round, after_loss));
@@ -5680,7 +5738,7 @@ impl<'c> Fleet<'c> {
         let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
         let stood = super::owners::stand_by(
             (&self.cells[at], of, pair),
-            (self.round, &self.store),
+            ((self.round, self.run_or_start(member, at)), &self.store),
             ground.0,
             (&mut period_client, &local),
             (Some((witness, read_at)), early, Some(&acked)),
@@ -5742,6 +5800,7 @@ impl<'c> Fleet<'c> {
                 refusal,
             ) => {
                 let exit = crate::host::Exit::Rerun(crate::host::Rerun::Takeover);
+                self.note_exit(member, at, &exit);
                 self.log
                     .takeovers
                     .push(attempt(Some(super::owners::blocker(&exit, refusal))));
@@ -5755,9 +5814,10 @@ impl<'c> Fleet<'c> {
                 // read that withdrew the ending incarnation's client withdraws none of the next one's.
                 let mut client = self.owner_client(member, at);
                 let cell = (&self.cells[at], of, pair);
-                let started = (self.round, run(member, at));
+                let started = (self.round, self.start_run(member, at));
                 let (incarnation, role, _) =
                     super::owners::incarnate_read(cell, started, ground.0, &mut client, sources);
+                self.note_ended(member, at, &incarnation);
                 let restarted = self.restart_close(at, start);
                 let restarted = restarted.map(|closed| closed.of(&incarnation));
                 let restarted = match &incarnation {
@@ -6080,14 +6140,4 @@ pub(crate) fn moved_in_stall(
     let changes = pairs
         .filter(|pair| pair[0].generation == pair[1].generation && pair[0].owner != pair[1].owner);
     Some(changes.count())
-}
-
-/// The run the fleet starts on `member` for cell `at`: the process id `member * 100 + at` with the incarnation
-/// [`Incarnation::next`] assigns to a volume's first run at the clock reading `pid + 1`. The fleet's runs of one host
-/// and cell keep that identity across their reruns, as they keep the process id, and each host's agent takes their
-/// statuses in the order the fleet publishes them.
-pub(super) fn run(member: usize, at: usize) -> Run {
-    let pid = (member * 100 + at) as u32;
-    let incarnation = Incarnation::next(None, u64::from(pid) + 1);
-    (pid, incarnation.expect("a clock reading of one or more"))
 }

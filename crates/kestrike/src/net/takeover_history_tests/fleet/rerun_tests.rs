@@ -136,3 +136,110 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     // The boot tenure at attempt 5, the tenure of H1005's restart at attempt 6 and H1004's takeover at attempt 7.
     assert_eq!(tenures(&report, 8), [(10, 1005), (12, 1005), (14, 1004)]);
 }
+
+/// The exit labels the entries of `report`'s sealed host reports carry, in receive order, over the reports the
+/// production reader accepts: what each host's agent sealed from the statuses it took.
+fn sealed_labels(report: &Report) -> Vec<crate::failover::report::Ended> {
+    use super::alarms::Source;
+    use crate::failover::report::{Reader, ReportKey};
+    let mut reader = Reader::default();
+    let mut labels = Vec::new();
+    for sealed in &report.alarm_log.sealed {
+        if sealed.source != Source::Report {
+            continue;
+        }
+        let key = |host| Some(ReportKey::derive(&hosts::host_key(host)));
+        let Ok(accepted) = reader.accept(&sealed.bytes, key) else {
+            continue;
+        };
+        labels.extend(accepted.entries.iter().filter_map(|entry| entry.ended));
+    }
+    labels
+}
+
+/// The reruns of `report` that started behind an end under the label `Rerun`, and the hand-overs that published.
+/// In each shard's log, host by host, a start behind an end carries a greater incarnation than the ended run and
+/// the exit label that end carried, no start stands inside an open hand-over, and a hand-over closes the end that
+/// left its status.
+fn reruns(report: &Report) -> (u32, u32) {
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
+    let (mut relabelled, mut handed) = (0, 0);
+    for shard in &report.shards {
+        let hosts: BTreeSet<u64> = (shard.supervised.iter())
+            .filter_map(|entry| match entry {
+                Supervised::Start { host, .. } => Some(host.get()),
+                _ => None,
+            })
+            .collect();
+        for host in hosts {
+            // The end no start has followed yet, and whether its hand-over is open.
+            let (mut ended, mut open) = (None, false);
+            for entry in &shard.supervised {
+                match *entry {
+                    Supervised::End {
+                        host: of,
+                        incarnation,
+                        label,
+                        unpublished,
+                    } if of.get() == host => {
+                        (ended, open) = (Some((incarnation, label)), unpublished)
+                    }
+                    Supervised::HandedOver {
+                        host: of,
+                        incarnation,
+                        published,
+                    } if of.get() == host => {
+                        assert!(open, "a hand-over with no status left: {entry:?}");
+                        assert_eq!(ended.map(|(last, _)| last), Some(incarnation));
+                        open = false;
+                        handed += u32::from(published);
+                    }
+                    Supervised::Start {
+                        host: of,
+                        incarnation,
+                        ended: behind,
+                    } if of.get() == host => {
+                        let Some((last, label)) = ended.take() else {
+                            continue;
+                        };
+                        assert!(!open, "a start inside the hand-over of {last:?}");
+                        assert!(incarnation > last, "{incarnation:?} follows {last:?}");
+                        assert_eq!(behind, label, "the start carries its predecessor's label");
+                        relabelled += u32::from(label == Some(Ended::Rerun));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    (relabelled, handed)
+}
+
+/// Every rerun the fleet queues takes its start from its supervisor's core, behind its predecessor's end and the
+/// close of that end's hand-over (P10, P11). Three runs of root 1 hold it ([`reruns`]): a restart cell whose
+/// step-1 record read fails, so the fleet reruns the process; a restart cell whose store is out, so each
+/// restart's role read fails and the process reruns until the heal; and the supervised kill, whose end leaves a
+/// final status to hand over. Each of the first two runs reruns under the label `Rerun`, and a report entry its
+/// host's agent sealed carries that label: the statuses of the rerun's incarnation carried their predecessor's
+/// exit label to the agent. The kill's rerun follows a hand-over that published, under no label, and none of its
+/// sealed entries carries one.
+#[test]
+fn each_rerun_takes_the_next_incarnation_behind_its_predecessor_s_hand_over() {
+    use super::restarting::Cell;
+    use super::supervised::starting_order;
+    use crate::failover::report::Ended;
+    for cell in [Cell::RecordReadFails, Cell::Outage] {
+        let report = run_shared(&Config::restart(1, cell)).expect("a run inside the limits");
+        assert_eq!(starting_order(&report), None, "{}", report.summary());
+        let (relabelled, handed) = reruns(&report);
+        assert!(relabelled >= 1, "{cell:?}: no rerun behind a rerun exit");
+        assert_eq!(handed, 0, "{cell:?}: a rerun leaves no final status");
+        let labels = sealed_labels(&report);
+        assert!(labels.contains(&Ended::Rerun), "{cell:?}: {labels:?}");
+    }
+    let report = run_shared(&Config::supervised_kill(1)).expect("a run inside the limits");
+    assert_eq!(starting_order(&report), None, "{}", report.summary());
+    assert_eq!(reruns(&report), (0, 1), "the kill's final status");
+    assert!(sealed_labels(&report).is_empty());
+}

@@ -589,7 +589,7 @@ impl<'c> Fleet<'c> {
         duties
             .linked(crate::host::duties::Linked {
                 link,
-                run: super::hosts::run(member, at),
+                run: self.run_or_start(member, at),
                 status_us: 0,
                 recovery: Some(self.cells[at].marked(host)),
             })

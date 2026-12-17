@@ -481,9 +481,10 @@ impl Fleet<'_> {
         let sources = (&mut local, &mut plane, &mut refusals);
         let of = self.topology.members[member];
         let cell = (&self.cells[at], of, pair);
-        let started = (self.round, super::hosts::run(member, at));
+        let started = (self.round, self.start_run(member, at));
         let (ended, role, _) =
             super::owners::incarnate_read(cell, started, ground.0, &mut client, sources);
+        self.note_ended(member, at, &ended);
         slots.put_back(member, ground.0);
         // A restart over a device that completes no reservation command acquires no tenure. A failed role read, or
         // a role that names another owner, is the shard's blocker; an incarnation that ended `Exit::Held` holds with
@@ -993,10 +994,11 @@ impl Fleet<'_> {
         let mut refusals = Refusals::default();
         let sources = (&mut local, &mut plane, &mut refusals);
         let cell = (&self.cells[at], of, pair);
-        let started = (self.round, super::hosts::run(member, at));
+        let started = (self.round, self.start_run(member, at));
         let (incarnation, role, named) =
             super::owners::incarnate_read(cell, started, ground.0, &mut client, sources);
         drop(client);
+        self.note_ended(member, at, &incarnation);
         // The mutant logs an activation at the tenure the role read named for this host as owner, the tenure the
         // record held ahead of this restart's bump. It appends that one entry to the log once the incarnation
         // returned and starts no session. A role read that failed, or that returned a fresh, waiting or retired
@@ -1430,15 +1432,16 @@ impl Fleet<'_> {
         // the drain above takes a slot, so the take finds that slot whether or not a park of the owner ended in the
         // drain. The loop frees an ended park's slot at its next pass (`Fleet::free_unparked`).
         let ground = slots.take(member);
+        let started = (self.round, self.start_run(member, at));
         let (incarnation, role, _) = {
             let double = (self.zones.iter_mut()).find(|double| double.zone == zone);
             let double = double.expect("a repairing fleet's zone double");
             let sources = (&mut records, double, &mut refusals);
             let cell = (&self.cells[at], of, local.pair());
-            let started = (self.round, super::hosts::run(member, at));
             super::owners::incarnate_read(cell, started, ground.0, &mut client, sources)
         };
         drop(client);
+        self.note_ended(member, at, &incarnation);
         let (tenure, control, now) = match incarnation {
             super::owners::Incarnation::Tenure(tenure, control, now) => (tenure, control, now),
             // A held activation holds as a held restart does, with the kind of the sequence its role read chose, and

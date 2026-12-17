@@ -10,7 +10,9 @@
 //! `host::incarnation::begin`, its `Starting` status, its role read and its sequence through a fencer over the
 //! host's device double, and the production bring-up, one `host::serve::turn_up` per owner turn of the round loop;
 //! a bring-up that ends short of `Live` goes through `host::incarnation::settle`, its one cold fallback and its
-//! release. A standby's takeover in a host scenario (`hosts`) runs
+//! release. Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
+//! its start from that core, and each status the fleet builds for the process carries the run the start gave. A
+//! standby's takeover in a host scenario (`hosts`) runs
 //! one `host::stand_by` view period (`owners::stand_by`) through a fencer over the standby's device double, and its
 //! tenure starts through the same production bring-up (`Fleet::rise`). The `actors` module holds the owner turn and
 //! the reconciler tick.
@@ -114,7 +116,7 @@ use super::super::requests::RequestId;
 use super::cycles::{Plant as CyclePlant, Verdict, hex};
 use super::{
     FleetDuties, Grounds, Inline, Pools, ROUND_US, Serving, Source, WINDOW, World, accepted_by,
-    activate, closed, collect, content, device_round, first, honest, tenure_of,
+    activate, closed, collect, content, first, honest, release_clock, tenure_of,
 };
 
 pub(crate) mod actors;
@@ -522,10 +524,17 @@ pub(crate) enum Plant {
     /// the shard's steps from that survey's plan: a loop that never clears a volume-side blocker and repairs
     /// nothing under it.
     BlockerKept,
+    /// In [`Scenario::SupervisedKill`], the supervisor of the killed owner of the cell at the index leaves the
+    /// hand-over of the final status open across the next start: the successor publishes its `Starting` status
+    /// ahead of the hand-over's first publish try, which the supervisor makes at its host agent's next turn.
+    EarlyStart,
+    /// In [`Scenario::SupervisedKill`], each rerun of the owner process of the cell at the index publishes as its
+    /// predecessor did, with the incarnation the core gave the run ahead of it.
+    ReusedIncarnation,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 89] = [
+    pub(crate) const ALL: [Self; 91] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -615,6 +624,8 @@ impl Plant {
         Self::DamagedRoot,
         Self::SampleOverLimit,
         Self::BlockerKept,
+        Self::EarlyStart,
+        Self::ReusedIncarnation,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -709,6 +720,8 @@ impl Plant {
             Self::DamagedRoot => 89,
             Self::SampleOverLimit => 106,
             Self::BlockerKept => 90,
+            Self::EarlyStart => 107,
+            Self::ReusedIncarnation => 108,
         }
     }
 }
@@ -1331,6 +1344,15 @@ impl Config {
         }
     }
 
+    /// `small` where the owner process of s1 is killed once H0's tenures acknowledged, and its supervisor starts
+    /// the next incarnation on H0.
+    pub(crate) fn supervised_kill(root: u64) -> Self {
+        Self {
+            scenario: Scenario::SupervisedKill,
+            ..Self::small(root)
+        }
+    }
+
     pub(crate) fn owner_isolation(root: u64) -> Self {
         Self {
             scenario: Scenario::OwnerIsolation,
@@ -1560,6 +1582,9 @@ pub(crate) struct ShardReport {
     /// Each standby period of the shard that ended at an exit the fleet does not model ([`owners::Wait::models`]),
     /// with the kind of its period, in period order.
     pub(crate) unmodeled_waits: Vec<String>,
+    /// What the shard's supervisors and the incarnations of its owner processes did, in order, which the
+    /// Starting-order oracle judges ([`supervised::starting_order`]).
+    pub(crate) supervised: Vec<supervised::Supervised>,
 }
 
 impl ShardReport {
@@ -1864,6 +1889,9 @@ impl Report {
     /// owner; the first verdict that is `Unrun` or `Inconclusive`; `Unrun(HOSTILE)` for a hostile run; `Pass`.
     pub(crate) fn credit(&self) -> Verdict {
         if let Some(failed) = hosts::unscripted_exit(self) {
+            return failed;
+        }
+        if let Some(failed) = supervised::starting_order(self) {
             return failed;
         }
         let scenario = self.config.scenario;
@@ -3622,13 +3650,10 @@ struct Due {
     n: u8,
 }
 
-/// When `fallback` is `Held(Cause)` and `planted` names a shard, `client` reads the shard record and calls
-/// `Client::drop_checkpoint` for `session` on the checkpoint that read names. The result is `Dropped` on success,
-/// `Refused` on a store error and `Kept` for a record that names no checkpoint. Every other input returns `fallback`
-/// unchanged.
 /// The clear the clock-clear script plants behind a cold fallback that holds on its load's cause: a read of
 /// `shard`'s record through `client` and a drop of the checkpoint it names, conditioned on that read and on
-/// `session`, the refusing tenure's.
+/// `session`, the refusing tenure's. The result is `Dropped` on success, `Refused` on a store error and `Kept` for
+/// a record that names no checkpoint.
 fn clear_behind_hold<S, L>(
     client: &mut crate::storage::store::Client<S, L>,
     shard: crate::net::ownership::Shard,
@@ -3666,8 +3691,8 @@ struct Short {
 /// `serve::ended_short` builds the bring-up's value from the owner its last turn left and that turn's exit, and
 /// [`host::incarnation::settle`](crate::host::incarnation::settle) runs its one cold fallback through `client`,
 /// hands its final status over to a status cell of its own and releases the owner down to its driver inside
-/// [`TEARDOWN_ROUNDS`]. Each clock read of the release is one further round of the tenure's true-time cell and
-/// device alone, as in `Serving::tear_down`. Returns what the fallback came to.
+/// [`TEARDOWN_ROUNDS`], on the tenure's release clock (`release_clock`), as `Serving::tear_down` does. Returns
+/// what the fallback came to.
 ///
 /// Where the clock-clear script selects the bring-up's shard and the bring-up's verdict holds on its load's cause,
 /// the planted clear ([`clear_behind_hold`]) runs ahead of the fallback, while the custody holds the owner whose
@@ -3706,7 +3731,7 @@ where
         control,
         mut conflicted,
         now,
-        mut turn,
+        turn,
         ..
     } = serving;
     let gate = crate::host::HostGate::qualified();
@@ -3731,13 +3756,7 @@ where
         _ => None,
     };
     let accepted = accepted_by(&control);
-    let clock = || {
-        let at = turn * ROUND_US;
-        now.set(at);
-        device_round(&control, &mut conflicted, fenced);
-        turn += 1;
-        at
-    };
+    let clock = release_clock((&now, &control), &mut conflicted, turn, fenced);
     let bounded = (clock, TEARDOWN_ROUNDS * ROUND_US);
     let settled = settle(
         &gate,
@@ -3941,6 +3960,8 @@ struct Fleet<'c> {
     /// it ended, until that restart runs. The host loop runs each once every open loss has sent its drawn GETs, so a
     /// rerun's load and sweep take no round from them, and while its host is not paused (`Fleet::rerun_due`).
     reruns: std::collections::BTreeMap<usize, (usize, Tenure, u64)>,
+    /// Each host's supervisors, one a cell ([`supervised::Supervisor`]).
+    supervisors: supervised::Supervisors,
     /// The members whose next sealed report reaches its zone loop altered ([`faults::Action::ForgeReport`]).
     forging: Vec<usize>,
     /// The entries of `refused` whose restart was a returned host's (`Fleet::restart_returned`), by cell and member.
@@ -4243,6 +4264,7 @@ impl<'c> Fleet<'c> {
             faulted_withdrawal: None,
             torn: Vec::new(),
             reruns: std::collections::BTreeMap::new(),
+            supervisors: supervised::Supervisors::default(),
             forging: Vec::new(),
             returning: std::collections::BTreeSet::new(),
             held_returns: std::collections::BTreeSet::new(),
@@ -4798,6 +4820,9 @@ impl<'c> Fleet<'c> {
             let Some(serving) = slot.take_if(|serving| serving.withdrawn) else {
                 continue;
             };
+            // The supervisor reads the end of the deposed tenure's process under the label of its exit.
+            let deposed = crate::host::Exit::Deposed;
+            self.note_exit(member, at, serving.duty_exit.as_ref().unwrap_or(&deposed));
             self.tear_down(at, serving);
             let resumed = self.resumed.iter().rev().find(|(of, _)| *of == member);
             let rounds = resumed.map_or(0, |&(_, round)| self.round - round);
@@ -5020,6 +5045,10 @@ impl<'c> Fleet<'c> {
                 .is_some()
                 .then(|| self.serving_status(&serving, (at, member), t, flat));
             let tenure = serving.tenure;
+            // The supervisor reads the end of the tenure's process under the label of the exit its turn named.
+            if let Some(exit) = &serving.duty_exit {
+                self.note_exit(member, at, exit);
+            }
             let shut = self.tear_down(at, serving);
             self.release_watches(at);
             // A kept owner holds its custody: `serve` returns it as `Served::Kept`, and its process neither parks nor
@@ -5309,8 +5338,10 @@ impl<'c> Fleet<'c> {
         let sources = (&mut local, &mut plane, &mut refusals);
         let of = self.topology.members[member];
         let cell = (&self.cells[at], of, pair);
-        let started = (self.round, hosts::run(member, at));
-        match owners::incarnate(cell, started, ground.0, &mut client, sources) {
+        let started = (self.round, self.start_run(member, at));
+        let incarnation = owners::incarnate(cell, started, ground.0, &mut client, sources);
+        self.note_ended(member, at, &incarnation);
+        match incarnation {
             owners::Incarnation::Tenure(tenure, control, now) => {
                 match self.rise(live, ground, (at, pair), (*tenure, control, now)) {
                     Some(_) => self.serve_opened(live, at),
@@ -5422,6 +5453,7 @@ impl<'c> Fleet<'c> {
     /// decides whether the drop happened. A committed drop is the version directly after the record the shard held
     /// at the call: it clears that record's checkpoint, cut and ancestry, keeps every other field and names the
     /// refusing tenure. A `Dropped` reply leaves that version, and so does a `Refused` reply whose write committed.
+    /// The supervisor of the bring-up's process reads its end under `exit`'s label ([`Fleet::note_exit`]).
     fn fall_back(&mut self, at: usize, serving: Serving<'_>, exit: crate::host::Exit) {
         use crate::host::fallback::Fallback;
         let member = self.cells[at].holder;
@@ -5430,10 +5462,12 @@ impl<'c> Fleet<'c> {
         let before = self.cells[at].history(&self.store);
         let planted = (self.clock_clear == Some(at)).then_some(self.cells[at].placement.shard);
         let of = self.topology.members[member];
+        let run = self.run_or_start(member, at);
+        self.note_exit(member, at, &exit);
         let short = Short {
             exit,
             holder: holder_on(self.cells[at].placement.volume, of.host, of.instance),
-            run: hosts::run(member, at),
+            run,
             planted,
         };
         let mut recovery = self.cells[at].marked(of.host);
@@ -6288,6 +6322,7 @@ impl<'c> Fleet<'c> {
                     waits: cell.waits.clone(),
                     wait_exits: cell.wait_exits.clone(),
                     unmodeled_waits: cell.unmodeled_waits.clone(),
+                    supervised: cell.supervised.borrow().clone(),
                 })
                 .collect(),
             crashes: self.crashes,
@@ -6300,6 +6335,7 @@ impl<'c> Fleet<'c> {
             // slot move of `Scenario::SlotMoved` counts from its witness and leaves the fleet's flag to the profile's
             // plants, whose one-shot gates read that flag.
             planted: self.planted
+                || self.supervision_planted()
                 || self.uncommitted.get()
                 || self.recon.slot_moved.is_some()
                 || (self.config.planted(Plant::DroppedFence) && self.fence_dropped())

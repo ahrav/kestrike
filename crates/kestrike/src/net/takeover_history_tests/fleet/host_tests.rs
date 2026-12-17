@@ -1292,7 +1292,7 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
     let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
     let _ = owners::stand_by(
         (cell, fleet.topology.members[member], pair),
-        (fleet.round, &fleet.store),
+        ((fleet.round, fleet.run_or_start(member, 0)), &fleet.store),
         &grounds,
         (&mut client, &local),
         (Some((witness, 0)), false, Some(&acked)),
@@ -9547,7 +9547,7 @@ fn a_waiting_standby_turns_over_the_status_and_entry_the_production_wait_publish
     assert_eq!(sent.target, Some(target));
     assert_eq!(sent.entry, published.entry);
     // The whole published status goes out under this process's run.
-    let (pid, incarnation) = super::hosts::run(standby, at);
+    let (pid, incarnation) = fleet.run_or_start(standby, at);
     let whole = crate::host::link::Status {
         pid,
         incarnation,

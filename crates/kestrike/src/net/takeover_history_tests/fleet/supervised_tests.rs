@@ -1,0 +1,419 @@
+//! The supervised restart under the fleet (P10, P11, P4): a killed owner's next incarnation starts with the next
+//! number once the hand-over of its final status is over, the two planted controls that fail the Starting-order
+//! oracle each by its own rule, the oracle's own cases over an edited log, a hand-over the cell refuses on every
+//! try, which is abandoned ahead of the next start, and the case that holds ONE-CORE-A-VOLUME: an end and a final
+//! status of one volume leave the core and the keeper of another volume on the same host as they stood. Every
+//! run is virtual time on one thread over device doubles.
+
+use super::super::tests::passing;
+use super::super::*;
+use super::*;
+use crate::host::supervise::State;
+
+/// H0, the owner of the killed shard.
+const H0: u64 = 1001;
+
+/// The entries of the killed shard's log that are its owner's.
+fn killed_log(report: &Report) -> Vec<Supervised> {
+    let shard = &report.shards[KILLED];
+    of_host(&shard.supervised, shard.owner).copied().collect()
+}
+
+/// `supervised-kill` on roots 1, 2 and 3, on the fast tier, each run replayed from its recording to an equal
+/// report. H0 serves s1. The kill drops that tenure with no quiesce; H0's supervisor for s1 reads the end under
+/// no label, hands the final status the tenure left over to the volume's cell, and only then does its core start
+/// the next incarnation, with a greater number and no exit label. Each incarnation publishes `Starting` with no
+/// request for the shard's record or the volume's and no reservation command ahead of it, and its role read and
+/// sequence then issue such requests, so the two counts the oracle reads count. The rerun restarts s1 on H0 and
+/// sweeps its retained set: on root 1 at attempt 6, behind the boot's attempt 5. No standby takes a shard over,
+/// and the supervisors of H0's two other volumes hold their boot runs alone.
+#[test]
+fn a_killed_owner_restarts_with_the_next_incarnation_behind_the_hand_over_of_its_final_status() {
+    for root in 1..=3 {
+        let config = Config::supervised_kill(root);
+        let report = passing(&config);
+        assert_eq!(replay(&config, &report.recording()).as_ref(), Ok(&report));
+        assert_eq!(hosts::expected(&report), Verdict::Pass);
+        assert_eq!(report.takeovers, 0);
+        assert!(report.hosts.takeovers.is_empty());
+        let s1 = &report.shards[KILLED];
+        let owners: Vec<u64> = (s1.activated.iter()).map(|(_, host)| host.get()).collect();
+        assert_eq!(owners, [H0, H0], "root {root}");
+        let swept: Vec<(bool, bool)> = (s1.recoveries.iter())
+            .map(|recovery| (recovery.after_crash, recovery.sweep.is_some()))
+            .collect();
+        assert_eq!(swept, [(false, true), (true, true)]);
+        let log = killed_log(&report);
+        let [
+            Supervised::Start {
+                incarnation: boot,
+                ended: None,
+                ..
+            },
+            Supervised::Starting {
+                run: announced,
+                phase: Phase::Starting,
+                requests: 0,
+                commands: 0,
+                ..
+            },
+            Supervised::Recovered {
+                run: booted,
+                requests: first_read,
+                ..
+            },
+            Supervised::End {
+                incarnation: killed,
+                label: None,
+                unpublished: true,
+                ..
+            },
+            Supervised::HandedOver {
+                incarnation: handed,
+                published: true,
+                ..
+            },
+            Supervised::Start {
+                incarnation: next,
+                ended: None,
+                ..
+            },
+            Supervised::Starting {
+                run: rerun,
+                phase: Phase::Starting,
+                requests: 0,
+                commands: 0,
+                ..
+            },
+            Supervised::Recovered {
+                run: recovered,
+                requests: second_read,
+                commands: fenced,
+                ..
+            },
+        ] = log[..]
+        else {
+            panic!("root {root}: {log:?}");
+        };
+        assert_eq!(
+            (announced.1, booted, killed, handed),
+            (boot, announced, boot, boot)
+        );
+        assert!(next > boot, "{next:?} follows {boot:?}");
+        assert_eq!((rerun.1, recovered), (next, rerun));
+        assert_eq!(
+            announced.0, rerun.0,
+            "the process keeps its id across its rerun"
+        );
+        // The role read reads the volume's record and the shard's, so each incarnation's count stands at two
+        // or more once it recovered, and the restart's sequence fenced its device.
+        assert!(first_read >= 2 && second_read >= 2, "root {root}: {log:?}");
+        assert!(fenced > 0, "root {root}: {log:?}");
+        // H0 owns s2 and s3 beside the killed s1: each of their supervisors started its boot run and read no end.
+        for at in [1, 2] {
+            let shard = &report.shards[at];
+            assert_eq!(shard.owner.get(), H0);
+            let own: Vec<&Supervised> = of_host(&shard.supervised, shard.owner).collect();
+            assert!(
+                matches!(
+                    own[..],
+                    [
+                        Supervised::Start { .. },
+                        Supervised::Starting { .. },
+                        Supervised::Recovered { .. }
+                    ]
+                ),
+                "{own:?}"
+            );
+        }
+    }
+    let report = passing(&Config::supervised_kill(1));
+    let tenures: Vec<(u64, u64)> = (report.shards[KILLED].activated.iter())
+        .map(|(tenure, host)| (tenure.a, host.get()))
+        .collect();
+    assert_eq!(tenures, [(10, H0), (12, H0)]);
+}
+
+/// The run of `supervised-kill` on root 1 under `plant` at the killed cell, which the plant changed.
+fn planted(plant: Plant) -> Report {
+    let config = Config::supervised_kill(1).hostile(plant, KILLED as u32);
+    let report = run(&config).expect("a run inside the limits");
+    assert!(report.planted, "{plant:?} changed the run");
+    report
+}
+
+/// Asserts that `report` fails by `rule` at the killed shard on H0: the Starting-order oracle names the rule, the
+/// credit is that failure, and every verdict the scenario judges passes. The oracle names the first rule a log
+/// breaks, so each control also repairs its planted entries and requires that the oracle then passes the log.
+fn fails_by(report: &Report, rule: &'static str) {
+    let Some(Verdict::Fail(failed, at)) = starting_order(report) else {
+        panic!("the oracle passes: {}", report.summary());
+    };
+    assert_eq!(failed, rule, "{at}");
+    assert!(at.starts_with("shard 1 host 1001: "), "{at}");
+    assert_eq!(report.credit().rule(), Some(rule), "{}", report.summary());
+    for (name, verdict) in report.verdicts.named() {
+        if report.config.scenario.judges(name) {
+            assert_eq!(*verdict, Verdict::Pass, "{name}");
+        }
+    }
+}
+
+/// Control: under [`Plant::EarlyStart`] the supervisor of the killed owner leaves the hand-over of the final
+/// status open across the next start, so the successor's `Starting` status stands inside it. The run fails
+/// "hand-over precedes Starting", and that rule alone: the same log with the hand-over's close moved ahead of
+/// the successor's start passes the oracle. The witness of a final status handed over ahead of the next
+/// `Starting` status is missing. The legal run of the same root passes the oracle.
+#[test]
+fn control_a_successor_that_starts_inside_its_predecessor_s_hand_over_fails_hand_over_precedes_starting()
+ {
+    assert_eq!(HAND_OVER_FIRST, "hand-over precedes Starting");
+    let report = planted(Plant::EarlyStart);
+    fails_by(&report, HAND_OVER_FIRST);
+    let log = killed_log(&report);
+    let starting = |entry: &Supervised| matches!(entry, Supervised::Starting { .. });
+    let closed = |entry: &Supervised| matches!(entry, Supervised::HandedOver { .. });
+    let second = log.iter().rposition(starting);
+    assert!(second < log.iter().position(closed), "{log:?}");
+    assert!(kill_witnesses(&report).contains(&(false, FINAL_HANDED_OVER)));
+    let repaired = edited(&report, |log| {
+        let handed = log.remove(log.iter().position(closed).expect("the close"));
+        let ended = |entry: &Supervised| matches!(entry, Supervised::End { .. });
+        let behind = log.iter().position(ended).expect("the kill's end") + 1;
+        log.insert(behind, handed);
+    });
+    assert_eq!(repaired, None);
+    assert_eq!(starting_order(&passing(&Config::supervised_kill(1))), None);
+}
+
+/// Control: under [`Plant::ReusedIncarnation`] the rerun of the killed owner publishes with its predecessor's
+/// number. The run fails "incarnations increase", and that rule alone: the same log with a greater number on the
+/// rerun's entries passes the oracle. The witness of a restart under a greater incarnation is missing.
+#[test]
+fn control_a_rerun_that_keeps_its_predecessor_s_incarnation_fails_incarnations_increase() {
+    assert_eq!(INCARNATIONS_INCREASE, "incarnations increase");
+    let report = planted(Plant::ReusedIncarnation);
+    fails_by(&report, INCARNATIONS_INCREASE);
+    let runs: Vec<Run> = (killed_log(&report).iter())
+        .filter_map(|entry| match entry {
+            Supervised::Starting { run, .. } => Some(*run),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!(runs[0], runs[1], "the rerun kept its predecessor's run");
+    assert!(kill_witnesses(&report).contains(&(false, SUPERVISED_RESTART)));
+    let later =
+        crate::host::link::Incarnation::new(runs[0].1.get() + 1).expect("a number above zero");
+    let repaired = edited(&report, |log| {
+        let own = |entry: &Supervised| entry.host().get() == H0;
+        let rerun = |entry: &Supervised| own(entry) && matches!(entry, Supervised::Starting { .. });
+        let from = log.iter().rposition(rerun).expect("the rerun's status");
+        for entry in log[from..].iter_mut().filter(|entry| own(entry)) {
+            match entry {
+                Supervised::Starting { run, .. } | Supervised::Recovered { run, .. } => {
+                    run.1 = later;
+                }
+                _ => {}
+            }
+        }
+    });
+    assert_eq!(repaired, None);
+}
+
+/// The rule the Starting-order oracle fails `report` by once `edit` changed the killed shard's log.
+fn edited(report: &Report, edit: impl FnOnce(&mut Vec<Supervised>)) -> Option<&'static str> {
+    let mut report = report.clone();
+    edit(&mut report.shards[KILLED].supervised);
+    starting_order(&report).and_then(|failed| failed.rule())
+}
+
+/// The oracle's three rules, each over the legal log of root 1 with one edit: a recovery with no `Starting`
+/// status of its run ahead of it, a `Starting` status that a store request or a reservation command of the
+/// incarnation preceded, or one in another phase, fails "Starting precedes the recovery"; a hand-over that
+/// closes behind the successor's `Starting` status fails "hand-over precedes Starting"; and a second `Starting`
+/// status of the first run fails "incarnations increase". The unedited log passes.
+#[test]
+fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
+    let report = passing(&Config::supervised_kill(1));
+    assert_eq!(edited(&report, |_| ()), None);
+    let place = |log: &[Supervised], nth: usize, of: fn(&Supervised) -> bool| {
+        let found = log.iter().enumerate().filter(|(_, entry)| of(entry));
+        found.map(|(at, _)| at).nth(nth).expect("an entry")
+    };
+    let own = |entry: &Supervised| entry.host().get() == H0;
+    let starting =
+        |entry: &Supervised| matches!(entry, Supervised::Starting { host, .. } if host.get() == H0);
+    let closed = |entry: &Supervised| matches!(entry, Supervised::HandedOver { .. });
+    let unannounced = edited(&report, |log| {
+        log.remove(place(log, 0, starting));
+    });
+    assert_eq!(unannounced, Some(STARTING_FIRST));
+    for behind in [
+        (1, 0, Phase::Starting),
+        (0, 1, Phase::Starting),
+        (0, 0, Phase::Recovering),
+    ] {
+        let late = edited(&report, |log| {
+            let at = place(log, 1, starting);
+            let Supervised::Starting { host, run, .. } = log[at] else {
+                unreachable!("a Starting entry");
+            };
+            log[at] = Supervised::Starting {
+                host,
+                run,
+                phase: behind.2,
+                requests: behind.0,
+                commands: behind.1,
+            };
+        });
+        assert_eq!(late, Some(STARTING_FIRST), "{behind:?}");
+    }
+    let open = edited(&report, |log| {
+        let handed = log.remove(place(log, 0, closed));
+        log.push(handed);
+    });
+    assert_eq!(open, Some(HAND_OVER_FIRST));
+    let reused = edited(&report, |log| {
+        let (first, second) = (place(log, 0, starting), place(log, 1, starting));
+        log[second] = log[first];
+    });
+    assert_eq!(reused, Some(INCARNATIONS_INCREASE));
+    // A rerun under a lower number than its predecessor's, and a recovery behind another run's `Starting` status.
+    let lower = edited(&report, |log| {
+        let (first, second) = (place(log, 0, starting), place(log, 1, starting));
+        let (Supervised::Starting { run: boot, .. }, Supervised::Starting { run, .. }) =
+            (log[first], &mut log[second])
+        else {
+            unreachable!("two Starting entries");
+        };
+        let below = boot
+            .1
+            .get()
+            .checked_sub(1)
+            .and_then(crate::host::link::Incarnation::new);
+        run.1 = below.expect("a boot incarnation above one");
+    });
+    assert_eq!(lower, Some(INCARNATIONS_INCREASE));
+    let recovered = |entry: &Supervised| matches!(entry, Supervised::Recovered { host, .. } if host.get() == H0);
+    let another = edited(&report, |log| {
+        let (first, second) = (place(log, 0, recovered), place(log, 1, recovered));
+        let Supervised::Recovered { run: boot, .. } = log[first] else {
+            unreachable!("a Recovered entry");
+        };
+        let Supervised::Recovered { run, .. } = &mut log[second] else {
+            unreachable!("a Recovered entry");
+        };
+        *run = boot;
+    });
+    assert_eq!(another, Some(STARTING_FIRST));
+    assert!(report.shards[KILLED].supervised.iter().any(own));
+}
+
+/// A hand-over the volume's cell refuses on every try, on a seeded fleet. The link side holds s1's cell on H0
+/// while the supervisor reads the end of s1's child with a final status: every publish try of the hand-over is
+/// refused, the core abandons it after its count of tries and backs off, and the log closes the hand-over as
+/// abandoned inside the call that read the end. The cell holds no status for the host's agent. The next start
+/// of the process follows that close, under a greater incarnation and no exit label.
+#[test]
+fn a_hand_over_the_cell_refuses_on_every_try_is_abandoned_ahead_of_the_next_start() {
+    let config = Config::supervised_kill(1);
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let host = fleet.topology.members[0].host;
+    let first = fleet.start_run(0, 0);
+    let placement = fleet.cells[0].placement;
+    let last = Status::idle(placement.shard, placement.volume, first, Phase::Serving);
+    let cell = Rc::clone(&fleet.supervisors.borrow()[&(0, 0)].cell);
+    {
+        let held = cell.hold();
+        fleet.end_child(0, 0, Some(Box::new(last)));
+        assert_eq!(*held, None, "a refused try stores nothing");
+    }
+    assert!(!cell.waiting());
+    let closed = [
+        Supervised::End {
+            host,
+            incarnation: first.1,
+            label: None,
+            unpublished: true,
+        },
+        Supervised::HandedOver {
+            host,
+            incarnation: first.1,
+            published: false,
+        },
+    ];
+    assert_eq!(fleet.cells[0].supervised.borrow()[1..], closed);
+    {
+        let supervisors = fleet.supervisors.borrow();
+        let state = supervisors[&(0, 0)].core.state();
+        assert!(matches!(state, State::Backoff { .. }), "{state:?}");
+    }
+    assert!(fleet.handed_over(0).is_empty());
+    let next = fleet.start_run(0, 0);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    let started = Supervised::Start {
+        host,
+        incarnation: next.1,
+        ended: None,
+    };
+    assert_eq!(fleet.cells[0].supervised.borrow()[3..], [started]);
+}
+
+/// ONE-CORE-A-VOLUME, on a seeded fleet. H0 owns s1 and s2, two volumes, and its supervisors start a child for
+/// each in one round, so both children carry one incarnation: the number alone tells the two apart nowhere. The
+/// end of s1's child, with a final status of that run, reaches s1's supervisor: its core closes the hand-over
+/// into s1's cell and backs off. The supervisor of s2 stands as it stood while its child runs on: its core's
+/// state, its keeper, its child, its cell and its log are unchanged, and the agent's take of H0's cells returns
+/// s1's status alone. s2's child then ends through its own handle.
+#[test]
+fn an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_as_they_stood() {
+    let config = Config::supervised_kill(1);
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let (first, second) = (fleet.start_run(0, 0), fleet.start_run(0, 1));
+    assert_eq!(
+        first.1, second.1,
+        "the two volumes' children carry one incarnation"
+    );
+    let placement = |at: usize| fleet.cells[at].placement;
+    assert_ne!(placement(0).volume, placement(1).volume);
+    let other = || {
+        let supervisors = fleet.supervisors.borrow();
+        let of = &supervisors[&(0, 1)];
+        let child = of.child.as_ref().map(|child| child.incarnation);
+        (of.core.clone(), of.keeper.clone(), child, of.cell.waiting())
+    };
+    let (before, logged) = (other(), fleet.cells[1].supervised.borrow().clone());
+    let last = Status::idle(
+        placement(0).shard,
+        placement(0).volume,
+        first,
+        Phase::Serving,
+    );
+    fleet.end_child(0, 0, Some(Box::new(last)));
+    {
+        let supervisors = fleet.supervisors.borrow();
+        let of = &supervisors[&(0, 0)];
+        assert!(
+            matches!(of.core.state(), State::Backoff { .. }),
+            "{:?}",
+            of.core.state()
+        );
+        assert!(of.child.is_none());
+        assert_eq!(of.keeper.status(first.1), Some(&last));
+        assert_eq!(*of.cell.hold(), Some(last));
+    }
+    assert_eq!(other(), before);
+    assert!(matches!(before.0.state(), State::Running { .. }));
+    assert_eq!(before.1, Unpublished::new());
+    assert_eq!(*fleet.cells[1].supervised.borrow(), logged);
+    assert_eq!(fleet.handed_over(0), [last]);
+    fleet.end_child(0, 1, None);
+    let supervisors = fleet.supervisors.borrow();
+    assert!(matches!(
+        supervisors[&(0, 1)].core.state(),
+        State::Backoff { .. }
+    ));
+}

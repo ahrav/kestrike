@@ -414,7 +414,7 @@ struct World {
     /// walked, in observation order ([`World::note_capture`]).
     off_walk: Vec<CutId>,
     /// When each checkpoint slot of the media last took new bytes, which every tenure of the volume samples after
-    /// each turn of its serving duties ([`Serving::note_units`]).
+    /// each turn of its serving duties ([`sample_units`]).
     landed: Rc<RefCell<Landed>>,
     /// Each cut the history recorded with its capture's time: the store version the shard record stood at when the
     /// units of the cut's slot last took new bytes, read when the history recorded the cut ([`World::record_cut`]),
@@ -1688,19 +1688,11 @@ struct Serving<'w> {
     recovery_line: Option<String>,
     /// The world's record of each tenure's entries, which an INVALIDATE's hold changes ([`hold`]).
     members: Rc<RefCell<Members>>,
-    /// The world's record of when each checkpoint slot of the media last took new bytes ([`Serving::note_units`]).
+    /// The world's record of when each checkpoint slot of the media last took new bytes ([`sample_units`]).
     landed: Rc<RefCell<Landed>>,
 }
 
 impl<'w> Serving<'w> {
-    /// Samples the checkpoint slots of the tenure's media at the store version the shard record stands at, read with
-    /// no store request ([`Landed::sample`]). The fleet's actors call it after each turn of the tenure's serving
-    /// duties, so a unit the device wrote in a turn's round lands at the record's version as that turn left it: at
-    /// or past a Publish the same turn committed.
-    fn note_units(&self) {
-        sample_units(&self.records, self.shard, &self.landed);
-    }
-
     /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
     /// no store request, whether a pair other than the tenure's own holds the shared reservation, and the stored
     /// shard record's store version.
@@ -1838,7 +1830,7 @@ impl<'w> Serving<'w> {
     /// whether the tenure is deposed where the poll is the owner's turn of a device round: the turn then emits
     /// that round's `Commands` step and the tenure's `Withdrawn` step behind its poll and ahead of its duties, as
     /// [`Serving::turn_owner`] does behind its own poll. With `None` the turn stands between two rounds and emits
-    /// neither. Behind its duties the turn samples the checkpoint slots ([`Serving::note_units`]) and, where the
+    /// neither. Behind its duties the turn samples the checkpoint slots ([`sample_units`]) and, where the
     /// duties withdrew the authority, emits the tenure's `Commands` and `Withdrawn` steps at once
     /// ([`Serving::note_late_withdrawal`]). The turn reads no stop request. Returns the turn's exit.
     ///
@@ -1882,9 +1874,8 @@ impl<'w> Serving<'w> {
     }
 
     /// Ends the tenure as `serve` ends it: `serve::teardown` closes the owner and drains it for at most `rounds`
-    /// rounds past the close. Each clock read of the drain is one further round of the tenure's true-time cell and
-    /// device alone: the cell takes the round's time and the device runs its round, fenced as in a serving turn,
-    /// before the close or the poll that the read gates. Once the drain ends, the tenure's last `Commands` step and
+    /// rounds past the close, on the tenure's release clock ([`release_clock`]), whose device round is fenced as
+    /// in a serving turn. Once the drain ends, the tenure's last `Commands` step and
     /// the overflow of its capture are sampled, so the ownership monitor judges the commands the device accepted
     /// while the owner closed. Returns whether the owner shut down with its parts returned.
     fn tear_down(self, rounds: u64) -> bool {
@@ -1897,16 +1888,10 @@ impl<'w> Serving<'w> {
             steps,
             now,
             tenure,
-            mut turn,
+            turn,
             ..
         } = self;
-        let clock = || {
-            let at = turn * ROUND_US;
-            now.set(at);
-            device_round(&control, &mut conflicted, fenced);
-            turn += 1;
-            at
-        };
+        let clock = release_clock((&now, &control), &mut conflicted, turn, fenced);
         let gate = crate::host::HostGate::qualified();
         let shut = crate::host::serve::teardown(&gate, owner, clock, rounds * ROUND_US).is_ok();
         commands_step(&steps, &control, tenure, deposed);
@@ -2197,7 +2182,9 @@ impl<'w> Serving<'w> {
 }
 
 /// Samples the checkpoint slots of a tenure's media at the store version the shard record of `shard` stands at in
-/// `records`, read with no store request ([`Landed::sample`]).
+/// `records`, read with no store request ([`Landed::sample`]). A serving turn of the fleet calls it behind the
+/// tenure's duties (`Serving::serve_turn`), so a unit the device wrote in a turn's round lands at the record's
+/// version as that turn left it: at or past a Publish the same turn committed.
 fn sample_units(records: &Shared, shard: crate::net::ownership::Shard, landed: &RefCell<Landed>) {
     let version = {
         let store = records.0.borrow();
@@ -2245,6 +2232,24 @@ fn device_round(device: &SimControl, conflicted: &mut Vec<CommandToken>, fenced:
         }
     }
     device.tick(64);
+}
+
+/// The clock a tenure's release reads, from the tenure's round `turn` on. Each read is one further round of the
+/// tenure's true-time cell and device alone: the cell `now` takes the round's time and the device runs its round
+/// ([`device_round`]), ahead of the close or the poll that the read gates.
+fn release_clock<'t>(
+    (now, device): (&'t Cell<u64>, &'t SimControl),
+    conflicted: &'t mut Vec<CommandToken>,
+    mut turn: u64,
+    fenced: bool,
+) -> impl FnMut() -> u64 + 't {
+    move || {
+        let at = turn * ROUND_US;
+        now.set(at);
+        device_round(device, conflicted, fenced);
+        turn += 1;
+        at
+    }
 }
 
 /// The medium commands `device` has accepted over its life, reads and writes.
