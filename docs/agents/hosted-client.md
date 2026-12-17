@@ -559,7 +559,7 @@ Suppose the owner restarts in place, the route still admits the old session's te
 
 > An expired purge may have applied; expiry proves neither that it did nor that it did not. While the old session is still up locally and the route is unchanged, another invalidate alone need not reconnect.
 
-The new owner drops an INVALIDATE of the old session without applying it. The contract promises no recovery to a service that only purges. This runtime opens a session from idle alone ([Which session policy this runtime has](#which-session-policy-this-runtime-has)), so here neither a further invalidate nor a get opens a session again; the `Handle` has no call that does, and a process starts one runtime. The remedy by a get of the purge's own key belongs to the hosted session policy, which is stated ahead of its code, and is left out of this guide until that policy's own case over the link shows the limit.
+The new owner drops an INVALIDATE of the old session without applying it. The contract promises no recovery to a service that only purges. This runtime opens a session from idle alone ([Which session policy this runtime has](#which-session-policy-this-runtime-has)), so here neither a further invalidate nor a get opens a session again; the `Handle` has no call that does, and a process starts one runtime. The remedy by a get of the purge's own key belongs to the hosted session policy, which is stated ahead of its code: it stands under [Silence does not name a successor](#silence-does-not-name-a-successor) as drafted for that policy, and at this head it opens nothing.
 
 ## A service's own reads of the origin
 
@@ -597,12 +597,13 @@ An opening under way refuses no work of the session that is still active: a get,
 
 "A serving successor that lacks the old session, a loading owner, a held start and no owner all stay silent on it. A held start may have exited. Only a new READY shows the successor: another boot nonce at no lower tenure on restart. The client cannot distinguish the other three. Set your deadline. The runtime promises no time to service."
 
-The `Handle` reads no READY, boot nonce or tenure to a service, and its counters carry no session generation. "Do not rely on cancel to discover a successor."
+The `Handle` reads no READY, boot nonce or tenure to a service, and its counters carry no session generation. "With the old session up locally, its route unchanged and no put ending `Unknown`, if cancel decides every get before its wait, even after its first frame was taken, the client need not reconnect."
 
 **Stated ahead of its code.** The hosted session policy opens again with backoff after an opening ends failed, and on silence, on a lost session and on a route that stopped admitting the tenure. Its two configuration values, the backoff ceiling and the silence floor, are no fields of this `Config`. This runtime has no reopen loop, and none of the policy's triggers is this driver's: a driver that only idles opens no session again. Every opening the policy calls for uses the base flow in both directions. Under its per-peer silence rule, a dead flow does not register as silence while another flow from that peer delivers datagrams.
 
 As drafted for that policy, and not at this head:
 
+- "Let a same-slot get whose first frame the transport took end by its own wait at its deadline. That get or an `Unknown` put can trigger an opening after the floor from admission if no peer datagram arrived since admission. Await a new READY before deciding on a fresh purge." No recovery over another flow is promised.
 - "Opening or backoff does not itself refuse work. During either, the old session can serve gets, puts and invalidates if its route admits them. Success does not cancel the retry."
 - "From the last missed HELLO of an exhausted train to the next usable HELLO, allow the bootstrap retry interval `r` plus `min(T_open × 2^k, backoff_ceiling_us)`. `T_open = (bootstrap_attempts + 1) × r`; `k` counts prior failures since activation, starting at zero. Add lateness at failure and retry and one turn to send. The handshake follows. A parked CHALLENGE echoing the last HELLO can shorten the gap after engine exhaustion; abandonment voids the echo. This is no recovery bound." No deployed value stands behind these symbols.
 
