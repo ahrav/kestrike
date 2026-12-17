@@ -1411,16 +1411,18 @@ struct Added<'a> {
     is: Tally,
 }
 
-/// `listed` accepts the names of every listed case or of none and returns their count.
-fn listed(mut names: Vec<String>) -> Result<usize, String> {
+/// For a credited document, `names` must match the case names in `born().cases`. Any other document
+/// must leave `names` empty.
+fn listed(mut names: Vec<String>, credited: bool) -> Result<usize, String> {
     let mut born: Vec<&str> = born().cases.iter().map(|case| case.name.as_str()).collect();
     born.sort_unstable();
     names.sort_unstable();
-    if names.is_empty() || names == born {
+    let wanted = if credited { born.as_slice() } else { &[] };
+    if names == wanted {
         Ok(names.len())
     } else {
         Err(format!(
-            "the cases beside the fixture's are {names:?}, and the listed ones {born:?}"
+            "the cases beside the fixture's are {names:?}, and the listed ones {wanted:?}"
         ))
     }
 }
@@ -1433,7 +1435,7 @@ fn kept(members: &mut Object, added: &Added) -> Result<usize, String> {
     for name in &beside {
         members.remove(name);
     }
-    listed(beside)
+    listed(beside, !members.is_empty())
 }
 
 /// `moved` requires each shard entry to hold the tally of `from` and gives it the tally of `to`.
@@ -1480,7 +1482,7 @@ fn settled_in(document: &mut Object, added: &Added) -> Result<(), String> {
     {
         kept(cases, added)?;
     }
-    let mut beside = Vec::new();
+    let (mut beside, mut credited) = (Vec::new(), false);
     if let Some(Value::Array(executed)) = document.get_mut("executed") {
         executed.retain(|name| {
             let name = text_of(name, "an executed case").unwrap_or_default();
@@ -1490,8 +1492,9 @@ fn settled_in(document: &mut Object, added: &Added) -> Result<(), String> {
             }
             frozen
         });
+        credited = !executed.is_empty();
     }
-    let gone = listed(beside)?;
+    let gone = listed(beside, credited)?;
     if gone > 0 {
         let count = member(document, "executions", "the receipt")?;
         let count = count_of(count, "the receipt's executions")?;
@@ -1524,9 +1527,7 @@ fn settled_text(raw: &str, part: &str, outcomes: bool, added: &Added) -> Result<
         ));
     };
     if outcomes {
-        if kept(&mut whole, added)? != born().cases.len() {
-            return Err(format!("{part} lacks the listed cases"));
-        }
+        kept(&mut whole, added)?;
     } else if part.ends_with("quint-shards.json") {
         moved(&mut whole, &added.is, &added.was)?;
     } else {
@@ -2636,9 +2637,38 @@ fn a_word_of_which_no_row_runs_is_refused() {
 
 #[test]
 fn the_fixture_holds_the_declared_cases_of_the_recorded_families() {
-    let mut fixture = recorded().fixture;
+    let document = recorded();
+    let mut fixture = document.fixture.clone();
     assert_eq!(fixture.cases.len(), 2721);
     assert_eq!(rostered(&fixture), Ok(()));
+    for (shard, row) in ["shard_0_lists_its_cases", "shard_1_lists_its_cases"]
+        .into_iter()
+        .enumerate()
+    {
+        let own = fixture.cases.iter().filter(|case| case.shard == shard);
+        let mut names: Vec<&str> = own.map(|case| case.name.as_str()).collect();
+        names.sort_unstable();
+        let listing = format!("{}\n", names.join("\n"));
+        let digest = Held::Digest {
+            bytes: listing.len(),
+            sha256: hexdigest(listing.as_bytes()),
+        };
+        let held = document.rows.iter().find(|held| held.name == row);
+        assert_eq!(held.map(|held| &held.stdout), Some(&digest), "{row}");
+    }
+    let join = "a_join_under_a_github_run_credits_every_case";
+    let joined = document
+        .rows
+        .iter()
+        .find(|row| row.word == "judge" && row.name == join);
+    let manifest = joined.and_then(|row| row.written.get("evidence/quint-shards.json"));
+    let Some(Held::Text(manifest)) = manifest else {
+        panic!("the document holds the join's manifest");
+    };
+    for (count, logs) in tally(&fixture) {
+        let entry = format!("\"case_logs_sha256\": \"{logs}\",\n    \"cases\": {count},");
+        assert!(manifest.contains(&entry), "{entry}");
+    }
     fixture.cases[0].shard = 1 - fixture.cases[0].shard;
     let refusal = rostered(&fixture).expect_err("another shard is refused");
     assert!(
