@@ -2,9 +2,12 @@
 //! text of `scratch.rs`, which the library's unit tests include from `src/paths_tests.rs` and
 //! re-export there, so a case of either build names the type `crate::paths::tests::Scratch`, and a
 //! file that both builds compile names it by that one path. The import below supplies the library
-//! name the text takes by `super::`.
+//! name the text takes by `super::`, and the module `refusal` holds this build's helper to its
+//! refusal of an exposed parent.
 
 use kestrike_tools::ownership::SHARED;
+
+mod refusal;
 
 #[path = "scratch.rs"]
 pub(crate) mod tests;
