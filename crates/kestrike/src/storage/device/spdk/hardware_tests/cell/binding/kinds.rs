@@ -41,13 +41,6 @@ pub(crate) const KIND: &str = "KIND";
 
 type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 
-const fn unstated_kind(rule: SerialRule) -> DeviceKind {
-    match rule {
-        SerialRule::Stated => DeviceKind::Nvme,
-        SerialRule::VolumeId => DeviceKind::Hdd,
-    }
-}
-
 /// When `KESTRIKE_CELL_SERIAL` is set, `KESTRIKE_CELL_VOLUME` names the cache and `serial` holds the stated serial. When `KESTRIKE_CELL_SERIAL` is unset, the binder requires `hdd`, interprets `KESTRIKE_CELL_VOLUME` as an `st1` volume ID and derives `serial` from it. The host identity row matching `kind` and `rule` supplies `pci`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stated {
@@ -63,7 +56,7 @@ impl Stated {
     pub(crate) fn read(var: Var<'_>, host: &Host) -> Result<Self, String> {
         let reader = Reader(var);
         let holds = format!(
-            "the cache's name beside {} or the volume ID of an st1 volume without it",
+            "the cache's name beside {} or, under kind hdd, the volume ID of an st1 volume without it",
             Reader::name(SERIAL)
         );
         let given = (reader.text(VOLUME)).map_err(|name| format!("{name}: {holds}"))?;
@@ -90,7 +83,10 @@ impl Stated {
                 (SerialRule::VolumeId, vol.clone(), vol)
             }
         };
-        let kind = word.unwrap_or(unstated_kind(rule));
+        let kind = word.unwrap_or(match rule {
+            SerialRule::Stated => DeviceKind::Nvme,
+            SerialRule::VolumeId => DeviceKind::Hdd,
+        });
         let rows = host.0.identity_rows();
         let row = (rows.into_iter()).find(|row| row.kind == kind && row.serial == rule);
         let pci = row
@@ -321,13 +317,12 @@ impl Local {
 
     fn stated_location(&self, serial: &str) -> Result<Resolved, StatedLocationError> {
         if serial != self.stated.serial {
-            let why = format!("the serial {serial:?} is not the stated one");
-            return Err(StatedLocationError::Stated(why));
+            return Err(StatedLocationError::OtherSerial(serial.to_owned()));
         }
         let controller =
             (self.host().0.resolve(&self.stated.request())).map_err(|error| {
                 match self.other_kinds(&error) {
-                    Some(others) => StatedLocationError::Stated(format!("{error:?}: {others}")),
+                    Some(others) => StatedLocationError::OtherKind(error, others),
                     None => StatedLocationError::Identity(error),
                 }
             })?;
@@ -338,10 +333,7 @@ impl Local {
         );
         match (controller.kind, controller.pci, controller.serial.as_str()) == stated {
             true => Ok(Resolved(controller)),
-            false => {
-                let why = "the controller's kind, PCI pair or serial is not the stated one";
-                Err(StatedLocationError::Stated(why.to_owned()))
-            }
+            false => Err(StatedLocationError::OtherController),
         }
     }
 
@@ -396,7 +388,22 @@ impl Local {
 
 enum StatedLocationError {
     Identity(IdentityError),
-    Stated(String),
+    OtherSerial(String),
+    OtherKind(IdentityError, String),
+    OtherController,
+}
+
+impl std::fmt::Display for StatedLocationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Identity(error) => write!(f, "{error:?}"),
+            Self::OtherSerial(serial) => write!(f, "the serial {serial:?} is not the stated one"),
+            Self::OtherKind(error, others) => write!(f, "{error:?}: {others}"),
+            Self::OtherController => {
+                f.write_str("the controller's kind, PCI pair or serial is not the stated one")
+            }
+        }
+    }
 }
 
 /// `sighted_by` is `Local::sighted` over its two reads: `located`, the resolver's read of the record's serial, and `unlisted`, whether the listing holds an entry without what an answer left unread.
@@ -455,8 +462,10 @@ impl Reads for Local {
     fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
         self.stated_location(serial).map_err(|error| match error {
             StatedLocationError::Identity(error) => super::unlocated(error),
-            StatedLocationError::Stated(answer) => Unlocated {
-                answer,
+            reason @ (StatedLocationError::OtherSerial(_)
+            | StatedLocationError::OtherKind(..)
+            | StatedLocationError::OtherController) => Unlocated {
+                answer: reason.to_string(),
                 absent: false,
                 unread: None,
             },
@@ -534,14 +543,14 @@ impl Owner for Local {
     }
 
     fn passed(&self) -> Vec<(String, String)> {
-        let volume = (Reader::name(VOLUME), self.stated.given.clone());
-        let serial = self.stated.request().serial;
-        let serial = serial.map(|serial| (Reader::name(SERIAL), serial.to_owned()));
-        let kind = (Reader::name(KIND), self.stated.kind.name().to_owned());
-        [Some(volume), serial, Some(kind)]
-            .into_iter()
-            .flatten()
-            .collect()
+        let mut passed = vec![
+            (Reader::name(VOLUME), self.stated.given.clone()),
+            (Reader::name(KIND), self.stated.kind.name().to_owned()),
+        ];
+        if let Some(serial) = self.stated.request().serial {
+            passed.push((Reader::name(SERIAL), serial.to_owned()));
+        }
+        passed
     }
 
     fn read_names(&self) -> Vec<String> {
@@ -1005,7 +1014,7 @@ fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &|binder, word| owned(var, binder, word))
 }
 
-/// `stopping` reads the record as a lock-free preflight. `stop` rereads the record under the owner lock. When the record matches the host's boot ID, release resolves the stated serial under the owner lock. When the record is missing or its boot ID differs, `stopping` reports `StatedLocationError::Stated` before polling so the error identifies the controller mismatch. For `StatedLocationError::Identity` on that path, `stop` polls the block node until its deadline. On both paths, `stopping` rejects an identity record whose serial differs from the stated serial. If the identity record read fails, `stop` proceeds with unit shutdown.
+/// `stopping` reads the record as a lock-free preflight. `stop` rereads the record under the owner lock. When the record matches the host's boot ID, release resolves the stated serial under the owner lock. When the record is missing or its boot ID differs, `stopping` reports `StatedLocationError::OtherSerial`, `StatedLocationError::OtherKind` and `StatedLocationError::OtherController` before polling so the error identifies the controller mismatch. For `StatedLocationError::Identity` on that path, `stop` polls the block node until its deadline. On both paths, `stopping` rejects an identity record whose serial differs from the stated serial. If the identity record read fails, `stop` proceeds with unit shutdown.
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     let recorded = local.recorded()?;
@@ -1016,10 +1025,15 @@ fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
         );
     }
     let current = recorded.is_some_and(|(_, current)| current);
-    if !current
-        && let Err(StatedLocationError::Stated(why)) = local.stated_location(&local.stated.serial)
-    {
-        return Err(format!("the stated serial: {why}"));
+    if !current {
+        match local.stated_location(&local.stated.serial) {
+            Err(
+                reason @ (StatedLocationError::OtherSerial(_)
+                | StatedLocationError::OtherKind(..)
+                | StatedLocationError::OtherController),
+            ) => return Err(format!("the stated serial: {reason}")),
+            Ok(_) | Err(StatedLocationError::Identity(_)) => {}
+        }
     }
     Ok(Box::new(local))
 }
@@ -1042,21 +1056,21 @@ with that text's variables and three of its own:
                              directly attached disk. Where unset, a stated serial selects nvme and an unset
                              serial hdd. The workload's kind must be the selected one, and start hands its
                              owner the selected kind
-fill and check have one case for every kind, the case that text names, and read none of these three
-variables. While the record of a directly attached disk stands, from start's bind to the release behind stop,
-fill and check exit 2 unless the disk's stated serial is the serial of its cache name: their read of the record
-holds a record of kind hdd to the serial of its volume ID, and a cache name's serial is the name without its
-hyphen.
-A disk whose Identify data reports a volatile write cache binds and is released, and its volume's open and the
-measure's zeroing refuse it at the persistence profile.";
+fill and check have one case for every kind, the case that text names, and read that text's variables alone.
+While the record of a directly attached disk stands, from start's bind to the release behind stop, fill and
+check run where the disk's stated serial is the serial of its cache name and exit 2 with any other stated
+serial: their read of the record holds a record of kind hdd to the serial of its volume ID, and a cache name's
+serial is the name without its hyphen.
+A disk whose Identify data reports a volatile write cache binds, its release follows a proven driver stop, and
+its volume's open and the measure's zeroing refuse it at the persistence profile.";
 
 const PARTING: &str = "\
 Under these two kinds the owner's release behind its stop takes the end of the parting that the shared text
-states: it waits for the device until 100 ms ahead of that end. The owner admits its release ahead of that end
-alone and refuses an answer of the release that comes at or behind it. A write of the release in flight at
-that end can return after the end. The owner attempts to publish status 1 if the write returns before
-the service manager ends it. Where that end has passed or is unread at the owner's check ahead of its
-release, the owner makes no device step, keeps the record for this entry's stop case,
+states: it waits for the device until 100 ms ahead of that end. The owner admits its release, and an answer of
+the release, ahead of that end alone, and holds an answer at or behind that end as a refusal. A write of the
+release in flight at that end can return after the end. The owner attempts to publish status 1 if the write
+returns before the service manager ends it. Where that end has passed or is unread at the owner's check ahead
+of its release, the owner leaves the device as it stands, keeps the record for this entry's stop case,
 storage::device::spdk::hardware_tests::cell::binding::kinds::stop, attempts to publish status 1 and
 exits 1. Where the end passes during a release that returns its record, the record is gone and the owner
 attempts to publish status 1 and exits 1 with the block node unread.

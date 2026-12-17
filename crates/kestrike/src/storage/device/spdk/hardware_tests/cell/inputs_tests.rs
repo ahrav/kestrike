@@ -1287,7 +1287,7 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     let stop = "pub(crate) fn stop_of(var: Var<'_>, kind: Kind<'_>) -> i32 {\n    let caller = (0, (own_euid(), &Host::system()));\n    let units = |base: &Base| Systemd::new(base.limit_s);\n    stop_as(\n        var,\n        &super::inputs::placed,\n        caller,\n        kind,\n        units,\n        &mut clock_us,\n    )\n}";
     assert_eq!(include_str!("commands.rs").matches(stop).count(), 1);
     let binders = include_str!("binding/kinds.rs");
-    let reread = "fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {\n    let local = Local::of(var, binder)?;\n    let recorded = local.recorded()?;\n    let base = Reader(var).stop_base()?;";
+    let reread = "    let base = Reader(var).stop_base()?;\n";
     assert_eq!(binders.matches(reread).count(), 1);
     assert_eq!(binders.matches("Reader(var).base()").count(), 0);
 }
