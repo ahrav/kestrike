@@ -620,7 +620,8 @@ impl<'a> Catalog<'a> {
         };
         let key = (krate.to_owned(), origin, builds);
         if !self.cases.contains_key(&key) {
-            let mut found: Option<Vec<String>> = None;
+            // The catalog retains one copy of each case name across builds for the same root.
+            let mut found: Option<BTreeSet<String>> = None;
             let (mut unread, mut refused) = (None, None);
             for build in builds.each() {
                 let gate = &mut |attributes: &str| build.compiles(krate, attributes);
@@ -635,7 +636,7 @@ impl<'a> Catalog<'a> {
                 }
             }
             let found = match (found, refused, unread) {
-                (Some(cases), ..) => Ok(cases),
+                (Some(cases), ..) => Ok(cases.into_iter().collect()),
                 (None, Some(error), _) => return Err(error.into()),
                 (None, None, unread) => Err(unread.unwrap_or_default()),
             };
@@ -648,6 +649,12 @@ impl<'a> Catalog<'a> {
             )),
             Err(problem) => Some(text!("its root ", problem.as_str())),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn held_case_bytes(&self) -> usize {
+        let held = self.cases.values().flatten().flatten();
+        held.map(String::len).sum()
     }
 
     /// `scoped` returns why the library of `krate` has no root to read, or `None` where the

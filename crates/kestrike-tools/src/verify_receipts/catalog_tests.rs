@@ -2498,6 +2498,31 @@ fn a_cited_case_of_a_custom_harness_target_is_asked_of_its_table_of_cases() {
     }
 }
 
+#[test]
+fn the_cases_that_each_build_of_a_lane_gives_alike_are_held_once_for_their_root() {
+    let top = Scratch::new("catalog-held-cases");
+    for (name, text) in KERNEL_SOURCES {
+        let path = top.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let inventory = json::parse(KERNEL).unwrap();
+    let quint = listing(&top, "[]");
+    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &[]);
+    let (krate, target) = (Text::from("k"), Text::from("sim_worker"));
+    let place = Place {
+        krate: &krate,
+        target: &target,
+    };
+    let held = ["bundle::two_processes_agree", "bundle::by_a_constant"];
+    for case in held {
+        let found = judge.unresolved(&Text::from(case), Resolved::Target(place), PLAIN);
+        assert_eq!(found, Ok(None), "{case}");
+    }
+    let names: usize = held.iter().map(|case| case.len()).sum();
+    assert_eq!(judge.held_case_bytes(), names);
+}
+
 /// The inventory of the cases on a holder at its crate's library: the holder `k` of the
 /// `workspace` job lists a test of its library, a test that the crate's binary root alone
 /// holds and a test of a module that two files stand for.

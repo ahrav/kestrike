@@ -4,6 +4,7 @@
 //! reader that asks whether such a target holds a cited case asks this table for the case
 //! itself, and not the source for the same spelling.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -12,9 +13,10 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled};
 use crate::rust_text::code;
 
-use super::declarations::{balanced, module_braces, visibility};
+use super::declarations::{module_braces, visibility};
 use super::generated::attributed;
 use super::items::listed_name;
+use super::roots::LIMIT;
 
 /// The head of the table's declaration in masked code, through its name.
 static TABLE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\bconst{SPACE}+CASES\b")));
@@ -36,11 +38,12 @@ const IDENTIFIER: &str = "[A-Za-z_][A-Za-z0-9_]*";
 /// A name that is the whole of a text.
 static NAME: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{IDENTIFIER}\z")));
 
-/// The head of a `const` or `static` declaration in masked code, through its name, which
-/// group 1 holds.
+/// The head of a `const` or `static` declaration in masked code, from its visibility through
+/// its name. Group 1 holds the keyword and group 2 the name.
 static DECLARED: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"\b(?:const|static){SPACE}+(?:mut{SPACE}+)?({IDENTIFIER})\b"
+        r"(?:\b{}{SPACE}*)?\b(const|static){SPACE}+(?:mut{SPACE}+)?({IDENTIFIER})\b",
+        visibility()
     ))
 });
 
@@ -116,37 +119,115 @@ fn literal(written: &str) -> Option<&str> {
     (opened == closed).then(|| found.get(2).map_or("", |text| text.as_str()))
 }
 
-/// The text of the string constant that the table at offset `table` of `text` names as
-/// `name`, where `masked` is the text's masked code: `const <name>: &str = "<text>";`. The
-/// reader takes the constant only where the build can bind the name to nothing else. The
-/// text declares one `const` or `static` of that name. That declaration is such a string
-/// constant, it carries no attribute of its own, and it stands in the table's own scope, so
-/// the modules around it are the ones around the table, whose gates a reader weighs. A
-/// second declaration of the name, an attribute, which can take the declaration out of a
-/// build and which no reader weighs, and a declaration in another scope, which the table's
-/// scope sees through an import alone, each leave the binding unread and give `None`. The
-/// fixed patterns [`DECLARED`] and [`STRING`] read the declarations, and each declared name
-/// is compared with `name` as text, so a name of any length is read at the cost of the
-/// scope's own bytes.
-fn constant<'t>(text: &'t str, masked: &str, table: usize, name: &str) -> Option<&'t str> {
-    let named = |found: &regex::Captures<'_>| found.get(1).is_some_and(|at| at.as_str() == name);
-    let mut declarations = DECLARED
-        .captures_iter(masked)
-        .filter(named)
-        .map(|found| found.get_match().start());
-    let (first, None) = (declarations.next()?, declarations.next()) else {
-        return None;
-    };
-    let ahead = &masked[..first];
-    let item = VISIBLE.find(ahead).map_or(ahead.len(), |seen| seen.start());
-    let between = first.min(table)..first.max(table);
-    if attributed(&masked[..item]) || !balanced(&masked[between]) {
+#[cfg(test)]
+thread_local! {
+    static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `Declared` records the lookup state for one `const` or `static` name.
+enum Declared<'a> {
+    /// The name's single declaration: the offsets of its item and of its keyword, and the
+    /// delimiter group open at the keyword.
+    Once {
+        item: usize,
+        at: usize,
+        group: usize,
+    },
+    Repeated,
+    Bound(Option<&'a str>),
+}
+
+/// `Constants` indexes one scope's `const` and `static` declarations by name.
+struct Constants<'a> {
+    text: &'a str,
+    masked: &'a str,
+    /// The delimiter group open at the table's `const`.
+    group: usize,
+    named: HashMap<&'a str, Declared<'a>>,
+}
+
+/// `groups_at` returns one group id for each offset: the offset of the innermost opener
+/// still open there, or a counter for depth zero that steps at each unmatched closer.
+fn groups_at(code: &str, offsets: &[usize]) -> Vec<usize> {
+    debug_assert!(offsets.is_sorted(), "the offsets ascend");
+    let mut found = Vec::with_capacity(offsets.len());
+    let mut open = Vec::new();
+    let mut outer = usize::MAX;
+    let mut wanted = offsets.iter().peekable();
+    for (at, byte) in code.bytes().enumerate() {
+        while wanted.next_if(|&&asked| asked <= at).is_some() {
+            found.push(open.last().copied().unwrap_or(outer));
+        }
+        if wanted.peek().is_none() {
+            break;
+        }
+        match byte {
+            b'(' | b'[' | b'{' => open.push(at),
+            b')' | b']' | b'}' if open.pop().is_none() => outer -= 1,
+            _ => {}
+        }
+    }
+    found.resize(offsets.len(), outer);
+    found
+}
+
+fn constant<'a>(text: &'a str, masked: &str, at: usize, name: &str) -> Option<&'a str> {
+    let head = STRING.captures(&masked[at..])?;
+    if head.get(1)?.as_str() != name {
         return None;
     }
-    let head = STRING.captures(&masked[first..]).filter(named)?;
-    let from = first + head.get_match().end();
+    let from = at + head.get_match().end();
     let end = from + masked[from..].find(';')?;
     literal(text[from..end].trim())
+}
+
+impl<'a> Constants<'a> {
+    fn read(text: &'a str, masked: &'a str, table: usize) -> Self {
+        #[cfg(test)]
+        SCANNED.with(|read| read.set(read.get() + masked.len()));
+        let mut found = Vec::new();
+        for declared in DECLARED.captures_iter(masked) {
+            if let (Some(keyword), Some(name)) = (declared.get(1), declared.get(2)) {
+                let item = declared.get_match().start();
+                found.push((name.as_str(), item, keyword.start()));
+            }
+        }
+        let slot = found.partition_point(|&(_, _, at)| at < table);
+        let mut offsets: Vec<usize> = found.iter().map(|&(_, _, at)| at).collect();
+        offsets.insert(slot, table);
+        let groups = groups_at(masked, &offsets);
+        let mut named = HashMap::new();
+        for (index, (name, item, at)) in found.into_iter().enumerate() {
+            let group = groups[index + usize::from(index >= slot)];
+            named
+                .entry(name)
+                .and_modify(|held| *held = Declared::Repeated)
+                .or_insert(Declared::Once { item, at, group });
+        }
+        Self {
+            text,
+            masked,
+            group: groups[slot],
+            named,
+        }
+    }
+
+    /// `text_of` returns the text of the string constant named `name`.
+    fn text_of(&mut self, name: &str) -> Option<&'a str> {
+        let declared = self.named.get_mut(name)?;
+        let Declared::Once { item, at, group } = *declared else {
+            return match declared {
+                Declared::Bound(text) => *text,
+                _ => None,
+            };
+        };
+        let plain = group == self.group && !attributed(&self.masked[..item]);
+        let bound = plain
+            .then(|| constant(self.text, self.masked, at, name))
+            .flatten();
+        *declared = Declared::Bound(bound);
+        bound
+    }
 }
 
 /// The table reader distinguishes a leading inner attribute from an interpreter line before
@@ -311,6 +392,12 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<(), Strin
 /// is neither such a literal nor such a constant's name, with that part as written. No case
 /// is taken from a table with such an entry: a name the reader cannot bind may be any case's.
 pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
+    cases_within(text, LIMIT)
+}
+
+/// `budget` limits the total charge for case names: each case is charged the size of its
+/// `String` and the bytes of its name before the name is copied.
+fn cases_within(text: &str, budget: u64) -> Result<Vec<String>, String> {
     interpreter_line(text)?;
     let masked = code(text);
     let mut tables = TABLE.find_iter(&masked);
@@ -342,6 +429,8 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
         return Err(unread());
     }
     let mut cases = Vec::new();
+    let mut constants = None;
+    let mut held = 0_u64;
     for (from, to) in parts(&masked, open + 1, end - 1, b',') {
         let entry = masked[from..to].trim_start();
         let from = to - entry.len();
@@ -357,8 +446,9 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
         };
         let name = text[start..stop].trim();
         let case = literal(name).or_else(|| {
+            let read = || Constants::read(text, &masked, table.start());
             NAME.is_match(name)
-                .then(|| constant(text, &masked, table.start(), name))
+                .then(|| constants.get_or_insert_with(read).text_of(name))
                 .flatten()
         });
         let Some(case) = case else {
@@ -368,6 +458,13 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
                  once, in the table's scope and behind no attribute"
             ));
         };
+        held = held.saturating_add((size_of::<String>() + case.len()) as u64);
+        if held > budget {
+            return Err(format!(
+                "declares a table `const CASES` whose cases hold more than {budget} bytes as \
+                 a list of names"
+            ));
+        }
         cases.push(case.to_owned());
     }
     Ok(cases)
@@ -375,7 +472,7 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{table_cases, table_dispatch, table_place};
+    use super::{SCANNED, cases_within, table_cases, table_dispatch, table_place};
 
     fn modules(text: &str) -> Result<Vec<String>, String> {
         table_place(text).map(|place| place.modules)
@@ -547,6 +644,56 @@ mod tests {
             assert_eq!(table_cases(&text).unwrap(), ["plain::case"], "{head:?}");
             assert_eq!(modules(&text), Ok(Vec::new()), "{head:?}");
         }
+    }
+
+    #[test]
+    fn the_declarations_of_a_scope_are_scanned_once_for_every_reference_of_its_table() {
+        let declared: String = (0..8)
+            .map(|n| format!("const N{n}: &str = \"case::{n}\";\n"))
+            .collect();
+        let distinct: String = (0..8).map(|n| format!("(N{n}, run), ")).collect();
+        let repeated = "(NAME, run), ".repeat(64);
+        let text = format!(
+            "{declared}const NAME: &str = \"plain::case\";\n\
+             const CASES: [Case; 72] = [{repeated}{distinct}];\n"
+        );
+        let before = SCANNED.get();
+        let cases = table_cases(&text).unwrap();
+        let scanned = SCANNED.get() - before;
+        assert_eq!(scanned, text.len(), "the bytes scanned for 72 references");
+        assert!(cases[..64].iter().all(|case| case == "plain::case"));
+        let expected: Vec<String> = (0..8).map(|n| format!("case::{n}")).collect();
+        assert_eq!(cases[64..], expected);
+        let before = SCANNED.get();
+        let literal = table_cases("const CASES: [Case; 1] = [(\"a::b\", f)];\n");
+        assert_eq!(literal.unwrap(), ["a::b"]);
+        assert_eq!(
+            SCANNED.get() - before,
+            0,
+            "a table of literals names no constant"
+        );
+    }
+
+    #[test]
+    fn the_names_of_a_table_s_cases_are_charged_against_a_budget_ahead_of_their_copy() {
+        let name = "n".repeat(1000);
+        let entries = "(NAME, run), ".repeat(16);
+        let text = format!(
+            "const NAME: &str = \"{name}\";\nconst CASES: [Case; 17] = \
+             [{entries}(\"literal::case\", run)];\n"
+        );
+        let slot = size_of::<String>();
+        let charge = (16 * (slot + name.len()) + slot + "literal::case".len()) as u64;
+        let held = cases_within(&text, charge).unwrap();
+        assert_eq!(held.len(), 17);
+        assert_eq!(held.iter().map(String::len).sum::<usize>(), 16_013);
+        let over = charge - 1;
+        let words = format!(
+            "declares a table `const CASES` whose cases hold more than {over} bytes as a \
+             list of names"
+        );
+        assert_eq!(cases_within(&text, over), Err(words));
+        assert_eq!(table_cases(&text).unwrap(), held);
     }
 
     #[test]
