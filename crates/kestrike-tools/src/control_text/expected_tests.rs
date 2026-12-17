@@ -520,9 +520,12 @@ fn path_overrides(source: &str) -> Vec<&str> {
 }
 
 /// Whether `path`, the path of a `#[path]` attribute in a source whose directory stands `depth`
-/// names below the scanned one, names a `.rs` file below the scanned directory by its names
-/// alone. The reader joins such a path to the directory of the source or to one below it, so a
-/// path that stays below from the source's own directory stays below from either.
+/// names below the scanned one, names a file of the extension `rs` below the scanned directory
+/// by its names alone, which is a file the scan reads. The reader joins such a path to the
+/// directory of the source or to one below it, so a path that stays below from the source's own
+/// directory stays below from either. A path that holds a backslash names no such file: the
+/// compiler decodes an escape of the literal where the reader takes the path as it is spelled,
+/// so the two can open two files.
 fn stays_below(depth: usize, path: &str) -> bool {
     let mut depth = Some(depth);
     for part in Path::new(path).components() {
@@ -533,7 +536,7 @@ fn stays_below(depth: usize, path: &str) -> bool {
             Component::RootDir | Component::Prefix(_) => None,
         };
     }
-    depth.is_some() && path.ends_with(".rs")
+    depth.is_some() && Path::new(path).extension() == Some(OsStr::new("rs")) && !path.contains('\\')
 }
 
 /// The count of the `.rs` files below `directory`, and one line for each thing among them that
@@ -595,9 +598,10 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// return that a line comment runs through and one that ends a file are named with the file and
 /// the offset; one ahead of a line feed is no such byte, and a file that is no Rust source is
 /// not read. A `#[path]` attribute is named where its path climbs out of the scanned directory,
-/// starts at the root or names no `.rs` file; one that names a `.rs` file of another crate below
+/// starts at the root or names no file of the extension `rs`, which a file named `.rs` alone is
+/// not, and where it holds an escape; one that names a `.rs` file of another crate below
 /// the directory is not, and neither is one spelled in a comment or in a string. A link to a
-/// directory is named and not entered.
+/// directory is named and not entered, and a link to a file is read as the file.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     let top = Scratch::new("unread-sources");
@@ -608,6 +612,8 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
                      #[path = \"../../../outside.rs\"]\nmod outside;\n\
                      #[path = \"/rooted.rs\"]\nmod rooted;\n\
                      #[path = \"notes.txt\"]\nmod notes;\n\
+                     #[path = \".rs\"]\nmod unnamed;\n\
+                     #[path = \"c\\x61ses.rs\"]\nmod cases;\n\
                      // #[path = \"../../../commented.rs\"]\n\
                      const QUOTED: &str = r#\"#[path = \"../../../quoted.rs\"]\"#;\n";
     for (name, text) in [
@@ -620,16 +626,20 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         fs::write(source.join(name), text).unwrap();
     }
     std::os::unix::fs::symlink(top.0.join("k"), top.0.join("linked")).unwrap();
+    std::os::unix::fs::symlink(source.join("last.rs"), source.join("again.rs")).unwrap();
     let held = [
+        "k/src/again.rs: byte 9",
         "k/src/last.rs: byte 9",
         "k/src/lib.rs: byte 9",
         "k/src/overrides.rs: #[path = \"../../../outside.rs\"]",
+        "k/src/overrides.rs: #[path = \".rs\"]",
         "k/src/overrides.rs: #[path = \"/rooted.rs\"]",
+        "k/src/overrides.rs: #[path = \"c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"notes.txt\"]",
         "linked: a link to a directory",
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (4, held.map(str::to_owned).to_vec())
+        (5, held.map(str::to_owned).to_vec())
     );
 }
