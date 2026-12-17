@@ -48,9 +48,11 @@
 //! the counts the rows give: the hit rows, the sum of their `compared`, the acknowledged fill
 //! rows and, as `read_back`, the acknowledged fills of the steady phase.
 //!
-//! The checks on a samples file's stamps are conditions that every file of a run meets. They
-//! are not a replay of the run: they do not decide whether one run could have written the
-//! whole file, and a file that passes them is read as its stamps state.
+//! The rules on a samples file's stamps are witnesses: each names a turn or a pass that the
+//! file's own stamps show and holds one line to it. They do not decide whether a run could
+//! have written the file, and a file that passes them is read as its stamps state. The checks
+//! of a line's offsets against the workload or the tape, of the first GET's admission and of
+//! the slots and the concurrency stand beside these rules and are not among them.
 
 use std::collections::BTreeSet;
 
