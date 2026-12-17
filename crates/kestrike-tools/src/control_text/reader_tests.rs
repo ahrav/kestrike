@@ -768,6 +768,36 @@ fn a_read_from_one_root_selects_a_function_by_its_whole_listed_name() {
     }
 }
 
+const EDITIONS: &str = concat!(
+    "mod r#gen {\n    #[test]\n    fn inner() {\n        below()\n    }\n}\n\n",
+    "#[test]\nfn r#try() {\n    raw()\n}\n\n",
+    "#[test]\nfn r#dyn() {\n    raw()\n}\n\n",
+    "#[test]\nfn r#type() {\n    keyword()\n}\n\n",
+    "#[test]\nfn r#probe() {\n    word()\n}\n\n",
+    "#[test]\nfn generic() {\n    plain()\n}\n",
+);
+
+/// libtest lists a raw identifier with `r#` where the crate's edition reserves its word. The
+/// editions differ on `async`, `await`, `dyn`, `gen` and `try`, and the reader holds no
+/// crate's edition, so a raw identifier of one of them is listed under neither spelling, as a
+/// function's name and as a module's. A word every edition reserves keeps `r#`, a word none
+/// reserves is listed bare, and a name written with no `r#` is read as written.
+#[test]
+fn a_read_from_one_root_certifies_no_spelling_of_a_raw_name_the_editions_differ_on() {
+    let top = placed_sources("reader-editions", EDITIONS);
+    for id in ["r#gen::inner", "gen::inner", "r#try", "try", "r#dyn", "dyn"] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    for (id, body) in [
+        ("r#type", "keyword()"),
+        ("probe", "word()"),
+        ("generic", "plain()"),
+    ] {
+        let (declared, text) = placed_read(&top.0, id);
+        assert!(declared && text.contains(body), "{id}: {text}");
+    }
+}
+
 const SIGNATURES: &str = concat!(
     "#[test]\nfn sized() -> Result<(), [u8; { 2 }]> {\n    violation()\n}\n\n",
     "#[test]\nfn bounded<const N: usize>() -> u8\nwhere\n    [(); { N }]: Sized,\n",

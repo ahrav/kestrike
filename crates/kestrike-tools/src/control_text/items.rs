@@ -231,9 +231,20 @@ pub(super) fn identifier(text: &str) -> Option<(bool, &str)> {
     Some((raw, &rest[..end]))
 }
 
+/// The words whose keyword status differs among the editions 2015 to 2024: `async`, `await`,
+/// `dyn` and `try` are no reserved words of the first, and `gen` of none ahead of the last.
+/// libtest lists a raw identifier of one with `r#` in an edition that reserves the word and
+/// without it in the others.
+const EDITION_WORDS: &[&str] = &["async", "await", "dyn", "gen", "try"];
+
 /// `lists` compares `name` with libtest's spelling of `word`: its NFC form, with `r#` kept
-/// where `raw` is set and the word is one of [`KEYWORDS`].
+/// where `raw` is set and the word is one of [`KEYWORDS`]. A raw identifier of one of
+/// [`EDITION_WORDS`] lists as no name: its spelling depends on the crate's edition, which the
+/// reader does not hold, so neither spelling is certified.
 pub(super) fn lists(raw: bool, word: &str, name: &str) -> bool {
+    if raw && EDITION_WORDS.contains(&word) {
+        return false;
+    }
     let (kept, bare) = match name.strip_prefix("r#") {
         Some(bare) => (true, bare),
         None => (false, name),
