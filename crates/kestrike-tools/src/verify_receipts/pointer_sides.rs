@@ -268,8 +268,10 @@ impl Side<'_> {
         })?)
     }
 
-    /// `unlisted` names the first entry named `.git` that stands in a directory of the working
-    /// tree at or under one of `paths`, by its path below the top. Git's listings pass over an
+    /// `unlisted` names an entry named `.git` that stands in a directory of the working tree at
+    /// or under one of `paths`, by its path below the top: of several, the least path, so that
+    /// the name is no matter of the order in which a file system lists a directory. Git's
+    /// listings pass over an
     /// entry of that name wherever it stands, a file as a directory, so the untracked listing
     /// names none. Each directory is opened by [`folder`], through no link, and asked for its
     /// entries' names alone: the entry itself is not opened, and a link to a directory is no
@@ -285,6 +287,7 @@ impl Side<'_> {
             Fault::from(Crash::new(Text::from(sentence)))
         };
         let mut pending: Vec<Vec<u8>> = paths.iter().map(|path| path.as_bytes().into()).collect();
+        let mut least: Option<Vec<u8>> = None;
         while let Some(path) = pending.pop() {
             let opened = match folder(self.top, &path) {
                 Ok(opened) => opened,
@@ -297,7 +300,10 @@ impl Side<'_> {
                 let name = entry.file_name();
                 let below = [&path[..], b"/", name.as_bytes()].concat();
                 if name.as_bytes() == DOT_GIT {
-                    return Ok(Some(below));
+                    if least.as_ref().is_none_or(|least| below < *least) {
+                        least = Some(below);
+                    }
+                    continue;
                 }
                 let kind = entry.file_type().map_err(|error| unread(&below, &error))?;
                 if kind.is_dir() {
@@ -308,7 +314,7 @@ impl Side<'_> {
                 }
             }
         }
-        Ok(None)
+        Ok(least)
     }
 
     /// `file` returns the bytes of the regular file at `path`, a [`below`] path: a commit's blob

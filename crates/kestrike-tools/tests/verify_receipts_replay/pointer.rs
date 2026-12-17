@@ -2968,6 +2968,38 @@ fn an_entry_named_dot_git_under_a_frozen_path_is_refused_by_name() {
     assert_eq!(code, 0, "an entry outside the frozen path: {stdout}");
 }
 
+/// Of several entries named `.git` under a frozen path the refusal names the least path,
+/// whatever order the file system lists a directory in. One stands directly in a new directory
+/// and one in a directory below it whose name sorts ahead of `.git`, so a walk that names the
+/// first entry it meets names the greater path in every order of the listing.
+#[test]
+fn of_two_entries_named_dot_git_under_a_frozen_path_the_refusal_names_the_least_path() {
+    let (above, below) = (
+        "verification/e/statements/new/.git",
+        "verification/e/statements/new/-first/.git",
+    );
+    assert!(
+        below < above,
+        "the entry of the lower directory is the least"
+    );
+    let placed = |top: &Path| {
+        for path in [above, below] {
+            let place = top.join(path);
+            let directory = place.parent().expect("the entry stands in a directory");
+            fs::create_dir_all(directory).expect("the directory is made");
+            fs::write(&place, "no repository\n").expect("the entry is written");
+        }
+    };
+    let (code, stdout) = based(&[], placed, |_| ());
+    let named = format!(
+        r#"\"{below}\", under the base's frozen_paths, is an entry named `.git`, which no listing of Git names"#
+    );
+    assert!(
+        code == 1 && stdout.contains(&named),
+        "exit {code}, report {stdout}"
+    );
+}
+
 /// A frozen file rewritten with other bytes of the same count, behind the index's record of its
 /// size and times, is refused by its bytes: in a repository that is set to compare a file with
 /// the index by its size and the second of its last change alone, Git's comparison takes the
