@@ -107,12 +107,12 @@ struct StandIn<'s> {
 }
 
 impl StandIn<'_> {
-    /// A stand-in whose two tools end with exit 0 and whose receipt names the case's workload digest, the digest of the recorded output and a block device of the case's number.
+    /// A stand-in whose two tools end with exit 0 and whose receipt names the case's workload digest, the digest of the recorded output, a block device of the case's number and, as the tool's receipt does, the invocation: fio's program, the output's name and the job text's name in its argument vector and the device's path, each a mark that the stand-in fills with what its run was handed.
     fn whole() -> Self {
         let output = sha256_of(OUTPUT_RECORDED.as_bytes());
         let (workload, job) = (workload_sha256(), sha256_of(b"[prefill]\n"));
         let receipt = format!(
-            r#"{{"form": 1, "workload_sha256": "{workload}", "job_sha256": "{job}", "device": {{"rdev": {NODE}, "type": "block"}}, "output_sha256": "{output}"}}"#
+            r#"{{"form": 1, "workload_sha256": "{workload}", "job_sha256": "{job}", "arguments": ["@FIO@", "--filename=node", "--size=1", "--output-format=json", "--output=@OUTPUT@", "@JOB@"], "device": {{"path": "@DEVICE@", "rdev": {NODE}, "type": "block"}}, "output_sha256": "{output}"}}"#
         );
         Self {
             lines: RAW_LINES,
@@ -133,14 +133,17 @@ impl StandIn<'_> {
         let receipt = match &self.receipt {
             Some(receipt) => {
                 std::fs::write(state.join("receipt.json"), receipt).unwrap();
-                format!("cat {} > \"$receipt\"", named("receipt.json"))
+                format!(
+                    "sed -e \"s|@FIO@|$fio|\" -e \"s|@DEVICE@|$device|\" -e \"s|@JOB@|$job|\" -e \"s|@OUTPUT@|$output|\" {} > \"$receipt\"",
+                    named("receipt.json")
+                )
             }
             None => ":".to_owned(),
         };
         let (run, judged) = self.statuses;
         let script = format!(
-            "#!/bin/sh\necho \"$*\" >> {words}\nword=\"$2\"\nworkload=; job=; output=; receipt=\n\
-             while [ $# -gt 1 ]; do\n  case \"$1\" in --workload) workload=\"$2\";; --job) job=\"$2\";; --output) output=\"$2\";; --receipt) receipt=\"$2\";; esac\n  shift\ndone\n\
+            "#!/bin/sh\necho \"$*\" >> {words}\nword=\"$2\"\nworkload=; job=; output=; receipt=; fio=; device=\n\
+             while [ $# -gt 1 ]; do\n  case \"$1\" in --workload) workload=\"$2\";; --job) job=\"$2\";; --output) output=\"$2\";; --receipt) receipt=\"$2\";; --fio) fio=\"$2\";; --device) device=\"$2\";; esac\n  shift\ndone\n\
              digest() {{ sha256sum < \"$1\" | cut -d' ' -f1 >> {handed}; }}\n\
              case \"$word\" in\n  fio-run)\n    cat {mark} > {marked} 2> /dev/null\n    digest \"$workload\"\n    \
              for name in \"$job\" \"$output\" \"$receipt\" \"$receipt.part\"; do {{ [ -e \"$name\" ] || [ -L \"$name\" ]; }} && exit 1; done\n    \
@@ -158,6 +161,19 @@ impl StandIn<'_> {
 /// The digest of the stand-in for fio that [`StandIn::written`] writes.
 fn fio_sha256() -> String {
     sha256_of(b"#!/bin/sh\nexit 0\n")
+}
+
+/// The receipt that the stand-in writes from `template` in a run over `inputs` with `fio` as fio's program: each mark filled with what the run hands `fio-run`.
+fn receipt_filled(template: &str, inputs: &Inputs, fio: &Path) -> String {
+    let named = |name: &str| {
+        let at = (inputs.state).join(format!("{name}.{}.{}", inputs.run, inputs.cycle));
+        at.to_str().expect("a name in UTF-8").to_owned()
+    };
+    template
+        .replace("@FIO@", fio.to_str().expect("a path in UTF-8"))
+        .replace("@DEVICE@", inputs.device.to_str().expect("a path in UTF-8"))
+        .replace("@JOB@", &named(JOB))
+        .replace("@OUTPUT@", &named(OUTPUT))
 }
 
 fn words(state: &Path) -> Vec<String> {
@@ -1317,7 +1333,8 @@ fn an_output_and_a_receipt_swapped_under_the_judge_reach_neither_the_judge_nor_t
         read[2], first,
         "the judge read the output this entry sealed"
     );
-    assert_eq!(read[3], sha256_of(whole.as_bytes()), "and its receipt");
+    let filled = receipt_filled(&whole, &inputs, &fio);
+    assert_eq!(read[3], sha256_of(filled.as_bytes()), "and its receipt");
     assert_eq!(ended.record["raw"]["output_sha256"], json!(read[2]));
     assert_eq!(ended.record["raw"]["receipt_sha256"], json!(read[3]));
 }
@@ -1928,6 +1945,52 @@ fn the_node_s_check_reads_no_byte_of_the_volume() {
     }
     let opened: fn(&Path) -> Option<(u64, bool)> = node_opened;
     assert_eq!(opened(Path::new("/nonexistent/node")), None);
+}
+
+/// A receipt is held to the invocation this run handed `fio-run`. A stand-in `fio-run` ends with exit 0 and leaves an output and a receipt whose digests agree with each other, with the workload and with the saved job text, and whose device is a block device of the probed number; where that receipt names another cycle's output, another cycle's job text, another program as fio or another path as the device, it is a receipt of another invocation: the run ends with exit 1 and no line, the judge is not started, and the mark leaves, since the end of `fio-run` was read. The receipt that names what the run handed prints the eight lines.
+#[test]
+fn a_receipt_of_another_invocation_ends_the_run_ahead_of_the_judge() {
+    let template = StandIn::whole().receipt.expect("a receipt");
+    let invocation =
+        "the receipt names another fio, output or job text than this run handed fio-run";
+    let device = "the receipt names another device than the block node of the probed volume";
+    let rows = [
+        (
+            "--output=@OUTPUT@",
+            "--output=@OUTPUT@.older",
+            Some(invocation),
+        ),
+        ("\"@JOB@\"]", "\"@JOB@.older\"]", Some(invocation)),
+        ("[\"@FIO@\"", "[\"@FIO@.other\"", Some(invocation)),
+        ("\"--size=1\", ", "", Some(invocation)),
+        (
+            "\"path\": \"@DEVICE@\"",
+            "\"path\": \"@DEVICE@p1\"",
+            Some(device),
+        ),
+        ("@FIO@", "@FIO@", None),
+    ];
+    for (stood, stands, cut) in rows {
+        assert!(template.contains(stood), "{stood}");
+        let state = Dir::new();
+        let inputs = characterizing(state.path());
+        let tool = StandIn {
+            receipt: Some(template.replacen(stood, stands, 1)),
+            ..StandIn::whole()
+        };
+        let ended = ended(&inputs, &tool);
+        let started = words(state.path());
+        assert_eq!(ended.record["cut"], json!(cut), "{stands}");
+        assert!(!state.path().join(MARK).exists(), "{stands}: the mark left");
+        match cut {
+            Some(_) => {
+                assert_eq!((ended.exit, ended.measures.len()), (1, 0), "{stands}");
+                assert_eq!(started.len(), 1, "{stands}: no judge: {started:?}");
+                assert_eq!(ended.record["raw"]["lines"], Value::Null, "{stands}");
+            }
+            None => assert_eq!((ended.exit, ended.measures.len()), (0, 8)),
+        }
+    }
 }
 
 /// The node is held to the probed volume again behind `fio-run`, ahead of the judge. A stand-in `fio-run` ends with exit 0 and a receipt of the probed number; where the check behind it then gives another number, as a name that the kernel gave another volume during the run would, and where it refuses the node, as a name that shows another serial under the same number would, the run ends with exit 1 and no line, the judge is not started, and the mark leaves, since the end of `fio-run` was read. With the check giving the number of the run's start the same stand-in prints the eight lines.

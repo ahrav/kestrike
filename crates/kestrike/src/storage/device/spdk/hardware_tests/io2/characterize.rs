@@ -141,7 +141,8 @@ back between them is not seen. The operator keeps fio's path and its bytes uncha
 until the run ends, and RECORD's digest of fio is of the file as the two reads found it.
 Behind fio-run this entry reads O and R once, through the directory its lock holds, and seals what it
 read: P and Q are those sealed copies. The receipt is held to the digests of W and of P ahead of the judge,
-the judge is handed P and Q, and RECORD states their digests, so the lines are of the bytes the digests
+and to the names of F, D, J and O as this entry handed them to fio-run, so a receipt of another run or
+cycle gives no line; equal names authenticate no receipt. The judge is handed P and Q, and RECORD states their digests, so the lines are of the bytes the digests
 name. A change of O or R behind that read reaches neither the judge nor RECORD.
 Ahead of fio-run this entry writes cell-unstopped in the state directory, the cell's mark of an unproven
 stop, with this boot's id. It removes the mark behind the two commands, still under its lock, only where the
@@ -629,6 +630,7 @@ impl Raw<'_> {
             &receipt_read,
             (self.workload.sha256(), &job_sha256, ran.sha256()),
             self.rdev,
+            [fio, &inputs.device, &job, &output],
         )?;
         let stated = Pinned::of(&receipt_read)
             .map_err(|error| format!("{}: {:?}", names[2], error.kind()))?;
@@ -828,11 +830,12 @@ fn member<'m>(members: &'m [(String, json::Value)], key: &str) -> Option<&'m jso
     (members.iter().find(|(name, _)| name == key)).map(|(_, value)| value)
 }
 
-/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, its `job_sha256` is the digest of the job text as it stands saved under the run's name, its `output_sha256` is the digest of fio's output as this case read and sealed it, and its `device` is a block device of the number `rdev`, the number the node was held to ahead of the run. That device is what `fio-run` read through its own opens of the name: a run whose `fio-run` opened a node of another type or number prints no line. The receipt shows neither which device fio opened nor a serial, so a node that stood at the name for fio's open alone, and another volume under the same number, pass this check; the serial under that number is held by the driver's second check of the node behind `fio-run`. The saved job text is held to the text the receipt hashes; that shows the file as it stands behind the run, and does not show which bytes fio opened at its name. The receipt's other members are the tool's own and are not compared here: its argument vector, and the path, the word and the length of its device. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run. The receipt is read by the cell's own reader of JSON, which refuses a key that repeats in an object: a receipt that states a member twice is read as no receipt, where a reader that keeps the last member would hold it to that one.
+/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, its `job_sha256` is the digest of the job text as it stands saved under the run's name, its `output_sha256` is the digest of fio's output as this case read and sealed it, and its `device` is a block device of the number `rdev`, the number the node was held to ahead of the run. That device is what `fio-run` read through its own opens of the name: a run whose `fio-run` opened a node of another type or number prints no line. The receipt shows neither which device fio opened nor a serial, so a node that stood at the name for fio's open alone, and another volume under the same number, pass this check; the serial under that number is held by the driver's second check of the node behind `fio-run`. The saved job text is held to the text the receipt hashes; that shows the file as it stands behind the run, and does not show which bytes fio opened at its name. The receipt is also held to this invocation by the four names in `handed`, fio's program, the device, the job text and the output, as this run handed them to `fio-run`: the first word of its argument vector is fio's program, the fifth names the output, the sixth is the job text, and its device's path is the device, so a receipt and an output of another run or cycle, which name other files, give no line. Equal names do not authenticate a receipt, and a pair of the same names that was moved away and put back is not told from the run's own. The receipt's other members are the tool's own and are not compared here: its form and status, the second, third and fourth words of its argument vector, which the judge holds to the device's word and the workload's span, and the word, the length and the file identity of its device. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run. The receipt is read by the cell's own reader of JSON, which refuses a key that repeats in an object: a receipt that states a member twice is read as no receipt, where a reader that keeps the last member would hold it to that one.
 fn receipt_bound(
     receipt: &[u8],
     (workload, job, output): (&str, &str, &str),
     rdev: u64,
+    handed: [&Path; 4],
 ) -> Result<(), String> {
     use json::Value as Read;
     let members = match json::parse(receipt) {
@@ -849,13 +852,35 @@ fn receipt_bound(
     if !digest("job_sha256", job) {
         return Err("the receipt names another job text than the saved one".to_owned());
     }
+    let [fio_at, device_at, job_at, output_at] = handed.map(Path::to_str);
+    let named = |value: Option<&Read>, prefix: &str, held: Option<&str>| {
+        let stated = match value {
+            Some(Read::Text(stated)) => stated.strip_prefix(prefix),
+            _ => None,
+        };
+        held.is_some() && stated == held
+    };
+    let words: &[Read] = match member(&members, "arguments") {
+        Some(Read::Array(words)) => words,
+        _ => &[],
+    };
+    let invoked = words.len() == 6
+        && named(words.first(), "", fio_at)
+        && named(words.get(4), "--output=", output_at)
+        && named(words.get(5), "", job_at);
+    if !invoked {
+        return Err(
+            "the receipt names another fio, output or job text than this run handed fio-run"
+                .to_owned(),
+        );
+    }
     let node: &[(String, Read)] = match member(&members, "device") {
         Some(Read::Object(node)) => node,
         _ => &[],
     };
     let block = matches!(member(node, "type"), Some(Read::Text(kind)) if kind == "block");
     let numbered = matches!(member(node, "rdev"), Some(Read::Integer(number)) if *number == rdev);
-    match block && numbered {
+    match block && numbered && named(member(node, "path"), "", device_at) {
         true => Ok(()),
         false => Err(
             "the receipt names another device than the block node of the probed volume".to_owned(),
