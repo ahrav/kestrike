@@ -6945,6 +6945,23 @@ fn a_file_two_modules_of_one_crate_include_fails_the_scan() {
             &["part.rs: an included file stands in more than one module"],
         );
     }
+    let root = [
+        ("lib.rs", "include!(\"mod.rs\"); mod x;"),
+        (
+            "x.rs",
+            "include!(\"mod.rs\"); pub fn run() { emit(\"uncataloged\"); }",
+        ),
+        (
+            "mod.rs",
+            "fn emit(rule: &'static str) { Failure::Violation(0, rule); }",
+        ),
+    ];
+    for prune in [false, true] {
+        assert_ast_refusals(
+            &ast_fixture(&root, prune).scan(),
+            &["mod.rs: an included file stands in more than one module"],
+        );
+    }
 }
 
 #[test]
