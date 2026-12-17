@@ -347,17 +347,28 @@ fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
 
 /// `saved_join_only` returns, sorted, the ids of the shape-valid Quint records that no external
 /// gate withholds while [`quint_shards_uploaded`] answers false for the workflow's
-/// `evidence-quint` upload, and no id once it answers true.
+/// `evidence-quint` upload, and no id once it answers true. Under either answer it holds the
+/// `blocked` mapping of the Quint declaration to [`quint_gates`]: through [`quint_blocks`]
+/// where the upload answers false, and over a declaration the checkout holds where it answers
+/// true, so a checkout with no declaration names no id under an upload that lists the
+/// directory.
 ///
 /// # Errors
 ///
-/// `saved_join_only` propagates the faults of [`quint_shards_uploaded`] and [`quint_blocks`].
+/// `saved_join_only` propagates the fault of [`quint_shards_uploaded`]. Where the upload
+/// answers true, it returns the fault of the declaration's status, the crash of a declaration
+/// that stands and cannot be read, and the fault of [`quint_gates`]. Where the upload answers
+/// false, it propagates the faults of [`records_of`] and [`quint_blocks`].
 pub(super) fn saved_join_only(
     top: &Path,
     catalog: &Value,
     fuzz: &[Text],
 ) -> Result<Vec<Text>, Fault> {
     if quint_shards_uploaded(top)? {
+        let declared = path(top, QUINT);
+        if crate::ownership::status(&declared)?.is_some() {
+            quint_gates(&read_json(&declared)?)?;
+        }
         return Ok(Vec::new());
     }
     let records: Vec<Value> = records_of(catalog)?

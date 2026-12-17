@@ -428,6 +428,16 @@ const BEHIND_UPLOAD: &str = "\
           path: ${{ steps.prepare.outputs.path }}/shards
 ";
 
+/// A workflow whose `evidence-quint` upload lists each of `paths` below the join's evidence
+/// directory, with what stands behind the list in the committed workflow.
+fn quint_workflow(paths: &[&str]) -> String {
+    let listed: String = paths
+        .iter()
+        .map(|path| format!("            ${{{{ steps.prepare.outputs.path }}}}/{path}\n"))
+        .collect();
+    format!("{QUINT_UPLOAD}{listed}{BEHIND_UPLOAD}")
+}
+
 /// The admission reads the upload of the Quint join's evidence by its path list alone. The
 /// upload carries the shard runs where a listed path ends in the shards directory once the
 /// blanks and the separators behind it are dropped, as the upload action drops them: the
@@ -473,12 +483,7 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
         (&["receipt.json"], false),
     ];
     for (paths, carried) in shapes {
-        let listed: String = paths
-            .iter()
-            .map(|path| format!("            ${{{{ steps.prepare.outputs.path }}}}/{path}\n"))
-            .collect();
-        fs::write(&workflow, format!("{QUINT_UPLOAD}{listed}{BEHIND_UPLOAD}"))
-            .expect("the workflow is written");
+        fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
         assert_eq!(uploaded(&scratch.0), Ok(carried), "{paths:?}");
         let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
         let wanted: &[&str] = if carried { &[] } else { &["joined"] };
@@ -496,4 +501,51 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
                 .to_owned()
         )
     );
+}
+
+/// The admission holds the `blocked` mapping of the Quint declaration to the lane's own
+/// validation whatever the upload lists. A mapping that names an undeclared case, an empty
+/// gate, or a case beside no `tests` member is the same fault under an upload that lists the
+/// shards directory as under one that lists the saved files alone, with no Quint record in the
+/// catalog. A checkout with no declaration is admitted under an upload that lists the
+/// directory and names no record.
+#[test]
+fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_shards_directory() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let [workflow, declaration] = [WORKFLOW, QUINT].map(|name| scratch.0.join(name));
+    for file in [&workflow, &declaration] {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+    }
+    let catalog = json::parse(r#"{"records": []}"#).expect("a catalog");
+    let named = |top: &Path| saved_join_only(top, &catalog, &[]).map_err(|fault| fault.to_string());
+    let undeclared = "Crash: the blocked mapping names an undeclared case or empty gate";
+    let malformed = [
+        (
+            r#"{"tests": ["unit::held"], "blocked": {"unit::other": "a gate"}}"#,
+            undeclared,
+        ),
+        (
+            r#"{"tests": ["unit::held"], "blocked": {"unit::held": ""}}"#,
+            undeclared,
+        ),
+        (
+            r#"{"blocked": {"unit::held": "a gate"}}"#,
+            "KeyError: 'tests'",
+        ),
+    ];
+    let lists: [&[&str]; 2] = [&["receipt.json", "shards"], &["receipt.json"]];
+    for (declared, fault) in malformed {
+        fs::write(&declaration, declared).expect("the declaration is written");
+        for paths in lists {
+            fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+            assert_eq!(
+                named(&scratch.0),
+                Err(fault.to_owned()),
+                "{declared} {paths:?}"
+            );
+        }
+    }
+    fs::remove_file(&declaration).expect("the declaration is removed");
+    fs::write(&workflow, quint_workflow(lists[0])).expect("the workflow is written");
+    assert_eq!(named(&scratch.0), Ok(Vec::new()));
 }
