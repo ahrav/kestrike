@@ -4,6 +4,7 @@
 //! reader that asks whether such a target holds a cited case asks this table for the case
 //! itself, and not the source for the same spelling.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -156,6 +157,17 @@ fn interpreter_line(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `Place` identifies the unique `const CASES` table in the source text.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// The names of the inline modules that enclose the table, outermost first and as
+    /// libtest lists them. A root-level table has an empty `modules` path.
+    pub modules: Vec<String>,
+    /// The span of the scope that holds the table: the text between the braces of the
+    /// innermost enclosing module, or the whole text for a root-level table.
+    pub scope: Range<usize>,
+}
+
 /// `table_place` returns where the one table `const CASES` of `text` stands: the names of the
 /// inline modules that enclose it, outermost first and as libtest lists them, and none for a
 /// table at the text's outer depth. A reader follows those modules from the root for one
@@ -168,7 +180,7 @@ fn interpreter_line(text: &str) -> Result<(), String> {
 /// table inside a function's body, a macro's input or another group that is no inline
 /// module, a module whose name no listing spells, and a table whose own item carries an
 /// attribute, which can take the table out of a build and which no reader weighs.
-pub(crate) fn table_place(text: &str) -> Result<Vec<String>, String> {
+pub(crate) fn table_place(text: &str) -> Result<Place, String> {
     interpreter_line(text)?;
     let masked = code(text);
     let mut tables = TABLE.find_iter(&masked);
@@ -195,16 +207,18 @@ pub(crate) fn table_place(text: &str) -> Result<Vec<String>, String> {
         }
     }
     let unread = || "declares its table `const CASES` inside a group that is no inline module";
-    let mut names = Vec::new();
+    let mut modules = Vec::new();
+    let mut scope = 0..text.len();
     for brace in open {
         let brace = brace.ok_or_else(unread)?;
         let named = NAMED
             .captures(&masked[..brace])
             .and_then(|found| found.get(1));
         let name = named.and_then(|named| listed_name(&text[named.range()]));
-        names.push(name.ok_or_else(unread)?);
+        modules.push(name.ok_or_else(unread)?);
+        scope = brace + 1..group_end(&masked, brace).ok_or_else(unread)? - 1;
     }
-    Ok(names)
+    Ok(Place { modules, scope })
 }
 
 /// `table_cases` returns the names of the cases of the one table `const CASES` that `text`
@@ -289,6 +303,10 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::{table_cases, table_place};
+
+    fn modules(text: &str) -> Result<Vec<String>, String> {
+        table_place(text).map(|place| place.modules)
+    }
 
     const TABLE: &str = concat!(
         "mod cases {\n",
@@ -423,7 +441,7 @@ mod tests {
             let unbound = |words: &String| words.contains("by `NAME`");
             assert!(read.as_ref().is_err_and(unbound), "{spelled}: {read:?}");
             let own = format!("{spelled} const CASES: [Case; 0] = [];\n");
-            assert_eq!(table_place(&own), Ok(Vec::new()), "{spelled}");
+            assert_eq!(modules(&own), Ok(Vec::new()), "{spelled}");
             let placed = table_place(&format!("#[cfg(any())]\n{own}"));
             assert!(placed.is_err(), "{spelled}: {placed:?}");
         }
@@ -442,7 +460,7 @@ mod tests {
         ] {
             let words = table_cases(&first).unwrap_err();
             assert!(words.contains("an interpreter line"), "{first}: {words}");
-            assert_eq!(table_place(&first), Err(words), "{first}");
+            assert_eq!(modules(&first), Err(words), "{first}");
         }
         for head in [
             "",
@@ -454,7 +472,7 @@ mod tests {
         ] {
             let text = format!("{head}{named}{table}");
             assert_eq!(table_cases(&text).unwrap(), ["plain::case"], "{head:?}");
-            assert_eq!(table_place(&text), Ok(Vec::new()), "{head:?}");
+            assert_eq!(modules(&text), Ok(Vec::new()), "{head:?}");
         }
     }
 
@@ -481,17 +499,21 @@ mod tests {
     /// input have no place the reader takes.
     #[test]
     fn the_table_s_place_is_the_chain_of_inline_modules_around_it() {
-        assert_eq!(table_place(TABLE), Ok(vec!["cases".to_owned()]));
-        assert_eq!(
-            table_place("const CASES: [Case; 0] = [];\n"),
-            Ok(Vec::new())
-        );
+        assert_eq!(modules(TABLE), Ok(vec!["cases".to_owned()]));
+        assert_eq!(modules("const CASES: [Case; 0] = [];\n"), Ok(Vec::new()));
         let nested = concat!(
             "mod before {}\n#[cfg(test)]\nmod outer {\n    fn f() {}\n    pub mod r#type {\n",
             "        /// The cases.\n        pub(crate) const CASES: [Case; 0] = [];\n    }\n}\n",
         );
         let expected = vec!["outer".to_owned(), "r#type".to_owned()];
-        assert_eq!(table_place(nested), Ok(expected));
+        assert_eq!(modules(nested), Ok(expected));
+        let body =
+            "\n        /// The cases.\n        pub(crate) const CASES: [Case; 0] = [];\n    ";
+        assert_eq!(&nested[table_place(nested).unwrap().scope], body);
+        let held = "mod cases {".len()..TABLE.len() - "}\n".len();
+        assert_eq!(table_place(TABLE).unwrap().scope, held);
+        let outer = "const CASES: [Case; 0] = [];\n";
+        assert_eq!(table_place(outer).unwrap().scope, 0..outer.len());
         for text in [
             "#[cfg(any())]\nconst CASES: [Case; 0] = [];\n",
             "#[cfg(any())] pub(crate) const CASES: [Case; 0] = [];\n",

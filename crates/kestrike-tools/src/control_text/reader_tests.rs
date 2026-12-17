@@ -941,6 +941,76 @@ fn a_read_from_one_root_lets_no_second_declaration_of_a_module_answer() {
     assert!(declared && text.contains("only()"), "{text}");
 }
 
+#[test]
+fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_other() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start, constant_gate};
+
+    let table = |case: &str| format!("pub const CASES: [Case; 1] = [(\"{case}\", run)];\n");
+    let main = "fn main() {\n    run(&cases::CASES);\n}\n";
+    let disabled = format!(
+        "#[cfg(any())]\nmod cases {{\n    {}}}\n",
+        table("inline::case")
+    );
+    let filed = format!("{disabled}mod cases;\n{main}");
+    let sole = format!("mod cases {{\n    {}}}\n{main}", table("sole::case"));
+    let linux = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
+    let worker = format!(
+        "{linux}\nmod cases {{\n    {}    mod contract {{\n        include!(\"part.rs\");\n    }}\n}}\n{main}",
+        table("worker::case")
+    );
+    let stub = format!(
+        "{linux}\nmod cases {{\n    {}}}\n#[cfg(not(unix))]\nmod cases {{}}\n{main}",
+        table("live::case")
+    );
+    let attributed = format!("#[cfg(unix)]\n{}", table("attributed::case"));
+    let spliced = format!(
+        "mod cases {{\n    include!(\"part.rs\");\n    {}}}\n{main}",
+        table("spliced::case")
+    );
+    let top = planted(
+        "reader-table-origin",
+        &[
+            ("crates/gated/tests/probe.rs", filed.as_str()),
+            ("crates/gated/tests/cases.rs", attributed.as_str()),
+            ("crates/other/tests/probe.rs", filed.as_str()),
+            ("crates/other/tests/cases.rs", table("other::case").as_str()),
+            ("crates/left/tests/probe.rs", disabled.as_str()),
+            ("crates/sole/tests/probe.rs", sole.as_str()),
+            ("crates/worker/src/worker.rs", worker.as_str()),
+            ("crates/worker/src/part.rs", "fn part() {}\n"),
+            ("crates/spliced/src/worker.rs", spliced.as_str()),
+            ("crates/spliced/src/part.rs", "fn part() {}\n"),
+            ("crates/stub/tests/probe.rs", stub.as_str()),
+        ],
+    );
+    let mut reader = Reader::new(&top.0);
+    let mut read = |krate: &str, start| {
+        let gate = &mut |attributes: &str| match attributes {
+            run if run.contains("linux") || run.contains("cfg(unix)") => Some(true),
+            run if run.contains("not(unix)") => Some(false),
+            run => constant_gate(run),
+        };
+        reader
+            .cases_from(OsStr::new(krate), start, "", gate)
+            .unwrap()
+    };
+    let target = Start::Target("probe");
+    let elsewhere = "declares its table `const CASES` in an inline module whose text the build \
+                     reaches by no walk of the module's path: a second declaration of a module \
+                     on the way stands in its place, or the module includes a sibling file";
+    assert_eq!(read("gated", target), Err(elsewhere.to_owned()));
+    assert_eq!(read("other", target), Err(elsewhere.to_owned()));
+    let left = "declares its table `const CASES` in a module that the build leaves out";
+    assert_eq!(read("left", target), Err(left.to_owned()));
+    assert_eq!(read("sole", target), Ok(vec!["sole::case".to_owned()]));
+    let source = Start::Source("worker.rs");
+    assert_eq!(read("worker", source), Ok(vec!["worker::case".to_owned()]));
+    assert_eq!(read("spliced", source), Err(elsewhere.to_owned()));
+    assert_eq!(read("stub", target), Ok(vec!["live::case".to_owned()]));
+}
+
 const NAMES: &str = concat!(
     "mod keyword {\n    #[test]\n    fn r#type() {\n        raw_keyword()\n    }\n}\n\n",
     "mod word {\n    #[test]\n    fn r#probe() {\n        raw_word()\n    }\n}\n\n",

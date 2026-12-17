@@ -290,6 +290,10 @@ impl<'a> Reader<'a> {
     /// in a module that the build leaves out, or the table is in a form the reader does not
     /// read.
     ///
+    /// The walk returns the table's cases when the reached scope's text matches the text of
+    /// the module that holds the table in the root. A scope of another declaration of that
+    /// module, or of the module with a sibling file spliced into it, gives an inner `Err`.
+    ///
     /// # Errors
     ///
     /// The errors of [`Self::control_text_in`] for the root's read and for the walk to the
@@ -310,15 +314,24 @@ impl<'a> Reader<'a> {
             ));
         };
         let place = match table_place(&root.text) {
-            Ok(place) if place.is_empty() => return Ok(table_cases(&root.text)),
+            Ok(place) if place.modules.is_empty() => return Ok(table_cases(&root.text)),
             Ok(place) => place,
             Err(unread) => return Ok(Err(unread)),
         };
         // The table's own module is the scope that the path of its enclosing modules reaches.
-        let table = format!("{}::CASES", place.join("::"));
+        let table = format!("{}::CASES", place.modules.join("::"));
+        let held = &root.text[place.scope];
         let scopes = self.rooted(&table, crate_name, start, build, gate)?;
         Ok(match &scopes[..] {
-            [module] => table_cases(&module.text),
+            // A second declaration along `place.modules` can lead the walk to different
+            // module text.
+            [module] if module.text == held => table_cases(&module.text),
+            [_] => Err(
+                "declares its table `const CASES` in an inline module whose text the build \
+                 reaches by no walk of the module's path: a second declaration of a module \
+                 on the way stands in its place, or the module includes a sibling file"
+                    .to_owned(),
+            ),
             [] => Err(
                 "declares its table `const CASES` in a module that the build leaves out".to_owned(),
             ),
