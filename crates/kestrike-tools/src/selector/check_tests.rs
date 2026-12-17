@@ -695,7 +695,8 @@ fn a_cited_test_of_net_unit_missing_from_its_entry_is_a_problem() {
 const STORAGE_UNIT_TESTS: [&str; 5] = ["ordinary", "kestrike", "required", "storage_unit", "tests"];
 
 /// A name in a module of `storage` that `storage_unit` builds. No source defines a test of this
-/// name, so no record can cite it.
+/// name and no list of the committed inventory names it; while both hold, the admission refuses a
+/// record that cites it.
 const MOVED: &str = "storage::hit_tests::a_case_no_source_defines";
 
 /// A scratch top is no Git checkout, so the check of one holds the measure tick rule's fault beside
@@ -915,7 +916,8 @@ fn a_module_of_storage_that_loses_its_unit_test_or_hands_it_elsewhere_is_a_probl
 }
 
 /// A name in a module of `storage` that the library's target keeps. No source defines a test of
-/// this name, so no record can cite it.
+/// this name and no list of the committed inventory names it; while both hold, the admission
+/// refuses a record that cites it.
 const KEPT: &str = "storage::gate::tests::a_case_no_record_names";
 
 #[test]
@@ -989,20 +991,32 @@ fn a_name_that_reaches_a_test_of_storage_in_another_target_than_its_own_is_a_pro
     }
 }
 
-/// A record's citation exempts no name from the rule. `MOVED` is a name no record can cite, so the
-/// cases that read it pass a rule that holds uncited names alone. This case takes the first test of
-/// the committed `storage_unit` entry that a record of the workspace job cites to three places on
-/// the library's side: the asan entry's library tests, a registry row of the library's target and
-/// a list of names a lane runs there.
+/// A record's citation exempts no name from the rule. No record cites `MOVED` or `KEPT`, so the
+/// cases that read them pass a rule that holds uncited names alone. A test that a record of the
+/// workspace job cites is a problem at four places: a test of `storage_unit` in the asan entry's
+/// library tests, in a registry row of the library's target and in a lane's list of names, and a
+/// test that the library's target keeps in `storage_unit`'s tests.
 #[test]
-fn a_cited_test_of_storage_unit_named_on_the_library_s_side_is_a_problem() {
+fn a_cited_test_of_storage_named_in_another_target_than_its_own_is_a_problem() {
     const INVENTORY: &str = "scripts/test-inventory.json";
-    let cited = super::cited(&Top::new().loaded());
+    let asan = Top::new();
+    let cited = super::cited(&asan.loaded());
     let moved = committed_names(&STORAGE_UNIT_TESTS)
         .into_iter()
         .find(|test| cited.contains(&Text::from(test.as_str())))
         .expect("storage_unit's committed tests hold one that a record of the workspace job cites");
-    let asan = Top::new();
+    let kept = cited
+        .iter()
+        .filter_map(Text::to_str)
+        .find(|test| {
+            super::STORAGE_LIBRARY
+                .iter()
+                .any(|(_, prefix)| test.starts_with(prefix))
+        })
+        .expect(
+            "a record of the workspace job cites a test of storage that the library's target keeps",
+        )
+        .to_owned();
     asan.edit(INVENTORY, |inventory| {
         push_name(
             inventory,
@@ -1010,8 +1024,8 @@ fn a_cited_test_of_storage_unit_named_on_the_library_s_side_is_a_problem() {
             &moved,
         );
     });
-    let row = Top::new();
-    row.edit("scripts/test-registry.json", |registry| {
+    let miri = Top::new();
+    miri.edit("scripts/test-registry.json", |registry| {
         let mut row = first_row(registry, "miri", "kestrike").clone();
         set(&mut row, "id", &moved);
         rows(registry).push(row);
@@ -1020,7 +1034,12 @@ fn a_cited_test_of_storage_unit_named_on_the_library_s_side_is_a_problem() {
     lane.edit(INVENTORY, |inventory| {
         push_name(inventory, &["miri_sweep", "tests"], &moved);
     });
-    let found = [&asan, &row, &lane].map(|scratch| rule(scratch, super::storage_unit_cited));
+    let entry = Top::new();
+    entry.edit(INVENTORY, |inventory| {
+        push_name(inventory, &STORAGE_UNIT_TESTS, &kept);
+    });
+    let found =
+        [&asan, &miri, &lane, &entry].map(|scratch| rule(scratch, super::storage_unit_cited));
     assert_eq!(
         found,
         [
@@ -1032,6 +1051,9 @@ fn a_cited_test_of_storage_unit_named_on_the_library_s_side_is_a_problem() {
             )],
             [format!(
                 "the test {moved} of storage that a lane runs in the library's target by name builds in storage_unit"
+            )],
+            [format!(
+                "storage_unit's tests in scripts/test-inventory.json name {kept}, which the target does not build"
             )],
         ]
     );
