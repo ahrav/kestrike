@@ -5780,11 +5780,12 @@ fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_t
 /// The bar holds the records to the ones the sizing read, at a fresh sequence's listing and at the connect. The
 /// preparation sizes this host as an owner over records its checks pass, and the role is unchanged, so the
 /// role's bar passes. Where the shard record changes between the tenure's two reads to a page cap the sizing
-/// refuses, or a coverage page saturates there, the fresh sequence is answered no listing: the tenure is coded
-/// `sizing`, or by the page check's own code, with no driver start, no attempt in the shard record, and the
-/// store's records and the host-local record as the second read found them. Where a coverage page saturates
-/// behind the listing, the connect is barred with no driver start, behind the sequence's persist and its bump,
-/// which is the bar's stated limit.
+/// refuses, or a coverage page saturates there, or the page is gone from the store there, the fresh sequence is
+/// answered no listing: the tenure is coded `sizing`, by the page check's own code, or by the store's code for
+/// the page's read, with no driver start, no attempt in the shard record, and the store's records and the
+/// host-local record as the second read found them. Where a coverage page saturates behind the listing, the
+/// connect is barred with no driver start, behind the sequence's persist and its bump, which is the bar's
+/// stated limit.
 #[test]
 fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect() {
     let one_tenure = crate::storage::page_coverage::page_len(PATTERN.invalidations as usize);
@@ -5814,9 +5815,13 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
     let saturated = std::fs::read(store_file(&twin, "page-1-0")).unwrap();
 
     let arena = shape().arena(TestPlatform::heap(4096));
+    // Each row puts the bytes it names into the store's file between the tenure's two reads, or removes the
+    // file where it names none. The store answers the read of a page it tracked and no longer holds as a
+    // regression.
     let rows = [
-        ("shard-1", &capped, "sizing"),
-        ("page-1-0", &saturated, "sizing-pages"),
+        ("shard-1", Some(&capped), "sizing"),
+        ("page-1-0", Some(&saturated), "sizing-pages"),
+        ("page-1-0", None, "StoreError::Regression"),
     ];
     for (name, bytes, code) in rows {
         let setup = owner_setup();
@@ -5832,13 +5837,17 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
             "premise: the sizing passes the first read's record"
         );
         let ours = store_file(&setup, name);
-        assert_ne!(&std::fs::read(&ours).unwrap(), bytes, "premise: {name}");
+        let held = std::fs::read(&ours).unwrap();
+        assert_ne!(Some(&held), bytes, "premise: {name}");
         let local = local_file(&setup);
         let found = Rc::new(std::cell::RefCell::new(None));
-        let (finds, state, written) = (Rc::clone(&found), setup.state.clone(), bytes.clone());
+        let (finds, state, written) = (Rc::clone(&found), setup.state.clone(), bytes.cloned());
         super::owner::PREPARED.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                std::fs::write(&ours, &written).unwrap();
+                match &written {
+                    Some(written) => std::fs::write(&ours, written).unwrap(),
+                    None => std::fs::remove_file(&ours).unwrap(),
+                }
                 let twice = finds.borrow_mut().replace(store_in(&state));
                 assert!(twice.is_none(), "the tenure prepares once");
             }));

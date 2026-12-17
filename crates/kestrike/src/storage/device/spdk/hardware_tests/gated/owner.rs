@@ -995,7 +995,7 @@ fn prepared(
         return Err(Ending::named("sizing-pages")(why));
     }
     if ours {
-        pages_hold(&mut client, &record)?;
+        pages_hold(&mut client, &record).map_err(Unsized::ending)?;
     }
     let storage = match (built, ours) {
         (Some(storage), _) => Ok(storage),
@@ -1019,28 +1019,41 @@ fn prepared(
     })
 }
 
+/// What a bar found where the records do not stand as the owner-only sizing checks of `prepared` read them.
+enum Unsized {
+    /// The bar read the role or the records otherwise than the sizing did; a coverage page the store answers as
+    /// absent, as regressed or as bytes that do not decode is such a record. The listing and the connect refuse.
+    Otherwise(Ending),
+    /// The bar could not read the store. The connect alone refuses.
+    Unread(Ending),
+}
+
+impl Unsized {
+    fn ending(self) -> Ending {
+        match self {
+            Self::Otherwise(ending) | Self::Unread(ending) => ending,
+        }
+    }
+}
+
 /// Whether the records stand as the owner-only sizing checks of `prepared` read them: the shard record's reach,
 /// page count and page cap, the volume record's layout, and coverage pages inside their cap.
 fn sized_still(
     lock: &crate::bind::OwnerLock,
     holder: &Holder,
     (sized, layout): &(ShardRecord, Layout),
-) -> Result<(), Ending> {
-    let (mut client, (shard, ..)) =
-        crate::soak::gated_client(lock).map_err(Ending::named("store"))?;
+) -> Result<(), Unsized> {
+    let (mut client, (shard, ..)) = crate::soak::gated_client(lock)
+        .map_err(|error| Unsized::Unread(Ending::named("store")(error)))?;
     let (_, recorded, record) = crate::host::survey(&mut client, shard, holder)
-        .map_err(|error| Ending::clean(store_code(&error)))?;
+        .map_err(|error| Unsized::Unread(Ending::clean(store_code(&error))))?;
     let read = (record.reach, record.pages, record.page_cap);
     if read != (sized.reach, sized.pages, sized.page_cap) || recorded.layout != *layout {
         let why = "the records the sizing read stand otherwise".to_owned();
-        return Err(Ending::named("sizing")(why));
+        return Err(Unsized::Otherwise(Ending::named("sizing")(why)));
     }
     pages_hold(&mut client, &record)
 }
-
-/// The codes of a bar that read the role and the records and found them otherwise than the sizing did. A bar of
-/// another code could not read the store.
-const OUTDATED: [&str; 3] = ["role", "sizing", "sizing-pages"];
 
 /// The gated owner's control plane. It answers a listing from `listed` while `passes` holds and answers none
 /// where it does not. A fresh sequence reads the listing ahead of its first write, so a listing left unanswered
@@ -1062,11 +1075,19 @@ impl<F: FnMut() -> bool> ControlPlane for Vetted<F> {
 fn pages_hold<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     record: &ShardRecord,
-) -> Result<(), Ending> {
+) -> Result<(), Unsized> {
     let cap = record.page_cap.get() as usize;
     for page in 0..record.pages.get() {
-        let read = (client.read::<CoveragePage>(Key::Page(record.shard, page)))
-            .map_err(|error| Ending::clean(store_code(&error)))?;
+        let read =
+            (client.read::<CoveragePage>(Key::Page(record.shard, page))).map_err(|error| {
+                let ending = Ending::clean(store_code(&error));
+                match error {
+                    StoreError::Absent | StoreError::Codec(_) | StoreError::Regression(_) => {
+                        Unsized::Otherwise(ending)
+                    }
+                    _ => Unsized::Unread(ending),
+                }
+            })?;
         let held = read.value();
         if held.saturated || held.encoded_len() > cap {
             let why = format!(
@@ -1074,7 +1095,7 @@ fn pages_hold<S: Store, L: WatermarkLog>(
                 held.encoded_len(),
                 held.saturated
             );
-            return Err(Ending::named("sizing-pages")(why));
+            return Err(Unsized::Otherwise(Ending::named("sizing-pages")(why)));
         }
     }
     Ok(())
@@ -1315,12 +1336,13 @@ where
     // bump. The bar's limit: behind a fresh sequence's listing it reads the records next at the connect, which
     // that sequence reaches behind its persist, its enrollment and its bump. A bar that could not read the store
     // refuses the connect alone: at the listing the sequence goes on as it does with no bar there, and the
-    // connect refuses it where that read still fails.
+    // connect refuses it where that read still fails. A coverage page that the store answers as absent, as
+    // regressed or as bytes that do not decode was read, and stands otherwise than the sizing read it.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
     let outdated = || match sized_as_owner {
         false => {
             let why = "the role read ahead of the sizing named no owner".to_owned();
-            Some(Ending::named("role")(why))
+            Some(Unsized::Otherwise(Ending::named("role")(why)))
         }
         true => sized_still(lock, &holder, &sized_on).err(),
     };
@@ -1329,7 +1351,7 @@ where
         let barring = match LocalSource::local(lock).map(|record| record.pair()) {
             Err(error) => Some(Ending::named("local")(format!("{error:?}"))),
             Ok(held) if held != pair || issued != pair => Some(Ending::clean("pair")),
-            Ok(_) => outdated(),
+            Ok(_) => outdated().map(Unsized::ending),
         };
         if let Some(barring) = barring {
             *barred.borrow_mut() = Some(barring);
@@ -1364,7 +1386,7 @@ where
             down: 0,
         },
         passes: || match outdated() {
-            Some(barring) if OUTDATED.contains(&barring.code.as_str()) => {
+            Some(Unsized::Otherwise(barring)) => {
                 *barred.borrow_mut() = Some(barring);
                 false
             }
