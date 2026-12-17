@@ -83,8 +83,12 @@
 //! where `poll` on it fails, with no wait by PID while that descriptor
 //! stands, and by PID where the kill went by PID and the open of the
 //! descriptor stays refused. The pause between two of those waits is a
-//! `poll` with no descriptor, of a millisecond at most: a `poll` that fails
-//! ends the pause at once and the next wait follows it, and a timer slack
+//! `poll` with no descriptor, of a millisecond at most. A pause whose
+//! `poll` fails ends with no panic, and still gives the processor up: it
+//! sleeps that millisecond in `nanosleep(2)`, called directly, and yields
+//! the processor once where that call fails as well, so the waits that do
+//! not block never follow one another with no call that sleeps or yields.
+//! A timer slack
 //! the caller inherited can lengthen each pause. That run answers the
 //! error it met first, which records no tool left unreaped.
 //! After a wait
@@ -759,8 +763,9 @@ impl Tool {
                         return;
                     }
                     // This wait stands where `poll` on the tool's descriptor failed or none opens, and
-                    // it is what reaps the killed tool: a pause that fails ends the pause alone, and
-                    // the next wait follows at once, inside the bound read above.
+                    // it is what reaps the killed tool: a pause that fails ends the pause alone, behind
+                    // a sleep or a yield of its own, and the next wait follows, inside the bound read
+                    // above.
                     let _paused = pause(left);
                 }
             }
@@ -770,22 +775,49 @@ impl Tool {
 
 /// Pauses a loop of waits for a tool's exit: sleeps in `poll` with no
 /// descriptor for `left`, a millisecond at most. A signal ends the pause
-/// early and a `poll` that fails ends it at once, neither with a panic, so
-/// the loop reads its deadline behind every pause.
+/// early and a `poll` that fails ends it with no panic, so
+/// the loop reads its deadline behind every pause. A pause whose `poll`
+/// fails still gives the processor up ([`rest`]), so a loop that waits on
+/// behind it does not run with no call that sleeps or yields.
 ///
 /// # Errors
 ///
 /// The `poll` error.
 fn pause(left: Duration) -> io::Result<()> {
+    let brief = left.min(Duration::from_millis(1));
     #[cfg(test)]
     if let Some(errno) = paused() {
+        rest(brief);
         return Err(io::Error::from_raw_os_error(errno));
     }
     #[cfg(test)]
     if let Some(longer) = LENGTHENED.get().filter(|_| HELD.get().1) {
         let _lengthened = idle(longer);
     }
-    poll::<0>([], left.min(Duration::from_millis(1))).map(drop)
+    let paused = poll::<0>([], brief).map(drop);
+    if paused.is_err() {
+        rest(brief);
+    }
+    paused
+}
+
+/// Gives the processor up for `brief`, a second at most, behind a pause
+/// whose `poll` failed: sleeps in `nanosleep(2)`, called directly, since
+/// the standard library's sleep panics on an error answer of that call,
+/// and yields the processor once where the call fails with an error that
+/// is no interruption. Neither call's failure is an error of the pause.
+fn rest(brief: Duration) {
+    let request = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: libc::c_long::from(brief.subsec_nanos().min(999_999_999)),
+    };
+    // SAFETY: `request` is a valid `timespec` that outlives the call, which reads it and, with a null
+    // second argument, writes nothing.
+    let slept = unsafe { libc::nanosleep(&raw const request, std::ptr::null_mut()) };
+    if slept != 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+        // SAFETY: `sched_yield` takes no argument and touches no memory of the caller.
+        let _yielded = unsafe { libc::sched_yield() };
+    }
 }
 
 /// Waits out `interval` on the monotonic clock in `poll(2)` with no

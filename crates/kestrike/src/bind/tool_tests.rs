@@ -995,6 +995,53 @@ fn a_status_that_arrives_inside_the_last_pause_of_a_wait_for_an_exit_is_taken() 
     );
 }
 
+/// The waits that do not block never follow one another with no call
+/// that sleeps or yields. Where the `poll` of the pause between two of
+/// them fails, the pause sleeps its millisecond in `nanosleep` in its
+/// place, so a run that waits on for a killed tool behind a `poll` that
+/// keeps failing does not spin through its cleanup bound. The case's
+/// hooks answer the run's first 200 waits behind its signal as a tool that
+/// still runs and fail each `poll` behind that signal with `EPERM`: 199
+/// pauses stand between those waits, and the run takes 150 ms at the
+/// least, where a loop with no sleep makes its 200 waits within a few
+/// milliseconds. The run answers the read's error with the tool reaped.
+#[test]
+fn the_waits_that_do_not_block_sleep_between_two_of_them_where_the_pause_s_poll_fails() {
+    exact_child::run(
+        "bind::tool_tests::the_waits_that_do_not_block_sleep_between_two_of_them_where_the_pause_s_poll_fails",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+            child.stdout = Some(directory.into());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("");
+            tool::hold_behind_signal(200);
+            tool::refuse_polls_behind_signal(Some(libc::EPERM));
+            let _counted = tool::pauses();
+            let started = Instant::now();
+            let error = (running.run()).expect_err("a run whose standard output cannot be read");
+            let took = started.elapsed();
+            tool::refuse_polls_behind_signal(None);
+            assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+            let acts = tool::acts();
+            assert!(!is_child(pid), "the run left {pid} unreaped");
+            assert!(
+                acts.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&acts[1..]),
+                "one signal, then waits through the descriptor alone"
+            );
+            let paused = tool::pauses();
+            assert!(paused >= 199, "the run paused {paused} times");
+            assert!(
+                took >= Duration::from_millis(150) && took < LIMITS.cleanup,
+                "the run's {paused} pauses took {took:?}"
+            );
+        },
+    );
+}
+
 fn assert_unstopped(error: &std::io::Error, pid: u32, stream: &str, errno: libc::c_int) {
     let cause = std::io::Error::from_raw_os_error(errno);
     assert_eq!(error.kind(), cause.kind(), "{error}");
