@@ -163,8 +163,14 @@ What the repository states of a control-plane listing, by place. This record cla
 No cited place states the lag or the truth of the control plane's answer behind the loss decision. The run of
 complete `error` observations is a least count of consecutive complete observations, and `LISTING_GAP_TICKS`
 caps the spacing of the listings inside that run on the loop's clock. Neither bounds the lag or the truth of
-the answer. A loss decision takes at least the run's least count of listings; neither caps that number, and
-neither bounds how much time a loss decision takes.
+the answer. On the zone loop's route a loss decision follows at least the run's least count of complete
+listings, since the loop names a volume lost only behind that run; the decision itself reads only the health
+that its caller hands it and counts no listing
+(`crates/kestrike/src/failover/loss.rs`, the module's documentation:
+"inputs of the takeover and restart paths, and this decision reads only volume health."; `decide`:
+"The decision for `record`'s active volume given `evidence`, the health the control plane reports for one volume,").
+Neither the run nor the constant caps the number of listings, and neither bounds how much time a loss
+decision takes.
 
 ## The deployment assumption
 
