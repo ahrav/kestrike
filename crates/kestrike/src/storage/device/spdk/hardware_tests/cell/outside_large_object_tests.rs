@@ -1,5 +1,6 @@
 //! Probe cases for an object above one extent. Each run pairs a set count of the workload's small objects with large objects of one size, held either as one key whose record spans several extents or as one key for each extent.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use super::ops::{
@@ -12,6 +13,8 @@ use super::shape::Record;
 use super::sim::Sim;
 use crate::storage::device::sim::{Captured, SimControl};
 use crate::storage::outside_deadline;
+use crate::storage::outside_reuse::{Read, Sketch};
+use crate::storage::outside_small::Small;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
@@ -33,6 +36,56 @@ const SEQUENCE_KEYS: u64 = 1 << 40;
 const LIVE_KEYS: u64 = 1 << 44;
 const PART_KEYS: u64 = 2 << 40;
 const NANOS: u64 = 1_000_000_000;
+/// `POOLS` lists the pool sizes in MiB that each sketch of a run counts against.
+const POOLS: [u64; 7] = [256, 512, 1024, 2048, 4096, 8192, 16384];
+
+/// `Reuse` selects the sketches a run feeds with each draw and can fix the window's key groups independently of the pool size.
+#[derive(Debug, Clone, Default)]
+struct Reuse {
+    /// A rate of 1 gets one pair of sketches; each lower rate gets `salts` pairs.
+    rates: Vec<f64>,
+    salts: u64,
+    /// A nonzero value sets the window's key groups; 0 derives them from the pool and the run's `universe`.
+    objects: u64,
+}
+
+/// `Fed` holds a recency sketch and miniature caches at the same rate. `salt` indexes the pair within that rate; `nanos` tracks elapsed nanoseconds for their respective batch-recording loops.
+struct Fed {
+    rate: f64,
+    salt: u64,
+    sketch: Sketch,
+    small: Small,
+    nanos: (u64, u64),
+}
+
+type Pair = (f64, Read, Vec<(u64, f64, f64)>);
+
+thread_local! {
+    static REUSE: RefCell<Reuse> = RefCell::new(Reuse::default());
+    /// `READS` holds `(rate, recency reading, miniature readings)` for each pair of the last run on this thread.
+    static READS: RefCell<Vec<Pair>> = const { RefCell::new(Vec::new()) };
+}
+
+fn offer(sketches: &mut [Fed], batch: &mut Vec<(u64, u64)>) {
+    for fed in sketches.iter_mut() {
+        let start = std::time::Instant::now();
+        for &(key, units) in batch.iter() {
+            fed.sketch.record(key, units);
+        }
+        fed.nanos.0 += start.elapsed().as_nanos() as u64;
+        let start = std::time::Instant::now();
+        for &(key, units) in batch.iter() {
+            fed.small.record(key, units);
+        }
+        fed.nanos.1 += start.elapsed().as_nanos() as u64;
+    }
+    batch.clear();
+}
+
+fn joined<T: std::fmt::Display>(values: impl Iterator<Item = T>) -> String {
+    let texts: Vec<String> = values.map(|value| value.to_string()).collect();
+    texts.join(",")
+}
 
 fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
     let read = std::env::var(name).ok().and_then(|text| text.parse().ok());
@@ -671,7 +724,7 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
             Form::Sequence => 1,
             Form::Parts => extents,
         };
-    let shape = Shape {
+    let shaped = |bytes: u64| Shape {
         bytes,
         keys: (bytes / group + 1) * slots * 3 / 2 + 256,
         classes: set.clone(),
@@ -679,6 +732,8 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         record: record.map(|text| Record::parse(text.as_bytes()).expect("a shape record")),
         cpus: None,
     };
+    let shape = shaped(bytes);
+    let reuse = REUSE.with(|reuse| reuse.borrow().clone());
     BUDGET.with(|budget| budget.set(Some(RAISED)));
     GUARD.with(|guard| guard.set(Some(RAISED)));
     HEADROOM.with(|marks| marks.set(Some(headroom)));
@@ -691,7 +746,10 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
     crate::storage::extent::SPAN_LOG.with(|log| std::mem::take(&mut *log.borrow_mut()));
     let layout = shape.admitted().expect("an admitted layout");
     let payload = shape.payload(&layout).expect("a payload") as u64;
-    let objects = (((payload / group) as f64 * universe) as u64).max(1);
+    let objects = match reuse.objects {
+        0 => (((payload / group) as f64 * universe) as u64).max(1),
+        objects => objects,
+    };
     let name = format!(
         "mib={mib} extents={extents} small={small} form={form:?} shape={} seed={seed} promises={} allowance={} fit={fit} life={life} expire={expire} flight={flight} turn={turn} patience={patience} fund={fund} order={} share={} zipf={zipf} drift={drift} once={once} live={} live_pools={} ttl={} keep={} renew={renew} rate={rate} work={work} wave={wave} anchored={anchored} rest={rest} universe={objects}",
         settings.shape, headroom.0, headroom.1, order.0, order.1, live.0, live.1, ttl.0, ttl.1,
@@ -785,7 +843,39 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         lifetime / (NANOS / rate),
         keep / (NANOS / rate),
     );
+    let pools: Vec<u64> = match reuse.rates.is_empty() {
+        true => Vec::new(),
+        false => (POOLS.iter())
+            .map(|&mib| {
+                let other = shaped(mib << 20);
+                let layout = other.admitted().expect("an admitted layout");
+                other.payload(&layout).expect("a payload") as u64 / IO_UNIT as u64
+            })
+            .collect(),
+    };
+    let mut sketches: Vec<Fed> = Vec::new();
+    for &rate in &reuse.rates {
+        let salts = match rate < 1.0 {
+            true => reuse.salts.max(1),
+            false => 1,
+        };
+        sketches.extend((0..salts).map(|salt| Fed {
+            rate,
+            salt,
+            sketch: Sketch::new(rate, seed.wrapping_mul(1 << 20) + salt + 1, &pools),
+            small: Small::new(rate, seed.wrapping_mul(1 << 20) + salt + 1, &pools),
+            nanos: (0, 0),
+        }));
+    }
+    let mut batch: Vec<(u64, u64)> = Vec::with_capacity(1 << 12);
     while run.published < goal && (requests == 0 || drawn < requests) {
+        if !sketches.is_empty() && drawn == requests / 2 {
+            offer(&mut sketches, &mut batch);
+            for fed in &mut sketches {
+                fed.sketch.count();
+                fed.small.count();
+            }
+        }
         if timed {
             run.now = NANOS + drawn * NANOS / rate;
             run.storage.platform.ticks(&[Some(run.now)]);
@@ -848,6 +938,16 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
             swept += 1;
         }
         let (object, place) = (base + draw / (small + 1), draw % (small + 1));
+        if !sketches.is_empty() {
+            let bytes = match place < small {
+                true => charged(&set[(place % 4) as usize]),
+                false => large,
+            };
+            batch.push((object * (small + 1) + place, bytes / IO_UNIT as u64));
+            if batch.len() == batch.capacity() {
+                offer(&mut sketches, &mut batch);
+            }
+        }
         if anchored && lifetime > 0 {
             let born = object.saturating_sub(objects - 1) * life * (small + 1);
             EXPIRES_AT.with(|at| at.set(NANOS + born * NANOS / rate + lifetime));
@@ -909,6 +1009,30 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
     if requests > 0 {
         readings.push(run.print(&name, payload));
     }
+    offer(&mut sketches, &mut batch);
+    let mut reads = Vec::new();
+    for fed in &sketches {
+        let (read, small) = (fed.sketch.read(), fed.small.read());
+        println!(
+            "LO {name} reuse rate={} salt={} draws={drawn} offered={} sampled={} most_keys={} nanos_a_draw={:.2} sieve_nanos_a_draw={:.2} pools_mib={} units={} raw={} adjusted={} sieve_raw={} sieve_adjusted={} left={}",
+            fed.rate,
+            fed.salt,
+            read.requests.0,
+            read.requests.1,
+            read.most,
+            fed.nanos.0 as f64 / drawn.max(1) as f64,
+            fed.nanos.1 as f64 / drawn.max(1) as f64,
+            joined(POOLS.iter()),
+            joined(read.shares.iter().map(|share| share.0)),
+            joined(read.shares.iter().map(|share| format!("{:.5}", share.1))),
+            joined(read.shares.iter().map(|share| format!("{:.5}", share.2))),
+            joined(small.iter().map(|share| format!("{:.5}", share.1))),
+            joined(small.iter().map(|share| format!("{:.5}", share.2))),
+            joined(read.left.iter()),
+        );
+        reads.push((fed.rate, read, small));
+    }
+    READS.with(|last| *last.borrow_mut() = reads);
     TURN_EXTENTS.with(|setting| setting.set(0));
     crate::storage::extent::SPAN_FUND.with(|setting| setting.set(false));
     crate::storage::outside_order::set(0, 20);
@@ -1039,6 +1163,16 @@ fn outside_probe_runs_large_objects() {
     if !asked() {
         return;
     }
+    let rates = setting("OUTSIDE_LO_REUSE", String::new());
+    REUSE.with(|reuse| {
+        *reuse.borrow_mut() = Reuse {
+            rates: (rates.split(',').filter(|rate| !rate.is_empty()))
+                .map(|rate| rate.parse().expect("a rate"))
+                .collect(),
+            salts: setting("OUTSIDE_LO_REUSE_SALTS", 3),
+            objects: setting("OUTSIDE_LO_OBJECTS", 0),
+        };
+    });
     large_objects(&Settings {
         mib: setting("OUTSIDE_LO_MIB", 2048),
         payloads: setting("OUTSIDE_LO_PAYLOADS", 6.0),
@@ -1443,4 +1577,48 @@ fn outside_probe_a_renewal_writes_no_object_again_on_a_pool_that_holds_its_keys(
     );
     assert!(kept.1.abs_diff(hits) * 200 <= asked, "{kept:?} {hits}");
     assert!(kept.3 * 100 >= asked * 15, "{kept:?}");
+}
+
+/// Across the first five tested sizes, the half-rate recency sketch estimates hit fractions within 0.03 of the full-rate sketch’s estimates.
+#[test]
+fn outside_probe_half_of_the_keys_reads_a_recency_orders_hits_and_the_present_order_stands_under_them()
+ {
+    let run = |order: u8, rates: &[f64]| {
+        REUSE.with(|reuse| {
+            *reuse.borrow_mut() = Reuse {
+                rates: rates.to_vec(),
+                salts: 1,
+                objects: 0,
+            };
+        });
+        let readings = large_objects(&Settings {
+            mib: 256,
+            payloads: 1.0e6,
+            requests: 12 * 10 * 2480,
+            universe: 1.0,
+            extents: 1,
+            headroom: (1, 1),
+            flight: 0,
+            turn: 0,
+            life: 10,
+            order: (order, 20),
+            ..turned(0, false)
+        });
+        REUSE.with(|reuse| *reuse.borrow_mut() = Reuse::default());
+        (later_half(&readings).0, READS.with(RefCell::take))
+    };
+    let (present, reads) = run(0, &[1.0, 0.5]);
+    let [(_, whole, all), (_, sample, _)] = &reads[..] else {
+        panic!("{reads:?}");
+    };
+    for at in 0..5 {
+        let (count, estimate) = (whole.shares[at].2, sample.shares[at].2);
+        assert!((count - estimate).abs() < 0.03, "{at} {count} {estimate}");
+    }
+    let own = whole.shares[0].2;
+    assert!(own >= 0.75 && whole.shares[1].2 >= 0.89, "{whole:?}");
+    assert!(present + 0.30 <= own, "{present} {own}");
+    assert!((present - all[0].2).abs() <= 0.05, "{present} {all:?}");
+    let (split, _) = run(3, &[]);
+    assert!((split - own).abs() <= 0.10, "{split} {own}");
 }
