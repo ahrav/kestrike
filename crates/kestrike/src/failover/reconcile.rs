@@ -2134,6 +2134,29 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
+    /// SUCCESSOR-RESUME: completes the volume record and the attach event of a successor whose write committed, with
+    /// no evidence. It acts only on a shard record for which `successor.started` holds, the record the successor
+    /// write leaves until the successor's first bump, and issues no shard write. On every other record it returns
+    /// [`Supersession::Retained`] behind its one read. A process that ended between the successor write and the
+    /// attach event holds no evidence value at its next start, so this entry is the one a later start or another
+    /// reconciler calls.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Reconciler::supersede`]'s resumed creation: `successor.check()`, then `create_successor`.
+    pub fn resume(
+        &mut self,
+        shard: Shard,
+        successor: Successor,
+    ) -> Result<Supersession, ReconcileError> {
+        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        if !successor.started(read.value()) {
+            return Ok(Supersession::Retained);
+        }
+        successor.check()?;
+        self.create_successor(shard, successor)
+    }
+
     /// The successor write's reply is unknown. An acknowledged replace of `read`'s value at `read`'s version moves
     /// the record past the version the successor write is conditioned on, so that write refuses at a later release.
     /// After a rejected or denied replace the successor write can still commit at `read`'s version.

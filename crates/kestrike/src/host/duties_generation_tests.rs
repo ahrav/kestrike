@@ -264,6 +264,23 @@ impl Timeline {
         }
     }
 
+    /// The successor's resume with no evidence: `Started`, `Retained`, the entry's error, or `stopped`.
+    fn resume(&self, held: &ShardRecord) -> String {
+        let log = self.log.clone().unwrap_or_default();
+        let store = Stopping(self.store.clone());
+        let successor = successor_of(held, self.next);
+        let ran = crate::sim::unwind::caught(|| {
+            let client = Client::open(AsReconciler(store), log).expect("the resume's client");
+            Reconciler::new(client).resume(shard(), successor)
+        });
+        match ran {
+            Ok(Ok(Supersession::Started(_))) => "Started".to_owned(),
+            Ok(Ok(Supersession::Retained)) => "Retained".to_owned(),
+            Ok(Err(error)) => format!("Err({error:?})"),
+            Err(_) => "stopped".to_owned(),
+        }
+    }
+
     /// Up to three starts of the successor's host over `device`, and the count of those that ended short of `Live`.
     fn next_starts(&self, local: &Locals, device: &Media) -> (Started, usize, String) {
         let mut history = String::new();
@@ -496,6 +513,8 @@ struct Plan {
     /// device is lost in turn, while `depth` is below `chain`.
     chain: usize,
     depth: usize,
+    /// Whether a stopped step whose successor write committed is finished by the resume that takes no evidence.
+    resumes: bool,
 }
 
 /// Applies the store's parked writes and counts those that commit, by the kind of their key.
@@ -562,7 +581,7 @@ fn generation(
         return (line, marks);
     };
     if plan.stops {
-        let (stopped, stop_marks) = stopped_steps(timeline, &seen);
+        let (stopped, stop_marks) = stopped_steps(timeline, &seen, plan.resumes);
         line.push_str(&stopped);
         marks.extend(stop_marks);
     }
@@ -675,8 +694,9 @@ fn generation(
 /// start of the owner's host, of the successor's host, of both or of neither laid behind the stop. The step then
 /// runs again until it reads `Started`, on the evidence of the owner's latest start that ended at the label's
 /// refusal, and the successor's host starts over a blank device. A rerun reads `Retained` behind a successor's
-/// tenure that bumped `E`, which stands for `Started` there.
-fn stopped_steps(timeline: &Timeline, seen: &Seen) -> (String, Vec<String>) {
+/// tenure that bumped `E`, which stands for `Started` there. Under `resumes` a stop behind the successor write's
+/// commit is followed by the resume that takes no evidence, in place of the step's rerun.
+fn stopped_steps(timeline: &Timeline, seen: &Seen, resumes: bool) -> (String, Vec<String>) {
     let mut marks = Vec::new();
     let mut stops = 0;
     'writes: for nth in 0..8u64 {
@@ -714,7 +734,10 @@ fn stopped_steps(timeline: &Timeline, seen: &Seen) -> (String, Vec<String>) {
                 }
                 let mut reruns = Vec::new();
                 for attempt in 0..5 {
-                    let end = stopped.step(if attempt == 0 { seen } else { &latest });
+                    let end = match resumes && moved {
+                        true => stopped.resume(&seen.held),
+                        false => stopped.step(if attempt == 0 { seen } else { &latest }),
+                    };
                     reruns.push(end.clone());
                     if end == "Started" {
                         break;
@@ -1012,6 +1035,7 @@ const WHOLE: Plan = Plan {
     release: 0,
     chain: 0,
     depth: 0,
+    resumes: false,
 };
 
 const COVERED: Shape = Shape {
@@ -1315,6 +1339,92 @@ fn a_step_that_ends_between_its_successor_write_and_its_attach_event_leaves_a_ge
         let attached = step_ended_at(&timeline, &seen, (2, true));
         let (opened, short, _) = attached.next_starts(&Locals::default(), &blank());
         assert!(matches!(opened, Started::Live(..)) && short == 0);
+    }
+}
+
+#[test]
+fn a_resume_with_no_evidence_finishes_a_generation_whose_step_ended_behind_its_successor_write() {
+    for kind in KINDS {
+        let (_, timeline, seen) = lost_behind_a_tenure(1, kind);
+        let facts = sealing(kind.0);
+        for stop in UNFINISHED {
+            let stopped = step_ended_at(&timeline, &seen, stop);
+            let shard_commits =
+                |store: &Shared| store.0.borrow().commit_count(&Key::Shard(shard()));
+            let before = shard_commits(&stopped.store);
+            assert_eq!(stopped.resume(&seen.held), "Started", "{stop:?}");
+            assert_eq!(
+                shard_commits(&stopped.store),
+                before,
+                "{stop:?}: no shard write"
+            );
+            let local = Locals::default();
+            let (opened, short, _) = stopped.next_starts(&local, &blank());
+            let Started::Live(served, _) = &opened else {
+                panic!("{stop:?}: {}", opened.end())
+            };
+            assert!(
+                short == 0 && served.values().all(|got| *got == Got::Missing),
+                "{stop:?}"
+            );
+            let total = commits(&stopped.store);
+            assert_eq!(
+                stopped.resume(&seen.held),
+                "Retained",
+                "{stop:?}: behind the bump"
+            );
+            assert_eq!(
+                commits(&stopped.store),
+                total,
+                "{stop:?}: a retained resume writes nothing"
+            );
+        }
+        let unsent = step_ended_at(&timeline, &seen, (0, false));
+        let total = commits(&unsent.store);
+        assert_eq!(
+            unsent.resume(&seen.held),
+            "Retained",
+            "the generation of g stands"
+        );
+        assert_eq!(commits(&unsent.store), total);
+        let mut stops = 0;
+        for nth in 0..4 {
+            for commits in [false, true] {
+                let resumed = step_ended_at(&timeline, &seen, (0, true));
+                WRITE_STOP.with(|stop| stop.replace(Some((nth, commits, Box::new(|| {})))));
+                let first = resumed.resume(&seen.held);
+                if WRITE_STOP.with(|stop| stop.take()).is_some() {
+                    assert_eq!(first, "Started", "the resume has {nth} writes");
+                    continue;
+                }
+                stops += 1;
+                assert_eq!(first, "stopped");
+                assert_eq!(
+                    resumed.resume(&seen.held),
+                    "Started",
+                    "write {nth} commit {commits}"
+                );
+                let (opened, short, _) = resumed.next_starts(&Locals::default(), &blank());
+                assert!(matches!(opened, Started::Live(..)) && short == 0);
+            }
+        }
+        assert_eq!(stops, 4, "a resume ended at each of its two writes");
+        drop(facts);
+        ends();
+        let plan = Plan {
+            resumes: true,
+            enroll: false,
+            races: false,
+            ..WHOLE
+        };
+        let changed = sweep_generation(1, kind, 1, COVERED, plan).unwrap();
+        unmarked("resumed", &changed);
+        let ends = ends();
+        let finished = "write 1 commit true between 2: reruns [\"Started\"]";
+        assert!(
+            ends.get(finished).is_some_and(|times| *times > 0),
+            "{ends:#?}"
+        );
     }
 }
 
