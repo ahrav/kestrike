@@ -149,6 +149,18 @@ impl Corpus {
                 }
             }
         }
+        let included: BTreeSet<&str> = files
+            .iter()
+            .flat_map(|file| file.includes.iter().map(String::as_str))
+            .collect();
+        for file in files
+            .iter()
+            .filter(|file| included.contains(file.path.as_str()))
+        {
+            if !file.includes.is_empty() {
+                module_errors.push(format!("{}: an included file issues an include", file.path));
+            }
+        }
         let mut placed: BTreeMap<String, BTreeSet<(String, bool)>> = BTreeMap::new();
         for file in &files {
             let Some(group) = modules.get(&file.path) else {
@@ -161,6 +173,7 @@ impl Corpus {
                     .insert((format!("{group}{inline}"), !inline.is_empty()));
             }
         }
+        let mut moved = BTreeSet::new();
         for (target, labels) in placed {
             if !modules.contains_key(&target) || chain_roots.get(&target) != Some(&target) {
                 continue;
@@ -169,12 +182,27 @@ impl Corpus {
             let mut labels = labels.into_iter().map(|(label, _)| label);
             match (labels.next(), labels.next()) {
                 (Some(label), None) => {
+                    if modules.get(&target) != Some(&label) {
+                        moved.insert(target.clone());
+                    }
                     modules.insert(target, label);
                 }
                 _ if nested => module_errors.push(format!(
                     "{target}: an included file stands in more than one module"
                 )),
                 _ => {}
+            }
+        }
+        for file in files.iter().filter(|file| moved.contains(&file.path)) {
+            if file
+                .modules
+                .iter()
+                .any(|decl| decl.active && !decl.is_inline)
+            {
+                module_errors.push(format!(
+                    "{}: an included file declares an out-of-line module",
+                    file.path
+                ));
             }
         }
         let module_names = modules

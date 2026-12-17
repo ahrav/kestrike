@@ -6344,6 +6344,33 @@ fn an_included_file_stands_in_its_invocation_module() {
 }
 
 #[test]
+fn an_included_file_that_includes_or_declares_a_module_fails_the_scan() {
+    let root = (
+        "lib.rs",
+        "mod first { pub const RULE_TEXT: &str = \"decoy\"; }\nmod chosen { pub const RULE_TEXT: &str = \"actual\"; include!(\"first.rs\"); }",
+    );
+    let second = (
+        "second.rs",
+        "pub fn run() { Failure::Violation(0, self::RULE_TEXT); }",
+    );
+    for (first, failure) in [
+        (
+            "include!(\"second.rs\");",
+            "first.rs: an included file issues an include",
+        ),
+        (
+            "mod second;",
+            "first.rs: an included file declares an out-of-line module",
+        ),
+    ] {
+        assert_ast_refusals(
+            &ast_fixture(&[root, ("first.rs", first), second], false).scan(),
+            &[failure],
+        );
+    }
+}
+
+#[test]
 fn an_include_cycle_fails_the_scan() {
     let root = (
         "lib.rs",
