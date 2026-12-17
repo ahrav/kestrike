@@ -108,13 +108,22 @@
 //!   first count until its end line is written or its wait for that line
 //!   has ended, so the service manager's
 //!   stop ends the body and the one release path runs. The guard stands
-//!   behind the locks: a stop that arrives ahead of it ends the process by
+//!   behind the locks: a stop that arrives ahead of it, and behind the
+//!   start's own set of SIGTERM's action, ends the process by
 //!   the signal, with no count read and no record written, and the kernel
 //!   gives back a lock the process held; a stop inside the wait for the
 //!   state directory's lock finds the records as the start found them.
 //!   A start sets SIGTERM to its default action and opens it ahead of its
-//!   first lock, so this holds whatever disposition and mask of SIGTERM
-//!   the process was started with. The action is the process's: a start
+//!   first lock and behind the parse of its words, so from there on this
+//!   holds whatever disposition and mask of SIGTERM the process was
+//!   started with. Two stops ahead of the guard are lost, and end nothing.
+//!   One reaches a start that was launched with SIGTERM ignored while it
+//!   still parses its words, ahead of that set: the kernel discards it.
+//!   The other reaches a start that is the first process of its PID
+//!   namespace: the kernel sends that process no signal whose action is
+//!   the default, so no stop ahead of the guard ends it. Each such start
+//!   goes on to its guard, and a stop behind the guard reaches its
+//!   handler. The action is the process's: a start
 //!   sets it only under the claim its guard later holds, so a second
 //!   start in a process where a start's guard stands is refused at once,
 //!   ahead of the change and of every lock, and takes no live start's
@@ -1479,7 +1488,10 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
 /// which a start does ahead of its first lock: a process started with
 /// SIGTERM ignored would lose a stop that arrives ahead of the guard, and
 /// one started with it blocked would keep that stop pending past its
-/// locks and the removal of the records. The action is the process's, so
+/// locks and the removal of the records. A stop that reached a start
+/// launched with SIGTERM ignored ahead of this call is lost all the same,
+/// and the default action ends no process that is the first of its PID
+/// namespace. The action is the process's, so
 /// it is set only under the claim a start's guard holds, taken here and
 /// given back as this returns: a start in a process where another start's
 /// guard stands is refused ahead of the change, and that guard's handler
