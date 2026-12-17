@@ -11,6 +11,7 @@ use super::super::cell::binding::{BOOT, Host, INSTANCE, OwnerLock};
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::clock_us;
 use super::super::cell::record::{Binding, Ended};
+use super::super::cell::state;
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::admitted;
 use super::characterize::{
@@ -818,12 +819,30 @@ fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
     assert!(!state.path().join(MARK).exists(), "the mark left");
 }
 
-/// A run holds its two tools and its reads to the directory its owner lock holds. Under the lock a whole run prints its eight lines. With the state directory parked and another directory at its name ahead of the run, the run starts no tool, ends with exit 1 and the cell's words for a name that leads elsewhere, and leaves the directory at the name empty. The name is read again behind each tool: a tool that parks the directory and makes another at its name ends the run with those words, behind `fio-run` with no judge started.
+/// Brings a state directory that a case or its stand-in parked back to its name when dropped, on a return and on an unwind: the directory that was made at the name is removed where it is empty, and the parked one is moved back with no replacement. Where nothing stands parked, or the directory at the name holds an entry, both stay where they are, each inside a directory of the case's own, which removes them.
+struct Unparked<'p> {
+    state: &'p Path,
+    parked: &'p Path,
+}
+
+impl Drop for Unparked<'_> {
+    fn drop(&mut self) {
+        if self.parked.is_dir() {
+            let _ = std::fs::remove_dir(self.state)
+                .and_then(|()| state::aside(self.parked, self.state));
+        }
+    }
+}
+
+/// A run holds its two tools and its reads to the directory its owner lock holds. Under the lock a whole run prints its eight lines. With the state directory parked and another directory at its name ahead of the run, the run starts no tool, ends with exit 1 and the cell's words for a name that leads elsewhere, and leaves the directory at the name empty. The name is read again behind each tool: a tool that parks the directory and makes another at its name ends the run with those words, behind `fio-run` with no judge started. The stand-in's script stands outside the state directory, so a tool started behind a swap would run and add its words at the name, and the directory is parked inside a directory of the case's own, under a name no other case can hold.
 #[test]
 fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
     let elsewhere = "the state directory's path names another directory than the locked one";
-    let state = Dir::new();
-    let inputs = characterizing(state.path());
+    let (state, aside) = (Dir::new(), Dir::new());
+    let inputs = Inputs {
+        top: aside.path().join("top"),
+        ..characterizing(state.path())
+    };
     let fio = StandIn::whole().written(&inputs);
     let (tools, digest) = (tools(), fio_sha256());
     let lock = OwnerLock::acquire(state.path()).expect("the owner lock");
@@ -843,28 +862,35 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
     );
     assert_eq!(words(state.path()).len(), 2);
 
-    let parked = state.path().with_extension("parked");
-    std::fs::rename(state.path(), &parked).unwrap();
+    let parked = aside.path().join("parked");
+    let unparked = Unparked {
+        state: state.path(),
+        parked: &parked,
+    };
+    state::aside(state.path(), &parked).unwrap();
     std::fs::create_dir(state.path()).unwrap();
     let ended = locked().ended(&stated(), &mut clock_us);
     let empty = std::fs::read_dir(state.path()).unwrap().next().is_none();
     let started = words(&parked).len();
-    std::fs::remove_dir(state.path()).unwrap();
-    std::fs::rename(&parked, state.path()).unwrap();
+    drop(unparked);
     assert_eq!((ended.exit, ended.measures.len()), (1, 0));
     assert_eq!(ended.record["cut"], elsewhere);
     assert!(empty, "nothing was written at the name");
     assert_eq!(started, 2, "no tool started behind the swap");
+    assert_eq!(words(state.path()).len(), 2, "the directory is back");
     drop(lock);
 
     for (arm, starts) in [("    exit 0;;", 1), (" exit 0;;\n  *)", 2)] {
-        let state = Dir::new();
-        let inputs = characterizing(state.path());
+        let (state, aside) = (Dir::new(), Dir::new());
+        let inputs = Inputs {
+            top: aside.path().join("top"),
+            ..characterizing(state.path())
+        };
         let fio = StandIn::whole().written(&inputs);
-        let parked = state.path().with_extension("parked");
+        let parked = aside.path().join("parked");
         let (here, there) = (quoted(state.path()), quoted(&parked));
         let script = std::fs::read_to_string(&inputs.top).unwrap();
-        let swap = format!(" mv {here} {there}; mkdir {here};{arm}");
+        let swap = format!(" mv -T {here} {there} && mkdir {here};{arm}");
         let swapping = script.replacen(arm, &swap, 1);
         assert_ne!(swapping, script, "{arm}");
         std::fs::write(&inputs.top, swapping).unwrap();
@@ -878,14 +904,20 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
                 clock_us().unwrap() + 600_000_000,
             )
         };
+        let unparked = Unparked {
+            state: state.path(),
+            parked: &parked,
+        };
         let ended = run.ended(&stated(), &mut clock_us);
+        let empty = std::fs::read_dir(state.path()).unwrap().next().is_none();
         let started = words(&parked).len();
-        std::fs::remove_dir(state.path()).unwrap();
-        std::fs::rename(&parked, state.path()).unwrap();
+        drop(unparked);
         assert_eq!((ended.exit, ended.measures.len()), (1, 0), "{starts}");
         assert_eq!(ended.record["cut"], elsewhere, "{starts}");
         assert_eq!(ended.record["raw"]["lines"], Value::Null, "{starts}");
+        assert!(empty, "{starts}: no tool started behind the swap");
         assert_eq!(started, starts, "the tools started ahead of the swap");
+        assert_eq!(words(state.path()).len(), starts, "the directory is back");
     }
 }
 
