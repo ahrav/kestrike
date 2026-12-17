@@ -350,7 +350,7 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
     assert!(encode_us.is_some(), "the poll that encoded the cut");
     let pass = json!({
         "units": run.capture.units, "pace_us": run.capture.pace_us,
-        "encode_us": encode_us, "intact": true,
+        "encode_us": encode_us, "intact": true, "ended": null,
     });
     assert_eq!(arm["pass"], pass);
     let working =

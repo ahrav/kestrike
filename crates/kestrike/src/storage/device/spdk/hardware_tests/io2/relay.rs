@@ -297,6 +297,8 @@ impl Phased {
 /// The capture arm's member of `RECORD`: the digest of its samples file, its open, each span's length with the microseconds the pass stood in flight and released, the rows the span sampled as `completed` with the gets among them answered with a hit, refused and failed as `hits`, `refused` and `failed`, and `cpu_us`, the serving thread's processor microseconds between the two reads that bracket the span's timed loop (the doc of the span's `cpu_us` names them), the pass's units and pace and the microseconds of the poll that encoded its cut, the working values, and what kept its lines back: the tenure's or the pass's cut, or the judge's refusal. `rate` is the workload's open-loop rate.
 ///
 /// `cut_span` records an interrupted capture span's phase and sampled row count at the cut.
+///
+/// `pass.ended` records the pass's clipped early-end cause independently of `cut`. Proof completion or an owner cut alone leaves `pass.ended` null.
 pub(crate) fn record(
     captured: &Captured,
     samples_sha256: Option<&str>,
@@ -329,6 +331,7 @@ pub(crate) fn record(
             "pace_us": captured.pace_us,
             "encode_us": captured.encode_us,
             "intact": captured.intact,
+            "ended": captured.ended.as_ref().map(|ended| clipped(&ended.what)),
         },
         "working": {
             "in_flight_share_percent": SHARE_PERCENT,

@@ -2357,6 +2357,101 @@ fn a_capture_span_whose_closing_line_the_samples_refuse_keeps_its_count() {
     );
 }
 
+/// When a release between the last unit's write and its proof causes a proof refusal, `Captured.ended` and `capture.pass.ended` retain `capture-proof Released`. `capture.cut` records the refusal if the refusal ends the tenure. A later `limit`, `clock`, or `stop-driver` cut takes precedence in `capture.cut`. An owner cut at the limit during `steady` and a successful proof both leave `Captured.ended` empty.
+#[test]
+fn a_refused_proof_stands_as_the_pass_s_own_early_end_whatever_cuts_the_tenure() {
+    let release: fn(&Storage<TestPlatform>) = |storage| {
+        storage
+            .pool()
+            .capture_membership_lock()
+            .unwrap()
+            .joined(false);
+    };
+    let tape = Tape::parse(TAPE).unwrap();
+    let run = |plan: &Plan, at_us: u64, unstopped: bool, none_us: u64| {
+        let (dir, now) = (Dir::new(), Cell::new(FIRST_US));
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Hooked {
+            sim: Sim::shaped(&arena, &plan.shape),
+            now: &now,
+            at_us,
+            hook: Some(release),
+            close_us: None,
+        };
+        rig.sim.stop_refused_at = unstopped.then_some(2);
+        captured(&mut rig, dir.path(), plan, &tape, || {
+            if now.get() + STEP_US >= none_us {
+                return None;
+            }
+            now.set(now.get() + STEP_US);
+            Some(now.get())
+        })
+    };
+    let stated = |ran: &Captured| {
+        let cut = ran.cut.as_ref().map(|cut| cut.what.clone());
+        let ended = ran.ended.as_ref().map(|ended| ended.what.clone());
+        let capture = super::relay::record(ran, None, None, 3);
+        assert_eq!(
+            (capture["cut"].as_str(), capture["pass"]["ended"].as_str()),
+            (cut.as_deref(), ended.as_deref()),
+            "the record states both: {capture}"
+        );
+        (cut, ended)
+    };
+    let word = |word: &str| Some(word.to_owned());
+
+    let whole = played(&plan(), &Dir::new()).0;
+    assert_eq!(
+        stated(&whole),
+        (None, None),
+        "a pass that ended with its proof"
+    );
+    let closed_us = phases(whole.samples.text())[2].end_us;
+    let proof = word("capture-proof Released");
+    let refused_us = (0..64)
+        .map(|step| closed_us + step * STEP_US)
+        .find(|&at_us| stated(&run(&plan(), at_us, false, u64::MAX)).0 == proof)
+        .expect("premise: a reading between the last unit's write and the proof");
+    let alone = run(&plan(), refused_us, false, u64::MAX);
+    assert_eq!(
+        stated(&alone),
+        (proof.clone(), proof.clone()),
+        "a refused proof with no tenure cut behind it"
+    );
+    assert!(!alone.intact && alone.spans.len() == 2 && alone.samples.whole());
+
+    let last_us = phases(alone.samples.text())[3].begin_us;
+    let limited = Plan {
+        limit_us: last_us,
+        ..plan()
+    };
+    let followed = [
+        ("limit", run(&limited, refused_us, false, u64::MAX)),
+        ("clock", run(&plan(), refused_us, false, last_us)),
+        ("stop-driver", run(&plan(), refused_us, true, u64::MAX)),
+    ];
+    for (tenure, ran) in &followed {
+        assert_eq!(
+            stated(ran),
+            (word(tenure), proof.clone()),
+            "a refused proof that the tenure's {tenure} follows"
+        );
+        assert!(!ran.intact && !ran.stands(), "{tenure}");
+    }
+
+    let inside = Plan {
+        limit_us: FIRST_US + 600_000,
+        ..plan()
+    };
+    let owner_cut = played(&inside, &Dir::new()).0;
+    assert!(owner_cut.units > 0, "premise: the pass had started");
+    assert_eq!(
+        stated(&owner_cut),
+        (word("limit"), None),
+        "a pass that its owner cut with no early end of its own"
+    );
+}
+
 /// A reading at the run's limit inside a span cuts the tenure with `limit` and stops it; a plan with no slot cuts it ahead of its zeroing.
 #[test]
 fn the_run_s_limit_cuts_the_capture_tenure_and_a_plan_with_no_slot_starts_none() {

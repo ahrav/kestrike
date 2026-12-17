@@ -447,6 +447,7 @@ fn spanned(cut: Option<&str>, released_us: u64) -> Captured {
         encode_us: Some(41_000),
         intact: cut.is_none(),
         cut: cut.map(Cut::new),
+        ended: None,
         cut_span: None,
     }
 }
@@ -513,7 +514,10 @@ fn the_capture_record_states_the_spans_the_pass_and_the_working_values() {
             },
         ],
         "cut_span": null,
-        "pass": {"units": 14_636, "pace_us": 26_647, "encode_us": 41_000, "intact": true},
+        "pass": {
+            "units": 14_636, "pace_us": 26_647, "encode_us": 41_000, "intact": true,
+            "ended": null,
+        },
         "working": {"in_flight_share_percent": 95, "pace_gap_s": 30, "requests_per_second": 1200},
         "cut": null,
         "judge": null,
@@ -1026,6 +1030,55 @@ fn a_cut_capture_span_stands_in_the_record_with_its_phase_and_its_counts() {
     assert_eq!(
         (&arm["printed"], &arm["withheld"]),
         (&json!(false), &json!("cut"))
+    );
+}
+
+/// `capture.pass.ended` records the pass's clipped early-end cause beside `capture.cut`. A proof refusal that ends the tenure stands under both members. A later `limit`, `clock`, or `stop-driver` cut takes precedence in `capture.cut`, and `capture.pass.ended` retains the refusal. An owner cut alone and a successful proof both leave `capture.pass.ended` null.
+#[test]
+fn the_record_states_the_pass_s_own_early_end_beside_the_tenure_s_cut() {
+    let stated = |cut: Option<&str>, early: Option<&str>| {
+        let tenure = Captured {
+            intact: false,
+            ended: early.map(Cut::new),
+            ..spanned(cut, 0)
+        };
+        let arm = Some((&tenure, None));
+        let record = amended(ended(0, &[]), arm, None, driven(None, 16)).record;
+        let capture = &record["capture"];
+        (capture["cut"].clone(), capture["pass"]["ended"].clone())
+    };
+    let proof = "capture-proof Released";
+    assert_eq!(
+        stated(Some(proof), Some(proof)),
+        (json!(proof), json!(proof)),
+        "a refused proof with no tenure cut behind it"
+    );
+    for tenure in ["limit", "clock", "stop-driver"] {
+        assert_eq!(
+            stated(Some(tenure), Some(proof)),
+            (json!(tenure), json!(proof)),
+            "a refused proof that the tenure's {tenure} follows"
+        );
+        assert_eq!(
+            stated(Some(tenure), None),
+            (json!(tenure), Value::Null),
+            "a pass that its owner cut at the tenure's {tenure}"
+        );
+    }
+    let long = "x".repeat(300);
+    assert_eq!(
+        stated(Some("limit"), Some(&long)).1,
+        json!("x".repeat(256)),
+        "clipped as the cut is"
+    );
+    let proven = record(&held(), Some("5a"), None, 1200);
+    assert_eq!(
+        proven["pass"],
+        json!({
+            "units": 14_636, "pace_us": 26_647, "encode_us": 41_000, "intact": true,
+            "ended": null,
+        }),
+        "a pass that ended with its proof"
     );
 }
 

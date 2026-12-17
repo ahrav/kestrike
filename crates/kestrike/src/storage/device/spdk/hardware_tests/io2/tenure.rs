@@ -30,7 +30,7 @@ pub(crate) const OWNED: &str = "open: an owner file stands behind the capture te
 /// The cut of a capture tenure whose open came back live and is not a cold open that read no owner file and fell back from none.
 pub(crate) const UNFRESH: &str = "open: not a cold open behind the capture tenure's zeroing";
 
-/// The cut of a capture tenure whose stand's owner lock does not hold the directory the tenure admitted. At the admission, over a stand that states a lock, the tenure is cut with it where the directory cannot be opened by the path that lock holds, where the descriptor the tenure opened there or the lock's own gives no numbers for the directory, and where the two give other numbers than each other. Ahead of the zeroing, of the draw and of the serving stretch it is cut with it where its stand states no owner lock and stated one at the admission, a lock whose directory reads no numbers or other numbers than the tenure's descriptor reads, or a lock where it stated none at the admission, and where the tenure's descriptor gives no numbers there.
+/// The cut of a capture tenure whose stand's owner lock is not read as holding the directory the tenure admitted. At the admission, over a stand that states a lock whose directory [`held_form`] admitted, the tenure is cut with it where the one open of the held path fails, where the opened descriptor's metadata cannot be read or is of no directory, where the metadata behind the lock's own descriptor path cannot be read, and where the two reads give other numbers than each other. A refusal of [`held_form`] itself is cut with that refusal's words and not with these. Ahead of the zeroing, of the draw and of the serving stretch nothing is opened: the tenure is cut with it where its stand states no owner lock and stated one at the admission, where the metadata behind that lock's descriptor path cannot be read or gives other numbers than the tenure's descriptor, where the tenure's descriptor gives no numbers, and where the stand states a lock and stated none at the admission.
 pub(crate) const UNHELD: &str =
     "state-directory: the stand's owner lock does not hold the admitted directory";
 
@@ -212,6 +212,8 @@ pub(crate) struct Captured {
     pub(crate) intact: bool,
     /// The step that ended the tenure early, or what ended the pass early.
     pub(crate) cut: Option<Cut>,
+    /// `ended` records the pass's own early-end cause independently of `cut`. Proof completion or an owner cut alone leaves `ended` as `None`.
+    pub(crate) ended: Option<Cut>,
     /// `cut_span` records an interrupted capture span's phase and sampled row count at the cut. `spans` records completed spans.
     pub(crate) cut_span: Option<(&'static str, Counted)>,
 }
@@ -290,7 +292,7 @@ impl<'a, R: Rig<'a>> Rig<'a> for Paced<'_, '_, R> {
     }
 }
 
-/// What the capture tenure holds across its stretches: the clock, whose every reading `read_us` keeps for the pass's next step and whose first reading behind a step of the paced rig `behind_us` keeps for the step after it, and what the tenure leaves. `left.cut` holds what ended the pass early until the tenure's own end is known.
+/// What the capture tenure holds across its stretches: the clock, whose every reading `read_us` keeps for the pass's next step and whose first reading behind a step of the paced rig `behind_us` keeps for the step after it, and what the tenure leaves. `left.ended` holds what ended the pass early, and `left.cut` is set at the tenure's end.
 pub(crate) struct Arm<'r, C: FnMut() -> Option<u64>> {
     dir: PathBuf,
     plan: &'r Plan,
@@ -476,7 +478,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let left = &mut self.left;
         (left.units, left.pace_us, left.intact) = (pass.units(), pass.pace_us(), pass.intact());
         left.encode_us = pass.encode_us();
-        left.cut = pass.ended_early().cloned();
+        left.ended = pass.ended_early().cloned();
         ended
     }
 
@@ -768,6 +770,7 @@ pub(crate) fn captured<'a, S: Stand<'a>>(
             encode_us: None,
             intact: false,
             cut: None,
+            ended: None,
             cut_span: None,
         },
     };
@@ -777,7 +780,7 @@ pub(crate) fn captured<'a, S: Stand<'a>>(
             .err(),
         None => Some(Cut::new("concurrency")),
     };
-    let early = arm.left.cut.take();
+    let early = arm.left.ended.clone();
     Captured {
         cut: cut.or(early),
         ..arm.left
