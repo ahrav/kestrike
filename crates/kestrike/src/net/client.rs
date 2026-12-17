@@ -360,7 +360,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     }
 
     #[cfg(test)]
-    pub(super) fn routes(&self) -> &Arc<ShardRoutes> {
+    pub(crate) fn routes(&self) -> &Arc<ShardRoutes> {
         &self.routes
     }
 

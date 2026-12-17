@@ -567,3 +567,6 @@ fn a_pause_of_the_readmitted_predecessor_adds_no_byte_past_its_report_period() {
         }
     }
 }
+
+#[path = "duties_view_route_tests.rs"]
+mod route_tests;

@@ -283,6 +283,8 @@ mod owner_maintain_rest_tests;
 #[cfg(test)]
 mod owner_peer_queue_pressure_tests;
 #[cfg(test)]
+mod owner_route_sweep_tests;
+#[cfg(test)]
 mod owner_start_refusal_budget_tests;
 #[cfg(test)]
 pub(crate) mod owner_tests;
