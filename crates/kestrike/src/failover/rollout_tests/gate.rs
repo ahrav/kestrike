@@ -374,16 +374,29 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let volume = current.versions(Family::VolumeRecord);
     assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
     let shard = current.versions(Family::ShardRecord);
-    assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 3)));
+    assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 4)));
     assert_eq!(
         (
             records::SHARD_VERSION,
             records::STANDBY_VERSION,
             records::SINGLE_REACH_VERSION,
             records::SHARD_CREATE_MAX,
+            records::SHARD_SUCCESSOR_MAX,
         ),
-        (2, 3, 4, records::STANDBY_VERSION),
-        "the shard record's versions, and a create writes up to the standby version"
+        (
+            2,
+            3,
+            4,
+            records::STANDBY_VERSION,
+            records::SINGLE_REACH_VERSION
+        ),
+        "the shard record's versions: a create writes up to the standby version and a successor write up to \
+         the single-reach version"
+    );
+    let ceilings = [records::SHARD_CREATE_MAX, records::SHARD_SUCCESSOR_MAX];
+    assert!(
+        ceilings.iter().all(|&at| u32::from(at) <= shard.writes.1),
+        "the declared write range covers the create's ceiling and the successor's"
     );
     let one = |family| current.versions(family).writes;
     let probe = u32::from(crate::failover::detect::probe::VERSION);
@@ -645,7 +658,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::ShardRecord,
             (
                 u32::from(records::SHARD_VERSION),
-                u32::from(records::STANDBY_VERSION),
+                u32::from(records::SINGLE_REACH_VERSION),
             ),
         ),
         (
@@ -703,7 +716,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
         let reads = match family {
-            Family::ShardRecord => (range.0, u32::from(records::SINGLE_REACH_VERSION)),
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             _ => range,
         };
@@ -751,19 +763,49 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
     assert_eq!(compatible(&writer, &current), Ok(()));
 }
 
-/// Both builds write `ShardRecord` versions 2 to 3. The baseline reads versions 2 to 3 and the current build reads
-/// versions 2 to 4, so the gate accepts a rollback toward either build with the other one present.
+/// `FormatSet::current` declares `ShardRecord` writes of formats 2 to 4 because an owner bump preserves format 4
+/// on stored single-reach records. `compatible` returns `PresentReads` when the build limited to shard formats
+/// 2 to 3 is present and `TargetReads` when it is the target. The gate refuses `Rollback` as `Incompatible` in
+/// both directions.
+/// A build that reads formats 2 to 4 and writes formats 2 to 3 remains compatible in either direction because
+/// it can read format 4 after an owner bump.
 #[test]
-fn a_baseline_build_is_admitted_beside_this_one_in_both_directions() {
+fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
     let current = FormatSet::current();
-    let mut rows = Family::ALL.map(|family| current.versions(family));
-    rows[Family::ShardRecord.position()] = Versions::both(2, 3);
-    let baseline = FormatSet::new(rows).unwrap();
-    for (id, (present, target)) in [(baseline, current), (current, baseline)]
-        .into_iter()
-        .enumerate()
-    {
-        assert_eq!(compatible(&present, &target), Ok(()));
+    let with_shard = |versions: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::ShardRecord.position()] = versions;
+        FormatSet::new(rows).unwrap()
+    };
+    let before = with_shard(Versions::both(2, 3));
+    let reader = with_shard(Versions {
+        reads: (2, 4),
+        writes: (2, 3),
+    });
+    let unread = Family::ShardRecord;
+    let cases = [
+        (
+            "this build over a build that reads formats 2 to 3",
+            before,
+            current,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "this build rolled back to a build that reads formats 2 to 3",
+            current,
+            before,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+        ("this build over the reader", reader, current, Ok(())),
+        (
+            "this build rolled back to the reader",
+            current,
+            reader,
+            Ok(()),
+        ),
+    ];
+    for (id, (what, present, target, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
         let mut world = solo();
         let mut gate = gate();
         let mut release = release(id as u64 + 2, NEW);
@@ -780,8 +822,101 @@ fn a_baseline_build_is_admitted_beside_this_one_in_both_directions() {
             release,
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
-        assert_eq!(outcome.decisions, [Decision::Accepted], "case {id}");
-        assert!(!outcome.admitted.is_empty(), "case {id}");
+        let decision = match expected {
+            Ok(()) => Decision::Accepted,
+            Err(_) => Decision::Refused(Reason::Incompatible),
+        };
+        assert_eq!(outcome.decisions, [decision], "{what}");
+        assert_eq!(outcome.admitted.is_empty(), expected.is_err(), "{what}");
+    }
+}
+
+/// `Gate::deliverable` checks the reported build against the release target using the observation supplied at
+/// delivery time. Host 2's reported digest changes after the gate's last tick, so `gate.halt()` stays `None`.
+/// Delivery requires a release-listed digest whose shard read range covers the target's write range, 2 to 4.
+#[test]
+fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_writes_exclude() {
+    const BEFORE: [u8; 32] = [0x3C; 32];
+    const READER: [u8; 32] = [0x4A; 32];
+    const UNLISTED: [u8; 32] = [0x5B; 32];
+    let current = FormatSet::current();
+    assert_eq!(current.versions(Family::ShardRecord).writes, (2, 4));
+    let with_shard = |versions: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::ShardRecord.position()] = versions;
+        FormatSet::new(rows).unwrap()
+    };
+    let before = with_shard(Versions::both(2, 3));
+    let reader = with_shard(Versions {
+        reads: (2, 4),
+        writes: (2, 3),
+    });
+    let cases = [
+        ("reads formats 2 to 3", BEFORE, Err(Reason::Incompatible)),
+        ("reads formats 2 to 4", READER, Ok(())),
+        ("has no listed set", UNLISTED, Err(Reason::Digest)),
+    ];
+    for (what, digest, expected) in cases {
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(1, NEW);
+        release.formats.push((BEFORE, before));
+        release.formats.push((READER, reader));
+        let first = tick(&mut gate, &mut world, vec![start(A, release)]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)], "{what}");
+        let restart = first.admitted[0].id;
+        assert_eq!(gate.deliverable(restart, &world.observation()), Ok(()));
+        world.hosts.get_mut(&host(2)).unwrap().digest = Some(digest);
+        let unticked = gate.deliverable(restart, &world.observation());
+        assert_eq!(unticked, expected, "{what}");
+        assert_eq!(gate.halt(), None, "{what}");
+    }
+}
+
+/// `planted` writes the format 4 record directly because `SHARD_CREATE_MAX` limits `create_shard` to format 3.
+/// `FormatSet::current` includes format 4 in the `ShardRecord` write range because `bump_bound` preserves it.
+#[test]
+fn an_owner_s_bump_of_a_stored_format_4_shard_writes_format_4_inside_the_declared_write_range() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::{Execution, Reach, Record, SHARD_CREATE_MAX, TenureBinding};
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{client, planted, record};
+    let declared = FormatSet::current().versions(Family::ShardRecord).writes;
+    let version = |bytes: &[u8]| u32::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+    for reach in [Reach::Instance, Reach::Attached] {
+        let stored = ShardRecord {
+            reach,
+            spare: None,
+            standby: None,
+            attempts: 2,
+            ..record()
+        };
+        assert!(!stored.creatable(), "{reach:?}");
+        let store = planted(&stored);
+        let key = Key::Shard(stored.shard);
+        let bytes = |store: &crate::storage::store::sim::Shared| {
+            let item = store.0.borrow().current(&key).cloned().unwrap();
+            item.value
+        };
+        assert_eq!(version(&bytes(&store)), 4, "{reach:?}");
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        let binding = TenureBinding {
+            instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new(*b"incarnat"),
+        };
+        let bumped = owner.bump_bound(&read, binding).unwrap();
+        assert_eq!(bumped.attempt(), 2, "{reach:?}");
+        let written = bytes(&store);
+        let committed = ShardRecord::decode(&written).unwrap();
+        assert_eq!((committed.attempts, committed.reach), (3, reach));
+        let format = version(&written);
+        assert_eq!(format, 4, "{reach:?}");
+        assert!(
+            (declared.0..=declared.1).contains(&format),
+            "{reach:?}: the bump wrote format {format} outside the declared writes {declared:?}"
+        );
+        assert!(u32::from(SHARD_CREATE_MAX) < format, "{reach:?}");
     }
 }
 
