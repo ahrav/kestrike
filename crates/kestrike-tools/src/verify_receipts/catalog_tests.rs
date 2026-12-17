@@ -1455,7 +1455,7 @@ fn a_tlc_control_is_judged_against_its_case_s_outcome_wherever_its_test_is_place
     let placements = [
         Resolved::Target(place),
         Resolved::Holder(place),
-        Resolved::Roots(place),
+        Resolved::Library(Some(&krate)),
         Resolved::Shared(place, place),
         Resolved::Unplaced,
     ];
@@ -1504,7 +1504,7 @@ fn a_tlc_control_is_judged_against_its_case_s_outcome_wherever_its_test_is_place
 /// job, with the words `HELD` and `AUX` where a case writes the holder's list and the required
 /// map of the crate `aux`.
 const SCOPED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
-  "miri": {"tests": ["dup::t", "gone::t"], "ignored": []},
+  "miri": {"crate": "k", "tests": ["dup::t", "gone::t"], "ignored": []},
   "ordinary": {
     "k": {"required": {"k": {"catalog": "workspace", "tests": HELD}}, "ignored": {}},
     "aux": {AUX"ignored": {}}}}"#;
@@ -1562,7 +1562,7 @@ fn a_record_of_another_lane_is_judged_in_the_holder_s_crate_though_another_crate
         ("missing-job", "job 'miri' is not a workflow job"),
         (
             "nonexistent-test",
-            "gone::t is no #[test] fn under its module path in the k sources",
+            "gone::t is no #[test] fn under its module path in the library of the k sources",
         ),
         (
             "missing-violation",
@@ -1642,8 +1642,8 @@ fn of_record(found: &[(Value, String, String)], id: &str) -> Vec<(String, String
 /// crate listed the test, in each of those declarations: against the library's function where
 /// the `workspace` holder stands ahead, and against its own target's function where its holder
 /// does. A test the `workspace` holder's target ignores was never the
-/// holder's: a lane's record that cites it is placed by no rule with and without the other
-/// crate's list, so its control finds two functions among all crates and no text.
+/// holder's: a lane's record that cites it is read from the library all the same, with and
+/// without the other crate's list, so its control is judged against the library's function.
 #[test]
 fn a_record_of_a_lane_that_runs_one_library_is_read_from_its_crate_s_roots() {
     use crate::selector::other_crate_tests::{KERNEL, TOOLS, UNIT, inventory, loaded, unit_first};
@@ -1700,9 +1700,71 @@ fn a_record_of_a_lane_that_runs_one_library_is_read_from_its_crate_s_roots() {
         let planted = selected(inventory(KERNEL, UNIT, tools));
         let declared = loaded(&planted, &[("kernel", "dup::t")], &records).expect(tools);
         let found = judged_in(&LANE_SOURCES, &declared, &records);
-        let expected = judged("miri", &["library", "integration", "foreign"]);
+        let expected = judged("miri", &["integration", "foreign"]);
         assert_eq!(of_record(&found, "r"), expected, "{tools}");
     }
+}
+
+const LIBRARY: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
+  "miri": {"crate": "k", "tests": ["m::t", "deep::nested", "only::binary"], "ignored": []},
+  "ordinary": {"k": {"required": {"k": {"catalog": "workspace",
+    "tests": ["m::t", "deep::nested", "only::binary"]}}, "ignored": {}}}}"#;
+
+const LIBRARY_SOURCES: [(&str, &str); 3] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        concat!(
+            "mod m {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\n",
+            "mod deep {\n    fn wrapper() {\n        #[test]\n        fn nested() {\n",
+            "            assert!(below())\n        }\n    }\n}\n",
+        ),
+    ),
+    (
+        "crates/k/src/main.rs",
+        "mod only {\n    #[test]\n    fn binary() {\n        assert!(main_root())\n    }\n}\n",
+    ),
+];
+
+/// A record of a lane that runs one crate's library reads one origin for its test function and
+/// for its control's text: the library file of the crate the inventory's `miri` entry names. A
+/// test of the library is admitted with its control. A test that stands only in the crate's
+/// binary root, or below a function's body, is no test the lane's run of the library lists,
+/// and is refused though the holder lists it. Where the inventory names no crate for the lane,
+/// the lane has no library to read and its citation is refused.
+#[test]
+fn a_record_of_a_lane_that_runs_one_library_is_asked_of_that_library_s_file_alone() {
+    let inventory = json::parse(LIBRARY).unwrap();
+    let lane = |tests: &str, controls: &[String]| {
+        let controls = format!("[{}]", controls.join(", "));
+        [record("r", "miri", tests, &controls, "r")]
+    };
+    let unknown = (
+        "missing-job".to_owned(),
+        "job 'miri' is not a workflow job".to_owned(),
+    );
+    let judged = |inventory: &Value, records: &[String]| {
+        of_record(&judged_in(&LIBRARY_SOURCES, inventory, records), "r")
+    };
+    let held = lane(r#"["m::t"]"#, &[control("m::t", "assert!(library())")]);
+    assert_eq!(judged(&inventory, &held), [unknown.clone()]);
+    let outside = lane(r#"["deep::nested", "only::binary"]"#, &[]);
+    let untested = |test: &str| {
+        let place = "is no #[test] fn under its module path in the library of the k sources";
+        ("nonexistent-test".to_owned(), format!("{test} {place}"))
+    };
+    let expected = [
+        unknown.clone(),
+        untested("deep::nested"),
+        untested("only::binary"),
+    ];
+    assert_eq!(judged(&inventory, &outside), expected);
+    let unnamed = json::parse(&LIBRARY.replace(r#""crate": "k", "#, "")).unwrap();
+    let reason = "m::t is cited by a lane that runs one crate's library, and the inventory's \
+                  miri entry names no crate";
+    let refused = ("nonexistent-test".to_owned(), reason.to_owned());
+    let found = judged(&unnamed, &held);
+    assert_eq!(found[..2], [unknown, refused]);
 }
 
 /// A record whose job's own holder does not list its test is judged by the last holder of that

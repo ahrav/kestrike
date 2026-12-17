@@ -12,8 +12,8 @@
 //! of every other job is answered by the holders that listed its test in the declaration that
 //! no list of another crate changes: the lists as they stand with each such test back in the
 //! `workspace` holder's. A record of
-//! a lane that runs one crate's library, `miri` or `sweep`, is read from the roots of its
-//! holder's crate, whatever target the holder is.
+//! a lane that runs one crate's library, `miri` or `sweep`, is read from the library of the
+//! crate the inventory's `miri` entry names, whatever holder lists its test and where none does.
 
 use std::collections::{HashMap, HashSet};
 
@@ -54,10 +54,12 @@ pub(super) enum Resolved<'a> {
     /// the test from each root of its crate, and a holder of an integration target from
     /// `tests/<target>.rs`.
     Holder(Place<'a>),
-    /// A holder, named here, answers for the test to a record of a lane that runs one crate's
-    /// library, `miri` or `sweep`: each root of the holder's crate resolves the test, whatever
-    /// target the holder is, since the lane runs no integration target.
-    Roots(Place<'a>),
+    /// A record of a lane that runs one crate's library, `miri` or `sweep`, cites the test:
+    /// the library of the crate held here, the one the inventory's `miri` entry names and the
+    /// lane's command runs, answers for the test function and for a control's text, whatever
+    /// holder lists the test and where none does. `None` where the inventory names no such
+    /// crate: the lane then has no library to read, and the citation is refused.
+    Library(Option<&'a Text>),
     /// One committed list holds the test, of a target of another crate than the job's holder.
     Target(Place<'a>),
     /// Two committed lists hold the test, the first of them of a target of another crate than
@@ -304,10 +306,13 @@ impl<'a> Required<'a> {
     /// test belongs to that target if no second committed list holds it, and to no target if
     /// one does. Every other test, and each test of a record of another job, is placed by a
     /// holder that answers for it: the job's own holder, else the last such holder of that
-    /// holder's crate, else for the lanes `miri` and `sweep` the last such holder of the crate
-    /// those lanes run, else the last such holder of the inventory; or by no rule. A record of
-    /// `miri` or `sweep` reads the roots of that holder's crate.
+    /// holder's crate, else the last such holder of the inventory; or by no rule. A record of
+    /// `miri` or `sweep` is placed by no holder: it reads the library of the crate those lanes
+    /// run.
     pub(super) fn resolved(&self, test: &Text, job: &Text) -> Resolved<'a> {
+        if MIRI_SELECTIONS.iter().any(|(lane, _)| *job == *lane) {
+            return Resolved::Library(self.lane);
+        }
         let listed = self.listed.get(test).map_or(&[][..], Vec::as_slice);
         let home = self.homes.get(job);
         let ruled = home.filter(|_| *job == WORKSPACE);
@@ -320,11 +325,8 @@ impl<'a> Required<'a> {
                 let exact = holders.iter().find(|place| *place == home);
                 exact.or_else(|| last_of(home.krate))
             });
-            let scoped = MIRI_SELECTIONS.iter().any(|(lane, _)| *job == *lane);
-            let run = self.lane.filter(|_| scoped).and_then(last_of);
-            return match own.or(run).or(holders.last()) {
+            return match own.or(holders.last()) {
                 None => Resolved::Unplaced,
-                Some(place) if scoped => Resolved::Roots(*place),
                 Some(place) => Resolved::Holder(*place),
             };
         };

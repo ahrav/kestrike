@@ -397,3 +397,40 @@ fn a_fifo_at_the_catalog_s_path_is_refused_with_no_wait_for_a_writer() {
         ))
     );
 }
+
+/// The checkout's records of the lanes `miri` and `sweep` run the library of the crate that the
+/// inventory's `miri` entry names. Each test they cite is placed in that library, is a test
+/// function in its file under those lanes' build, and has one text there for its controls.
+#[test]
+fn each_citation_of_a_lane_that_runs_the_kernel_s_library_is_a_test_of_that_library() {
+    use crate::selector::cited_tests;
+    use crate::verify_receipts::placement::{Required, Resolved};
+
+    let top = checkout();
+    let read = Checkout::read(&top).unwrap();
+    let required = Required::read(&read.inventory, &read.catalog, &read.fuzz).unwrap();
+    let mut catalog = read.catalog();
+    let mut cited = 0;
+    for record in records(&read.catalog) {
+        let Value::Object(fields) = record else {
+            continue;
+        };
+        let Some(Value::String(job)) = fields.get("job") else {
+            continue;
+        };
+        let Some(lane) = job.to_str().filter(|job| ["miri", "sweep"].contains(job)) else {
+            continue;
+        };
+        for test in cited_tests(record) {
+            let resolved = required.resolved(&test, job);
+            let placed = matches!(resolved, Resolved::Library(Some(krate)) if krate.to_str() == Some("kestrike"));
+            assert!(placed, "{test:?}");
+            assert_eq!(catalog.unresolved(&test, resolved), Ok(None), "{test:?}");
+            let text = catalog.resolved_text(&test, lane, required.resolved(&test, job));
+            let text = text.unwrap().expect("the library gives a text");
+            assert!(!text.is_empty(), "{test:?}");
+            cited += 1;
+        }
+    }
+    assert!(cited >= 15, "{cited} citations of the two lanes");
+}

@@ -428,7 +428,7 @@ impl<'a> Catalog<'a> {
         } else {
             let mut texts = Vec::new();
             let mut refused = None;
-            for build in Self::builds(false) {
+            for build in Self::builds(key.2 == Origin::Scoped) {
                 let gate = &mut |attributes: &str| build.compiles(attributes);
                 let name = build.name();
                 match self
@@ -455,6 +455,37 @@ impl<'a> Catalog<'a> {
     /// test build on each, under Miri where `miri` is set.
     fn builds(miri: bool) -> [Build; 2] {
         Arch::LANE.map(|arch| Build { arch, miri })
+    }
+
+    /// `scoped` returns why the library of `krate`, the crate a lane that runs one library
+    /// names, has no root to read, or `None` where the crate's manifest roots its library at
+    /// `src/lib.rs`: the one file both queries of such a lane's citation read.
+    ///
+    /// # Errors
+    ///
+    /// `scoped` propagates [`rooting`] faults, among them a crate without a manifest.
+    fn scoped(&mut self, krate: &Text) -> Result<Option<Text>, Fault> {
+        let Some(name) = krate.to_str() else {
+            return Ok(Some(Text::from("that crate's name names no directory")));
+        };
+        let target = name.replace('-', "_");
+        let key = (name.to_owned(), target);
+        let rooting = match self.rooted.get(&key) {
+            Some(rooting) => rooting.clone(),
+            None => {
+                let rooting = rooting(self.top, name, &key.1)?;
+                self.rooted.insert(key.clone(), rooting.clone());
+                rooting
+            }
+        };
+        Ok(match rooting {
+            Rooting::First => None,
+            other => {
+                let words = other.cited_refusal(name, &key.1);
+                let none = || format!("the manifest of {name} roots no library at src/lib.rs");
+                Some(Text::from(words.unwrap_or_else(none)))
+            }
+        })
     }
 
     /// `flags` returns the `flags` of the first site named `test` in the declaration of the
@@ -495,7 +526,7 @@ impl<'a> Catalog<'a> {
         } else {
             let mut refused = None;
             let mut declared = false;
-            for build in Self::builds(false) {
+            for build in Self::builds(key.2 == Origin::Scoped) {
                 let gate = &mut |attributes: &str| build.compiles(attributes);
                 let name = build.name();
                 match self
@@ -573,6 +604,9 @@ enum Read {
 enum Origin {
     Roots,
     Library,
+    /// The library of the crate that the lanes `miri` and `sweep` run, read for those lanes'
+    /// build: the lane's test build under Miri.
+    Scoped,
     Binary,
     Target(String),
 }
@@ -581,7 +615,7 @@ impl Origin {
     fn start(&self) -> Start<'_> {
         match self {
             Self::Roots => Start::Roots,
-            Self::Library => Start::Library,
+            Self::Library | Self::Scoped => Start::Library,
             Self::Binary => Start::Binary,
             Self::Target(target) => Start::Target(target),
         }
@@ -706,7 +740,9 @@ impl Catalog<'_> {
     /// places it, or `None` for a test that does and for one no rule places. A test whose
     /// place, a holder's or another crate's, is a target its manifest builds elsewhere than
     /// `tests/<target>.rs`, or does not build, is refused with that reason. A test of a lane
-    /// that runs one crate's library is asked of each root of its holder's crate.
+    /// that runs one crate's library is asked of that crate's library file alone, under the
+    /// lane's build, and is refused where the inventory names no crate for the lane or the
+    /// crate's manifest roots no library the reader takes.
     ///
     /// # Errors
     ///
@@ -717,13 +753,28 @@ impl Catalog<'_> {
     /// lists, each with the path it implicates: the listed directory for a listing that fails,
     /// the entry for one the build script refuses or whose status lookup fails, and the
     /// including file where an outer attribute stands on its include.
-    fn unresolved(&mut self, test: &Text, resolved: Resolved<'_>) -> Result<Option<Text>, Fault> {
+    pub(super) fn unresolved(
+        &mut self,
+        test: &Text,
+        resolved: Resolved<'_>,
+    ) -> Result<Option<Text>, Fault> {
         let head = || text!(*test, " is no #[test] fn under its module path in the ");
         let (place, holder) = match resolved {
             Resolved::Unplaced => return Ok(None),
-            Resolved::Roots(place) => {
-                let declared = self.declares_test(test, place.krate, Origin::Roots)?;
-                return Ok((!declared).then(|| text!(head(), *place.krate, " sources")));
+            Resolved::Library(None) => {
+                let lane = " is cited by a lane that runs one crate's library, and the \
+                            inventory's miri entry names no crate";
+                return Ok(Some(text!(*test, lane)));
+            }
+            Resolved::Library(Some(krate)) => {
+                if let Some(reason) = self.scoped(krate)? {
+                    let lane = text!(" is cited by a lane that runs the library of ", *krate);
+                    return Ok(Some(text!(*test, lane, ", and ", reason)));
+                }
+                let declared = self.declares_test(test, krate, Origin::Scoped)?;
+                return Ok(
+                    (!declared).then(|| text!(head(), "library of the ", *krate, " sources"))
+                );
             }
             Resolved::Holder(place) => (place, true),
             Resolved::Target(place) => (place, false),
@@ -766,12 +817,13 @@ impl Catalog<'_> {
     /// `quint` control and a tag comparison control are judged before a placement is asked. For
     /// a job that reads Rust source it is the function of the test's own target for a test
     /// another crate lists, the function a holder resolves for a holder's test (from each root
-    /// of its crate for a holder of the library or of a target of the library's sources and for
-    /// every holder of a lane that runs one crate's library, from `tests/<target>.rs` for a
-    /// holder of an integration target), and the one
+    /// of its crate for a holder of the library or of a target of the library's sources, from
+    /// `tests/<target>.rs` for a
+    /// holder of an integration target), the function in the library file of the crate a lane
+    /// that runs one crate's library names, for a record of such a lane, and the one
     /// definition among all crates for a test no rule places, and `None` for a test two targets
-    /// share, for which no one function stands, and for a test whose target has no root to
-    /// read, which [`Self::unresolved`] refuses.
+    /// share, for which no one function stands, and for a test whose target or lane has no
+    /// root to read, which [`Self::unresolved`] refuses.
     ///
     /// # Errors
     ///
@@ -791,8 +843,12 @@ impl Catalog<'_> {
                     .item_text(test, &Text::from("*"), Origin::Roots)
                     .map(Some);
             }
-            Resolved::Roots(place) => {
-                return self.item_text(test, place.krate, Origin::Roots).map(Some);
+            Resolved::Library(None) => return Ok(None),
+            Resolved::Library(Some(krate)) => {
+                if self.scoped(krate)?.is_some() {
+                    return Ok(None);
+                }
+                return self.item_text(test, krate, Origin::Scoped).map(Some);
             }
             Resolved::Holder(place) => (place, true),
             Resolved::Target(place) => (place, false),
