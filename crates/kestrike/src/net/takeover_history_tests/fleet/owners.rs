@@ -701,7 +701,11 @@ impl Fleet<'_> {
     /// Starts the tenure `recover` returned through `host::serve::start_up` and puts it into `live[at]` with its
     /// bring-up rising. A takeover's [`Fleet::fence_committed`] already emitted the tenure's `Fenced` step, and `rise`
     /// asserts that the started tenure is that one; on every other path `rise` emits the step itself. Returns the
-    /// tenure, or `None` when the bring-up ended before the owner's first poll, which is the cell's blocker.
+    /// tenure, or `None` when the bring-up ended before the owner's first poll, which is the cell's blocker. A
+    /// bring-up refused there reaches no `host::incarnation::settle`: its setup left no owner for the fleet to
+    /// step, its fallback would keep the checkpoint with no store request, and its value drops with its custody,
+    /// as a crash drops one. The supervisor of the process reads its end under the setup's exit
+    /// ([`Fleet::note_exit`]).
     ///
     /// # Panics
     ///
@@ -766,7 +770,9 @@ impl Fleet<'_> {
         let owner = match started {
             Ok(owner) => owner,
             Err(unbrought) => {
+                let holder = cell.holder;
                 cell.refuse(format!("{:?}", unbrought.exit), false);
+                self.note_exit(holder, at, &unbrought.exit);
                 return None;
             }
         };

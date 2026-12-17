@@ -9,8 +9,9 @@
 //! follows a standby's refused takeover included, is an incarnation of the production owner process (`owners`): one
 //! `host::incarnation::begin`, its `Starting` status, its role read and its sequence through a fencer over the
 //! host's device double, and the production bring-up, one `host::serve::turn_up` per owner turn of the round loop;
-//! a bring-up that ends short of `Live` goes through `host::incarnation::settle`, its one cold fallback and its
-//! release. Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
+//! a bring-up whose turn ends short of `Live` goes through `host::incarnation::settle`, its one cold fallback and
+//! its release, and one whose setup is refused ahead of its first turn is the cell's blocker and reaches no
+//! `settle` (`Fleet::rise`). Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
 //! its start from that core, and each status the fleet builds for the process carries the run the start gave. A
 //! standby's takeover in a host scenario (`hosts`) runs
 //! one `host::stand_by` view period (`owners::stand_by`) through a fencer over the standby's device double, and its
