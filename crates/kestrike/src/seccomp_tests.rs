@@ -931,8 +931,46 @@ fn joined<C, A>(
 ) -> (C, A) {
     match (case.join(), answers.join()) {
         (Ok(case), Ok(answers)) => (case, answers),
-        (Err(panic), _) | (_, Err(panic)) => panic::resume_unwind(panic),
+        (Err(panic), answers) => {
+            // Dropping the answering thread's panic payload during the
+            // case's unwind could trigger a second panic.
+            kept_threads::forget_payload(answers);
+            panic::resume_unwind(panic)
+        }
+        (Ok(_), Err(panic)) => panic::resume_unwind(panic),
     }
+}
+
+struct Unruly;
+
+impl Drop for Unruly {
+    fn drop(&mut self) {
+        panic!("the answering thread's payload panics as it drops");
+    }
+}
+
+/// A second panic during an unwind aborts the process, so the case runs in
+/// a fresh child, whose abort fails the case.
+#[test]
+fn a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_payload() {
+    exact_child::run(
+        "seccomp_tests::a_join_where_both_threads_panic_resumes_the_case_s_panic_and_drops_no_other_payload",
+        CHILD_DEADLINE,
+        || {
+            let left = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                std::thread::scope(|scope| {
+                    let answers = scope.spawn(|| panic::resume_unwind(Box::new(Unruly)));
+                    let case =
+                        scope.spawn(|| panic::resume_unwind(Box::new("the case's own panic")));
+                    joined(case, answers)
+                })
+            }));
+            let payload = left
+                .err()
+                .and_then(|payload| payload.downcast_ref::<&str>().copied());
+            assert_eq!(payload, Some("the case's own panic"));
+        },
+    );
 }
 
 #[test]
