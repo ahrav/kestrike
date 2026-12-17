@@ -12,7 +12,7 @@ use crate::net::client::{Client, GetRefused, Invalidated, PutRefused};
 use crate::net::datagram::Datagrams;
 use crate::net::fetch::{self, Decider};
 use crate::net::frame::Status;
-use crate::net::geometry::FRAGMENT_LEN;
+use crate::net::geometry::FragmentGeometry;
 use crate::net::requests::RequestId;
 use crate::net::serve::Manifest;
 use crate::net::upload::UploadOutcome;
@@ -504,14 +504,12 @@ impl Operation {
                 if (client.prepare(*id, metadata_len, body_len, ttl_ms)).is_err() {
                     return None;
                 }
-                let (total, fragment) = (
-                    metadata_len as usize + body_len as usize,
-                    FRAGMENT_LEN as usize,
-                );
+                let total = u64::from(metadata_len) + u64::from(body_len);
+                let count = FragmentGeometry::fragments(total);
                 // One copy a fragment, into a source slot; the engine refuses a fragment until the owner's grant and while it holds no slot for it, and the next turn offers it again.
-                while *supplied as usize * fragment < total {
-                    let from = *supplied as usize * fragment;
-                    let bytes = &buffer[from..total.min(from + fragment)];
+                while u64::from(*supplied) < count {
+                    let range = FragmentGeometry::fragment(*supplied, total);
+                    let bytes = &buffer[range.start as usize..range.end as usize];
                     if client.supply(*id, *supplied, bytes).is_err() {
                         break;
                     }
