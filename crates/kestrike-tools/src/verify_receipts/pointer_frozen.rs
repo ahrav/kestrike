@@ -4,7 +4,9 @@
 //! with a comment behind it and reads a quoted item without its quotes. [`frozen_paths`]
 //! therefore takes an opening line with nothing behind the key and items that are paths of a
 //! closed set of characters alone, and refuses every other form and a list that reads empty, so
-//! that no comparison runs over a list one of the readers would not give. The same set of
+//! that no comparison runs over a list one of the readers would not give. A top-level line is
+//! taken as a plain key with its colon and in no other form, so that no line spells the list's
+//! key a second time to one reader alone. The same set of
 //! characters keeps an item from being a pattern to Git.
 
 use super::fault::Fault;
@@ -39,13 +41,35 @@ fn spaced(c: char) -> bool {
     c.is_whitespace() || is_space(u32::from(c))
 }
 
+/// `plain_key` holds for a top-level line that opens with a key both readers read as it is
+/// written, with its colon directly behind it: a word of ASCII letters, digits, `_`, `-` and
+/// `.` that opens with none of the last two, a text in single quotes, or a text in double
+/// quotes with no backslash.
+fn plain_key(line: &str) -> bool {
+    let worded = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
+    let behind = match line.chars().next() {
+        Some(quote @ ('\'' | '"')) => {
+            let closed = line[1..].find(quote);
+            let read = closed.map(|at| (&line[1..=at], &line[at + 2..]));
+            let escaped = |key: &str| quote == '"' && key.contains('\\');
+            read.filter(|(key, _)| !escaped(key)).map(|read| read.1)
+        }
+        Some(first) if first.is_ascii_alphanumeric() || first == '_' => {
+            Some(line.trim_start_matches(worded))
+        }
+        _ => None,
+    };
+    behind.is_some_and(|behind| behind.starts_with(':'))
+}
+
 /// `frozen_paths` reads the list of the project file `text`, each item as it is written, so
 /// that an entry for a file and an entry for a directory of the same name are two entries.
 ///
 /// # Errors
 ///
 /// `frozen_paths` says why the list is none both readers give alike: a line opens with white
-/// space other than a space, a top-level line holds a double-quoted key with a backslash, no
+/// space other than a space, a top-level line holds a double-quoted key with a backslash, a
+/// top-level line that does not name the key is no [`plain_key`], no
 /// top-level line or several name the key, that line is not the
 /// key alone, the list holds a line that is no item, an item is no [`plain_item`], or the list
 /// reads empty or past the most items.
@@ -75,6 +99,17 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
         }
         if keyed && named {
             openers.push(line);
+            continue;
+        }
+        // A key behind a tag or an anchor, an alias, the explicit-key indicator, a merge key, a
+        // flow collection and a document marker may each give a YAML reader a second list
+        // under the list's key where this reader finds no key in the line: a top-level line
+        // that is no plain key with its colon is refused, whatever it spells.
+        let top = first.is_some_and(|c| c != ' ' && c != '#') && !line.chars().all(spaced);
+        if top && !plain_key(line) {
+            return Err(format!(
+                "its top-level line {line:?} is no plain key with its colon directly behind it, a word or a quoted text with no backslash, and may spell {KEY} to one of the list's two readers"
+            ));
         }
     }
     let count = openers.len();

@@ -1223,3 +1223,41 @@ fn a_top_level_double_quoted_key_with_a_backslash_is_refused_by_a_sentence_of_it
     let nested = "tools:\n  \"frozen\\x5fpaths\": b\nfrozen_paths:\n  - a\n";
     assert_eq!(frozen_paths(nested), Ok(vec!["a".to_owned()]));
 }
+
+/// A key behind a tag or an anchor, an alias key and the explicit-key indicator each spell the
+/// list's key to a YAML reader, which then reads a second `frozen_paths`, and none of them is a
+/// key the guard on a second key knows. So is a merge key, a flow collection, a document marker
+/// and a quoted key whose backslash stands behind a colon. A top-level line that is no plain
+/// key with its colon is refused by a sentence of its own, wherever it stands. A word, a text
+/// in single quotes and a text in double quotes with no backslash are plain keys, and pass.
+#[test]
+fn a_top_level_line_that_is_no_plain_key_is_refused_by_a_sentence_of_its_own() {
+    let part = "is no plain key with its colon directly behind it";
+    let mut passed = Vec::new();
+    for (lines, named) in [
+        ("!!str frozen_paths:\n  - b\n", "!!str frozen_paths:"),
+        ("&k frozen_paths:\n  - b\n", "&k frozen_paths:"),
+        ("? frozen_paths\n:\n  - b\n", "? frozen_paths"),
+        ("*k :\n  - b\n", "*k :"),
+        ("<<: *k\n", "<<: *k"),
+        ("{frozen_paths: [b]}\n", "{frozen_paths: [b]}"),
+        ("---\nfrozen_paths:\n  - b\n", "---"),
+        ("\"a:\\x62\":\n  - b\n", "\"a:\\x62\":"),
+        ("tools :\n  - b\n", "tools :"),
+    ] {
+        for text in [
+            format!("k: &k frozen_paths\nfrozen_paths:\n  - a\n{lines}"),
+            format!("k: &k frozen_paths\n{lines}frozen_paths:\n  - a\n"),
+        ] {
+            let read = frozen_paths(&text);
+            let line = format!("{named:?}");
+            let refused = |reason: &String| reason.contains(part) && reason.contains(&line);
+            if !read.as_ref().is_err_and(refused) {
+                passed.push(format!("{text:?} reads {read:?}"));
+            }
+        }
+    }
+    assert!(passed.is_empty(), "{}", passed.join("\n"));
+    let plain = "frozen_paths:\n  - a\nkey-1.b_c: v\n'q \\x': v\n\"q: r\": v\n# c\n\n";
+    assert_eq!(frozen_paths(plain), Ok(vec!["a".to_owned()]));
+}

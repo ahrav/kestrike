@@ -2053,6 +2053,10 @@ const CASES: &[Case] = &[
         falsifier: "PT2: a model that only the runner's listing of a case's inputs names is a link, and the runner reads through it to name the case's inputs",
         head: &[JOINED, &[Link("quint/capture.qnt", "suffix.qnt")]],
         refused: &[("ledger-link", P, r#"the models' directory holds "quint/capture.qnt", which is no regular file of the tree, so the Quint runner, which reads a case's models by their paths, is asked for no case's inputs$"#)], ..ON_F },
+    Case { name: "a project file with a second list under a tagged key",
+        falsifier: "a second frozen_paths key behind a tag is no key to the guard on a second key, and the rule compares the list one reader gives where the other reads another",
+        head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n!!str frozen_paths:\n  - verification/e/others/\n")]],
+        refused: &[("ledger-project", E, "is no plain key with its colon directly behind it")], ..ON_E },
 ];
 
 #[test]
