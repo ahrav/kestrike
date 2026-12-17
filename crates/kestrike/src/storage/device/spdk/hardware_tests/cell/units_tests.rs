@@ -20,11 +20,13 @@ use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Runner, Stopped, Systemd, TOOL_PATH, Units,
     Unlaunched, Waited, awaited, awaited_by, census, closed, ended, jobs_words, launched,
     list_words, live_units, named, none_above, over_budget, own_unit, pending_ready_record,
-    queued_units, ran, ready_digest, ready_record, reaped, run_words, show_words, stop_exit,
-    stop_exit_by, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    queued_units, ran, ready_digest, ready_record, reaped, run_words, show_words, stated_over,
+    stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name,
+    waited,
 };
 
 const SNAPSHOT: &str = "abababababababababababababababababababababababababababababababab";
+const STATE: (u64, u64) = (64_768, 77);
 
 #[derive(Default)]
 struct Fake {
@@ -80,6 +82,11 @@ impl Units for Fake {
             Stopped::Ended
         })
     }
+
+    fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+        assert_eq!(state, STATE);
+        Ok(())
+    }
 }
 
 fn record(open: Opened) -> OpenRecord {
@@ -115,6 +122,10 @@ impl Units for Unasked {
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
         panic!("a stop of {unit} behind a ready record that ends the wait")
+    }
+
+    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        panic!("a read of the launch of {unit} behind a ready record that ends the wait")
     }
 }
 
@@ -914,15 +925,18 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
         assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
     }
 
-    assert_eq!(ended(&base, &mut units, (&mut clock(), u64::MAX)), Ok(true));
+    assert_eq!(
+        ended(&base, STATE, &mut units, (&mut clock(), u64::MAX)),
+        Ok(true)
+    );
     assert_eq!(units.stopped, std::slice::from_ref(&unit));
     assert_eq!(
-        ended(&base, &mut units, (&mut clock(), u64::MAX)),
+        ended(&base, STATE, &mut units, (&mut clock(), u64::MAX)),
         Ok(false)
     );
     assert_eq!(units.stopped.len(), 1);
     (units.live, units.stuck) = (vec![unit], true);
-    assert!(ended(&base, &mut units, (&mut clock(), 3)).is_err());
+    assert!(ended(&base, STATE, &mut units, (&mut clock(), 3)).is_err());
 }
 
 #[test]
@@ -980,6 +994,15 @@ impl Units for ListedOnce {
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
         self.0.stop(unit, limit_us)
+    }
+
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<(), String> {
+        self.0.launched_over(unit, state, limit_us)
     }
 }
 
@@ -1374,7 +1397,7 @@ fn a_unit_gone_at_the_stop_request_is_no_unit_ended_now() {
             absent,
             ..Fake::default()
         };
-        let ended_now = ended(&base, &mut units, (&mut clock(), u64::MAX)).unwrap();
+        let ended_now = ended(&base, STATE, &mut units, (&mut clock(), u64::MAX)).unwrap();
         assert_eq!(ended_now, !absent);
         assert_eq!(
             stop_exit(dir, &base, ended_now),
@@ -1387,7 +1410,7 @@ fn a_unit_gone_at_the_stop_request_is_no_unit_ended_now() {
         refused: Some(unit_name(&base, 1)),
         ..Fake::default()
     };
-    let refused = ended(&base, &mut units, (&mut clock(), u64::MAX));
+    let refused = ended(&base, STATE, &mut units, (&mut clock(), u64::MAX));
     assert!(refused.unwrap_err().contains("made-run-1-4-1"));
     assert_eq!(units.stopped, [unit_name(&base, 1), unit_name(&base, 2)]);
 }
@@ -1596,7 +1619,7 @@ loaded inactive dead
         unnamed: vec![rows[3].to_owned()],
         ..Fake::default()
     };
-    let unnamed = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+    let unnamed = ended(&base, STATE, &mut units, (&mut clock(), 20)).unwrap_err();
     assert!(unnamed.contains(rows[3]), "{unnamed}");
     assert_eq!(
         units.stopped,
@@ -1619,7 +1642,7 @@ loaded inactive dead
         unnamed: vec!["made-run-1-4-1".to_owned()],
         ..Fake::default()
     };
-    let unnamed = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+    let unnamed = ended(&base, STATE, &mut units, (&mut clock(), 20)).unwrap_err();
     assert!(unnamed.contains("names no unit"), "{unnamed}");
     assert!(
         units.stopped.is_empty(),
@@ -1666,6 +1689,10 @@ impl Units for Listed {
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
         self.1.push(unit.to_owned());
         Ok(Stopped::Ended)
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -1878,6 +1905,10 @@ fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {
             self.1.push(unit.to_owned());
             Err(format!("systemctl stop {unit}: exit status: 1"))
         }
+
+        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+            Ok(())
+        }
     }
     let scratch = Scratch::new();
     let base = base(scratch.path());
@@ -1903,7 +1934,7 @@ fn a_stop_reports_each_row_that_names_no_unit_and_each_failed_stop() {
     reversed.reverse();
     for rows in [census, reversed] {
         let mut units = Refusing(rows.to_vec(), Vec::new());
-        let refused = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+        let refused = ended(&base, STATE, &mut units, (&mut clock(), 20)).unwrap_err();
         let texts: Vec<String> = rows.iter().map(text).collect();
         assert_eq!(
             refused,
@@ -1939,7 +1970,7 @@ fn a_row_that_names_no_unit_is_reported_beside_a_unit_or_a_job_of_its_own_text()
         named: false,
     };
     let mut units = Listed(vec![named, unnamed], Vec::new());
-    let refused = ended(&base, &mut units, (&mut clock(), 20)).unwrap_err();
+    let refused = ended(&base, STATE, &mut units, (&mut clock(), 20)).unwrap_err();
     assert!(refused.contains("names no unit"), "{refused}");
     assert_eq!(units.1, [unit], "the named unit alone is a stop's target");
 
@@ -1996,6 +2027,10 @@ impl Units for Limits {
         self.handed.push(limit_us);
         Ok(Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -2006,7 +2041,10 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
         live: true,
         handed: Vec::new(),
     };
-    assert_eq!(ended(&base, &mut units, (&mut clock(), 88)), Ok(true));
+    assert_eq!(
+        ended(&base, STATE, &mut units, (&mut clock(), 88)),
+        Ok(true)
+    );
     assert_eq!(units.handed, [88, 88, 88], "a census, a stop and a census");
     let mut units = Limits {
         live: true,
@@ -2110,9 +2148,12 @@ fn a_wait_reads_its_deadline_behind_the_census_or_record_that_ends_it() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let mut units = Fake::default();
-    let late = ended(&base, &mut units, (&mut clock(), 1)).unwrap_err();
+    let late = ended(&base, STATE, &mut units, (&mut clock(), 1)).unwrap_err();
     assert!(late.contains("at or past the limit"), "{late}");
-    assert_eq!(ended(&base, &mut units, (&mut clock(), 2)), Ok(false));
+    assert_eq!(
+        ended(&base, STATE, &mut units, (&mut clock(), 2)),
+        Ok(false)
+    );
     publish(
         &scratch.anchored(),
         "open",
@@ -2823,6 +2864,10 @@ impl Units for Appearing {
         self.live.retain(|live| live != unit);
         Ok(Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -2834,7 +2879,10 @@ fn stop_asks_systemd_to_stop_a_unit_that_appears_in_a_later_census() {
         live: vec!["made-run-1-4-1".to_owned()],
         stopped: Vec::new(),
     };
-    assert_eq!(ended(&base, &mut units, (&mut clock(), 1_000)), Ok(true));
+    assert_eq!(
+        ended(&base, STATE, &mut units, (&mut clock(), 1_000)),
+        Ok(true)
+    );
     assert_eq!(units.stopped, ["made-run-1-4-1", "made-run-1-4-2"]);
     assert!(units.live.is_empty());
 }
@@ -2914,6 +2962,10 @@ impl Units for Unlisted {
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -2950,7 +3002,7 @@ fn the_wait_for_the_units_end_ends_with_the_error_of_a_failed_listing() {
     let unit = [unit_name(&base, 1)];
     for listings in [0, 1] {
         let mut units = Unlisted::behind(listings, &unit);
-        let waited = ended(&base, &mut units, (&mut clock(), u64::MAX));
+        let waited = ended(&base, STATE, &mut units, (&mut clock(), u64::MAX));
         assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
         assert_eq!(units.stopped.len(), listings as usize);
     }
@@ -2967,4 +3019,240 @@ fn a_failed_start_s_cleanup_ends_with_the_error_of_a_failed_listing() {
         assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
         assert_eq!(units.stopped, unit);
     }
+}
+
+pub(crate) struct Placed {
+    pub(crate) live: Vec<(String, Result<String, String>)>,
+    pub(crate) stopped: Vec<String>,
+    pub(crate) read: Vec<(String, (u64, u64))>,
+    pub(crate) listings: u32,
+    pub(crate) stuck: bool,
+}
+
+impl Placed {
+    pub(crate) fn of(live: Vec<(String, Result<String, String>)>) -> Self {
+        Self {
+            live,
+            stopped: Vec::new(),
+            read: Vec::new(),
+            listings: 0,
+            stuck: false,
+        }
+    }
+}
+
+impl Units for Placed {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        self.listings += 1;
+        let listed = |unit: &&String| self.stuck || !self.stopped.contains(unit);
+        let shown = |unit: &String| Live {
+            unit: unit.clone(),
+            state: Some("active".to_owned()),
+            named: true,
+        };
+        let units = self.live.iter().map(|(unit, _)| unit);
+        Ok(units.filter(listed).map(shown).collect())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        Ok(Stopped::Ended)
+    }
+
+    fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+        self.read.push((unit.to_owned(), state));
+        let listed = self.live.iter().find(|(live, _)| live == unit);
+        let (_, environment) = listed.expect("a listed unit");
+        stated_over(environment.as_ref().map_err(Clone::clone)?, state)
+    }
+}
+
+pub(crate) fn launched_at(state: (u64, u64)) -> String {
+    let launch = super::inputs::Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state,
+    };
+    let passed = launch
+        .passed()
+        .map(|(name, value)| format!("{name}={value}"));
+    let stated = "KESTRIKE_CELL_STATE=/var/lib/cell KESTRIKE_CELL_ORDINAL=1";
+    format!("{stated} {}\n", passed.join(" "))
+}
+
+pub(crate) const UNSTATED: &str = "KESTRIKE_CELL_STATE=/var/lib/cell KESTRIKE_CELL_ORDINAL=1\n";
+
+#[test]
+fn a_unit_is_launched_over_a_state_directory_only_where_one_entry_states_its_device_and_inode() {
+    let held = (64_768, 77);
+    let own = launched_at(held);
+    assert_eq!(own.matches("KESTRIKE_CELL_STATE_ID=64768:77").count(), 1);
+    assert_eq!(
+        stated_over(&own, held),
+        Ok(()),
+        "the launch data of a start"
+    );
+    let name = "KESTRIKE_CELL_STATE_ID";
+    let another = "names another state directory";
+    let none = "it states no KESTRIKE_CELL_STATE_ID";
+    let rows = [
+        ("another inode", launched_at((64_768, 78)), "\"64768:78\""),
+        ("another device", launched_at((64_769, 77)), "\"64769:77\""),
+        ("the pair turned", launched_at((77, 64_768)), another),
+        ("no entry", UNSTATED.to_owned(), none),
+        ("no environment", String::new(), none),
+        ("a longer name", format!("{name}S=64768:77"), none),
+        (
+            "a shorter name",
+            "KESTRIKE_CELL_STATE=64768:77".to_owned(),
+            none,
+        ),
+        (
+            "an entry inside another variable's quoted value",
+            format!("\"KESTRIKE_CELL_WORKLOAD=/w {name}=64768:77\""),
+            none,
+        ),
+        (
+            "two equal entries",
+            format!("{} {name}=64768:77", own.trim_end()),
+            "it states KESTRIKE_CELL_STATE_ID 2 times",
+        ),
+        (
+            "two entries, the first of another directory",
+            format!("{name}=64768:78 {own}"),
+            "2 times",
+        ),
+        ("a leading zero", format!("{name}=064768:77"), another),
+        ("a sign", format!("{name}=+64768:77"), another),
+        ("a trailing byte", format!("{name}=64768:77x"), another),
+        ("an inode alone", format!("{name}=77"), another),
+        ("an empty value", format!("{name}="), "directory, \"\""),
+        (
+            "a quote that never closes",
+            format!("\"{name}=64768:77"),
+            "a quote that never closes",
+        ),
+    ];
+    for (what, environment, why) in rows {
+        let refused = stated_over(&environment, held).expect_err(what);
+        assert!(refused.contains(why), "{what}: {refused}");
+    }
+    let quoted = format!("KESTRIKE_CELL_RUN=r\t\"{name}=64768:77\"\n");
+    assert_eq!(stated_over(&quoted, held), Ok(()), "a quoted entry");
+}
+
+#[test]
+fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it_leaves() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let other = (STATE.0, STATE.1 + 1);
+    let unit = |ordinal: u64| unit_name(&base, ordinal);
+    let unread = "systemctl show made-run-1-4-6: exit status: 1";
+    let twice = format!(
+        "{} KESTRIKE_CELL_STATE_ID=64768:77",
+        launched_at(STATE).trim_end()
+    );
+    let listed = || {
+        vec![
+            (unit(1), Ok(launched_at(STATE))),
+            (unit(2), Ok(launched_at(other))),
+            (unit(3), Ok(UNSTATED.to_owned())),
+            (unit(4), Ok(twice.clone())),
+            (unit(5), Ok(launched_at(STATE))),
+            (unit(6), Err(unread.to_owned())),
+        ]
+    };
+    let left = [
+        (
+            2,
+            "its KESTRIKE_CELL_STATE_ID names another state directory, \"64768:78\"",
+        ),
+        (3, "it states no KESTRIKE_CELL_STATE_ID"),
+        (4, "it states KESTRIKE_CELL_STATE_ID 2 times"),
+        (6, unread),
+    ];
+    let named = |refusal: &str| {
+        for (ordinal, why) in left {
+            let clause = format!("stop left the unit {} running: {why}", unit(ordinal));
+            assert_eq!(refusal.matches(&clause).count(), 1, "{ordinal}: {refusal}");
+        }
+        assert_eq!(
+            refusal.matches("stop left the unit").count(),
+            4,
+            "{refusal}"
+        );
+    };
+
+    let mut units = Placed::of(listed());
+    let mut readings = 0_u64;
+    let mut counted = || {
+        readings += 1;
+        Some(readings)
+    };
+    let refusal = ended(&base, STATE, &mut units, (&mut counted, u64::MAX)).unwrap_err();
+    named(&refusal);
+    assert_eq!(units.stopped, [unit(1), unit(5)], "the held directory's");
+    let read: Vec<String> = units.read.iter().map(|(unit, _)| unit.clone()).collect();
+    assert_eq!(read, (1..=6).map(unit).collect::<Vec<_>>(), "one read each");
+    assert!(units.read.iter().all(|(_, state)| *state == STATE));
+    assert_eq!((units.listings, readings), (2, 2), "no wait on a unit left");
+
+    let mut foreign = Placed::of(listed().into_iter().skip(1).take(3).collect());
+    let refusal = ended(&base, STATE, &mut foreign, (&mut clock(), u64::MAX)).unwrap_err();
+    assert_eq!(
+        refusal.matches("stop left the unit").count(),
+        3,
+        "{refusal}"
+    );
+    assert_eq!((foreign.stopped.len(), foreign.listings), (0, 1));
+
+    let mut own = Placed::of(vec![(unit(1), Ok(launched_at(STATE)))]);
+    assert_eq!(
+        ended(&base, STATE, &mut own, (&mut clock(), u64::MAX)),
+        Ok(true)
+    );
+    assert_eq!(own.stopped, [unit(1)]);
+    let held_elsewhere = ended(
+        &base,
+        other,
+        &mut Placed::of(listed()),
+        (&mut clock(), u64::MAX),
+    );
+    let held_elsewhere = held_elsewhere.unwrap_err();
+    assert!(held_elsewhere.contains(&format!("unit {} running", unit(1))));
+    assert!(!held_elsewhere.contains(&format!("unit {} running", unit(2))));
+
+    let mut stuck = Placed::of(listed());
+    stuck.stuck = true;
+    let late = ended(&base, STATE, &mut stuck, (&mut clock(), 3)).unwrap_err();
+    assert!(
+        late.starts_with("a unit of the cycle stayed active past the limit; "),
+        "{late}"
+    );
+    named(&late);
+    assert_eq!(stuck.stopped, [unit(1), unit(5)], "one request a unit");
+    assert_eq!(stuck.read.len(), 6, "one read a unit across the listings");
+}
+
+#[test]
+fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_shows() {
+    let source = include_str!("units.rs");
+    let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
+    let units = &source[source.find("\nimpl Units for Systemd {").unwrap()..];
+    let from = &units[units.find("\n    fn launched_over(").unwrap()..];
+    let raw = &from[..from.find("\n    }\n").unwrap()];
+    let body = concat!(
+        "fnlaunched_over(&mutself,unit:&str,state:(u64,u64),limit_us:u64,)->Result<(),String>{",
+        "matchself.ran(\"\",&show_words(unit),(true,limit_us))?{",
+        "(status,text)ifstatus.success()=>stated_over(&text,state),",
+        "(status,_)=>Err(format!(\"\")),}",
+    );
+    assert_eq!(tokens(raw), body);
+    let literals: Vec<&str> = raw.split('"').skip(1).step_by(2).collect();
+    assert_eq!(literals, ["systemctl", "systemctl show {unit}: {status}"]);
+    let ended = &source[source.find("\npub(crate) fn ended(").unwrap()..];
+    let ended = &ended[..ended.find("\n}\n").unwrap()];
+    let read = ended.find("units.launched_over(&live.unit, state, limit_us)");
+    let request = ended.find("units.stop(&live.unit, limit_us)");
+    assert!(read.is_some() && read < request, "{ended}");
+    assert_eq!(ended.matches("units.stop(").count(), 1, "{ended}");
 }

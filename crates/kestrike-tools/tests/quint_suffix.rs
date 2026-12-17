@@ -20,22 +20,36 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use regex::Regex;
 
 use crate::process_support::{Pinned, Stat, records};
+use crate::quint_check::head_read;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
 const DOCUMENT: &str = include_str!("../src/quint_check/suffix_run_recorded.json");
 const PROVENANCE: &str = r#"{
-    "commit":"55d814257f45cc3fc5cd8444d9f1dc23cfb3da57",
+    "commit":"89124748728a9a149164b043544583082d89f2f3",
+    "over":{
+        "commit":"0bfaba22bc25f1423b80b7ae1a0d2228402707c0",
+        "paths":[
+            "quint/join_check.py",
+            "quint/joins.qnt",
+            "quint/preserve.qnt",
+            "quint/preserve_check.py",
+            "quint/suffix.qnt",
+            "quint/suffix_check.py",
+            "quint/watermark.qnt",
+            "quint/watermark_check.py"
+        ]
+    },
     "python":"3.9.25",
-    "command":"python3 -I -B quint/check.py",
+    "command":"LC_ALL=C.UTF-8 python3 -I -B record_suffix_runs.py <overlay tree> <the document it replaces> --roster",
     "blobs":{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
-        "quint/suffix_check.py":"affdea84804d1b9c08f43dbb7fddf5cd15fc9aa9",
+        "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"54c961184b31c8818fe891fbcf13a110dd3d4df9"
+        "quint/suffix.qnt":"54790127e25dac81b54c3fdfbb7812527b3c68bd"
     }
 }"#;
-const ROSTER_LEN: usize = 98;
+const ROSTER_LEN: usize = 120;
 const MAX_FILE: u64 = 1 << 20;
 const SHORT_REACH_PROBE: &str = "3d5af1fefb770ca0f200258f4b47a053f237363bc7401c3df4078a35c8891be0";
 const SHORT_REACH_CASE: &str = "suffix-run-tombLost-reached";
@@ -432,14 +446,16 @@ fn argv_words(path: &Path) -> Result<Vec<String>, String> {
         .collect()
 }
 
-fn check_git_args(words: &[String], source: &Path) -> Result<(), String> {
-    let source = source.to_str().unwrap();
+fn check_git_args(words: &[String], top: &Path) -> Result<(), String> {
+    let source = top.to_str().unwrap();
     if words
         != [
-            "4",
+            "6",
             "-C",
             source,
-            "rev-parse",
+            "show-ref",
+            "--verify",
+            "--hash",
             "HEAD",
             "5",
             "-C",
@@ -555,7 +571,10 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         &base.join("quint"),
         "#!/bin/sh\nset -eu\nif [ \"$1\" != --version ]; then printf '%s\\n' \"${PWD##*/}\" >> \"$SUFFIX_PROBES/quint-starts\"; fi\nexec \"${0%/*}/quint-reply\" \"$@\"\n",
     );
-    executable(&base.join("git-reply"), text(field(document, "git")));
+    executable(
+        &base.join("git-reply"),
+        &head_read(text(field(document, "git"))),
+    );
     executable(
         &base.join("git"),
         "#!/bin/sh\nset -eu\nprintf '%s\\0' \"$#\" \"$@\" >> \"$SUFFIX_PROBES/git-argv\"\nexec \"${0%/*}/git-reply\" \"$@\"\n",
@@ -597,7 +616,7 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         &base.join("python-started"),
         "the native selection tried to start Python",
     )?;
-    check_git_args(&argv_words(&probes.join("git-argv"))?, &top.join("quint"))?;
+    check_git_args(&argv_words(&probes.join("git-argv"))?, &top)?;
     let stdout = String::from_utf8(child.stdout).map_err(|e| e.to_string())?;
     let stderr = String::from_utf8(child.stderr).map_err(|e| e.to_string())?;
     let record = read_json(&out.join("results.json"), &"results.json".into(), MAX_FILE)
@@ -757,7 +776,7 @@ fn rejects_wrong_provenance_missing_row_and_zero_executions() {
     );
     assert_eq!(
         replay(original, |_| Ok(None)),
-        Err("executed 0 suffix cases, expected 130".into())
+        Err("executed 0 suffix cases, expected 152".into())
     );
 }
 
@@ -1050,10 +1069,12 @@ fn refuses_a_dangling_python_source_link_instead_of_treating_it_as_absent() {
 #[test]
 fn refuses_a_git_status_that_omits_the_untracked_files_flag() {
     let words = [
-        "4",
+        "6",
         "-C",
         "quint",
-        "rev-parse",
+        "show-ref",
+        "--verify",
+        "--hash",
         "HEAD",
         "4",
         "-C",
@@ -1166,9 +1187,8 @@ fn start_suffix_signal_run(base: &Path) -> (SuffixSignalRun<'_>, [Stat; 2]) {
     use std::process::Stdio;
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let document = object(&parsed);
-    for name in ["git", "java"] {
-        executable(&base.join(name), text(field(document, name)));
-    }
+    executable(&base.join("git"), &head_read(text(field(document, "git"))));
+    executable(&base.join("java"), text(field(document, "java")));
     executable(
         &base.join("python3"),
         "#!/bin/sh\n: > \"$REPLAY_HOME/python-started\"\nexit 73\n",
