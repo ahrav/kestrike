@@ -4,9 +4,11 @@ use serde_json::{Value, json};
 
 use super::super::cell::json::{self as read, Value as Read};
 use super::super::cell::ops::{Op, Outcome};
-use super::super::cell::owner::Cut;
+use super::super::cell::owner::{Cut, FORM};
 use super::super::cell::record::Ended;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
+use super::super::cell::tools;
+use super::judged::resulted;
 use super::pass::{Flight, GAP_S};
 use super::relay::{
     CAPTURED, Copied, Copies, Driven, NONE, Owed, REPEATED, RETIRED, SUFFIX, Saturated, Windowed,
@@ -733,6 +735,124 @@ fn each_arm_states_the_ids_it_relayed_in_their_order_and_the_ids_it_owes() {
         (&arms["none"]["targets"], &arms["capture"]["targets"]),
         (&json!([]), &json!([])),
         "a run that ended with another exit relayed no line of either arm"
+    );
+}
+
+/// The `none` arm receives the relayed lines with `warm_install_run` set to 16.
+fn taken(text: &str) -> Vec<String> {
+    let lines = tools::relayed(text, "io2").expect("the cell's grammar takes each line");
+    let member = ", \"members\": {\"warm_install_run\": 16}}";
+    let membered = |line: &String| format!("{}{member}", line.strip_suffix('}').unwrap());
+    lines.iter().map(membered).collect()
+}
+
+/// `checked` supplies the record fields the checker expects for `io2` run `run-1`, cycle 1.
+fn checked(ended: &Ended) -> Value {
+    let mut record = ended.record.clone();
+    record["form"] = FORM.into();
+    record["run"] = "run-1".into();
+    record["cycle"] = 1.into();
+    let marks = [
+        "cut",
+        "teardown",
+        "unstopped",
+        "release",
+        "judge",
+        "limit",
+        "undelivered",
+    ];
+    for mark in marks {
+        record[mark] = Value::Null;
+    }
+    record["kernel_read"] = "read".into();
+    let clean = json!({"hit": 0});
+    record["gets_reported_from_draining"] = json!({
+        "load": clean, "steady": clean, "saturation": clean, "restart": clean, "refill": clean,
+    });
+    record["opens"] = json!([]);
+    resulted(&record.to_string(), ("run-1", 1), "io2").expect("a record the checker reads")
+}
+
+/// Each arm lists its own target IDs in print order, and the checker accepts the run even when upper bounds reach `u64::MAX` and `u64::MAX + 1`.
+#[test]
+fn each_arm_states_the_id_of_a_printed_line_whose_bound_lies_past_64_bits() {
+    let (most, past) = ("18446744073709551615", "18446744073709551616");
+    assert_eq!(most, u64::MAX.to_string());
+    let line = |name: &str, high: &str| {
+        format!(
+            "MEASURE {{\"target\": \"io2.{name}\", \"value\": 9, \"low\": 0, \"high\": {high}}}\n"
+        )
+    };
+    let text = [
+        line("hit-latency-p50", "9"),
+        line("hit-latency-p99", most),
+        line("hit-throughput", past),
+        line("fill-latency-p99", "9"),
+        line("fill-throughput", most),
+    ]
+    .concat();
+    let none = taken(&text);
+    let given: Vec<&str> = none.iter().map(String::as_str).collect();
+    let judged = tools::relayed(&text, "io2").expect("the cell's grammar takes each line");
+    let capture = Ok(renamed(&judged, "io2", (&CAPTURED[..], SUFFIX)));
+    let whole = held();
+    let arm = Some((&whole, Some("5a")));
+    let run = amended(ended(0, &given), arm, Some(&capture), driven(None, 16));
+
+    assert_eq!(run.measures[..5], none[..], "the judge's lines as printed");
+    let printed: Vec<String> = (run.measures.iter())
+        .map(|line| {
+            let line = line.strip_prefix("MEASURE ").expect("a measure");
+            let measure: Value = serde_json::from_str(line).expect("an object");
+            measure["target"].as_str().expect("a target").to_owned()
+        })
+        .collect();
+    let five: Vec<String> = NONE.iter().map(|name| format!("io2.{name}")).collect();
+    let three = SUFFIXED.map(str::to_owned);
+    assert_eq!(printed, [&five[..], &three[..]].concat(), "eight lines");
+    let arms = &run.record["arms"];
+    assert_eq!(
+        (&arms["none"]["targets"], &arms["capture"]["targets"]),
+        (&json!(five), &json!(three)),
+        "each arm's ids are those of its printed lines, in their order"
+    );
+    let result = checked(&run);
+    assert_eq!(
+        (&result["ok"], &result["reason_code"]),
+        (&json!(true), &Value::Null),
+        "a relayed line of every row each arm owes"
+    );
+}
+
+/// A printed `refill-time` line whose figure exceeds `u64::MAX` reads as unknown under `seen`; judge lines with such a figure and without a `refill-time` line read false.
+#[test]
+fn a_refill_line_whose_figure_lies_past_64_bits_reads_as_unknown_under_seen() {
+    let line = |name: &str| {
+        let past = "18446744073709551616";
+        format!(
+            "MEASURE {{\"target\": \"io2.{name}\", \"value\": {past}, \"low\": {past}, \"high\": {past}}}\n"
+        )
+    };
+    let read = |text: &str| {
+        let none = taken(text);
+        let given: Vec<&str> = none.iter().map(String::as_str).collect();
+        let record = amended(ended(0, &given), None, None, driven(None, 16)).record;
+        let seen = record["seen"]["refill_time"].clone();
+        (seen, record["arms"]["none"]["targets"].clone())
+    };
+    let present = [line("hit-throughput"), line("refill-time")].concat();
+    assert_eq!(
+        read(&present),
+        (
+            Value::Null,
+            json!(["io2.hit-throughput", "io2.refill-time"])
+        ),
+        "a present line with a figure the record leaves unstated"
+    );
+    assert_eq!(
+        read(&line("hit-throughput")),
+        (json!(false), json!(["io2.hit-throughput"])),
+        "lines of the judge with no line of the refill"
     );
 }
 

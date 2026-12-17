@@ -419,18 +419,12 @@ fn restated(token: &str) -> Option<Value> {
     (number.to_string() == shortest).then(|| number.into())
 }
 
-/// The target ids of `lines`, a judge's lines as a run relays them, in the lines' order: the text each line states under `target`, read by the cell's reader as [`line_value`] reads a line. A line that the reader does not take, or that states no text there, gives no id.
+/// The target ids of `lines`, a judge's lines as a run relays them, in the lines' order: for each line the text between the head `MEASURE {"target": "` and the next quote, where `, ` follows that quote: the head by which [`renamed`] reads and writes a judge's line and by which [`amended`] takes the capture arm's lines. Nothing behind the head is read, so a line whose figure the cell's reader does not take, an integer past 64 bits among them, gives its id as every other relayed line does. A line of another head gives no id.
 fn targets_of(lines: &[String]) -> Vec<String> {
-    use json::Value as Read;
     let target = |line: &String| {
-        let line = line.strip_prefix("MEASURE ")?;
-        let Ok(Read::Object(members)) = json::parse(line.as_bytes()) else {
-            return None;
-        };
-        members.into_iter().find_map(|(name, value)| match value {
-            Read::Text(id) if name == "target" => Some(id),
-            _ => None,
-        })
+        let rest = line.strip_prefix("MEASURE {\"target\": \"")?;
+        let (id, rest) = rest.split_once('"')?;
+        rest.starts_with(", ").then(|| id.to_owned())
     };
     lines.iter().filter_map(target).collect()
 }
