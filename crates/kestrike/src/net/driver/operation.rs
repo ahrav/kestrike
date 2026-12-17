@@ -583,7 +583,7 @@ impl Operation {
                 }
                 let total = u64::from(metadata_len) + u64::from(body_len);
                 let count = FragmentGeometry::fragments(total);
-                // One copy a fragment, into a source slot; the engine refuses a fragment until the owner's grant and while it holds no slot for it, and the next turn offers it again.
+                // One copy a fragment, into a source slot. The owner's READY permits copying into a free source slot; the grant gates sending, not copying. The engine refuses a fragment while it holds no slot for it, and the next turn offers it again.
                 while u64::from(*supplied) < count {
                     let range = FragmentGeometry::fragment(*supplied, total);
                     let bytes = &buffer[range.start as usize..range.end as usize];

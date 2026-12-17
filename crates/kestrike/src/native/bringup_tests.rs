@@ -181,6 +181,8 @@ pub(super) struct Script {
     /// The acquisition stage that refuses.
     pub(super) fail: Cell<Option<Stage>>,
     pub(super) plant: Cell<Option<Plant>>,
+    /// The receive ring's bound and the reserve of a start whose case sizes them otherwise than the bring-up cases' configuration.
+    pub(super) sized: Cell<Option<(u32, u32)>>,
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
@@ -220,6 +222,11 @@ impl Script {
 
     fn plants(&self, plant: Plant) -> bool {
         self.plant.get() == Some(plant)
+    }
+
+    /// The receive ring's bound and the reserve the stages are to be given: the case's own where it set them, else the bring-up cases' configuration's.
+    fn sizes(&self) -> (u32, u32) {
+        (self.sized.get()).unwrap_or((config().receive, config().reserve))
     }
 
     /// How many acquisition and release steps the script has recorded so far.
@@ -469,7 +476,7 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::PortAttach) {
             return Err(DataplaneError::NoEni);
         }
-        assert_eq!(receive, config().receive, "the receive ring's bound");
+        assert_eq!(receive, self.script.sizes().0, "the receive ring's bound");
         let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop))
             || self.script.plants(Plant::UnprovenDrop);
         let function = Function::open(&self.pci.0).unwrap();
@@ -509,7 +516,7 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::View) {
             return Err(PacketPoolError::Reserve);
         }
-        assert_eq!(reserve, config().reserve);
+        assert_eq!(reserve, self.script.sizes().1);
         all_free(arena, PoolKind::PacketReceive);
         // SAFETY: the assertion above shows every buffer of the receive kind free, so no handle of one is out and no reference into its bytes is live while the mock writes their mbufs. The mock's ops run through the pool the receive stage returns and the burst over it, which borrow the arena and so end ahead of its release and of its drop; a mock that no receive stage took is dropped unused when the start's call ends, and so is the state a late release kept. Behind a release the arena refused, the script only ends the kind's served claim, which is the arena's own state: a refused release hands the arena back alive and mapped.
         let mock =

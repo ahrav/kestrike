@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use super::super::bringup_tests;
 use super::config::{Config, ConfigError, Dataplane, RESERVE_UNJUDGED, Valid};
+use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::{
     CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FetchConfig, PacketPool,
     PacketPoolError, UploadConfig,
@@ -11,6 +12,7 @@ use crate::net::{
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
     BufferArena, BufferConfigError, EngineBudget, EngineBudgetExceeded, NodeMask, PoolKind,
+    PoolSpec,
 };
 
 /// The runtime's principal in every case.
@@ -148,6 +150,17 @@ pub(super) const ROWS: &[Row] = &[
         bound: "a batch above the reserve",
         field: "clients.batch",
         change: |config| config.clients[0].batch = config.dataplane.reserve + 1,
+    },
+    Row {
+        bound: "a batch above the request driver's bound, inside a reserve that holds it",
+        field: "clients.batch",
+        change: |config| {
+            let batch = INVALIDATED_INBOX + 1;
+            let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
+            let pool = config.dataplane.pools.iter_mut().find(receive);
+            pool.expect("a receive pool").count = batch + 31;
+            (config.dataplane.reserve, config.clients[0].batch) = (batch, batch);
+        },
     },
     RESERVE,
     Row {
@@ -351,6 +364,11 @@ fn each_refusal_carries_the_validator_s_own_error() {
     );
     assert_eq!(
         refusal(|config| config.clients[0].batch = 0),
+        ConfigError::Batch,
+        "the hosted row on a client's batch stands ahead of the endpoint's validator"
+    );
+    assert_eq!(
+        refusal(|config| config.clients[0].batch = config.dataplane.reserve + 1),
         ConfigError::Endpoint(EndpointConfigError::Batch)
     );
     assert_eq!(

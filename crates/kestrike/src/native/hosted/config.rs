@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
-//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`] and the endpoint's shape by [`EndpointConfig::validate`], the validators the bring-up and the engine themselves run. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool for the puts' source slots, a table of at least the request slots, and a mappings path that names a `mappings` file.
+//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`] and the endpoint's shape by [`EndpointConfig::validate`], the validators the bring-up and the engine themselves run. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool for the puts' source slots, a table of at least the request slots, and a mappings path that names a `mappings` file.
 //! - THE TABLE'S BUFFERS ARE THE START'S FIRST CHARGE: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and charges it `entries × (metadata_cap + body_cap)` bytes, the bytes of the buffers the completion table then allocates from the same values, ahead of that allocation and of any native step. A product that overflows or passes the limit is refused as the configuration's, naming `entries`, with nothing allocated. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges the buffers a second time.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //!
@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use super::super::bringup::DataplaneConfig;
 use super::super::dma::DmaPolicy;
-use crate::net::driver::Limits;
 use crate::net::driver::table::Table;
+use crate::net::driver::{INVALIDATED_INBOX, Limits};
 use crate::net::{
     CONFIRM_REPEATS, ClientConfig, ClientRequest, EndpointConfig, EndpointConfigError,
     PacketPoolError, ValidEndpointConfig,
@@ -132,6 +132,8 @@ pub enum ConfigError {
     Clients,
     /// The client authenticates as another principal than the runtime's.
     Principal,
+    /// The client's batch is zero, or above the INVALIDATED frames the engine keeps between two turns, the most the request driver's build takes for a batch. The driver's own build refuses the upper bound too, behind the bring-up's stages; this refusal comes ahead of any native step, from the driver's own constant.
+    Batch,
     /// The engine's endpoint validator refused the shape the client and the dataplane give: the client's slot cap as the request slots, the client's batch, and the dataplane's pools and reserve.
     Endpoint(EndpointConfigError),
     /// The client's bootstrap resends do not exceed the engine's CONFIRM repeats, so a handshake that an owner's restart interrupted could never start afresh.
@@ -153,7 +155,7 @@ impl ConfigError {
             Self::Mappings(_) => "mappings",
             Self::Clients => "clients",
             Self::Principal => "principal",
-            Self::Endpoint(EndpointConfigError::Batch) => "clients.batch",
+            Self::Batch | Self::Endpoint(EndpointConfigError::Batch) => "clients.batch",
             Self::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve)) => {
                 "dataplane.reserve"
             }
@@ -222,6 +224,10 @@ impl Config {
         }
         if client.principal != self.principal {
             return Err(ConfigError::Principal);
+        }
+        // The upper bound is the request driver's own constant, which its build holds a client to behind the stages: a turn reads at most that many INVALIDATED frames, so a larger batch could bring acknowledgments no turn reads.
+        if !(1..=INVALIDATED_INBOX).contains(&client.batch) {
+            return Err(ConfigError::Batch);
         }
         // CALLED, NOT COPIED: the engine's own validator judges the request slots, the batch against the reserve, the packet pools and the reserve against the receive count.
         let receive_reserve = self.dataplane.reserve;
