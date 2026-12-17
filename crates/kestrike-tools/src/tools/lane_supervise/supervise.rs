@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
@@ -738,6 +738,10 @@ pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd>
     let descriptor = process::pidfd((*id)?).ok()?;
     let through = libc::id_t::try_from(descriptor.as_raw_fd()).ok()?;
     match read_of(libc::P_PIDFD, through) {
+        Err(error) if error.raw_os_error() == Some(libc::EBADF) => {
+            let _unclosed = descriptor.into_raw_fd();
+            None
+        }
         Ok(Held::Gone) | Err(_) => None,
         Ok(_) => Some(descriptor),
     }

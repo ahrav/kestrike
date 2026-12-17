@@ -2004,3 +2004,33 @@ fn a_reported_id_of_a_process_that_is_no_child_is_refused_at_the_first_open_and_
         assert_eq!(kept, Some(parent), "call {call}: the kept ID");
     }
 }
+
+#[test]
+fn a_pidfd_open_that_returns_0_and_opens_no_descriptor_is_refused_and_closes_nothing() {
+    use std::io::Write;
+    if !alone("a_pidfd_open_that_returns_0_and_opens_no_descriptor_is_refused_and_closes_nothing") {
+        return;
+    }
+    // SAFETY: `fcntl` with `F_GETFD` needs only the descriptor number, passed by value.
+    let open = || unsafe { libc::fcntl(0, libc::F_GETFD) } != -1;
+    assert!(open(), "premise: descriptor 0 is open");
+    let mut child = leader("sleep", &["600"]);
+    let (read, mut write) = std::io::pipe().expect("premise: a pipe");
+    let report = File::from(std::os::fd::OwnedFd::from(read));
+    let id = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+    write
+        .write_all(&id.to_ne_bytes())
+        .expect("premise: the report is written");
+    drop(write);
+    let mut kept = None;
+    let pin = pinned(&report, &mut kept).expect("premise: the child is pinned with no filter");
+    drop(pin);
+    crate::process_support::call_answered(libc::SYS_pidfd_open, 0);
+    for call in 0..2 {
+        let descriptor = pinned(&report, &mut kept);
+        assert!(descriptor.is_none(), "call {call}: descriptor 0 is pinned");
+        assert!(open(), "call {call}: descriptor 0 is closed");
+    }
+    child.kill().expect("the child gets its KILL");
+    child.wait().expect("the child is reaped");
+}
