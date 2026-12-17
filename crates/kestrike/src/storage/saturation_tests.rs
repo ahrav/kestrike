@@ -1,10 +1,10 @@
 //! Recovery history under full resources and stalled dependencies: an indefinite store outage, unresolved Publishes,
 //! a capture side list at its cap, a suffix writer that stops, failed tenures that fill the ancestry, and the recovery
-//! I/O share. Each test checks its bound against the state at every step. The outage, unresolved-Publish, side-list,
-//! ancestry and slot-share tests then recover the named checkpoint from the store record and the prefix image, so a
-//! bound that held by discarding retained entries fails the recovery; the suffix queue and suffix drain tests check
-//! the log's own state and recover nothing. The late-named-cut test recovers the checkpoint that a held Publish named
-//! behind its tenure's end, from the record's own cut and ancestry.
+//! I/O share. The test of each checks its bound against the state at every step. The outage, unresolved-Publish,
+//! side-list, ancestry and slot-share tests then recover the named checkpoint from the store record and the prefix
+//! image, so a bound that held by discarding retained entries fails the recovery; the suffix queue and suffix drain
+//! tests check the log's own state and recover nothing. The late-named-cut test checks one recovery: the checkpoint
+//! that a held Publish named behind its tenure's end loads from the record's own cut and ancestry.
 
 use super::*;
 use crate::failover::records::MAX_CHAIN;
@@ -447,8 +447,9 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
             log.written(lsn);
         }
     };
-    let below = fresh(0);
-    log.append(0, &Record::Insert(below.clone())).unwrap();
+    let insert_below = fresh(0);
+    log.append(0, &Record::Insert(insert_below.clone()))
+        .unwrap();
     let late = log.seal_cut();
     assert!(late > 0, "the journal's cut lies above the record's");
     land_sealed(&mut log, &mut bytes);
@@ -474,14 +475,16 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
         "the Publish of the late cut ends unknown for its caller"
     );
     let second = stage.named();
-    let at = fresh(1);
-    let position = log.append(0, &Record::Insert(at.clone())).unwrap();
+    let insert_at_cut = fresh(1);
+    let position = log
+        .append(0, &Record::Insert(insert_at_cut.clone()))
+        .unwrap();
     assert_eq!(position >> 32, late, "the second insert lies at the cut");
     log.seal_cut();
     land_sealed(&mut log, &mut bytes);
-    let before = stored(&store);
+    let before = stored(&store).1;
     assert_eq!(
-        (before.1.checkpoint, before.1.cut),
+        (before.checkpoint, before.cut),
         (Some(first), 0),
         "the store holds the Publish: the record names the acknowledged capture with its cut"
     );
@@ -492,9 +495,9 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
         matches!(released[..], [Outcome::Committed(_)]),
         "the held Publish commits after the tenure: {released:?}"
     );
-    let after = stored(&store);
+    let after = stored(&store).1;
     assert_eq!(
-        (after.1.checkpoint, after.1.cut, after.1.ancestry.as_slice()),
+        (after.checkpoint, after.cut, after.ancestry.as_slice()),
         (Some(second), late, &[recorded][..]),
         "the record names the late-committed capture with its cut and the tenure's suffix"
     );
@@ -505,33 +508,26 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
     successor.bump(&current).unwrap();
     let bumped = stored(&store).1;
     assert_eq!(
-        (
-            bumped.attempts,
-            bumped.checkpoint,
-            bumped.cut,
-            bumped.ancestry
-        ),
-        (
-            after.1.attempts + 1,
-            after.1.checkpoint,
-            after.1.cut,
-            after.1.ancestry
-        ),
-        "the successor's bump keeps the name, the cut and the ancestry"
+        bumped,
+        ShardRecord {
+            attempts: after.attempts + 1,
+            ..after
+        },
+        "the successor's bump moves the attempt count alone: the name, the cut and the ancestry stay"
     );
     let successor_session = (bumped.generation.get() << 32) | (2 * u64::from(bumped.attempts));
 
-    let from_late_cut: Vec<_> = entries.into_iter().chain([at]).collect();
+    let from_late_cut: Vec<_> = entries.into_iter().chain([insert_at_cut]).collect();
     let load = recovered_with_suffix(&store, &layout, &bytes, successor_session);
     assert!(
         whole(load) == GuardedLoad::Warm(canonical(from_late_cut.clone())),
         "the load is the late-named capture's entries and the insert at its cut"
     );
-    let from_earlier_cut: Vec<_> = from_late_cut.into_iter().chain([below]).collect();
-    let manifest = (second, before.1.cut, bumped.ancestry.as_slice());
+    let from_earlier_cut: Vec<_> = from_late_cut.into_iter().chain([insert_below]).collect();
+    let manifest = (second, before.cut, bumped.ancestry.as_slice());
     let earlier = loaded_from(&layout, &bytes, manifest, successor_session);
     assert!(
-        earlier.load() == GuardedLoad::Warm(canonical(from_earlier_cut)),
+        whole(earlier) == GuardedLoad::Warm(canonical(from_earlier_cut)),
         "control: a read from the earlier cut loads the insert below the late-named cut"
     );
 }
