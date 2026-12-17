@@ -23,8 +23,8 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::record;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{
-    BufferArena, CaptureError, MetadataOutcome, ReadEvent, Readiness, ServingAuthority, Session,
-    Storage,
+    BufferArena, CaptureError, IO_UNIT, MetadataOutcome, ReadEvent, Readiness, ServingAuthority,
+    Session, Storage,
 };
 
 /// The fill records the cases' plan holds journal blocks for.
@@ -465,7 +465,7 @@ fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_f
     shut(&mut rig, tenure.volume).unwrap();
 }
 
-/// A state directory that is no absolute path, a capacity other than the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage that is finalized, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached; the three checks of the storage stand ahead of the gate, which they do not read. An open refused behind its draw hands back the session it drew.
+/// A state directory that is no absolute path, a capacity other than the shape's, a storage whose metadata prefix is another plan's, narrower or wider, a storage of as many prefix units that is planned over half the plan's bytes, a storage that is finalized, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached, and the owner file of the state directory and the device's authorization stand behind them as they stood; the four checks of the storage stand ahead of the gate, which they do not read. An open refused behind its draw hands back the session it drew.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
     let dir = Dir::new();
@@ -474,6 +474,10 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let sessions = rig.sessions();
     let storage = plan.storage().unwrap();
+    let (device, authorization) = (rig.device_path.clone(), entry(&rig.serial));
+    state::made_private(&device).unwrap();
+    state::publish(&device, &authorization, b"an authorization\n").unwrap();
+    state::publish(dir.path(), state::OWNER, b"an owner line\n").unwrap();
     let refused = |rig: &mut Sim<'_>, dir: &Path, gate: &mut dyn FnMut() -> Result<(), Cut>| {
         let (session, opened) = open(rig, None, dir, &plan, &storage, gate);
         (session, opened.err().map(|cut| cut.what))
@@ -509,6 +513,21 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         "premise: a wider storage"
     );
     assert_eq!((session, opened.err().map(|cut| cut.what)), undrawn(&units));
+    let half = Shape {
+        bytes: plan.shape.bytes / 2,
+        ..plan.shape.clone()
+    };
+    let halved = Planned::new(&half, blocks(&half, RECORDS).unwrap()).unwrap();
+    let half_storage = halved.storage().unwrap();
+    let prefixes = ({ halved.layout.units }, { plan.layout.units });
+    assert_eq!(prefixes.0, prefixes.1, "premise: as many prefix units");
+    let (session, opened) = open(&mut rig, None, dir.path(), &plan, &half_storage, &mut gate);
+    let payload = half.payload(&halved.layout).unwrap() / IO_UNIT;
+    let payload = format!("shape payload units {payload}");
+    assert_eq!(
+        (session, opened.err().map(|cut| cut.what)),
+        undrawn(&payload)
+    );
     let mut finalized = plan.storage().unwrap();
     crate::storage::test_platform::finalize(&mut finalized).unwrap();
     let (session, opened) = open(&mut rig, None, dir.path(), &plan, &finalized, &mut gate);
@@ -530,6 +549,10 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         (sessions, false, 0)
     );
     assert!(!relative.exists());
+    let owner = state::read(dir.path(), state::OWNER).unwrap();
+    let authorized = state::read(&device, &authorization).unwrap();
+    assert_eq!(owner.as_deref(), Some("an owner line\n"));
+    assert_eq!(authorized.as_deref(), Some("an authorization\n"));
 
     rig.store_refuses = false;
     let absent = dir.path().join("absent");
