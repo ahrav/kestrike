@@ -280,7 +280,11 @@ states the piece unread with the reason, the reads end there, and `check` reads 
 counts apart the pieces due for a read (`due`), those of them it compares with an image (`settled`), the
 compared ones the road read (`read`) and the others it read (`touched`), so a reader of one cycle can tell
 a first touch that was read from a piece that was compared, and sees a cycle that held no first touch at all
-where `due` equals `settled`.
+where `due` equals `settled`. One kind of first touch is not among `touched`: a piece of a write compared
+whole that no completed write stands under. It is compared with that write's image alone and passes with
+any bytes beside pieces that read as they stood, since the record holds no image of what stood there. Such a
+write is a trial of its unit only at the pieces a completed write stands under, so `whole` less `same`
+stays the most trials a cycle can hold and overcounts them by each such write.
 
 Whether a write is one unit is the cache's own rule and no length of a buffer. The cache derives a
 persistence profile from the facts of each driver attach, and that profile qualifies a write by its start
