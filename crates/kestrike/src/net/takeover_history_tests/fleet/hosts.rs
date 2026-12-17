@@ -4521,7 +4521,9 @@ impl<'c> Fleet<'c> {
             }
         }
         // A final status a supervisor handed over stands in its volume's cell until this take, which reads one
-        // status a volume: the status a process of that volume built this turn waits for the next one.
+        // status a volume, the later publication. A child that started since the hand-over closed emptied the
+        // cell, so the legal order leaves no final status beside a status built this turn. The planted early
+        // start publishes the final status here, behind its successor's status, and it replaces that status.
         for status in self.handed_over(member) {
             statuses.retain(|built| built.volume != status.volume);
             statuses.push(status);

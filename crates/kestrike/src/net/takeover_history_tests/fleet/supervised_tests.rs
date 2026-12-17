@@ -1,8 +1,9 @@
 //! The supervised restart under the fleet (P10, P11, P4): a killed owner's next incarnation starts with the next
 //! number once the hand-over of its final status is over, the two planted controls that fail the Starting-order
 //! oracle each by its own rule, the oracle's own cases over an edited log, a hand-over the cell refuses on every
-//! try, which is abandoned ahead of the next start, and the case that holds ONE-CORE-A-VOLUME: an end and a final
-//! status of one volume leave the core and the keeper of another volume on the same host as they stood. Every
+//! try, which is abandoned ahead of the next start, the case that holds ONE-CORE-A-VOLUME: an end and a final
+//! status of one volume leave the core and the keeper of another volume on the same host as they stood, and the
+//! agent's read of the later publication of a final status and its successor's. Every
 //! run is virtual time on one thread over device doubles.
 
 use super::super::tests::passing;
@@ -422,4 +423,70 @@ fn an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_
         supervisors[&(0, 1)].core.state(),
         State::Backoff { .. }
     ));
+}
+
+/// `config`'s seeded fleet with its hosts started.
+fn hosted(config: &Config) -> Fleet<'_> {
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.start_hosts();
+    fleet
+}
+
+/// The statuses of `volume` among those `member`'s agent takes this turn from a fleet with no tenure, as run and
+/// phase.
+fn taken(
+    fleet: &mut Fleet<'_>,
+    member: usize,
+    volume: crate::failover::records::VolumeId,
+) -> Vec<(Run, Phase)> {
+    let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let now = fleet.detector_now();
+    let statuses = fleet.statuses(&live, member, now);
+    let of = statuses.iter().filter(|status| status.volume == volume);
+    of.map(|status| (status.run(), status.phase)).collect()
+}
+
+/// A volume's status cell keeps the later publication, and the agent's turn reads it, on a seeded fleet. H0's
+/// supervisor for s1 hands a final status over. With no start behind it, the agent's turn takes that status, the
+/// one status of the volume, and the cell is empty behind the take. With the successor's start behind the
+/// hand-over's close and ahead of the agent's turn, the successor's publication replaced the untaken final
+/// status: the cell is empty at the start, and the agent's turn reads the successor's held status under the
+/// successor's run and no status of the predecessor's run. Under the planted early start the hand-over's publish
+/// try follows the successor's start, and the agent's turn reads the predecessor's final status in place of the
+/// successor's.
+#[test]
+fn the_agent_reads_the_later_publication_of_a_final_status_and_its_successor_s() {
+    let held = || volumes::Held::of_restart(None);
+    let legal = Config::supervised_kill(1);
+    let ended = |fleet: &Fleet<'_>| {
+        let first = fleet.start_run(0, KILLED);
+        let placement = fleet.cells[KILLED].placement;
+        let last = Status::idle(placement.shard, placement.volume, first, Phase::Serving);
+        fleet.end_child(0, KILLED, Some(Box::new(last)));
+        (first, placement.volume)
+    };
+    let mut fleet = hosted(&legal);
+    let (first, volume) = ended(&fleet);
+    assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);
+    assert!(fleet.handed_over(0).is_empty(), "the take emptied the cell");
+
+    let mut fleet = hosted(&legal);
+    let (first, volume) = ended(&fleet);
+    let cell = Rc::clone(&fleet.supervisors.borrow()[&(0, KILLED)].cell);
+    assert!(cell.waiting(), "the final status stands untaken");
+    let next = fleet.start_run(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    assert!(!cell.waiting(), "the successor's publication replaced it");
+    fleet.held(KILLED, 0, held());
+    assert_eq!(taken(&mut fleet, 0, volume), [(next, Phase::Held)]);
+
+    let early = legal.hostile(Plant::EarlyStart, KILLED as u32);
+    let mut fleet = hosted(&early);
+    let (first, volume) = ended(&fleet);
+    let next = fleet.start_run(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    fleet.held(KILLED, 0, held());
+    assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);
 }
