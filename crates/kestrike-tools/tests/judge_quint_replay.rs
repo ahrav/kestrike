@@ -1498,7 +1498,10 @@ fn settled_in(document: &mut Object, added: &Added) -> Result<(), String> {
     if gone > 0 {
         let count = member(document, "executions", "the receipt")?;
         let count = count_of(count, "the receipt's executions")?;
-        document.insert("executions", Value::Integer((count - gone).into()));
+        let count = count.checked_sub(gone).ok_or_else(|| {
+            format!("the receipt's executions {count} is below the {gone} listed cases removed")
+        })?;
+        document.insert("executions", Value::Integer(count.into()));
     }
     for part in ["receipt", "report"] {
         if let Some(Value::Object(part)) = document.get_mut(part) {
