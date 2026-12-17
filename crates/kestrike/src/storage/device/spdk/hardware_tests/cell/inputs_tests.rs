@@ -1288,6 +1288,9 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     assert_eq!(include_str!("commands.rs").matches(stop).count(), 1);
     let binders = include_str!("binding/kinds.rs");
     let reread = "    let base = Reader(var).stop_base()?;\n";
+    let from = &binders[binders.find("\nfn stopping(").expect("stopping")..];
+    let body = &from[..from.find("\n}\n").expect("stopping's end")];
+    assert_eq!(body.matches(reread).count(), 1, "{body}");
     assert_eq!(binders.matches(reread).count(), 1);
     assert_eq!(binders.matches("Reader(var).base()").count(), 0);
 }

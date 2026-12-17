@@ -322,7 +322,7 @@ impl Local {
         let controller =
             (self.host().0.resolve(&self.stated.request())).map_err(|error| {
                 match self.other_kinds(&error) {
-                    Some(others) => StatedLocationError::OtherKind(error, others),
+                    Some(others) => StatedLocationError::OtherKind { error, others },
                     None => StatedLocationError::Identity(error),
                 }
             })?;
@@ -389,7 +389,10 @@ impl Local {
 enum StatedLocationError {
     Identity(IdentityError),
     OtherSerial(String),
-    OtherKind(IdentityError, String),
+    OtherKind {
+        error: IdentityError,
+        others: String,
+    },
     OtherController,
 }
 
@@ -398,7 +401,7 @@ impl std::fmt::Display for StatedLocationError {
         match self {
             Self::Identity(error) => write!(f, "{error:?}"),
             Self::OtherSerial(serial) => write!(f, "the serial {serial:?} is not the stated one"),
-            Self::OtherKind(error, others) => write!(f, "{error:?}: {others}"),
+            Self::OtherKind { error, others } => write!(f, "{error:?}: {others}"),
             Self::OtherController => {
                 f.write_str("the controller's kind, PCI pair or serial is not the stated one")
             }
@@ -463,7 +466,7 @@ impl Reads for Local {
         self.stated_location(serial).map_err(|error| match error {
             StatedLocationError::Identity(error) => super::unlocated(error),
             reason @ (StatedLocationError::OtherSerial(_)
-            | StatedLocationError::OtherKind(..)
+            | StatedLocationError::OtherKind { .. }
             | StatedLocationError::OtherController) => Unlocated {
                 answer: reason.to_string(),
                 absent: false,
@@ -1014,7 +1017,7 @@ fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &|binder, word| owned(var, binder, word))
 }
 
-/// `stopping` reads the record as a lock-free preflight. `stop` rereads the record under the owner lock. When the record matches the host's boot ID, release resolves the stated serial under the owner lock. When the record is missing or its boot ID differs, `stopping` reports `StatedLocationError::OtherSerial`, `StatedLocationError::OtherKind` and `StatedLocationError::OtherController` before polling so the error identifies the controller mismatch. For `StatedLocationError::Identity` on that path, `stop` polls the block node until its deadline. On both paths, `stopping` rejects an identity record whose serial differs from the stated serial. If the identity record read fails, `stop` proceeds with unit shutdown.
+/// `stopping` reads the record as a lock-free preflight. `stop` rereads the record under the owner lock. When the record matches the host's boot ID, release resolves the stated serial under the owner lock. When the record is missing or its boot ID differs, `stopping` resolves the stated serial and refuses `StatedLocationError::OtherSerial`, `StatedLocationError::OtherKind` and `StatedLocationError::OtherController` before polling. Since it asks for the stated serial and the identity table holds one row for each kind and serial rule, `OtherKind` is the one of the three that arises there. For `StatedLocationError::Identity` on that path, `stop` polls the block node until its deadline. On both paths, `stopping` rejects an identity record whose serial differs from the stated serial. If the identity record read fails, `stop` proceeds with unit shutdown.
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     let recorded = local.recorded()?;
@@ -1029,7 +1032,7 @@ fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
         match local.stated_location(&local.stated.serial) {
             Err(
                 reason @ (StatedLocationError::OtherSerial(_)
-                | StatedLocationError::OtherKind(..)
+                | StatedLocationError::OtherKind { .. }
                 | StatedLocationError::OtherController),
             ) => return Err(format!("the stated serial: {reason}")),
             Ok(_) | Err(StatedLocationError::Identity(_)) => {}
