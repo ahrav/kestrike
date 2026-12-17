@@ -195,7 +195,7 @@ fn written_bodies(
     (store, entries, units(&storage))
 }
 
-/// The allocator's free and placeable units and the slot ledger's resident count, read in one pool-gate hold.
+/// The allocator's free units and its placeable units, in that order, read in one pool-gate hold.
 pub(super) fn units(storage: &Storage<TestPlatform>) -> (u64, u64) {
     let pool = storage.live_pool().unwrap();
     let mut access = pool.lock().unwrap();
