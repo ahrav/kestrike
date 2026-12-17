@@ -317,21 +317,29 @@ mod on_files {
         );
     }
 
-    /// A record whose bytes are written and whose sync returns an error is not written whole: the write end of a
-    /// pipe takes the text and takes no sync. The pipe's other end reads the record's bytes whole, so the text
-    /// was written ahead of the sync that failed.
+    /// A record whose bytes are written and whose sync returns an error is not written whole, and ends the run
+    /// at status 3 with the record's path in its sentence: the write end of a pipe takes the text and takes no
+    /// sync. The pipe's other end reads the record's bytes whole, so the text was written ahead of the sync
+    /// that failed.
     #[test]
     fn a_record_that_takes_its_bytes_and_no_sync_is_not_written_whole() {
         let (mut reader, writer) = io::pipe().expect("a pipe is made");
-        let refused = stored(fs::File::from(OwnedFd::from(writer)), "{}\n");
-        assert!(refused.is_err(), "the sync's error is the record's");
+        let named = Path::new("record.json");
+        let refused = stored(named, fs::File::from(OwnedFd::from(writer)), "{}\n");
+        let (status, reason) = refused.expect_err("the sync's error is the record's");
+        assert_eq!(
+            status, 3,
+            "a record that is not synced is not written whole"
+        );
+        let sentence = "\"record.json\": the record is not written whole: ";
+        assert!(reason.starts_with(sentence), "{reason}");
         let mut written = String::new();
         io::Read::read_to_string(&mut reader, &mut written).expect("the pipe reads to its end");
         assert_eq!(written, "{}\n", "the bytes stand ahead of the sync");
         let scratch = Scratch::new("raw-pair-stored");
         let path = scratch.0.join("record.json");
         let file = fs::File::create_new(&path).unwrap();
-        assert!(stored(file, "{}\n").is_ok());
+        assert_eq!(stored(&path, file, "{}\n"), Ok(()));
         assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n");
     }
 

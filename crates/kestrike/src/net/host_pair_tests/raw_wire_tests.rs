@@ -2540,13 +2540,16 @@ fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin_and_ends_at_a_write_
     }
 }
 
-/// The samples file is created only where no entry stands: a second creation and a link at the path are refused
-/// and the link's target keeps its bytes. A commit is 40 lowercase hexadecimal digits.
+/// The samples file is created for its owner alone and only where no entry stands: a second creation and a link
+/// at the path are refused and the link's target keeps its bytes. A commit is 40 lowercase hexadecimal digits.
 #[test]
 fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = scratch("raw-wire-samples");
     let path = dir.join("wire.samples");
     drop(created(&path).expect("a path with no entry is created"));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
     assert!(created(&path).is_err(), "an existing file is refused");
     let (target, link) = (dir.join("target"), dir.join("link.samples"));
     std::fs::write(&target, "kept").unwrap();

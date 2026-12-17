@@ -314,19 +314,26 @@ pub fn recorded(path: &Path, text: &str) -> Result<(), (u8, String)> {
     let created = options.open(path);
     let file =
         created.map_err(|error| (1, format!("{path:?}: the record is not created: {error}")))?;
-    stored(file, text).map_err(|error| {
+    stored(path, file, text)
+}
+
+/// Writes `text` to `file`, the record created at `path`, and syncs the file, so that an error the file system
+/// reports behind the write ends the run ahead of the lines. The sync covers the file's bytes and not its
+/// directory entry.
+///
+/// # Errors
+///
+/// 3 with the sentence, which names `path`, where the text is not written whole or the file is not synced.
+fn stored(path: &Path, mut file: File, text: &str) -> Result<(), (u8, String)> {
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    written.map_err(|error| {
         (
             3,
             format!("{path:?}: the record is not written whole: {error}"),
         )
     })
-}
-
-/// Writes `text` to `file` and syncs the file, so that an error the file system reports behind the write ends
-/// the run ahead of the lines. The sync covers the file's bytes and not its directory entry.
-fn stored(mut file: File, text: &str) -> io::Result<()> {
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
 }
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
@@ -339,8 +346,9 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 }
 
 /// Writes what a run decided and returns its exit status: the sentences go to `err`, then the record is
-/// created where the run names one, and the text goes through `out` last. A record that is not created or not
-/// written whole ends the run ahead of `out`, so standard output stays empty at status 1.
+/// created where the run names one, and the text goes through `out` last. A record that is not created ends
+/// the run at status 1, and one that is not written whole or not synced at status 3, each ahead of `out`, so
+/// standard output stays empty.
 fn ran(
     decided: Result<Written, (u8, String)>,
     out: impl FnOnce(&str) -> io::Result<()>,

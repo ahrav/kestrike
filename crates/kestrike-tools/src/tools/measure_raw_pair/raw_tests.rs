@@ -1656,6 +1656,12 @@ fn drained_by(which: Which, late: &[(u64, u64)]) -> String {
 /// the span's end. Four rows of which the last starts in the first one's last microsecond are read: four rows
 /// end at or behind the span. Two rows that start in the span's last microsecond and end behind it are read
 /// on both: a part whose last row starts inside the span holds any count of such rows up to its depth.
+///
+/// The span's end itself counts on both sides of the rule. A row that ends exactly at the span's end is one
+/// of the rows that end at or behind it, and a row that starts exactly there starts at or behind it: the tail
+/// of two rows whose first ends at the span's end and whose second starts there is refused on the volume as a
+/// part of two such rows, and read on the wire. The four rows that are read hold that first row and that
+/// last one: the row that ends at the span's end is one of the four.
 #[test]
 fn a_rate_part_holds_its_depth_of_rows_that_end_at_or_behind_its_span() {
     const SPAN_END_US: u64 = 10_021_040;
@@ -1706,6 +1712,11 @@ fn a_rate_part_holds_its_depth_of_rows_that_end_at_or_behind_its_span() {
             );
             (last(late) + 1, reason)
         };
+        // A row that ends exactly at the span's end, and a row that starts exactly there.
+        let at = [
+            (SPAN_END_US - 1, SPAN_END_US),
+            (SPAN_END_US, SPAN_END_US + 9),
+        ];
         match which {
             Which::Volume => {
                 assert_eq!(
@@ -1716,11 +1727,12 @@ fn a_rate_part_holds_its_depth_of_rows_that_end_at_or_behind_its_span() {
                     refusal(which, &drained_by(which, &batch[..3])),
                     short(&batch[..3])
                 );
+                assert_eq!(refusal(which, &drained_by(which, &at)), short(&at));
                 let whole = [
-                    touching[0],
+                    at[0],
                     (SPAN_END_US - 1, SPAN_END_US + 9),
                     (SPAN_END_US - 1, SPAN_END_US + 9),
-                    touching[1],
+                    at[1],
                 ];
                 let raw = read(which, &drained_by(which, &whole)).unwrap();
                 assert_eq!(raw.rate(true).samples().len(), rows + 4);
@@ -1730,6 +1742,8 @@ fn a_rate_part_holds_its_depth_of_rows_that_end_at_or_behind_its_span() {
                 assert_eq!(raw.rate(true).samples().len(), rows + 2);
                 let raw = read(which, &drained_by(which, &batch[..3])).unwrap();
                 assert_eq!(raw.rate(true).samples().len(), rows + 3);
+                let raw = read(which, &drained_by(which, &at)).unwrap();
+                assert_eq!(raw.rate(true).samples().len(), rows + 2);
             }
         }
         let inside = [(SPAN_END_US - 1, SPAN_END_US + 5); 2];
