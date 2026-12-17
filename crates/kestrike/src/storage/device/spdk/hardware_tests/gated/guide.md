@@ -269,7 +269,12 @@ wrote the reading left without a judgment.
 
 A settled piece under no later write must read as its completed write's bytes. A write that completes over a
 piece replaces what the writes ahead of it left there, an unresolved one among them: the reading takes
-the record's order as the device's for two writes over one piece. An unresolved write
+the record's order as the device's for two writes over one piece. Where the replaced piece is one of an
+unresolved qualified write's, the reading has lost what told whether that write landed, which it tells by
+all of the write's pieces together: a record in which another piece of that write is still unresolved at
+its end does not replay, and neither does one in which an unqualified write failed over such a piece and
+opened it. Writes that complete over each remaining piece of the qualified write settle them again. An
+unresolved write
 that covers a settled piece is compared whole, as one unit, only where its line states it qualified: all of its
 pieces read as that write's, or all read as they stood under it. A third image fails, and so does a mix of
 pieces that each read as one of the two writes'. The unit's pieces that no completed write stands under are

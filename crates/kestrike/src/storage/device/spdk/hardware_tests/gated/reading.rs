@@ -55,7 +55,9 @@
 //!   write leave arbitrary bytes in its range until a successful completion, so the reading counts the piece
 //!   as unjudged. No piece under one such write passes unread; a piece under two or more of them is no trial
 //!   of anything, is not read and is counted apart, unless each of them states the image the piece stood as:
-//!   that piece is read and held to the one image. A record in which a shorter piece of
+//!   that piece is read and held to the one image. A record in which a later write took a piece out from
+//!   under an unresolved qualified write, with another piece of that write still unresolved at its end, does
+//!   not replay: the unit's landing is told by all of its pieces together. A record in which a shorter piece of
 //!   a write of any fate but a refusal lies over a longer settled one at its end does not replay. The report
 //!   lists the writes compared
 //!   whole and those compared by piece apart, and counts each piece under a write of the record that the
@@ -373,8 +375,22 @@ impl Stood {
 /// not at all. A later write that completes whole over such a piece settles
 /// it again, and one that fails over the whole piece opens it where the profile does not qualify it; a
 /// qualified one is held to both images and leaves the piece as it is.
+///
+/// `None` as well where a later write took a piece out from under an unresolved qualified write, by
+/// completing over it or, unqualified, by failing over it, and another piece of that qualified write is
+/// still unresolved at the record's end. Such a write lands whole or not at all, and the reading tells which
+/// by all of its pieces together: with one of them replaced, a remaining piece that reads as that write's
+/// no longer shows that the write landed, so a completed write lost under it would pass as that write's
+/// image wherever the two images of the piece cannot be told apart by the piece alone. Later writes that
+/// complete over every remaining piece of the write settle them again.
 fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64, u64)> {
     let mut pieces: BTreeMap<u64, Stood> = BTreeMap::new();
+    // The unresolved qualified writes a piece of which a later write replaced or opened.
+    let mut cut: BTreeSet<u64> = BTreeSet::new();
+    let units = |stood: &Stood| {
+        let qualified = (stood.numbers()).filter(|write| writes[*write as usize].qualified);
+        qualified.collect::<Vec<u64>>()
+    };
     for (number, write) in writes.iter().enumerate() {
         let both = match write.fate {
             Fate::Refused => continue,
@@ -400,6 +416,7 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64, u64)> {
                     // behind the replacement, as a longer settled piece's do.
                     let replaced = stood.later.iter().map(|later| later.len).max();
                     let extent = stood.extent.max(replaced.unwrap_or(0));
+                    cut.extend(units(stood));
                     *stood = Stood {
                         extent: extent.max(piece.len),
                         unheld: piece.len < extent,
@@ -411,11 +428,15 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64, u64)> {
                 // digest, whether the device may have taken the write or failed it.
                 _ if shorter => stood.unheld = true,
                 _ if both => stood.later.push(piece),
-                _ => *stood = Stood::default(),
+                _ => {
+                    cut.extend(units(stood));
+                    *stood = Stood::default();
+                }
             }
         }
     }
-    if pieces.values().any(|stood| stood.unheld) {
+    let broken = |stood: &Stood| stood.unheld || stood.numbers().any(|write| cut.contains(&write));
+    if pieces.values().any(broken) {
         return None;
     }
     let (mut shared, mut over) = (BTreeSet::new(), BTreeSet::new());
@@ -646,8 +667,12 @@ pub(crate) fn replay_within(
     let Retained {
         writes, profiles, ..
     } = retained;
-    let (judged, unjudged, overlapped) = settled(&writes)
-        .ok_or_else(|| format!("{WRITES} states a shorter piece over a settled one"))?;
+    let (judged, unjudged, overlapped) = settled(&writes).ok_or_else(|| {
+        format!(
+            "{WRITES} states a shorter piece over a settled one, or a write over part of a \
+             qualified write that is not resolved"
+        )
+    })?;
     Ok(Replay {
         header,
         judged,

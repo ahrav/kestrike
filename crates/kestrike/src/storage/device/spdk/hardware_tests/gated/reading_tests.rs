@@ -2409,8 +2409,10 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
 /// qualified write's first piece, so that write landed, the 512 bytes behind it, and other bytes than the
 /// qualified write's in the rest of the second piece. Read at 512 bytes, the second piece would pass with
 /// 3,584 bytes of a landed unit unread: the record does not replay, the reading states nothing read, and the
-/// check reads `check:reading`. A later write that completes over the whole piece settles it again; a second
-/// shorter one does not.
+/// check reads `check:reading`. A later write that completes over the whole piece settles that piece again;
+/// the qualified write then still lacks a piece of its unit, and the record replays once a write completes
+/// over its other piece too. Under a write that is no unit, the write over the whole piece is enough. A
+/// second shorter write settles nothing.
 #[test]
 fn a_completed_write_shorter_than_the_unresolved_piece_it_replaces_refuses_the_replay() {
     let (stood, unit, short) = (piece(0xa1), pieces_of(0xb0, 2), [0xc3_u8; 512]);
@@ -2445,12 +2447,47 @@ fn a_completed_write_shorter_than_the_unresolved_piece_it_replaces_refuses_the_r
         refused.contains("a shorter piece over a settled one"),
         "{refused}"
     );
+    // A later write that completes over the whole piece settles that piece again. The qualified write is
+    // still unresolved at its first piece with its second replaced, so the record does not replay until a
+    // write completes over the first piece too.
     let whole = piece(0xd4);
     let covered = [&lines[..], &[write(3, UNIT, &whole), completed(3, true)]].concat();
+    let refused = replayed(&record(&covered)).unwrap_err();
+    let part = "a write over part of a qualified write that is not resolved";
+    assert!(refused.contains(part), "{refused}");
+    let again = piece(0xd5);
+    let both = [&covered[..], &[write(4, 0, &again), completed(4, true)]].concat();
+    let (_, judged, unjudged) = replayed(&record(&both)).unwrap();
+    assert_eq!(
+        (judged, unjudged),
+        (
+            vec![settled_as(4, 0, &again), settled_as(3, UNIT, &whole)],
+            0
+        ),
+        "writes that complete over both pieces settle them again"
+    );
+    // Under a write with no recorded terminal that the profile does not qualify, which is no unit, the
+    // shorter piece alone refuses the record, and a write that completes over the whole piece settles it
+    // again: the first piece is judged alone, as it stood or as the unresolved write's.
+    let mut loose = write(1, 0, &unit);
+    loose["qualified"] = json!(false);
+    let flying = [
+        write(0, 0, &stood),
+        completed(0, true),
+        loose,
+        write(2, UNIT, &short),
+        completed(2, true),
+    ];
+    let refused = replayed(&record(&flying)).unwrap_err();
+    assert!(
+        refused.contains("a shorter piece over a settled one"),
+        "{refused}"
+    );
+    let covered = [&flying[..], &[write(3, UNIT, &whole), completed(3, true)]].concat();
     let (_, judged, unjudged) = replayed(&record(&covered)).unwrap();
     let first = Judged {
         later: vec![stated_as(1, 0, &unit[..PIECE])],
-        whole: true,
+        unqualified: true,
         ..settled_as(0, 0, &stood)
     };
     assert_eq!(
@@ -2458,8 +2495,12 @@ fn a_completed_write_shorter_than_the_unresolved_piece_it_replaces_refuses_the_r
         (vec![first, settled_as(3, UNIT, &whole)], 0),
         "a write that completes over the whole piece settles it again"
     );
-    let again = [&lines[..], &[write(3, UNIT, &[2; 512]), completed(3, true)]].concat();
-    let refused = replayed(&record(&again)).unwrap_err();
+    let second = [
+        &flying[..],
+        &[write(3, UNIT, &[2; 512]), completed(3, true)],
+    ]
+    .concat();
+    let refused = replayed(&record(&second)).unwrap_err();
     assert!(
         refused.contains("a shorter piece over a settled one"),
         "a second shorter write: {refused}"
@@ -2527,6 +2568,59 @@ fn a_piece_under_two_unresolved_writes_of_the_image_it_stood_as_is_read_and_held
     let scratch = laid(&differing);
     let (report, (ok, _)) = read_back(scratch.path(), (0, &piece(0x77)), None);
     assert_eq!((ok, report.overlapped), (true, 1), "no trial");
+}
+
+/// A write that completes over one piece of an unresolved qualified write takes the evidence of that write's
+/// landing with it. The record is a completed write of two pieces, a qualified write of two pieces over them
+/// whose completion states a failure, and a completed write over the first piece. Compared alone, the second
+/// piece would pass as it stood or as the qualified write's. The medium holds the last write at the first
+/// piece and, at the second, the bytes the device held ahead of the first write, which the qualified write
+/// states again: the completed first write is lost there, and the piece reads as the qualified write landed.
+/// The record does not replay, the reading states nothing read, and the check reads `check:reading`. A write
+/// that completes over the second piece as well settles both again.
+#[test]
+fn a_completed_write_over_part_of_an_unresolved_qualified_write_refuses_the_replay() {
+    let (old, first) = (piece(0xa5), pieces_of(0x10, 2));
+    let unit = [piece(0x21), old.clone()].concat();
+    assert!(
+        qualified(0, unit.len() as u64),
+        "a write the profile qualifies"
+    );
+    let last = piece(0x33);
+    let lines = [
+        write(0, 0, &first),
+        completed(0, true),
+        write(1, 0, &unit),
+        completed(1, false),
+        write(2, 0, &last),
+        completed(2, true),
+    ];
+    let scratch = Scratch::new();
+    tenured(scratch.path(), 1);
+    started(scratch.path(), 2);
+    std::fs::write(scratch.path().join(WRITES), record(&lines)).unwrap();
+    let image = [&last[..], &old[..]].concat();
+    let (report, (ok, reason)) = read_back(scratch.path(), (0, &image), None);
+    assert_eq!(
+        (ok, reason.as_str()),
+        (false, UNREAD),
+        "the first write lost at the second piece: {report:?}"
+    );
+    assert_eq!((report.writer, report.observed.read), (None, 0));
+    let why = report.observed.unread.unwrap();
+    let part = "a write over part of a qualified write that is not resolved";
+    assert!(why.contains(part), "{why}");
+    let whole = piece(0x44);
+    let again = [&lines[..], &[write(3, UNIT, &whole), completed(3, true)]].concat();
+    let (_, judged, unjudged) = replayed(&record(&again)).unwrap();
+    assert_eq!(
+        (judged, unjudged),
+        (
+            vec![settled_as(2, 0, &last), settled_as(3, UNIT, &whole)],
+            0
+        ),
+        "a write that completes over the remaining piece settles it again"
+    );
 }
 
 /// One row of a write with no recorded terminal over a completed write of the same range: what it shows, the
@@ -2871,9 +2965,10 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
     let (_, judged, unjudged) = replayed(&record(&fresh)).unwrap();
     assert_eq!((judged, unjudged), (Vec::new(), 4), "no piece to read");
 
-    // A write that completes over a piece replaces what the writes ahead of it left there, one with no
-    // recorded terminal among them: the piece must read as that write's, and the earlier write's unit is its
-    // other pieces.
+    // A write that completes over one piece of an unresolved qualified write takes that piece out from under
+    // the write. The write lands whole or not at all, and the reading tells which by all of its pieces
+    // together, so with one replaced the record does not replay. Writes that complete over each remaining
+    // piece of the write settle them again.
     let (over, other) = (piece(0x66), piece(0x77));
     let landed = [
         write(0, 0, &a),
@@ -2882,20 +2977,14 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
         write(2, 0, &over),
         completed(2, true),
     ];
-    for (image, fails) in [
-        ([&over[..], &a[PIECE..]].concat(), None),
-        ([&over[..], &b[PIECE..]].concat(), None),
-        (
-            [&over[..], &b[PIECE..2 * PIECE], &a[2 * PIECE..]].concat(),
-            Some((0, UNIT)),
-        ),
-        ([&b[..PIECE], &a[PIECE..]].concat(), Some((2, 0))),
-    ] {
-        let (judged, failed) = read(&landed, &image);
-        let unit = judged.iter().filter(|piece| piece.whole).count();
-        assert_eq!((judged.len(), unit), (4, 3), "{judged:?}");
-        assert_eq!(failed, fails, "a write that completed whole");
-    }
+    let refused = replayed(&record(&landed)).unwrap_err();
+    let part = "a write over part of a qualified write that is not resolved";
+    assert!(refused.contains(part), "{refused}");
+    let rest = pieces_of(0x70, 3);
+    let again = [&landed[..], &[write(3, UNIT, &rest), completed(3, true)]].concat();
+    let (_, judged, unjudged) = replayed(&record(&again)).unwrap();
+    let plain = judged.iter().all(|piece| piece.later.is_empty());
+    assert!(judged.len() == 4 && plain && unjudged == 0, "{judged:?}");
 
     // A qualified write whose completion states a failure is unresolved as a write with no recorded terminal
     // is. Here it shares its piece with such a write: that piece lies under two unresolved writes, is not
