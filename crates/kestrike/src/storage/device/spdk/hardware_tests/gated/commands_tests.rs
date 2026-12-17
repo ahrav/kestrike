@@ -28,7 +28,7 @@ use crate::storage::owner_fixture::TestPlatform;
 
 pub(super) const SPAN: Duration = Duration::from_secs(20);
 pub(super) const KEYS: u64 = 12;
-const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
+pub(super) const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
 const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
 const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
 
@@ -309,7 +309,10 @@ pub(super) fn ledger(dir: &std::path::Path) -> Ledger {
     Book::open(dir, &header()).unwrap().unwrap().0
 }
 
-fn rebooted<'a>(killed: &Sim<'_>, arena: &'a crate::storage::BufferArena<TestPlatform>) -> Sim<'a> {
+pub(super) fn rebooted<'a>(
+    killed: &Sim<'_>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+) -> Sim<'a> {
     let (mut rig, _) = rig(arena);
     rig.media = Rc::clone(&killed.media);
     rig
@@ -2503,25 +2506,57 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
             .replace("[64, 256]", "[0, 256]")
     };
     let rows = [
-        ("keys 8", Some("8"), None, 7),
-        ("the default key count", None, None, 2),
+        ("keys 8", Some("8"), None, None, 7),
+        ("the default key count", None, None, None, 2),
         (
             "a class past one extent's payload",
             Some("8"),
             Some(large),
+            None,
             2,
         ),
-        ("a class under eight bytes", Some("8"), Some(short), 2),
-        ("a class of seven bytes", Some("8"), Some(of_bytes("7")), 2),
-        ("a class of eight bytes", Some("8"), Some(of_bytes("8")), 7),
+        ("a class under eight bytes", Some("8"), Some(short), None, 2),
+        (
+            "a class of seven bytes",
+            Some("8"),
+            Some(of_bytes("7")),
+            None,
+            2,
+        ),
+        (
+            "a class of eight bytes",
+            Some("8"),
+            Some(of_bytes("8")),
+            None,
+            7,
+        ),
+        ("a stream of two rounds", Some("8"), None, Some("2"), 7),
+        (
+            "a stream of a thousand rounds",
+            Some("8"),
+            None,
+            Some("1000"),
+            2,
+        ),
     ];
-    for (row, keys, workload, exit) in rows {
+    for (row, keys, workload, rounds, exit) in rows {
         match keys {
             Some(keys) => cycle
                 .vars
                 .insert("KESTRIKE_CELL_KEYS".to_owned(), keys.to_owned()),
             None => cycle.vars.remove("KESTRIKE_CELL_KEYS"),
         };
+        let stream = [
+            ("INSTANT", rounds.map(|_| "streaming")),
+            ("STREAM_ROUNDS", rounds),
+        ];
+        for (short, value) in stream {
+            let name = format!("KESTRIKE_CELL_{short}");
+            match value {
+                Some(value) => cycle.vars.insert(name, value.to_owned()),
+                None => cycle.vars.remove(&name),
+            };
+        }
         let text =
             workload.unwrap_or_else(|| String::from_utf8(custody::WORKLOAD.to_vec()).unwrap());
         std::fs::write(cycle.root.join("workload.json"), text).unwrap();
@@ -2533,7 +2568,12 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
         let digest =
             super::super::cell::tools::sha256_of(&std::fs::read(&exercise.workload).unwrap());
-        let crash = super::instants::Given::default();
+        let crash = super::instants::Given::read(&cycle.var()).unwrap();
+        assert_eq!(
+            crash.instant.map(|instant| (instant.word(), crash.rounds)),
+            rounds.map(|rounds| ("streaming", rounds.parse().unwrap())),
+            "{row}: the start is given the row's stream"
+        );
         let carried = super::commands::carried(&exercise, &digest, &crash, None);
         match exit {
             7 => assert!(carried.is_ok(), "{row}: {carried:?}"),
