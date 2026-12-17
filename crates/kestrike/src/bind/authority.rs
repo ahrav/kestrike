@@ -864,7 +864,8 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
     /// mappings file to its instance and boot, as the binder stamps them (`Host::shown_instance_and_boot`). Once
     /// the directory check has passed and ahead of its write of the local record, it returns `Instance` where the
     /// host shows no such pair: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table
-    /// cannot be read or checked.
+    /// cannot be read or checked. It returns `Retained` for a refused attachment once the checks ahead of its read
+    /// of the refusal marker have passed; an earlier error of those checks says nothing of a retained refusal.
     fn persist(
         &mut self,
         holder: &crate::failover::poll::Holder,
