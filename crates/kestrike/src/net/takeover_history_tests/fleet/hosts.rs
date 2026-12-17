@@ -4357,7 +4357,8 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// The statuses `member`'s processes publish this round, one per volume:
+    /// The statuses `member`'s agent receives this turn. The fleet makes one a volume for the host's processes,
+    /// which they publish this round:
     ///
     /// - each tenure that runs on the host, a deposed one included, with its authority's phase, tenure and ages and
     ///   its report entry, as the serving duties publish it;
@@ -4386,9 +4387,11 @@ impl<'c> Fleet<'c> {
     /// Beside the statuses the fleet makes, the agent receives each status the incarnations of the host's
     /// processes published to their volumes' cells since its last turn ([`Fleet::announced`]): a `Starting`
     /// status the link side took inside its incarnation's `begin`, the held status of a restart held behind its
-    /// bump, and the held final status of a bring-up that ended short of `Live`. Each volume's come in the
-    /// order the volume published them, ahead of the status the fleet made for the volume this turn, a later
-    /// publication, and at the end of the turn's statuses for a volume with none. They are no part of the
+    /// bump, and the held final status of a bring-up that ended short of `Live`. A turn can so hold several
+    /// statuses of one volume, in the order the volume published them: the incarnation's ahead of the status
+    /// the fleet made for the volume this turn, a later publication, but behind the `Withdrawn` status the fleet
+    /// makes for an older run of the volume, whose publication stopped ahead of the newer run's start; and at
+    /// the end of the turn's statuses for a volume with none. They are no part of the
     /// fleet's own statuses: none counts as a publication that a `Withdrawn` status follows.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
         // The flat-progress plant freezes the counters of each tenure status the host publishes, with one command
@@ -4577,17 +4580,20 @@ impl<'c> Fleet<'c> {
         }
         // What the incarnations published to their volumes' cells reaches the agent in each volume's order of
         // publication: ahead of the status the fleet made for the volume this turn, the later publication, or
-        // behind every status of the turn where the fleet made none for the volume.
-        let mut made = statuses.len();
+        // behind every status of the turn where the fleet made none for the volume. The `Withdrawn` status of
+        // an older run is no such later publication: that run stopped ahead of the newer run's start.
+        let (mut built, mut made) = (stopped, statuses.len());
         let announced = self.announced(member);
         for status in &announced {
-            let later = statuses[..made]
-                .iter()
-                .rposition(|of| of.volume == status.volume);
+            let later = statuses[..made].iter().enumerate().rposition(|(at, of)| {
+                let stopped_earlier = at >= built && of.incarnation < status.incarnation;
+                of.volume == status.volume && !stopped_earlier
+            });
             match later {
                 Some(at) => {
                     statuses.insert(at, *status);
                     made += 1;
+                    built += usize::from(at < built);
                 }
                 None => statuses.push(*status),
             }

@@ -43,9 +43,9 @@
 //! the `begin` that published it, and the agent's next turn receives it with whatever the cell holds then,
 //! each volume's statuses in the order the volume published them and ahead of the status the fleet makes for
 //! the volume that turn ([`Fleet::announced`]). A status that the volume's next start finds untaken is not
-//! delivered: the successor's `Starting` status replaces it. The agent takes what it is handed by its own
-//! rules: a status the fleet makes for an older incarnation behind a newer run's `Starting` status, as the
-//! `Withdrawn` one of a process that stopped, is one its incarnation order drops.
+//! delivered: the successor's `Starting` status replaces it. The `Withdrawn` status the fleet makes for an older
+//! run whose publication stopped comes ahead of the newer run's statuses, as that run stopped ahead of the
+//! newer one's start.
 //!
 //! A cell's log ([`Supervised`]) keeps what its supervisors and incarnations did, in order, and
 //! [`starting_order`] judges it.
