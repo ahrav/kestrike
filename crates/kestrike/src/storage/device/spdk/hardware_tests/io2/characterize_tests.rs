@@ -67,6 +67,9 @@ fn same_node() -> Result<u64, String> {
 /// The entry of the state directory that holds the run's mark of an unproven stop, by the name the cell's probe reads it under.
 const MARK: &str = "cell-unstopped";
 
+/// What `RECORD` states under `fio_left` where the runner ended its capture of `fio-run` in an error: the writer alone.
+const LEFT: &str = "the runner ended its capture of fio-run in an error: its kill of the tools program is an attempt and ends no fio, so fio-run and every fio it started can still write the volume; unstopped states the run's mark";
+
 /// The tools' golden workload file, whose recorded fio output [`OUTPUT_RECORDED`] is.
 const WORKLOAD_GOLDEN: &str =
     include_str!("../../../../../../../kestrike-tools/tests/measure/workload.json");
@@ -952,7 +955,7 @@ fn ended_stalled(inputs: &Inputs, (arm, starts): (&str, usize)) -> Ended {
     ended
 }
 
-/// Where the runner ends its capture of `fio-run` in an error, here at a limit that passes while the tool still runs, the run ends with exit 1, the run's mark stays in the state directory with the boot's id, and `RECORD` states both: that the runner's kill ends no fio, and that the mark stands, what is refused under it and what lifts it. The runner's error in the judge's run states no fio left running and leaves no mark, since the runner read the exit of `fio-run` as 0 ahead of it.
+/// Where the runner ends its capture of `fio-run` in an error, here at a limit that passes while the tool still runs, the run ends with exit 1, the run's mark stays in the state directory with the boot's id, and `RECORD` states both, each in its own member: `fio_left` the writer alone, that the runner's kill ends no fio, and `unstopped` the mark, that it stands, what is refused under it among the commands given this state directory, what reads no mark, and what lifts it. The runner's error in the judge's run states no fio left running and leaves no mark, since the runner read the exit of `fio-run` as 0 ahead of it.
 #[test]
 fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
     let state = Dir::new();
@@ -965,11 +968,9 @@ fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
         cut.starts_with("cell-raw: ") && cut.contains("limit"),
         "{cut}"
     );
-    let mark = "the entry cell-unstopped stands in the state directory, and under it every command of the kind and of the cell that binds the volume is refused in this boot, in the cell's words on an unproven stop, though no driver was stopped; a reboot of the host lifts the mark, or the operator's removal of the entry once fio-run and every fio process it started have exited and no process holds the node";
-    let left = format!(
-        "the runner ended its capture of fio-run in an error: its kill of the tools program is an attempt and ends no fio, so fio-run and every fio it started can still write the volume; {mark}"
-    );
-    assert_eq!(record["fio_left"], json!(left));
+    let mark = "the entry cell-unstopped stands in the state directory, and under it every command of the kind and of the cell that is given this state directory and binds the volume is refused in this boot, in the cell's words on an unproven stop, though no driver was stopped; a command given another state directory, another host the volume is attached to, and the cell's fill and check read no mark, so the operator keeps them off the volume by hand; a reboot of the host lifts the mark, or the operator's removal of the entry once fio-run and every fio process it started have exited and no process holds the node";
+    assert_eq!(record["fio_left"], json!(LEFT));
+    assert!(!LEFT.contains("stands"), "the writer's note states no mark");
     let unstopped = format!("the end of fio-run is unproven: {mark}");
     assert_eq!(record["unstopped"], json!(unstopped));
     assert!(record["limit"].is_string(), "{record}");
@@ -1577,6 +1578,108 @@ fn a_held_directory_of_another_mode_or_with_an_owner_file_is_refused_by_the_stat
     assert_eq!(held_admitted(state.path(), owner), Ok(()));
 }
 
+/// The directory a run holds carries no claim of a run of the cell: with an identity record in it, and neither a mappings record nor an owner file, which is what a measure or a start of the cell leaves between its probe and its bind, the directory is refused by the state's variable, and the record stands as it stood. A link that leads nowhere at the record's name is refused as well, and a directory with no entry there is admitted.
+#[test]
+fn a_held_directory_that_a_run_of_the_cell_claimed_is_refused_by_the_state_s_variable() {
+    use std::os::unix::fs::MetadataExt;
+    let state = Dir::new();
+    let owner = std::fs::metadata(state.path()).unwrap().uid();
+    let claimed = state.path().join("cell-identity");
+    let stands = "KESTRIKE_CELL_STATE: cell-identity stands in the state directory, the claim of a run of the cell that can have passed its probe and not yet bound the volume: the cell's pass that empties the state directory comes first";
+    assert_eq!(held_admitted(state.path(), owner), Ok(()));
+    std::fs::write(&claimed, b"a run's identity line\n").unwrap();
+    assert_eq!(held_admitted(state.path(), owner), Err(stands.to_owned()));
+    assert_eq!(
+        std::fs::read(&claimed).unwrap(),
+        b"a run's identity line\n",
+        "the claim stands as it stood"
+    );
+    assert!(!state.path().join("cell-owner").exists());
+    std::fs::remove_file(&claimed).unwrap();
+    std::os::unix::fs::symlink("absent", &claimed).unwrap();
+    assert_eq!(
+        held_admitted(state.path(), owner),
+        Err(stands.to_owned()),
+        "a link"
+    );
+    std::fs::remove_file(&claimed).unwrap();
+    assert_eq!(held_admitted(state.path(), owner), Ok(()));
+}
+
+/// An end with a writer left whose mark cannot be written again keeps the lock until the mark stands. A stand-in `fio-run` removes the run's mark and stalls, the runner ends it at the limit, and the cell's rewrite of the mark is refused once: `RECORD` then states under `fio_left` the writer alone and under `unstopped` the cell's words and that the mark could not be written again when the record was printed, and no mark stands. The run's hold behind the record is refused twice more: at each of its pauses no mark stands and a second owner is refused the lock, and the hold returns only behind the attempt that held, with the boot's id at the mark's name. The next run of the same state directory in this boot is then refused by the mark, with no tool started.
+#[test]
+fn an_end_with_a_writer_left_keeps_the_lock_until_the_mark_that_could_not_be_written_stands() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    let mark = state.path().join(MARK);
+    let script = std::fs::read_to_string(&inputs.top).unwrap();
+    let unmarked = format!("  fio-run) rm -f {}; exec sleep 30;", quoted(&mark));
+    let stalled = script.replacen("  fio-run)", &unmarked, 1);
+    assert_ne!(stalled, script);
+    std::fs::write(&inputs.top, stalled).unwrap();
+    let (tools, digest) = (tools(), fio_sha256());
+    let limit_us = clock_us().unwrap() + 600_000_000;
+    let lock = OwnerLock::acquire(state.path()).expect("the owner lock");
+    let run = Raw {
+        sealing: Some(&lock),
+        ..raw(&inputs, &tools, (&fio, &digest), limit_us)
+    };
+    let refuse = || state::REFUSED.set(Some(libc::EACCES));
+    // Once the stand-in has started and removed the mark, each reading is past the limit and arms a refusal of the next install's link: the last reading ahead of the mark's lift is the run's own, so the lift's rewrite is the install that meets it.
+    let mut clock = || match lines_of(&inputs.state.join("words")) {
+        Ok(lines) if lines.is_empty() || mark.exists() => clock_us(),
+        _ => {
+            refuse();
+            Some(u64::MAX)
+        }
+    };
+    let (ended, proven) = run.run(&stated(), &mut clock, &loaded).expect("the mark");
+    assert!(!proven, "the runner ended its capture in an error");
+    assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+    assert_eq!(ended.record["fio_left"], json!(LEFT));
+    assert_eq!(
+        ended.record["unstopped"],
+        json!(
+            "the end of fio-run is unproven; cell-unstopped: PermissionDenied: the mark could not be written again when this record was printed: the process keeps the owner lock and writes the mark again until it stands, and ending it is a killed owner; until the mark stands no command is refused by it, and fio-run or a fio it started can still write the volume"
+        )
+    );
+    let absent = || {
+        let read = std::fs::symlink_metadata(&mark).map(drop);
+        read.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    assert!(absent(), "no mark stands when the record is printed");
+    let pauses = std::cell::Cell::new(0);
+    refuse();
+    run.mark_held(&mut || {
+        pauses.set(pauses.get() + 1);
+        assert!(absent(), "no mark stands while the hold pauses");
+        let second = OwnerLock::acquire(state.path()).map(drop);
+        assert!(
+            second.is_err(),
+            "a second owner takes no lock under the hold"
+        );
+        if pauses.get() < 2 {
+            refuse();
+        }
+    });
+    assert_eq!(
+        pauses.get(),
+        2,
+        "the hold returned behind its third attempt"
+    );
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), BOOT);
+    let started = words(state.path()).len();
+    let again = run.marked(&stated(), &mut clock_us, &loaded);
+    assert_eq!(
+        again.err().as_deref(),
+        Some(
+            "KESTRIKE_CELL_DEVICE: a driver's stop was unproven in this boot: reboot the host before the next bind"
+        )
+    );
+    assert_eq!(words(state.path()).len(), started, "no tool started");
+}
+
 /// The reading of the clock and of the load behind the two tool runs is taken behind a collection that held: a reading at the limit ends such a run with no line, the limit's note and the judge's lines in `RECORD`, and the load a case hands the end stands under `load_end`; a reading inside the limit prints the eight lines with the same load.
 #[test]
 fn a_collection_that_held_is_ended_by_a_reading_at_the_limit_and_states_the_load_behind_it() {
@@ -1651,8 +1754,9 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "match admission(var) {",
         "sealing: Some(&admission.lock),",
         "timed_us: admission.timed_us,",
-        "match raw.marked(&stated, &mut clock_us, &load) {",
-        "Ok(ended) => printed(&ended, &mut Printed),",
+        "match raw.run(&stated, &mut clock_us, &load) {",
+        "let exit = printed(&ended, &mut Printed);",
+        "raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE));",
     ] {
         assert_eq!(driver.matches(held).count(), 1, "{held}");
     }
