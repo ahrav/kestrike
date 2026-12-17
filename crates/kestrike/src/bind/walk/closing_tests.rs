@@ -25,6 +25,8 @@
 //! Three histories list a process under the test process's own ID: two
 //! over a table that names no calling process, where the walk owes the
 //! process every read, and one over a table that names it.
+//! Two histories state when a walk whose walker failed ends: behind the
+//! first closing pass that follows the failure, ahead of that pass's wait.
 //!
 //! [`Table`] is a scripted process table. Its rounds are those of
 //! `task_change_tests::walk`: one walker over the processes
@@ -177,6 +179,9 @@ enum Fault {
     /// This comparison of a thread's table with its leader's, which reports
     /// no shared table, as a `kcmp` that fails does.
     Comparison(usize),
+    /// This open of a descriptor table, which the host refuses for a
+    /// reason other than a task that left.
+    Table(usize),
 }
 
 /// A directory the walk opened.
@@ -240,6 +245,8 @@ struct State {
     /// Listings and opens of the process table so far.
     listings: usize,
     opens: usize,
+    /// Opens of a descriptor table so far.
+    tables: usize,
     /// Listings of a process's threads, and comparisons of a thread's table
     /// with its leader's, so far.
     thread_listings: usize,
@@ -380,6 +387,11 @@ impl Os for Table {
                 } else {
                     format!("/{tid}")
                 };
+                state.tables += 1;
+                if state.fault == Some(Fault::Table(state.tables)) {
+                    state.trace.push(format!("table {pid}{thread} unread"));
+                    return Err(io::Error::other("the descriptor table did not open"));
+                }
                 state.trace.push(format!("table {pid}{thread}"));
             }
         }
@@ -522,6 +534,7 @@ impl History {
                 reads: Vec::new(),
                 listings: 0,
                 opens: 0,
+                tables: 0,
                 thread_listings: 0,
                 comparisons: 0,
                 trace: Vec::new(),
@@ -1829,6 +1842,21 @@ fn rounds_that_do_not_settle_fail_the_reading_under_the_listing_label() {
     );
 }
 
+/// The changes of a host that enters a process behind the wait of every
+/// window, where the process it entered behind the window before leaves:
+/// the count of entered tasks moves across each of 300 windows while the
+/// table stays two processes long.
+fn a_task_entered_in_every_window() -> Vec<(Read, usize, Vec<Change>)> {
+    (1..=300u32)
+        .map(|window| {
+            let enters = Change::Enter(Task::leader(1_000 + window, BEGUN + 1, false));
+            let leaves = (window > 1).then(|| Change::Leave(1_000 + window - 1));
+            let changes = [enters].into_iter().chain(leaves).collect();
+            (Read::Waited, window as usize, changes)
+        })
+        .collect()
+}
+
 /// The host enters a process behind every closing pass, and the process it
 /// entered behind the pass before leaves, so the count of entered tasks
 /// moves across every window while the table stays two processes long.
@@ -1837,18 +1865,10 @@ fn rounds_that_do_not_settle_fail_the_reading_under_the_listing_label() {
 /// own rounds and closing passes.
 #[test]
 fn a_host_that_enters_a_task_in_every_window_fails_the_walk_as_moving() {
-    let script = (1..=300u32)
-        .map(|window| {
-            let enters = Change::Enter(Task::leader(1_000 + window, BEGUN + 1, false));
-            let leaves = (window > 1).then(|| Change::Leave(1_000 + window - 1));
-            let changes = [enters].into_iter().chain(leaves).collect();
-            (Read::Waited, window as usize, changes)
-        })
-        .collect();
     let walked = History {
         tasks: vec![Task::leader(100, 800, false)],
         last: 100,
-        script,
+        script: a_task_entered_in_every_window(),
         fault: None,
     }
     .walk();
@@ -1869,6 +1889,74 @@ fn a_host_that_enters_a_task_in_every_window_fails_the_walk_as_moving() {
         walked.closing_read("table 1299"),
         "premise: the last pass read the process entered behind the pass before it"
     );
+}
+
+/// The closing listings of the process table, the waits and the counts a
+/// walk made, with the cause it has no answer for.
+fn windows(walked: &Walked) -> (Option<Unanswered>, usize, usize, usize) {
+    let closing = walked.closing();
+    let made = |entry: &str| {
+        closing
+            .iter()
+            .filter(|made| made.starts_with(entry))
+            .count()
+    };
+    (walked.unanswered, made("list"), made("wait"), made("count"))
+}
+
+/// A walker that fails ends the walk at once with its cause. The host
+/// enters a task behind every window, so a walk that went on would wait
+/// through its 300 windows. The round reads the one process's table twice,
+/// at its listing and at its recheck. The first closing pass reads that
+/// table under the process's ID again, and the host refuses that open: the
+/// pass's walker fails, and the walk returns its cause behind that one
+/// pass, ahead of the pass's wait.
+#[test]
+fn a_walker_that_fails_in_a_closing_pass_ends_the_walk_behind_that_pass_with_its_cause() {
+    let walked = History {
+        tasks: vec![Task::leader(100, 800, false)],
+        last: 100,
+        script: a_task_entered_in_every_window(),
+        fault: Some(Fault::Table(3)),
+    }
+    .walk();
+    assert!(
+        (walked.behind_the_rounds()).starts_with(&["count", "list [100]", "table 100 unread"]),
+        "premise: the first closing pass's own read failed: {:?}",
+        &walked.trace[..walked.trace.len().min(12)]
+    );
+    assert_eq!(windows(&walked), (Some(Unanswered::Unread), 1, 0, 1));
+}
+
+/// A walker that failed in a round is met by the first closing pass: the
+/// host refuses the round's first open of the one process's table, the
+/// rounds end, and the first closing pass, whose own reads succeed,
+/// returns the round's cause ahead of its wait. The host enters a task
+/// behind every window, so a walk that went on would wait through its 300
+/// windows.
+#[test]
+fn a_walker_that_failed_in_a_round_ends_the_walk_behind_its_first_closing_pass_with_its_cause() {
+    let walked = History {
+        tasks: vec![Task::leader(100, 800, false)],
+        last: 100,
+        script: a_task_entered_in_every_window(),
+        fault: Some(Fault::Table(1)),
+    }
+    .walk();
+    let rounds: Vec<&str> = (walked.trace.iter().map(String::as_str))
+        .take_while(|entry| *entry != "count")
+        .collect();
+    assert_eq!(
+        rounds,
+        ["list [100]", "table 100 unread", "table 100", "list [100]"],
+        "premise: a round's first read of the table failed"
+    );
+    assert!(
+        (walked.behind_the_rounds()).starts_with(&["count", "list [100]", "table 100"]),
+        "premise: the first closing pass's own reads succeeded: {:?}",
+        &walked.trace[..walked.trace.len().min(12)]
+    );
+    assert_eq!(windows(&walked), (Some(Unanswered::Unread), 1, 0, 1));
 }
 
 #[test]

@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use super::super::identity::walk_label;
 use super::super::reading_label_tests::printed;
-use super::{Facts, Node, Os, Queue, Status, Unanswered, Walker, answer, keep};
+use super::{Facts, Node, Os, Queue, Status, Unanswered, Walker, answer, keep, unfailed};
 
 /// A descriptor table whose descriptor `n` answers `statx` with record `n`.
 struct Records(Vec<libc::statx>);
@@ -184,4 +184,36 @@ fn a_walk_returns_the_cause_of_its_first_failed_walker() {
     let found = Mutex::new(Ok(Vec::new()));
     keep(&found, Ok(vec![file, file]));
     assert_eq!(answer(found, Ok(())), Ok(vec![file]));
+}
+
+/// A closing pass reads `found` behind its own reads. The reading passes
+/// while every walker read on, returns the cause of the first walker that
+/// failed, and takes a `found` that a panic left poisoned for a failed
+/// walker: the cause the walk's answer returns for each.
+#[test]
+fn a_closing_pass_reads_a_failed_walker_s_cause_as_the_walk_s_answer_returns_it() {
+    let file = Node::File {
+        major: 8,
+        minor: 1,
+        inode: 12,
+    };
+    let found = Mutex::new(Ok(Vec::new()));
+    keep(&found, Ok(vec![file]));
+    assert_eq!(unfailed(&found), Ok(()));
+    keep(&found, Err(Unanswered::Descriptors));
+    keep(&found, Err(Unanswered::Threads));
+    assert_eq!(unfailed(&found), Err(Unanswered::Descriptors));
+    assert_eq!(answer(found, Ok(())), Err(Unanswered::Descriptors));
+
+    let found = Mutex::new(Ok(vec![file]));
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _held = found.lock().unwrap();
+        panic!("a panic under the lock");
+    }));
+    assert!(
+        poisoned.is_err() && found.is_poisoned(),
+        "premise: the lock is poisoned"
+    );
+    assert_eq!(unfailed(&found), Err(Unanswered::Walker));
+    assert_eq!(answer(found, Ok(())), Err(Unanswered::Walker));
 }

@@ -131,7 +131,10 @@
 //! that a thread closes while another thread of its table forks. A
 //! process table whose `stat` shows no count fails the walk, and so does a
 //! host that enters a task in each of [`CLOSINGS`] windows in a row, a
-//! window being one pass with the wait and the count behind it.
+//! window being one pass with the wait and the count behind it. A walk
+//! whose walker failed has no answer whatever the count does: it ends
+//! behind the first pass that follows the failure, ahead of that pass's
+//! wait.
 //!
 //! A task that calls `unshare(CLONE_FILES)` moves onto a copy of its table,
 //! and every other task on that table keeps it. The host takes the copy,
@@ -912,6 +915,9 @@ impl Host {
     ///
     /// Where a walker failed, the walk returns the cause of the first
     /// walker that did, whatever its rounds or its closing passes return.
+    /// With `closing` it returns that cause behind the first closing pass
+    /// that follows the failure, ahead of that pass's wait, and waits for
+    /// no window behind it.
     ///
     /// - [`Unanswered::Capability`] when the calling thread lacks
     ///   `CAP_SYS_PTRACE` or this process runs outside the initial user
@@ -1186,10 +1192,17 @@ pub(super) fn entry_guard(proc: &Path) -> (impl Fn() -> Option<u64>, impl FnMut(
 /// with the guard's count and wait as [`closed`] takes them. Without a
 /// guard the walk ends with its rounds.
 ///
+/// A walk whose walker failed has no answer whatever the count of entered
+/// tasks then does, so each closing pass ends by reading `found`, and the
+/// first pass behind the failure, in a round or in that pass, fails with
+/// its cause: the walk returns ahead of that pass's wait and makes no
+/// further pass.
+///
 /// # Errors
 ///
 /// As [`settled`] for the rounds and, with a guard, as [`closed`] for the
-/// closing passes behind them.
+/// closing passes behind them, where a closing pass fails as [`closing`]
+/// states and, behind a walker that failed, as [`unfailed`] states.
 fn ended<O: Os, M: Fn(Node) -> bool>(
     os: &O,
     matches: &M,
@@ -1208,7 +1221,10 @@ fn ended<O: Os, M: Fn(Node) -> bool>(
         return Ok(());
     };
     closed(
-        || closing(os, matches, alone, &mut seen, found),
+        || {
+            closing(os, matches, alone, &mut seen, found)?;
+            unfailed(found)
+        },
         count,
         wait,
     )
@@ -1394,6 +1410,21 @@ fn keep(found: &Found, walked: Result<Vec<Node>, Unanswered>) {
             (Ok(_), Err(cause)) => *found = Err(cause),
             (Err(_), _) => {}
         }
+    }
+}
+
+/// Reads `found` for a walker that failed, and passes while every walker
+/// that has added its result there read on.
+///
+/// # Errors
+///
+/// The cause `found` holds for the first walker that failed or could not
+/// start, and [`Unanswered::Walker`] for a `found` that a panic left
+/// poisoned, as [`answer`] returns them.
+fn unfailed(found: &Found) -> Result<(), Unanswered> {
+    match found.lock() {
+        Ok(found) => found.as_ref().map(|_| ()).map_err(|cause| *cause),
+        Err(_) => Err(Unanswered::Walker),
     }
 }
 
