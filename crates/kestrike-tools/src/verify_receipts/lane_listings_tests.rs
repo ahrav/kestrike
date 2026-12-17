@@ -155,7 +155,7 @@ fn planted_with(name: &str, manifest: &str, library: &str) -> Scratch {
             ("crates/demo/Cargo.toml", manifest),
             ("crates/demo/src/lib.rs", library),
             ("crates/demo/tests/service.rs", "#[test]\nfn runs() {}\n"),
-            ("crates/bare/Cargo.toml", "[package]\n"),
+            ("crates/bare/Cargo.toml", "[package]\nname = \"bare\"\n"),
         ],
     );
     scratch
@@ -317,7 +317,7 @@ fn tools_package(top: &Path, files: &[(&str, &str)]) {
     written(
         &package,
         &[
-            ("Cargo.toml", "[package]\n"),
+            ("Cargo.toml", "[package]\nname = \"kestrike-tools\"\n"),
             ("src/lib.rs", "pub mod tools;\n"),
             ("src/tools/mod.rs", &include("tools.rs")),
             ("tests/tools.rs", &include("cases.rs")),

@@ -78,12 +78,12 @@ fn a_target_no_table_declares_is_rooted_by_discovery_alone() {
         assert_eq!(rooted(&manifest, files), Ok(expected), "{manifest}");
     }
     let spelled = [
-        "[package] # note\nautotests = false\n",
-        "\u{feff}[ package ]\nautotests = false\n",
-        "[package]\nautotests = false # off\n",
-        "[package]\n  autotests=false\n",
-        "package.autotests = false\n",
-        "package = { autotests = false }\n",
+        "[package] # note\nname = \"far\"\nautotests = false\n",
+        "\u{feff}[ package ]\nname = \"far\"\nautotests = false\n",
+        "[package]\nname = \"far\"\nautotests = false # off\n",
+        "[package]\n  name=\"far\"\n  autotests=false\n",
+        "package.name = \"far\"\npackage.autotests = false\n",
+        "package = { name = \"far\", autotests = false }\n",
     ];
     for manifest in spelled {
         assert_eq!(rooted(manifest, FLAT), Ok(Rooting::Unbuilt), "{manifest}");
@@ -274,24 +274,27 @@ fn a_manifest_that_is_no_package_s_declaration_is_a_fault() {
             "the manifest holds no [package] table",
         ),
         (
-            "[package]\nautotests = \"false\"\n",
+            "[package]\nname = \"far\"\nautotests = \"false\"\n",
             "package.autotests is no boolean",
         ),
         (
-            "test = [\"probe\"]\n\n[package]\n",
+            "test = [\"probe\"]\n\n[package]\nname = \"far\"\n",
             "test is no array of tables",
         ),
         (
-            "[package]\n\n[test]\nname = \"probe\"\n",
+            "[package]\nname = \"far\"\n\n[test]\nname = \"probe\"\n",
             "test is no array of tables",
         ),
-        ("bin = 5\n\n[package]\n", "bin is no array of tables"),
         (
-            "[package]\n\n[[test]]\nname = 5\n",
+            "bin = 5\n\n[package]\nname = \"far\"\n",
+            "bin is no array of tables",
+        ),
+        (
+            "[package]\nname = \"far\"\n\n[[test]]\nname = 5\n",
             "a [[test]] table holds no name that is a string",
         ),
         (
-            "[package]\n\n[[bin]]\npath = \"src/main.rs\"\n",
+            "[package]\nname = \"far\"\n\n[[bin]]\npath = \"src/main.rs\"\n",
             "a [[bin]] table holds no name that is a string",
         ),
     ];
@@ -629,11 +632,6 @@ fn a_library_is_rooted_at_src_lib_rs_where_it_stands_and_a_plain_package_at_its_
             format!("{binary} beside a [[bin]] table"),
         ),
         (
-            "[package]\n".to_owned(),
-            main,
-            format!("{binary} and names no package"),
-        ),
-        (
             OPEN.to_owned(),
             &["src/main.rs", "src/bin/far.rs"][..],
             format!("{binary} beside src/bin/far.rs"),
@@ -834,11 +832,46 @@ fn the_targets_of_this_checkout_keep_their_roots() {
     }
 }
 
+/// A package manifest names its package. A manifest whose `[package]` table holds no `name` is
+/// no package Cargo takes, so it gives no target fact: beside a real `src/lib.rs`, and beside
+/// a real `src/main.rs`, the rooting is the fault at that manifest that names the missing
+/// member, for the library and for a target under `tests` alike, and no directory's name
+/// stands in for the package's. The same files with `name = "far"` give the library, and a
+/// package whose library carries its own name in its library table stays valid.
+#[test]
+fn a_package_manifest_with_no_name_is_a_fault_and_the_same_files_with_a_name_give_the_library() {
+    let missing = "crates/far/Cargo.toml: the [package] table holds no name";
+    let nameless = [
+        "[package]\n",
+        "[package]\nedition = \"2024\"\n\n[lib]\npath = \"src/lib.rs\"\n",
+        "[package]\n\n[lib]\nname = \"far\"\n",
+    ];
+    for manifest in nameless {
+        for files in [&["src/lib.rs"][..], &["src/main.rs"][..]] {
+            let fault = sourced("far", manifest, files).unwrap_err();
+            assert_eq!(fault.class(), "ValueError", "{manifest:?}: {fault}");
+            let reason = fault.reason().to_str().unwrap();
+            assert!(reason.contains(missing), "{manifest:?}: {reason}");
+        }
+        let fault = rooted(manifest, FLAT).unwrap_err();
+        let reason = fault.reason().to_str().unwrap();
+        assert!(reason.contains(missing), "{manifest:?}: {reason}");
+    }
+    assert_eq!(
+        library("far", "[package]\nname = \"far\"\n"),
+        Ok(Rooting::First)
+    );
+    let own = "[package]\nname = \"near\"\n\n[lib]\nname = \"far\"\n";
+    assert_eq!(library("far", own), Ok(Rooting::First));
+    let typed = rooted("[package]\nname = 5\n", FLAT).unwrap_err();
+    let reason = typed.reason().to_str().unwrap();
+    assert!(reason.contains("crates/far/Cargo.toml: package.name is no string"));
+}
+
 #[test]
 fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
     let named = [
         OPEN.to_owned(),
-        "[package]\n".to_owned(),
         format!("{OPEN}\n[lib]\ndoctest = false\n"),
         format!("{OPEN}\n[lib]\nname = \"far\"\npath = \"./src//lib.rs\"\n"),
         "[package]\nname = \"near\"\n\n[lib]\nname = \"far\"\n".to_owned(),
@@ -941,8 +974,11 @@ fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
     assert_eq!(library("far", &disabled), Ok(Rooting::First));
     let unread = [
         ("[package]\nname = 5\n", "package.name is no string"),
-        ("lib = 5\n\n[package]\n", "lib is no table"),
-        ("[package]\n\n[lib]\nname = 5\n", "lib.name is no string"),
+        ("lib = 5\n\n[package]\nname = \"far\"\n", "lib is no table"),
+        (
+            "[package]\nname = \"far\"\n\n[lib]\nname = 5\n",
+            "lib.name is no string",
+        ),
     ];
     for (manifest, words) in unread {
         for fault in [library("far", manifest), rooted(manifest, FLAT)] {

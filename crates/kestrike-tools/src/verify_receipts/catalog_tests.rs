@@ -457,8 +457,11 @@ const PLACED_SOURCES: [(&str, &str); 12] = [
         "crates/k/src/lib.rs",
         "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n\n    fn u() {}\n\n    #[test]\n    fn spare() {}\n}\nmod n {\n    #[test]\n    fn t() {\n        assert!(service())\n    }\n}\nmod words {\n    #[test]\n    fn holds() {\n        assert!(alpha())\n    }\n\n    #[test]\n    fn plain() {}\n}\nmod each {\n    #[test]\n    fn t() {\n        assert!(holder())\n    }\n}\n",
     ),
-    ("crates/kestrike-tools/Cargo.toml", "[package]\n"),
-    ("crates/aux/Cargo.toml", "[package]\n"),
+    (
+        "crates/kestrike-tools/Cargo.toml",
+        "[package]\nname = \"kestrike-tools\"\n",
+    ),
+    ("crates/aux/Cargo.toml", "[package]\nname = \"aux\"\n"),
     ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
     (
         "crates/kestrike-tools/src/tools/mod.rs",
@@ -762,7 +765,7 @@ const DECLARED_SOURCES: [(&str, &str); 7] = [
         "crates/kernel/src/lib.rs",
         "mod k {\n    #[test]\n    fn cited() {}\n}\n",
     ),
-    ("crates/tools/Cargo.toml", "[package]\n"),
+    ("crates/tools/Cargo.toml", "[package]\nname = \"tools\"\n"),
     ("crates/tools/src/lib.rs", ""),
     (
         "crates/tools/tests/tools_lib.rs",
@@ -1221,11 +1224,12 @@ fn a_manifest_the_reader_cannot_read_as_a_package_ends_the_judgment() {
         "[package\n",
         "name = \"far\"\n",
         "package = \"far\"\n",
-        "[package]\nautotests = \"false\"\n",
-        "test = [\"probe\"]\n\n[package]\n",
-        "[package]\n\n[test]\nname = \"probe\"\n",
-        "[package]\n\n[[test]]\nname = 5\n",
-        "[package]\n\n[[bin]]\npath = \"src/main.rs\"\n",
+        "[package]\n",
+        "[package]\nname = \"far\"\nautotests = \"false\"\n",
+        "test = [\"probe\"]\n\n[package]\nname = \"far\"\n",
+        "[package]\nname = \"far\"\n\n[test]\nname = \"probe\"\n",
+        "[package]\nname = \"far\"\n\n[[test]]\nname = 5\n",
+        "[package]\nname = \"far\"\n\n[[bin]]\npath = \"src/main.rs\"\n",
     ];
     for manifest in unread {
         let files = [("Cargo.toml", manifest), ("tests/probe.rs", flat.as_str())];

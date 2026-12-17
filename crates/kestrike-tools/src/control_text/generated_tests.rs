@@ -55,7 +55,10 @@ fn planted_under(top: &Path) {
     written(
         top,
         &[
-            ("crates/kestrike-tools/Cargo.toml", "[package]\n"),
+            (
+                "crates/kestrike-tools/Cargo.toml",
+                "[package]\nname = \"kestrike-tools\"\n",
+            ),
             ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
             ("crates/kestrike-tools/src/tools/mod.rs", &tools_root),
             (
@@ -82,7 +85,7 @@ fn planted_under(top: &Path) {
                 "#[test]\nfn holds() {\n    assert!(grouped());\n}\n",
             ),
             ("crates/kestrike-tools/tests/recorded.json", "{}\n"),
-            ("crates/other/Cargo.toml", "[package]\n"),
+            ("crates/other/Cargo.toml", "[package]\nname = \"other\"\n"),
             ("crates/other/src/lib.rs", "pub mod tools;\n"),
             ("crates/other/src/tools/mod.rs", &tools_root),
             (

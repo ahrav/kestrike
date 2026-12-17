@@ -107,7 +107,8 @@ struct Library {
 }
 
 struct Declared {
-    package: Option<String>,
+    /// The package's name, which a manifest that declares a package holds as a string.
+    package: String,
     automatic: bool,
     /// An explicit `[lib]` table takes precedence over Cargo's library discovery. Without
     /// `[lib]`, `package.autolib = false` yields `None`.
@@ -169,6 +170,10 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
     let Some(DeValue::Table(package)) = member(tables, "package") else {
         return Err("the manifest holds no [package] table".to_owned());
     };
+    // Cargo refuses a package with no name, so no target fact is read from such a manifest.
+    let Some(named) = string(package, "name", "package.name")? else {
+        return Err("the [package] table holds no name, and a package names itself".to_owned());
+    };
     let automatic = discovery(package, "autotests")?;
     let discovered = discovery(package, "autolib")?;
     let autobins = discovery(package, "autobins")?;
@@ -218,7 +223,7 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
         }
     }
     Ok(Declared {
-        package: string(package, "name", "package.name")?,
+        package: named,
         automatic,
         library,
         tables: found,
@@ -443,10 +448,8 @@ fn inferred(
         return keyed_roots(package, "tests", key);
     }
     let mut roots = Vec::new();
-    let named = declared.package.as_ref();
-    if let Some(name) = named.filter(|name| name.replace('-', "_") == key)
-        && ownership::is_file(&package.join("src/main.rs"))?
-    {
+    let name = &declared.package;
+    if name.replace('-', "_") == key && ownership::is_file(&package.join("src/main.rs"))? {
         roots.push(Inferred {
             name: name.clone(),
             path: "src/main.rs".to_owned(),
@@ -459,7 +462,7 @@ fn inferred(
 
 /// `plain_binary` decides the library's lookup for a package with no regular `src/lib.rs`.
 /// `plain_binary` returns [`Rooting::Binary`] when it resolves `target` to the auto-discovered
-/// `src/main.rs`: that regular file, a package name, `package.autobins` on, zero `[lib]` and
+/// `src/main.rs`: that regular file, `package.autobins` on, zero `[lib]` and
 /// `[[bin]]` tables, and zero roots of [`keyed_roots`] for `target` in `src/bin`.
 /// `plain_binary` returns [`Rooting::Unread`] for the first unmet condition and propagates
 /// filesystem lookup errors as `PathError`.
@@ -477,8 +480,6 @@ fn plain_binary(declared: &Declared, package: &Path, target: &str) -> Result<Roo
         format!("{binary} and turns the discovery of its binaries off")
     } else if declared.tables.iter().any(|table| table.kind == "bin") {
         format!("{binary} beside a [[bin]] table")
-    } else if declared.package.is_none() {
-        format!("{binary} and names no package")
     } else if let Some(other) = keyed_roots(package, "src/bin", target)?.first() {
         format!("{binary} beside {}", other.path)
     } else {
@@ -496,11 +497,9 @@ fn library(declared: &Declared, target: &str) -> Rooting {
     if let Some(name) = named.filter(|name| *name != target) {
         return Rooting::Unread(format!("names its library {name}"));
     }
-    let package = declared.package.as_ref();
-    if named.is_none()
-        && let Some(name) = package.filter(|name| name.replace('-', "_") != target)
-    {
-        return Rooting::Unread(format!("names its package {name}"));
+    let package = &declared.package;
+    if named.is_none() && package.replace('-', "_") != target {
+        return Rooting::Unread(format!("names its package {package}"));
     }
     match &library.path {
         Written::Absent => Rooting::First,
@@ -696,7 +695,8 @@ fn candidates(
 /// manifest and the line where it holds a carriage return with no line feed behind it, which
 /// ends no line of TOML, while a line that ends in a carriage return and a line feed is read;
 /// a `ValueError` fault that names the
-/// manifest where it is no TOML document, holds no `[package]` table, or holds a
+/// manifest where it is no TOML document, holds no `[package]` table, holds a `[package]`
+/// table with no `name`, or holds a
 /// `package.name`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member or a
 /// target's `name` with the wrong TOML type; and a `ValueError` fault if `krate` or `target`
 /// is empty, equals `.` or `..`, or contains `/` or NUL.

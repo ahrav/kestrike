@@ -71,14 +71,14 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
                 "crates/demo-crate/tests/returned.rs",
                 b"// a\r#[test]\nfn runs() {}\n",
             ),
-            ("crates/rootless/Cargo.toml", b"[package]\n"),
+            ("crates/rootless/Cargo.toml", b"[package]\nname = \"rootless\"\n"),
             ("crates/rootless/src/other.rs", b""),
             (
                 "crates/mainless/Cargo.toml",
                 b"[package]\nname = \"mainless\"\n\n[[test]]\nname = \"x\"\npath = \"src/main.rs\"\n",
             ),
             ("crates/mainless/src/other.rs", b""),
-            ("crates/returned/Cargo.toml", b"[package]\n"),
+            ("crates/returned/Cargo.toml", b"[package]\nname = \"returned\"\n"),
             ("crates/returned/src/lib.rs", b"mod a;\n// a\rmod b;\n"),
         ],
     );
