@@ -2687,23 +2687,22 @@ fn crate_uses(text: &str) -> Vec<String> {
 }
 
 /// RAW-NO-CACHE: the cases' file reaches the crate through its `use` items alone, which name the port cases'
-/// bring-up and teardown with the teardown's rule of the pools' reports and what its macro expands to, the
-/// private-directory check, the transport's datagram and packet types, the fragment length, the serving time
-/// and the arena's buffer: no type of the cache's volume, storage, owner, client or session and no frame check
-/// reads or writes a raw datagram.
+/// bring-up with the rule it holds the pools' reports to and the dataplane it lends, the inventory's stations,
+/// the private-directory check, the transport's datagram and packet types, the fragment length, the serving
+/// time and the arena's buffer: no type of the cache's volume, storage, owner, client or session and no frame
+/// check reads or writes a raw datagram.
 #[test]
 fn the_cases_file_names_no_type_of_the_cache() {
     let text = include_str!("raw_wire.rs");
-    let named = "use super::{over, release, route};
-use crate::bind::{Host, private_state_dir};
-use crate::native::{ArenaRegistration, DmaPolicy, PacketMempool, attach_port, start_port};
+    let named = "use crate::bind::private_state_dir;
+use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
 use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
-use crate::net::ena_hardware_tests::{BATCH, CLIENT_PORT, OWNER_PORT, PoolRule, RECEIVE, RESERVE, Unexpected, arena, check_page_edges, check_report, dataplane, environment, finish, mappings, peer, teardown_under};
+use crate::net::ena_hardware_tests::{BATCH, CLIENT_PORT, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under};
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::packet::{PacketLease, PacketPool};
 use crate::net::serving::Serving;
-use crate::storage::{Buffer, EngineBudget, PoolKind};
+use crate::storage::{Buffer, PoolKind};
 ";
     assert_eq!(crate_uses(text), crate_uses(named));
     // Among its `use` items the file names, outside the crate, the standard library and `sha2` alone, which
@@ -2827,12 +2826,13 @@ fn a_raw_wire_teardown_accepts_payload_refusals_up_to_the_exhausted_count_and_no
 }
 
 /// The order of each hardware case's body, which only a run on the pair executes, read from the file's text:
-/// the peer's route is read ahead of the port's bring-up, the allowance counters behind the last turn are read
-/// ahead of the port's hand-back and the pools' ops reports behind it, the closing lines are written ahead of
-/// the teardown, which is held to the rule of the transport's exhausted count, and the verdict stands
-/// behind it; the pinger checks its samples path, admits its inputs and draws its word ahead of the bring-up,
-/// creates the samples file under its second name behind it, writes its run's refusal ahead of the teardown,
-/// and gives the file its final name behind the verdict, as its last step.
+/// the peer's stations are read ahead of the port's bring-up, the allowance counters behind the last turn are
+/// read ahead of the port's hand-back and the pools' ops reports behind it, the closing lines are written ahead
+/// of the body's end, which gives the bring-up the port with the rule of the transport's exhausted count for
+/// its teardown, and the verdict stands behind the bring-up's return; the pinger checks its samples path,
+/// admits its inputs and draws its word ahead of the bring-up, creates the samples file under its second name
+/// behind the port's start, writes its run's refusal ahead of the body's end, and gives the file its final name
+/// behind the verdict, as its last step.
 #[test]
 fn each_hardware_case_keeps_the_order_of_its_body() {
     let text = include_str!("raw_wire.rs");
@@ -2856,19 +2856,18 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
         assert!(places.is_sorted(), "{steps:?} stand at {places:?}");
     };
     let close = [
-        "let stations = route(",
-        "dataplane!(",
-        "let before = port.allowances();",
-        "over(port, stations",
+        "stations(&mappings, ",
+        "served_under(",
+        "let before = burst.port().allowances();",
+        "End::new(burst, view,",
         "let report = link.report();",
         "let after = link.port().allowances();",
         "let port = link.into_port();",
-        "let ops = pools.each_ref().map(PacketMempool::report);",
+        "let ops = pools.map(PacketMempool::report);",
         "closing(&report, &before, &after, &ops)",
         "exhausted: report.exhausted,",
-        "teardown_under(rule, port, pools, registration, &arena);",
-        "finish(env);",
-        "release(arena);",
+        "(port, rule)",
+        "closed.expect(",
         "verdict(",
     ];
     ordered(owner, &close);
@@ -2876,7 +2875,7 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
     ordered(
         owner,
         &[
-            "dataplane!(",
+            "served_under(",
             "observe(format_args!(\"{READY}\"))",
             "end.answer();",
             "drop(serving);",
@@ -2889,17 +2888,17 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
             "admitted(",
             "pinger_word()",
             "mappings();",
-            "let stations = route(",
-            "dataplane!(",
+            "stations(&mappings, ",
+            "served_under(",
             "end.name_pinger(word);",
             "created(&second)",
             "Settled(",
             "run(&mut end",
             "sync_all()",
             "the raw wire case ends: {reason}",
-            "teardown_under(rule, port, pools, registration, &arena);",
+            "(port, rule)",
             "observe: raw-wire samples written",
-            "verdict(written, report.resets, told, last)",
+            "verdict(written, resets, told, last)",
             "concluded(ended, &second, samples)",
         ],
     );

@@ -159,23 +159,17 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-// The expansion of `dataplane!` names, at its call site, `Arc`, `ArenaRegistration`, `DmaPolicy`,
-// `EngineBudget`, `Host`, `PacketMempool`, `PacketPool`, `RECEIVE`, `RESERVE`, `Unexpected`, `arena`,
-// `attach_port`, `check_page_edges`, `check_report`, `environment` and `start_port`, so the items below hold
-// them beside the names the file's own text uses.
-use super::{over, release, route};
-use crate::bind::{Host, private_state_dir};
-use crate::native::{ArenaRegistration, DmaPolicy, PacketMempool, attach_port, start_port};
+use crate::bind::private_state_dir;
+use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
 use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use crate::net::ena_hardware_tests::{
-    BATCH, CLIENT_PORT, OWNER_PORT, PoolRule, RECEIVE, RESERVE, Unexpected, arena,
-    check_page_edges, check_report, dataplane, environment, finish, mappings, peer, teardown_under,
+    BATCH, CLIENT_PORT, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under,
 };
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::packet::{PacketLease, PacketPool};
 use crate::net::serving::Serving;
-use crate::storage::{Buffer, EngineBudget, PoolKind};
+use crate::storage::{Buffer, PoolKind};
 
 /// The line the responder writes to standard error once its port answers.
 const READY: &str = "observe: raw-wire responder ready";
@@ -1720,38 +1714,52 @@ fn closing(
 fn the_owner_answers_prepared_datagrams() {
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(3600, |text| text.parse().unwrap());
-    let (mappings, _lock) = mappings();
-    let stations = route(&mappings, OWNER_PORT, &[(peer(), CLIENT_PORT)]);
-    dataplane!(mappings, env, arena, registration, view, pools, port);
-    let before = port.allowances();
-    let burst = over(port, stations, &pools, &registration);
-    let source = arena.acquire(PoolKind::ReadResponse);
-    let mut end = End::new(
-        burst,
-        &view,
-        source.expect("a buffer for the DATA payloads"),
+    let (mappings, lock) = mappings();
+    let peers = [(peer(), CLIENT_PORT)];
+    // A peer with no recorded next hop is refused here, ahead of the port's start; the bring-up reads the
+    // same record for its wire behind that start.
+    stations(&mappings, OWNER_PORT, &peers).expect("the peer's next hop is recorded");
+    let mut closed = None;
+    let supervisor = Arc::new(Unexpected);
+    served_under(
+        &mappings,
+        lock,
+        (OWNER_PORT, &peers),
+        supervisor,
+        &mut (),
+        |dataplane, ()| {
+            let Dataplane {
+                transport: burst,
+                view,
+                arena,
+                pools,
+                ..
+            } = dataplane;
+            let before = burst.port().allowances();
+            let source = arena.acquire(PoolKind::ReadResponse);
+            let mut end = End::new(burst, view, source.expect("a buffer for the DATA payloads"));
+            let mut serving = Serving::start(Duration::from_secs(seconds));
+            let ready = observe(format_args!("{READY}"));
+            while ready.is_ok() && serving.keep() {
+                end.answer();
+            }
+            drop(serving);
+            let (link, source) = end.into_parts();
+            drop(source);
+            let report = link.report();
+            let after = link.port().allowances();
+            let port = link.into_port();
+            let ops = pools.map(PacketMempool::report);
+            let told = ready.and_then(|()| closing(&report, &before, &after, &ops));
+            let rule = PoolRule::Pressure {
+                exhausted: report.exhausted,
+            };
+            closed = Some((report.resets, told));
+            (port, rule)
+        },
     );
-    let mut serving = Serving::start(Duration::from_secs(seconds));
-    let ready = observe(format_args!("{READY}"));
-    while ready.is_ok() && serving.keep() {
-        end.answer();
-    }
-    drop(serving);
-    let (link, source) = end.into_parts();
-    drop(source);
-    let report = link.report();
-    let after = link.port().allowances();
-    let port = link.into_port();
-    let ops = pools.each_ref().map(PacketMempool::report);
-    let told = ready.and_then(|()| closing(&report, &before, &after, &ops));
-    let rule = PoolRule::Pressure {
-        exhausted: report.exhausted,
-    };
-    let _undone = teardown_under(rule, port, pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
-    let ended = verdict(Ok(()), report.resets, told, || Ok(()));
+    let (resets, told) = closed.expect("the bring-up ran the case's body");
+    let ended = verdict(Ok(()), resets, told, || Ok(()));
     ended.unwrap_or_else(|reason| panic!("{reason}"));
 }
 
@@ -1792,52 +1800,66 @@ fn the_client_times_prepared_datagrams() {
     );
     let (plan, tape, rows) = inputs.unwrap_or_else(|reason| panic!("{reason}"));
     let word = pinger_word().unwrap_or_else(|error| panic!("/dev/urandom: {error}"));
-    let (mappings, _lock) = mappings();
-    let stations = route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]);
-    dataplane!(mappings, env, arena, registration, view, pools, port);
-    let before = port.allowances();
-    let burst = over(port, stations, &pools, &registration);
-    let source = arena.acquire(PoolKind::ReadResponse);
-    let mut end = End::new(
-        burst,
-        &view,
-        source.expect("a buffer for the DATA payloads"),
+    let (mappings, lock) = mappings();
+    let peers = [(peer(), OWNER_PORT)];
+    // A peer with no recorded next hop is refused here, ahead of the port's start; the bring-up reads the
+    // same record for its wire behind that start.
+    stations(&mappings, CLIENT_PORT, &peers).expect("the peer's next hop is recorded");
+    let mut closed = None;
+    let supervisor = Arc::new(Unexpected);
+    served_under(
+        &mappings,
+        lock,
+        (CLIENT_PORT, &peers),
+        supervisor,
+        &mut (),
+        |dataplane, ()| {
+            let Dataplane {
+                transport: burst,
+                view,
+                arena,
+                pools,
+                ..
+            } = dataplane;
+            let before = burst.port().allowances();
+            let source = arena.acquire(PoolKind::ReadResponse);
+            let mut end = End::new(burst, view, source.expect("a buffer for the DATA payloads"));
+            end.name_pinger(word);
+            let file = created(&second);
+            let written = file
+                .map_err(|error| format!("the samples file is not created new: {error}"))
+                .and_then(|file| {
+                    let start = Instant::now();
+                    let clock = || start.elapsed().as_micros() as u64;
+                    let mut out = Settled(std::io::BufWriter::new(file));
+                    run(&mut end, (&plan, &tape, &commit), rows, &clock, &mut out)?;
+                    // The run's last flush settled every byte and the file's length; this sync also settles the
+                    // metadata a sync of the data may leave, once, behind the last timed part.
+                    let synced = out.0.get_ref().sync_all();
+                    synced.map_err(|error| format!("the samples file is not synced: {error}"))
+                });
+            let (link, source) = end.into_parts();
+            drop(source);
+            let report = link.report();
+            let after = link.port().allowances();
+            let port = link.into_port();
+            // The run's refusal is written first, since a teardown that fails panics ahead of the verdict
+            // below, and written without a panic of its own.
+            if let Err(reason) = &written {
+                let _ = observe(format_args!("the raw wire case ends: {reason}"));
+            }
+            let ops = pools.map(PacketMempool::report);
+            let told = closing(&report, &before, &after, &ops);
+            let rule = PoolRule::Pressure {
+                exhausted: report.exhausted,
+            };
+            closed = Some((written, report.resets, told));
+            (port, rule)
+        },
     );
-    end.name_pinger(word);
-    let file = created(&second);
-    let written = file
-        .map_err(|error| format!("the samples file is not created new: {error}"))
-        .and_then(|file| {
-            let start = Instant::now();
-            let clock = || start.elapsed().as_micros() as u64;
-            let mut out = Settled(std::io::BufWriter::new(file));
-            run(&mut end, (&plan, &tape, &commit), rows, &clock, &mut out)?;
-            // The run's last flush settled every byte and the file's length; this sync also settles the metadata
-            // a sync of the data may leave, once, behind the last timed part.
-            let synced = out.0.get_ref().sync_all();
-            synced.map_err(|error| format!("the samples file is not synced: {error}"))
-        });
-    let (link, source) = end.into_parts();
-    drop(source);
-    let report = link.report();
-    let after = link.port().allowances();
-    let port = link.into_port();
-    // The run's refusal is written first, since a teardown that fails panics ahead of the verdict below, and
-    // written without a panic of its own.
-    if let Err(reason) = &written {
-        let _ = observe(format_args!("the raw wire case ends: {reason}"));
-    }
-    let ops = pools.each_ref().map(PacketMempool::report);
-    let told = closing(&report, &before, &after, &ops);
-    let rule = PoolRule::Pressure {
-        exhausted: report.exhausted,
-    };
-    let _undone = teardown_under(rule, port, pools, registration, &arena);
-    finish(env);
-    drop(view);
-    release(arena);
+    let (written, resets, told) = closed.expect("the bring-up ran the case's body");
     let last = || observe(format_args!("observe: raw-wire samples written"));
-    let ended = verdict(written, report.resets, told, last);
+    let ended = verdict(written, resets, told, last);
     // The file takes its final name behind every check of the verdict, and a refusal of that step fails the
     // case as well.
     let ended = concluded(ended, &second, samples);
