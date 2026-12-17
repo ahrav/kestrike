@@ -27,6 +27,8 @@ const RAISED: usize = 1 << 44;
 /// The class index behind the workload's four: the large object, or one part of it.
 const LARGE: usize = 4;
 const SEQUENCE_KEYS: u64 = 1 << 40;
+/// The first key index of the keys with a life under a mixed law.
+const LIVE_KEYS: u64 = 1 << 44;
 const PART_KEYS: u64 = 2 << 40;
 
 fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -63,6 +65,18 @@ struct Settings {
     turn: u32,
     patience: u32,
     fund: bool,
+    /// The eviction order of `crate::storage::outside_order` and its probation share in hundredths.
+    order: (u8, u64),
+    /// The exponent of a power law over the window's keys; under 0 the draws are uniform.
+    zipf: f64,
+    /// With a power law, the draws between two turns of the ranks by one key.
+    drift: u64,
+    /// The draws in a thousand that ask for a key of their own.
+    once: u64,
+    /// The draws the run ends at; under 0 the payloads end it.
+    requests: u64,
+    /// With a power law, the draws in a thousand that fall on keys with a life of `life` requests, and the pools of such keys alive at a time.
+    live: (u64, f64),
 }
 
 /// The device ranges of a list of commands, each from its first byte to the byte past its last.
@@ -132,6 +146,17 @@ struct Window {
     small_refused: u64,
     evicted: u64,
     maintain_calls: u64,
+    hand_visits: u64,
+    most_visits: u64,
+    maintain_nanos: u64,
+    /// The payload write commands, those that start where the one before ended, and the bytes between the others and the one before.
+    payload_writes: u64,
+    adjacent_writes: u64,
+    write_gap: u64,
+    live_requests: u64,
+    live_hits: u64,
+    once_requests: u64,
+    once_fills: u64,
     reasons: std::collections::BTreeMap<String, u64>,
 }
 
@@ -152,6 +177,8 @@ struct Run<'s> {
     others: Vec<(u64, Outcome)>,
     dump: (u32, u32),
     digest: u64,
+    /// The end of the last payload write command.
+    last_end: Option<u64>,
 }
 
 struct Flying {
@@ -172,8 +199,16 @@ impl Run<'_> {
     fn maintain(&mut self) {
         let mut work = WorkBudget::new(1 << 20);
         self.window.maintain_calls += 1;
-        match self.storage.maintain(&mut work) {
-            Ok(Maintained::Open(report)) => self.window.evicted += report.evicted as u64,
+        let start = std::time::Instant::now();
+        let maintained = self.storage.maintain(&mut work);
+        self.window.maintain_nanos += start.elapsed().as_nanos() as u64;
+        match maintained {
+            Ok(Maintained::Open(report)) => {
+                self.window.evicted += report.evicted as u64;
+                self.window.hand_visits += report.headroom.visited as u64;
+                self.window.most_visits =
+                    (self.window.most_visits).max(report.headroom.visited as u64);
+            }
             Ok(Maintained::Closed(_)) => panic!("the storage closed"),
             Err(_) => {}
         }
@@ -204,6 +239,14 @@ impl Run<'_> {
                 } if device.start() >= self.prefix => {
                     self.writes.push((device.start(), device.end()));
                     self.published += device.end() - device.start();
+                    self.window.payload_writes += 1;
+                    match self.last_end.replace(device.end()) {
+                        Some(end) if adjoins(end, device.start()) => {
+                            self.window.adjacent_writes += 1;
+                        }
+                        Some(end) => self.window.write_gap += device.start().abs_diff(end),
+                        None => {}
+                    }
                     for word in [device.start(), device.end()] {
                         self.digest = (self.digest ^ word).wrapping_mul(0x0000_0100_0000_01b3);
                     }
@@ -385,6 +428,11 @@ impl Run<'_> {
             peak: window.peak,
             passes: span.passes,
             digest: self.digest,
+            all: (
+                window.requests + window.small_requests,
+                window.whole + window.small_hits,
+                window.fills + window.small_fills,
+            ),
         };
         println!(
             "LO {name} published_payloads={:.2} large requests={} whole={} partial={} whole_share={:.4} read_commands={:.2} read_breaks={:.2} read_runs_p50={} read_runs_p90={} read_runs_max={} break_jump_of_payload={:.5} read_span_of_payload={:.5} peak_reads={}",
@@ -447,6 +495,25 @@ impl Run<'_> {
             ledger.slots.resident,
             ledger.index_drops,
         );
+        let counts = crate::storage::outside_order::take();
+        println!(
+            "LO {name} order hand_visits={} most_visits={} maintain_nanos={} payload_writes={} adjacent_writes={} write_gap_units={} live_requests={} live_hits={} moves={} promoted={} at_hand={} at_tail={} refused_victims={} once_requests={} once_fills={}",
+            window.hand_visits,
+            window.most_visits,
+            window.maintain_nanos,
+            window.payload_writes,
+            window.adjacent_writes,
+            window.write_gap / IO_UNIT as u64,
+            window.live_requests,
+            window.live_hits,
+            counts.moves,
+            counts.promoted,
+            counts.small,
+            counts.main,
+            counts.refused,
+            window.once_requests,
+            window.once_fills,
+        );
         reading
     }
 }
@@ -464,6 +531,8 @@ struct Reading {
     peak: u64,
     passes: u64,
     digest: u64,
+    /// The requests, the hits and the fills of every class.
+    all: (u64, u64, u64),
 }
 
 /// The bytes a record of one extent charges: its bytes and its header, in whole units.
@@ -496,6 +565,12 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         turn,
         patience,
         fund,
+        order,
+        zipf,
+        drift,
+        once,
+        requests,
+        live,
         ..
     } = settings;
     let body = |extents: u64| (extents * EXTENT_PAYLOAD) as usize - METADATA;
@@ -537,6 +612,7 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
     BUDGET.with(|budget| budget.set(Some(RAISED)));
     GUARD.with(|guard| guard.set(Some(RAISED)));
     HEADROOM.with(|marks| marks.set(Some(headroom)));
+    crate::storage::outside_order::set(order.0, order.1);
     crate::storage::extent::SPAN_FIT.with(|setting| setting.set(fit));
     crate::storage::extent::SPAN_FUND.with(|setting| setting.set(fund));
     TURN_EXTENTS.with(|setting| setting.set(turn));
@@ -547,8 +623,8 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
     let payload = shape.payload(&layout).expect("a payload") as u64;
     let objects = (((payload / group) as f64 * universe) as u64).max(1);
     let name = format!(
-        "mib={mib} extents={extents} small={small} form={form:?} shape={} seed={seed} promises={} allowance={} fit={fit} life={life} expire={expire} flight={flight} turn={turn} patience={patience} fund={fund} universe={objects}",
-        settings.shape, headroom.0, headroom.1,
+        "mib={mib} extents={extents} small={small} form={form:?} shape={} seed={seed} promises={} allowance={} fit={fit} life={life} expire={expire} flight={flight} turn={turn} patience={patience} fund={fund} order={} share={} zipf={zipf} drift={drift} once={once} live={} live_pools={} universe={objects}",
+        settings.shape, headroom.0, headroom.1, order.0, order.1, live.0, live.1,
     );
     let (_, validated, index) = shape.plan(false).expect("a plan");
     let charges = StorageCharges::of(&validated, Some(&index)).expect("the plan's charges");
@@ -591,6 +667,7 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         others: Vec::new(),
         dump: (0, setting("OUTSIDE_LO_DUMP", 0)),
         digest: 0,
+        last_end: None,
     };
     let mut flights = Flights {
         limit: flight,
@@ -605,10 +682,53 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
     let (step, goal) = (payload / 2, (payloads * payload as f64) as u64);
     let (mut due, mut readings) = (step, Vec::new());
     let (mut drawn, mut swept) = (0u64, 0u64);
-    while run.published < goal {
-        let draw = draws.next_u64() % (objects * (small + 1));
+    let keys = objects * (small + 1);
+    assert!(zipf <= 0.0 || !keys.is_multiple_of(7919), "{keys} keys");
+    let mut sum = 0.0;
+    let cdf: Vec<f64> = match zipf > 0.0 {
+        true => {
+            let weights: Vec<f64> = (1..=keys).map(|rank| (rank as f64).powf(-zipf)).collect();
+            let total: f64 = weights.iter().sum();
+            (weights.iter())
+                .map(|weight| {
+                    sum += weight / total;
+                    sum
+                })
+                .collect()
+        }
+        false => Vec::new(),
+    };
+    let mut chance = SplitMix64::new(seed ^ 0x0ce_0ce);
+    let mut fresh = keys;
+    let live_keys = ((((payload / group) as f64 * live.1) as u64).max(1)) * (small + 1);
+    let mut live_drawn = 0u64;
+    while run.published < goal && (requests == 0 || drawn < requests) {
+        let alone = once > 0 && chance.next_u64() % 1000 < once;
+        let lively = live.0 > 0 && !alone && !cdf.is_empty() && chance.next_u64() % 1000 < live.0;
+        let draw = match (alone, cdf.is_empty()) {
+            _ if lively => {
+                live_drawn += 1;
+                let moved = (live_drawn - 1) / (life * (small + 1)) * (small + 1);
+                LIVE_KEYS + moved + draws.next_u64() % live_keys
+            }
+            (true, _) => {
+                fresh += 1;
+                fresh - 1
+            }
+            (false, true) => draws.next_u64() % keys,
+            (false, false) => {
+                let unit = (draws.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+                let rank = (cdf.partition_point(|&sum| sum < unit) as u64).min(keys - 1);
+                let steps = match drift {
+                    0 => 0,
+                    drift => (drawn / drift) % keys,
+                };
+                ((rank + keys - steps) % keys * 7919) % keys
+            }
+        };
         let base = match life {
             0 => 0,
+            _ if !cdf.is_empty() => 0,
             life => drawn / (life * (small + 1)),
         };
         drawn += 1;
@@ -645,9 +765,15 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
                 class,
             };
             run.window.small_requests += 1;
+            run.window.once_requests += u64::from(alone);
+            run.window.live_requests += u64::from(lively);
             match run.one(&mut ops, get) {
-                Outcome::Hit => run.window.small_hits += 1,
+                Outcome::Hit => {
+                    run.window.small_hits += 1;
+                    run.window.live_hits += u64::from(lively);
+                }
                 Outcome::Miss => {
+                    run.window.once_fills += u64::from(alone);
                     let fill = Request {
                         op: Op::Fill,
                         version: version(&mut versions, key),
@@ -679,8 +805,12 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         run.idle(&mut ops);
         run.harvest(&mut ops, &mut flights);
     }
+    if requests > 0 {
+        readings.push(run.print(&name, payload));
+    }
     TURN_EXTENTS.with(|setting| setting.set(0));
     crate::storage::extent::SPAN_FUND.with(|setting| setting.set(false));
+    crate::storage::outside_order::set(0, 20);
     readings
 }
 
@@ -820,6 +950,18 @@ fn outside_probe_runs_large_objects() {
         turn: setting("OUTSIDE_LO_TURN", 0),
         patience: setting("OUTSIDE_LO_PATIENCE", 256),
         fund: setting("OUTSIDE_LO_FUND", false),
+        order: (
+            setting("OUTSIDE_LO_ORDER", 0),
+            setting("OUTSIDE_LO_SHARE", 20),
+        ),
+        zipf: setting("OUTSIDE_LO_ZIPF", 0.0),
+        drift: setting("OUTSIDE_LO_DRIFT", 0),
+        once: setting("OUTSIDE_LO_ONCE", 0),
+        requests: setting("OUTSIDE_LO_REQUESTS", 0),
+        live: (
+            setting("OUTSIDE_LO_LIVE", 0),
+            setting("OUTSIDE_LO_LIVE_POOLS", 0.3),
+        ),
     });
 }
 
@@ -932,6 +1074,12 @@ fn outside_probe_a_full_pool_scatters_a_sequences_extents_and_the_span_fit_joins
         turn: 0,
         patience: 256,
         fund: false,
+        order: (0, 20),
+        zipf: 0.0,
+        drift: 0,
+        once: 0,
+        requests: 0,
+        live: (0, 0.3),
     };
     let present = large_objects(&settings(0));
     let spanned = large_objects(&settings(2));
@@ -975,6 +1123,12 @@ fn turned(fit: u8, fund: bool) -> Settings {
         turn: 1,
         patience: 256,
         fund,
+        order: (0, 20),
+        zipf: 0.0,
+        drift: 0,
+        once: 0,
+        requests: 0,
+        live: (0, 0.3),
     }
 }
 
@@ -1026,6 +1180,49 @@ fn outside_probe_objects_of_one_extent_are_placed_alike_under_the_span_fit() {
         assert_eq!(
             (before.requests, before.whole, before.fills, before.refused),
             (after.requests, after.whole, after.fills, after.refused),
+        );
+    }
+}
+
+/// On a pool of 256 MiB with keys asked for 10 times over their life and one pool of live keys, from 4 payloads on: the SIEVE order hits under 0.65 of the requests and one half-payload window under 0.45; the clock order and the split order each hit 0.75 or more with every window at 0.70 or more, and fill at most half as often.
+#[test]
+fn outside_probe_keys_with_a_life_hit_under_the_clock_and_the_split_orders() {
+    let run = |order: u8| {
+        let readings = large_objects(&Settings {
+            mib: 256,
+            payloads: 12.0,
+            universe: 1.0,
+            extents: 1,
+            headroom: (1, 1),
+            flight: 0,
+            turn: 0,
+            life: 10,
+            order: (order, 20),
+            ..turned(0, false)
+        });
+        let from = &readings[7..];
+        let sum = |of: fn(&Reading) -> u64| from.iter().map(of).sum::<u64>() as f64;
+        let (asked, hits, fills) = (
+            sum(|reading| reading.all.0),
+            sum(|reading| reading.all.1),
+            sum(|reading| reading.all.2),
+        );
+        let lowest = (from.iter())
+            .map(|reading| reading.all.1 as f64 / reading.all.0 as f64)
+            .fold(1.0, f64::min);
+        (hits / asked, lowest, fills / asked)
+    };
+    let sieve = run(0);
+    assert!(sieve.0 < 0.65 && sieve.1 < 0.45, "{sieve:?}");
+    for order in [1, 3] {
+        let other = run(order);
+        assert!(
+            other.0 >= 0.75 && other.1 >= 0.70,
+            "order {order}: {other:?}"
+        );
+        assert!(
+            other.2 * 2.0 <= sieve.2,
+            "order {order}: {other:?} {sieve:?}"
         );
     }
 }
