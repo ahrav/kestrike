@@ -374,7 +374,8 @@ The places differ on three more points.
   `crates/kestrike/src/storage/recovery/mod.rs`, row `suffix-damage`:
   "Damage or an unread LSN blocks installation."). The row gives the suffix model's `Retained` and
   `ReplayReflectsCut` for the modeled replay (`quint/README.md`,
-  the suffix model: "`Retained` and the `RecoveredIntact` exception describe the" "entries a replay computes.").
+  the suffix model: "`Retained` and the `RecoveredIntact` exception describe the"
+  "entries a replay computes."; `ReplayReflectsCut`: "A recovery loads only acknowledged entries").
   On restart or takeover a successful warm load reads the checkpoint slot named by the shard record, replays
   the record's suffix chain from the cut, and installs only the entries left after its admission checks and
   its omissions for fenced coverage, expiry and live-only bindings
@@ -863,8 +864,9 @@ object's absence is accounted to it.
   "Ends `staged`'s reservation as its Publish is submitted; the Publish enters the slot into the set.";
   `PossiblyNamed::release_stage`:
   "Ends `staged`'s reservation when the set holds it, quarantining its slot when a unit write exposed it.").
-  Apart from a Publish that the client refuses before sending, which `PossiblyNamed::abandon` removes as this
-  point states below and which the invariant's text leaves out, the set shrinks only on the acknowledged
+  Apart from a tracked shard-record write that the client refuses before sending, which
+  `PossiblyNamed::abandon` removes as described below for a Publish and which the invariant's text leaves out,
+  the set shrinks only on the acknowledged
   success of one of the tenure's own writes of the shard record, at a version at least the last settled one
   and with no own write submitted after it still unsucceeded. Until then the set holds the slot of each
   submitted Publish that the client did not so refuse, beside the slot, if any, that the store named before it
@@ -898,8 +900,8 @@ object's absence is accounted to it.
   "write whose outcome is unknown stays unsettled when this call returns."). After a Publish's store error
   the owner's duties settle the set before the next capture start: where the Publish was over a record that
   already named a checkpoint, no capture starts until a Confirm over a later view's read succeeds, and where
-  it was a first Publish, over a record that named no checkpoint, or the Publish of a tenure whose open
-  settled with the log closed, none starts until the open has run again from a later view and confirmed the
+  it was a first Publish, over a record that named no checkpoint, or a Publish for which the log reopen was
+  still owed, none starts until the open has run again from a later view and confirmed the
   shard record (`crates/kestrike/src/host/duties.rs`, the module's documentation:
   "After a Publish over a record that already named a checkpoint ends with a store error, a [`Job::Confirm`] over"
   "the next view's read settles the set before the next capture start.",
@@ -982,8 +984,10 @@ object's absence is accounted to it.
   (`crates/kestrike/src/host/duties.rs`, the module's documentation:
   "`roll_due`, once set, stays set for the rest of the tenure."). A tenure that reaches the limit while the
   record still names no checkpoint is in that state while the record it views shows no suffix of its own. The
-  record as the tenure's own open left it shows none, since the open asks for no reservation over a record
-  that names no checkpoint
+  record as the tenure's own open left it shows none, since `Duties::begin` requires empty ancestry when no
+  checkpoint is named (`crates/kestrike/src/host/duties.rs`:
+  "let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();") and the open asks
+  for no reservation over that record
   (`crates/kestrike/src/storage/checkpoint.rs`, `open_suffix`:
   "While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.");
   the third rule asks a checkpoint named in the view; and the tenure owes no reopen, which an open owes only
@@ -1015,7 +1019,8 @@ object's absence is accounted to it.
   the log is closed, and the refusal of a reservation (the same
   file, REFUSE-BEFORE-ACK: "REFUSE-BEFORE-ACK: every refusal precedes any change.";
   `crates/kestrike/src/storage/checkpoint.rs`, `ReserveRefusal`: "A refusal changes nothing."). A log that
-  nothing requires is in a third state: its fills and removals proceed with no record, and none meets a
+  nothing requires is in a third state: its fills and removals can proceed with no suffix record, and none
+  meets a
   refusal of the log (`crates/kestrike/src/storage/capture.rs`, `capture_membership_lock`:
   "an unrequired log's FILLs and removals proceed unrecorded, as they do with no suffix"). Once its last pass
   has ended, the log of a tenure at the limit is in that state where no warm install, no returned proof and
@@ -1052,15 +1057,16 @@ object's absence is accounted to it.
   "start's slot for the second, and then every slot is named or quarantined: a capture start refuses `NoFreeCheckpointSlot` before its pass begins, the reservation"
   "refuses, and neither the record nor any slot changes."; in its body: "possible.free_slot().is_some(),").
   A test of the duties checks the limit on a serving tenure. It asserts that no slot was staged by two
-  captures, that the staged slots number the layout's slots and the committed Publishes number the staged
-  slots, and that the roll is then due with no handoff in the last suffix step's signal and at least one
+  captures, that the staged slots number the layout's slots and the duties' Publish count equals the number of
+  staged slots, and that the roll is then due with no last-step signal showing a handoff and at least one
   refusal counted
   (`crates/kestrike/src/host/duties_step_tests.rs`,
   `a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot`, in its body:
   "slot {slot} staged by two captures", "the passes used every slot: {slots:?}",
   "each staged slot took a committed Publish", "assert!(duties.roll_due());",
   "assert!(!duties.suffix_due().is_some_and(|due| due.handoff));" and
-  "assert!(duties.captures().refused >= Some(1));"). That count holds refused stages beside refused starts
+  "assert!(duties.captures().refused >= Some(1));"). That count holds refused encode dispatches and stages
+  beside refused starts
   (`crates/kestrike/src/host/duties_capture.rs`, `Duties::captures`:
   "one a view period while a refusal lasts, and refused encode dispatches and stages."), and a stage refused
   for placement sets the flag as a start with no free slot does, in the words of `bound_refused` above, so
