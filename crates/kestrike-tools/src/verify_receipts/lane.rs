@@ -340,14 +340,15 @@ pub(super) struct Build {
 }
 
 /// The kind of build a lane's command compiles its tests in. Each sets the options of
-/// [`LANE_OPTIONS`] as the workspace lane has them, but for the one option it is named for.
+/// [`LANE_OPTIONS`] as the workspace lane has them, but for the options it is named for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Mode {
     /// The workspace lane's test build, which the lanes that name no build of their own run.
     Plain,
     /// The test build under Miri, as the lanes `miri` and `sweep` run it: `miri` is set.
     Miri,
-    /// The test build of the `loom` lane: `loom` is set.
+    /// The test build of the `loom` lane: `loom` is set, and `debug_assertions` is not, since
+    /// the lane builds its tests with `--release` and the release profile leaves them off.
     Loom,
     /// The build of the `kani` lane's harnesses: `kani` is set and `test` is not, since the
     /// lane compiles the package's library and no test target.
@@ -387,7 +388,8 @@ impl Build {
     }
 
     /// What this build holds for one option: the lane's tables, with `miri`, `loom`, `kani`,
-    /// `kestrike_asan` and `test` as the build's mode has them, and `None` for an option the
+    /// `kestrike_asan`, `test` and `debug_assertions` as the build's mode has them, and `None`
+    /// for an option the
     /// tables declare no value for. `kani` and `kestrike_asan` have a value under the build
     /// of their own lane alone: every other build leaves a predicate on them undecided,
     /// since the tables of those builds declare neither.
@@ -398,6 +400,7 @@ impl Build {
             None if name == "kani" => (self.mode == Mode::Kani).then_some(true),
             None if name == "kestrike_asan" => (self.mode == Mode::Asan).then_some(true),
             None if name == "test" => Some(self.mode != Mode::Kani),
+            None if name == "debug_assertions" => Some(self.mode != Mode::Loom),
             None => {
                 let found = LANE_OPTIONS.iter().find(|(option, _)| *option == name);
                 found.map(|&(_, held)| held)

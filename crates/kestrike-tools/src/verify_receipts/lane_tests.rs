@@ -785,3 +785,25 @@ fn a_module_edge_is_weighed_for_the_architecture_ahead_of_opening_its_file() {
     let held = Some("split::held".to_owned());
     assert_eq!(witness, (held.clone(), held));
 }
+
+/// The `loom` lane builds its tests with `--release`, whose profile leaves debug assertions
+/// off: a function under `cfg(not(debug_assertions))` stands in that lane's build and in no
+/// build of the workspace lane, and a function under `cfg(debug_assertions)` the other way
+/// round. The builds under Miri and under address sanitizer keep the option on, as the
+/// workspace lane's does.
+#[test]
+fn the_loom_lane_s_build_holds_no_debug_assertions() {
+    use super::lane::{Build, Mode};
+
+    let compiles = |mode: Mode, attributes: &str| {
+        Arch::LANE.map(|arch| Build { arch, mode }.compiles(attributes))
+    };
+    let off = "#[cfg(not(debug_assertions))]\n";
+    let on = "#[cfg(all(test, debug_assertions))]\n";
+    assert_eq!(compiles(Mode::Loom, off), [Some(true); 2]);
+    assert_eq!(compiles(Mode::Loom, on), [Some(false); 2]);
+    for mode in [Mode::Plain, Mode::Miri, Mode::Asan] {
+        assert_eq!(compiles(mode, off), [Some(false); 2], "{mode:?}");
+        assert_eq!(compiles(mode, on), [Some(true); 2], "{mode:?}");
+    }
+}
