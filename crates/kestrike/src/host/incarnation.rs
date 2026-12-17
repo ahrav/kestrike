@@ -22,7 +22,7 @@
 //!   that parks beside no park's end and no client. An unwind of the caller's `stop` or `park`, or of
 //!   [`bring_up`]'s setup ahead of its first turn, is no exit: it leaves through [`incarnate`]. A vetting step
 //!   that [`begin`] did not call is dropped inside an unwind boundary of [`incarnate`]: a drop that unwinds
-//!   leaves through nothing, and the incarnation ends [`Rerun::Unwound`] with its open reported.
+//!   does not leave, and the incarnation ends [`Rerun::Unwound`] with its open reported.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
 //!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release. A bring-up whose
 //!   setup unwinds ahead of its first turn ends with nothing returned and reaches no fallback (ONE-EXIT).
@@ -869,9 +869,10 @@ pub enum Incarnated<S, L, Z, T> {
 ///
 /// `now_us` is the owner's turn clock, the one timeline of every phase. `vet` is the caller's vetting step, which
 /// [`begin`] calls as it states: once, for a restart or fresh role, with the store client and the records of the
-/// role read, ahead of every write of the sequence. A step [`begin`] did not call, and the step of periods refused
-/// ahead of [`begin`], is dropped uncalled inside an unwind boundary. Every path that reaches a device step called
-/// the step first, so such an end holds no custody of a disk. Where the drop unwinds, the incarnation ends
+/// role read, ahead of every write of the sequence. A step that [`begin`] did not call, and the step of an
+/// incarnation whose periods were refused ahead of [`begin`], is dropped uncalled inside an unwind boundary.
+/// Every path that reaches a device step called the step first, so such an end holds no custody of a disk.
+/// Where the drop unwinds, the incarnation ends
 /// [`Rerun::Unwound`] in the place of the exit its phases named: the refused open keeps its cause and `opened`
 /// is told of it once, no stop and no park run, since that exit does not park, and the transport and the
 /// client return. A role that waits refused no open, so behind such a drop it ends [`Incarnated::Ended`] with a
