@@ -81,15 +81,15 @@ const PROGRAM: &str = "91fa760c57b4239f4db6ca75c2f0c9a229c08ca9991d24f240fb0b4bb
 /// held one row, which [`MOVED`] names.
 const ROWS: [(&str, usize); 5] = [
     ("shard", 5),
-    ("judge", 68),
-    ("pins", 68),
-    ("derive", 66),
+    ("judge", 70),
+    ("pins", 70),
+    ("derive", 68),
     ("properties", 48),
 ];
 
 /// [`held`] compares `NAMES` with the SHA-256 hex digest of the document's `<word> <name>` lines,
 /// one per row in document order.
-const NAMES: &str = "ec5587f12957ee725e9f7e3b26f813408aa31f9d2196c9a7a79da605c7aaa9c8";
+const NAMES: &str = "03aa575bf585a7656987fcd792660b042cdd208bb5d0fa7d5d6af37eba92ae2c";
 
 /// `MOVED` names the rows, recorded at [`COMMIT`], that the document held and holds no longer. Each
 /// rested on the set of cases the registry named when it was recorded, and left in the change that
@@ -100,12 +100,11 @@ const NAMES: &str = "ec5587f12957ee725e9f7e3b26f813408aa31f9d2196c9a7a79da605c7a
 /// evidence recorded for that set, on which the tool's output under the registry's present cases is
 /// no longer the recorded one: a shard's evidence names the cases of its recorded command, and a
 /// whole run's holds no result for the new case.
-const MOVED: [&str; 19] = [
+const MOVED: [&str; 17] = [
     "shard_1_lists_its_cases",
     "the_runner_s_cases_stand_with_their_outcomes",
     "a_case_without_its_files_is_a_tool_failure",
     "a_case_without_its_log_is_a_mismatch",
-    "a_connect_replay_of_fewer_traces_is_a_mismatch",
     "a_loop_on_a_case_that_declares_none_is_a_mismatch",
     "a_missing_case_is_a_tool_failure",
     "a_negative_time_is_malformed_evidence",
@@ -114,7 +113,6 @@ const MOVED: [&str; 19] = [
     "a_summary_other_than_the_log_s_is_a_mismatch",
     "a_time_that_is_no_number_is_malformed_evidence",
     "a_tlc_case_without_a_port_is_a_mismatch",
-    "an_average_that_is_not_finite_is_malformed_evidence",
     "an_exit_status_against_the_outcome_is_a_mismatch",
     "an_exit_status_that_is_no_integer_is_a_mismatch",
     "an_extra_case_is_a_tool_failure",
@@ -1493,18 +1491,21 @@ struct Completion {
 struct Completed<'a> {
     /// The row whose files the fixture completes.
     row: &'a Row,
-    fixture: Fixture,
+    /// What the row's start reads in the document's place: the completed fixture, and the row's
+    /// files as [`counted`] leaves them. It holds no row and no other row's files.
+    document: Document,
     made: Vec<Completion>,
     /// For each shard a made case joins: the digest of the shard's logs with the count of its
     /// cases, in the fixture as given and then in the completed one.
     shards: Vec<[(String, usize); 2]>,
 }
 
-/// `completed` returns `fixture` with a made result of each case that the registry declares and
-/// `fixture` lacks, for the row `row`, whose files are `files`. A file of the row then holds the
+/// `completed` returns `fixture`, the fixture of `document`, with a made result of each case that
+/// the registry declares and `fixture` lacks, for the row `row`. A file of the row then holds the
 /// made case wherever it holds the cases of its selection: the case's result in a results
 /// record, its directory with its log and its input texts, and its name in a shard's command.
-/// What a row omits, replaces or cuts short by its `first` stays as the row states it.
+/// What a row omits or replaces stays as the row states it, and a `first` that a row states
+/// keeps the recorded cases it held, as [`counted`] has it.
 ///
 /// A made result states by value what the checkout declares of the case: its name, its command
 /// from the runner's argv, its shard from the judge's selection, its outcome and exit status from
@@ -1517,17 +1518,16 @@ struct Completed<'a> {
 /// `completed` does not read whether that log passed a judge.
 ///
 /// By value, `completed` asserts that each case it makes is declared a passing replay of
-/// committed traces, that a shard selects it, and that no `first` of the row holds it. By text,
-/// it asserts that the log and the members it takes hold each count of their own case once. It
-/// cuts nothing.
+/// committed traces and that a shard selects it. By text, it asserts that the log and the
+/// members it takes hold each count of their own case once. It cuts nothing.
 ///
 /// # Panics
 ///
 /// `completed` panics, naming the case, for a declared case that the fixture lacks and that is no
 /// passing replay of committed traces: it derives no log for another kind of case. It panics as
-/// [`outside_first`] does, naming the case and the row, for a made case that a row's `first`
-/// would hold.
-fn completed<'a>(fixture: &Fixture, row: &'a Row, files: &[Value]) -> Completed<'a> {
+/// [`counted`] does, naming the row and the made cases, for a `first` of the row that it cannot
+/// count them into.
+fn completed<'a>(fixture: &Fixture, row: &'a Row, document: &Document) -> Completed<'a> {
     let declared = declared();
     let listed = declared.loaded.cases();
     let held: BTreeSet<&str> = fixture
@@ -1635,28 +1635,50 @@ fn completed<'a>(fixture: &Fixture, row: &'a Row, files: &[Value]) -> Completed<
         .into_iter()
         .map(|shard| [of(fixture, shard), of(&whole, shard)])
         .collect();
-    outside_first(&whole, &made, &row.name, files);
+    let files = counted(fixture, &whole, &row.name, &document.files[&row.name]);
+    let document = Document {
+        registry: document.registry.clone(),
+        fixture: whole,
+        files: HashMap::from([(row.name.clone(), files)]),
+        rows: Vec::new(),
+    };
     Completed {
         row,
-        fixture: whole,
+        document,
         made,
         shards,
     }
 }
 
-/// `outside_first` holds each `cases` entry of `files`, the files of the row `row`, that states a
-/// `first` to the cases `made`. `whole` is the fixture as completed, of which [`cases`] makes the
-/// first `first` cases of the entry's selection, every case or one shard's, in name order.
+/// `counted` returns `files`, the files of the row `row`, with the `first` of each `cases` entry
+/// that states one of at least one grown by the made cases that sort into it. `given` is the
+/// recorded fixture and `whole` the completed one. The recorded start made the directories of
+/// the entry's first `first` cases, of every case or of one shard's, in name order. The count
+/// that `counted` gives is the number of cases of the completed selection that sort at or ahead
+/// of the last of those recorded cases, so [`cases`] makes the same recorded cases and each made
+/// case that sorts ahead of the last of them, and no made case takes the place of a case the
+/// recorded start held. A `first` of zero stays zero, a made case that sorts behind the last of
+/// those cases gets no directory, and the document keeps its count: `counted` changes a copy.
 ///
 /// # Panics
 ///
-/// `outside_first` panics, naming the made case and the row, where a made case stands among those
-/// first cases: the row's count would then hold the made case in the place of a case that the
-/// recorded start held.
-fn outside_first(whole: &Fixture, made: &[Completion], row: &str, files: &[Value]) {
+/// One assertion guards the count, ahead of any directory: the names under it, the made ones
+/// left out, are the row's recorded first `first` names in their order, with the same last
+/// name. Where it fails, as for a `first` past the recorded selection, `counted` panics with the
+/// row and each made case under the count. That the count grew by the number of those made
+/// cases follows from the guard by arithmetic; `counted` asserts it too, and it guards nothing
+/// of its own.
+///
+/// `counted` also panics, with the row and each made case under the count, where it derives no
+/// count: for a `first` that is the whole length of the recorded selection, and for a `first` of
+/// one with a made case that sorts ahead of the row's one case.
+fn counted(given: &Fixture, whole: &Fixture, row: &str, files: &[Value]) -> Vec<Value> {
     let of = "a file of a row";
-    for entry in files {
-        let entry = object_of(entry, of).expect(of);
+    let mut files = files.to_vec();
+    for entry in &mut files {
+        let Value::Object(entry) = entry else {
+            panic!("{of} is no object");
+        };
         let (Some(Value::String(kind)), Some(first)) = (entry.get("kind"), entry.get("first"))
         else {
             continue;
@@ -1665,18 +1687,54 @@ fn outside_first(whole: &Fixture, made: &[Completion], row: &str, files: &[Value
             continue;
         }
         let first = count_of(first, of).expect(of);
-        let mut selected = whole.selected(entry.get("select").expect(of));
-        selected.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        for case in selected.into_iter().take(first) {
-            assert!(
-                made.iter().all(|made| made.name != case.name),
-                "the completed case {} sorts into the first {first} cases, in name order, of the \
-                 selection that the row {row} makes, and the replay completes no case that a \
-                 row's count holds",
-                case.name
-            );
+        if first == 0 {
+            continue;
         }
+        let select = entry.get("select").expect(of).clone();
+        let sorted = |fixture: &Fixture| {
+            let mut names: Vec<String> = fixture
+                .selected(&select)
+                .iter()
+                .map(|case| case.name.clone())
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        let (recorded, raised) = (sorted(given), sorted(whole));
+        let last = recorded.get(first - 1);
+        let held = last.map_or(raised.len(), |last| {
+            raised.iter().filter(|name| *name <= last).count()
+        });
+        let (kept, made): (Vec<&String>, Vec<&String>) = raised[..held]
+            .iter()
+            .partition(|name| given.made(name).is_some());
+        let firsts = recorded.get(..first);
+        assert!(
+            firsts.is_some_and(|names| kept.iter().copied().eq(names))
+                && raised[..held].last() == last,
+            "the row {row} would make other cases than its recorded first {first} beside the \
+             made cases {made:?}"
+        );
+        assert!(
+            first < recorded.len(),
+            "the row {row} states a first of {first}, the whole of its recorded selection, and \
+             the replay derives no count there; the made cases under it are {made:?}"
+        );
+        assert!(
+            first > 1 || made.is_empty(),
+            "the row {row} makes one case, the made cases {made:?} sort ahead of it, and the \
+             replay derives no count for a first of one"
+        );
+        assert_eq!(
+            held,
+            first + made.len(),
+            "the row {row} counts other cases than its first {first} and the made cases \
+             {made:?} among them"
+        );
+        let held = Integer::from_digits(false, &held.to_string()).expect("a count's digits");
+        *entry.get_mut("first").expect(of) = Value::Integer(held);
     }
+    files
 }
 
 impl Completion {
@@ -1926,10 +1984,17 @@ impl Completed<'_> {
     ///
     /// # Panics
     ///
-    /// `places` panics for an `executed` list that holds a made case without its like case, that
-    /// holds a like case and lacks its made case, that holds the made case out of its place by
-    /// name, more than once or in another text than the writer gives it, or whose length the
-    /// receipt's `executions` do not state.
+    /// `places` reads an `executed` member in an object that holds `executions` as well, and no
+    /// other. It panics where that member is no list, and where the list holds a made case
+    /// without its like case or holds a like case and lacks its made case. For the made case it
+    /// reads the first item that decodes to the name and the neighbors that item has, the one
+    /// ahead of it and the one behind it where each stands, and panics unless the name orders
+    /// behind the first and ahead of the second. It panics unless the list's text holds the name
+    /// once in the writer's spelling, and unless that item with its separator is the writer's
+    /// text. It checks no other spelling of the name, and it does not check that the whole list
+    /// is sorted.
+    /// Where it takes a made case out of the list, it panics unless the `executions` state the
+    /// list's length.
     fn places(&self, text: &str, open: usize, layout: Layout, cuts: &mut Vec<Cut>) {
         let Some(members) = spans(text, open) else {
             return;
@@ -2039,14 +2104,15 @@ impl Completed<'_> {
     /// An asserted entry of bounds holds the like case's `seconds`, the constant 1.0 that
     /// [`Fixture::entry`] writes into every case's result; no cut removes a measured time. A text
     /// that holds none of these places returns as it stands, and so does a listing or an
-    /// `executed` list that holds neither a made case nor its like case.
+    /// `executed` list that holds neither a made case nor its like case, and an `executed` list
+    /// in an object without `executions`, which [`Completed::places`] does not read.
     ///
     /// # Panics
     ///
-    /// `taken_out` panics as [`Completion::taken`], [`Completed::places`] and
-    /// [`Completed::shard`] do; a listing or an `executed` list that holds a made case without
-    /// its like case is among their stops. It panics, naming the row and each made case, for an
-    /// output of `pins` that holds more than one made case.
+    /// `taken_out` itself panics, naming the row and each made case, for an output of `pins` that
+    /// holds more than one made case. Its other stops are those of [`Completion::taken`],
+    /// [`Completed::places`] and [`Completed::shard`], each where that function states it, and
+    /// that of [`cut`], which refuses two cuts that overlap.
     fn taken_out(&self, text: &str) -> String {
         let mut cuts = Vec::new();
         if text.starts_with('{') {
@@ -2090,8 +2156,8 @@ impl Completed<'_> {
 /// gave returns as [`Completed::taken_out`] leaves it, without that case's entries and counts.
 fn started(row: &Row, document: &Document) -> Given {
     let fixture = &document.fixture;
-    let completed = completed(fixture, row, &document.files[&row.name]);
-    let fixture = &completed.fixture;
+    let completed = completed(fixture, row, document);
+    let (fixture, document) = (&completed.document.fixture, &completed.document);
     let root = scratch_root()
         .canonicalize()
         .expect("the scratch root resolves");
