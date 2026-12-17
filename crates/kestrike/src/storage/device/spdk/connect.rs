@@ -16,10 +16,12 @@ use std::time::{Duration, Instant};
 
 use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::native::Native;
-use crate::bind::{Host, Metadata, OwnerLock};
+use crate::bind::{DeviceLock, Host, Metadata, OwnerLock};
 use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
-use crate::native::{ArenaRegistration, RegistrationError, Supervisor, Unregistered, Watchdog};
+use crate::native::{
+    ArenaRegistration, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
+};
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
     SubmitRefusal,
@@ -262,7 +264,7 @@ pub(crate) fn attach_or_hold<D>(
     })
 }
 
-/// [`SpdkDisk::inspect`] connects the driver for inspection only. `Inspected` exposes the acceptance record and
+/// `Inspected` exposes the acceptance record and
 /// [`Inspected::stop`] while the registration remains unmapped, so its holder submits only the attach's own admin
 /// commands and the stop.
 #[must_use]
@@ -282,10 +284,23 @@ impl<'l, N: Native> Inspected<'l, N> {
     /// As [`stop`].
     pub(crate) fn stop(
         self,
-        registration: ArenaRegistration<'_>,
+        mut registration: ArenaRegistration<'_>,
         patience: Duration,
+        deadline: &Watchdog,
+        arm: impl FnOnce() -> Result<Watchdog, String>,
     ) -> Result<Watchdog, String> {
-        stop(self.0, registration, patience)
+        let mut disk = self.0;
+        disabled(&mut disk, &mut registration, patience)?;
+        admit(
+            deadline,
+            "the stop outlived its deadline at its proven disable",
+        );
+        let (watchdog, undone) = unregistered(registration, arm)?;
+        admit(
+            deadline,
+            "the stop outlived its deadline at its unregistration",
+        );
+        detached(disk, &undone, watchdog)
     }
 
     #[cfg(test)]
@@ -326,6 +341,17 @@ pub fn stop<N: Native>(
     mut registration: ArenaRegistration<'_>,
     patience: Duration,
 ) -> Result<Watchdog, String> {
+    disabled(&mut disk, &mut registration, patience)?;
+    let (watchdog, undone) = unregistered(registration, teardown_watchdog)?;
+    detached(disk, &undone, watchdog)
+}
+
+/// If `quiesce()` returns `Stopped` after `patience` elapses, `disabled` still calls `disk.stop_proof()`.
+fn disabled<N: Native>(
+    disk: &mut SpdkDisk<'_, N>,
+    registration: &mut ArenaRegistration<'_>,
+    patience: Duration,
+) -> Result<(), String> {
     let stopping = Instant::now();
     while disk.quiesce() != QuiesceStatus::Stopped {
         if stopping.elapsed() > patience {
@@ -337,33 +363,78 @@ pub fn stop<N: Native>(
     };
     registration
         .device_stopped(stopped)
-        .map_err(|error| format!("device stopped: {error:?}"))?;
-    let (watchdog, undone) = unregistered(registration)?;
-    match disk.detach(&undone) {
+        .map_err(|error| format!("device stopped: {error:?}"))
+}
+
+/// On a refused detach, `detached` calls [`Watchdog::disarm`] and retains the driver through `drop(watchdog)`.
+fn detached<N: Native>(
+    disk: SpdkDisk<'_, N>,
+    undone: &Unregistered<'_>,
+    watchdog: Watchdog,
+) -> Result<Watchdog, String> {
+    match disk.detach(undone) {
         Ok(()) => Ok(watchdog),
         Err(refused) => {
-            let error = "the controller stayed attached".to_owned();
+            let _ = watchdog.disarm();
             drop(watchdog);
             drop(refused);
+            Err("the controller stayed attached".to_owned())
+        }
+    }
+}
+
+/// `unregistered` unregisters `registration` under the watchdog returned by `arm`.
+///
+/// # Errors
+///
+/// `unregistered` propagates `arm` errors unchanged and prefixes unregistration errors with `unregister: `.
+pub(crate) fn unregistered<'a>(
+    registration: ArenaRegistration<'a>,
+    arm: impl FnOnce() -> Result<Watchdog, String>,
+) -> Result<(Watchdog, Unregistered<'a>), String> {
+    let watchdog = arm()?;
+    match registration.unregister(&watchdog) {
+        Ok(undone) => Ok((watchdog, undone)),
+        Err(retained) => {
+            let _ = watchdog.disarm();
+            drop(watchdog);
+            let error = format!("unregister: {:?}", retained.error);
+            drop(retained);
             Err(error)
         }
     }
 }
 
-pub(crate) fn unregistered(
-    registration: ArenaRegistration<'_>,
-) -> Result<(Watchdog, Unregistered<'_>), String> {
-    let watchdog = teardown_watchdog()?;
-    let undone = registration
-        .unregister(&watchdog)
-        .map_err(|retained| format!("unregister: {:?}", retained.error))?;
-    Ok((watchdog, undone))
-}
+pub(crate) const TEARDOWN: Duration = Duration::from_secs(30);
 
 /// When the watchdog misses its deadline, [`Park`] parks the watchdog worker indefinitely, so the owner thread waits
 /// indefinitely when it drops the watchdog.
 pub(crate) fn teardown_watchdog() -> Result<Watchdog, String> {
-    Watchdog::arm(Duration::from_secs(30), Arc::new(Park))
+    parking_watchdog(TEARDOWN, "the teardown watchdog expired")
+}
+
+/// Arms a watchdog of `deadline` over [`Park`], which parks the watchdog's worker behind the notice `expired` when
+/// the deadline is missed.
+///
+/// # Errors
+///
+/// The OS error of a watchdog thread that cannot start, as text.
+pub(crate) fn parking_watchdog(
+    deadline: Duration,
+    expired: &'static str,
+) -> Result<Watchdog, String> {
+    Watchdog::arm(deadline, Arc::new(Park(expired))).map_err(|error| format!("watchdog: {error}"))
+}
+
+pub(crate) fn teardown_reserved() -> Result<Reserved, String> {
+    parking_reserved(TEARDOWN, "the teardown watchdog expired")
+}
+
+pub(crate) fn parking_reserved(
+    deadline: Duration,
+    expired: &'static str,
+) -> Result<Reserved, String> {
+    Watchdog::reserve(deadline, Arc::new(Park(expired)))
         .map_err(|error| format!("watchdog: {error}"))
 }
 
@@ -399,23 +470,61 @@ pub fn stop_table<N: Native>(
     )
 }
 
-/// The teardown watchdog's supervisor: on a missed deadline it parks the watchdog's thread, so the owner thread that
-/// drops the watchdog waits on it for good.
-struct Park;
+/// The supervisor of a teardown's or a native phase's watchdog: on a missed deadline it parks the watchdog's thread
+/// behind its notice, so the owner thread that drops the watchdog waits on it for good.
+struct Park(&'static str);
 
 impl Supervisor for Park {
     fn contain(&self) {
-        hold("the teardown watchdog expired");
+        hold(self.0);
     }
 }
 
-/// Parks the calling thread for good, after one attempt at a notice on standard error. A notice standard error
+pub(crate) struct Within<'a> {
+    pub(crate) deadline: &'a Watchdog,
+    pub(crate) claim: &'a mut Option<DeviceLock>,
+}
+
+pub(crate) fn admit(deadline: &Watchdog, late: &str) {
+    if deadline.due() {
+        hold(late);
+    }
+}
+
+/// `file_size_signal_blocked` returns `true` if the call to block `SIGXFSZ` on the calling thread succeeds. While
+/// the calling thread blocks `SIGXFSZ`, `write` fails with `EFBIG` if the soft file size limit prevents it from
+/// writing even one byte. The block stays on the thread behind the call: the kernel leaves the signal of a refused
+/// write pending on the thread, and an unblock would deliver it.
+pub(crate) fn file_size_signal_blocked() -> bool {
+    let signal = crate::net::serving::only(libc::SIGXFSZ);
+    // SAFETY: `signal` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of
+    // the calling thread alone.
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signal, std::ptr::null_mut()) == 0 }
+}
+
+#[cfg(test)]
+type Held = Box<dyn FnOnce(&str)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
+/// blocks `SIGXFSZ` on itself: a notice written past the file size limit would end the process and the custody
+/// with it. A thread whose mask call fails skips the notice. A notice standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "kestrike: {why}; custody stays held until the host is contained"
-    );
+    if file_size_signal_blocked() {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "kestrike: {why}; custody stays held until the host is contained"
+        );
+    }
+    #[cfg(test)]
+    if let Some(held) = HELD.take() {
+        held(why);
+    }
     loop {
         std::thread::park();
     }
