@@ -442,8 +442,9 @@ fn quint_workflow(paths: &[&str]) -> String {
 /// the upload action drops them: the blanks at the line's end first, so a blank ahead of a
 /// separator stays part of the name. A directory `shards` under another parent and a glob
 /// that ends in `shards` are other paths.
-/// Under every other list the admission names, under `saved-join-only`, the Quint record that
-/// no gate withholds, and neither the record a gate withholds nor the record of another job.
+/// Under every other list the admission names, under `saved-join-only` and sorted, the two
+/// Quint records that no gate withholds, and neither the record a gate withholds, the record
+/// of another job nor the Quint record that lacks the members of a record.
 /// The committed workflow lists the directory. A step of another form is a crash.
 #[test]
 fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lists_the_shards_directory()
@@ -462,10 +463,14 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
             r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "i", "job": "{job}", "tests": ["{test}"], "controls": [], "reference": "r"}}"#
         )
     };
+    // The second unwithheld record sorts ahead of the first, and the last record is a Quint
+    // record of no valid shape.
     let records = [
         record("joined", "quint", "unit::a_case"),
         record("held", "quint", "unit::held"),
         record("built", "workspace", "unit::a_case"),
+        record("ahead", "quint", "unit::a_case"),
+        r#"{"id": "lacking", "job": "quint"}"#.to_owned(),
     ]
     .join(", ");
     let catalog = json::parse(&format!(r#"{{"records": [{records}]}}"#)).expect("a catalog");
@@ -490,7 +495,7 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
         assert_eq!(uploaded(&scratch.0), Ok(carried), "{paths:?}");
         let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
-        let wanted: &[&str] = if carried { &[] } else { &["joined"] };
+        let wanted: &[&str] = if carried { &[] } else { &["ahead", "joined"] };
         assert_eq!(named, wanted, "{paths:?}");
     }
     let plain = AHEAD_OF_LIST.replace(
