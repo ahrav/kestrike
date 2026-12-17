@@ -1328,12 +1328,25 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
         ("rev-parse", "git"),
         ("status", "git"),
     ] {
+        let row = sleeper(start, 30);
+        let layout = laid_out(&row);
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let interrupt = Interrupt::new();
         let began = Instant::now();
-        let ran = ran_within(&sleeper(start, 30), bound);
+        let (exit, calls) = ran_on(&row, &layout, bound, &interrupt, &mut stdout, &mut stderr);
         assert!(
             bound <= began.elapsed(),
-            "{start}: the wait lasts the bound"
+            "{start}: the run of command lasts the bound"
         );
+        let (scratch, top, _) = layout;
+        let ran = Ran {
+            exit,
+            stdout,
+            stderr,
+            calls,
+            scratch,
+            top,
+        };
         assert_eq!(ran.exit, 1, "{start}");
         let line = format!("quint-check: {program} did not end within 1 seconds\n");
         assert_eq!(masked(&ran, &ran.stderr), line, "{start}");
@@ -1348,7 +1361,7 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
             !ran.scratch.0.join(FINISHED).try_exists().unwrap(),
             "{start}: the bound ends the wait ahead of the stand-in's own end"
         );
-        let control = ran_within(&sleeper(start, 0), START_BOUND);
+        let control = ran_within(&sleeper(start, 1), START_BOUND);
         assert_eq!(control.exit, 0, "{start}: the control arm");
         assert!(
             control.scratch.0.join("out/results.json").is_file(),
@@ -1384,9 +1397,14 @@ fn signalled(row: &Value, sent: Sent) -> (u8, Vec<u8>, Scratch, Vec<String>) {
     let layout = laid_out(row);
     let interrupt = Interrupt::new();
     let mut err = Vec::new();
+    let bound = match sent {
+        Sent::AheadOfTheFirstStart => START_BOUND,
+        // If the run ignores SIGTERM, it waits until the stand-in exits.
+        Sent::DuringAStart => Duration::MAX,
+    };
     let mut ran = || {
         let out = &mut Vec::new();
-        ran_on(row, &layout, START_BOUND, &interrupt, out, &mut err)
+        ran_on(row, &layout, bound, &interrupt, out, &mut err)
     };
     let (exit, calls) = match sent {
         Sent::AheadOfTheFirstStart => {
@@ -1395,21 +1413,18 @@ fn signalled(row: &Value, sent: Sent) -> (u8, Vec<u8>, Scratch, Vec<String>) {
         }
         Sent::DuringAStart => {
             let started = layout.0.0.join("started");
-            let done = std::sync::atomic::AtomicBool::new(false);
+            let ready = || fs::read_to_string(&started).is_ok_and(|id| id.ends_with('\n'));
             std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    let ready = || fs::read_to_string(&started).is_ok_and(|id| id.ends_with('\n'));
-                    while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                        if ready() {
-                            interrupt.record(libc::SIGTERM);
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(5));
+                let run = scope.spawn(ran);
+                while !run.is_finished() {
+                    if ready() {
+                        interrupt.record(libc::SIGTERM);
+                        break;
                     }
-                });
-                let ran = ran();
-                done.store(true, std::sync::atomic::Ordering::SeqCst);
-                ran
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                run.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             })
         }
     };
@@ -1433,13 +1448,26 @@ fn a_recorded_signal_ends_a_stalled_start_with_the_signal_s_exit_and_leaves_no_r
             !scratch.0.join(FINISHED).try_exists().unwrap(),
             "{start}: the signal ends the wait ahead of the stand-in's own end"
         );
-        let control = ran_within(&sleeper(start, 0), START_BOUND);
+        let control = ran_within(&sleeper(start, 1), START_BOUND);
         assert_eq!(control.exit, 0, "{start}: the control arm");
         assert!(
             control.scratch.0.join(FINISHED).is_file(),
             "{start}: the control arm's stand-in ends"
         );
     }
+}
+
+#[test]
+fn a_run_that_panics_ahead_of_its_stand_in_ends_the_wait_for_the_stand_in_s_id() {
+    let mut row = sleeper("quint", 30);
+    let Value::Object(members) = &mut row else {
+        panic!("a row is an object")
+    };
+    members.insert("ends", Value::Null);
+    let unwound = std::panic::catch_unwind(|| signalled(&row, Sent::DuringAStart));
+    let panic = unwound.err().expect("the run panics");
+    let message = panic.downcast_ref::<String>().map(String::as_str);
+    assert_eq!(message, Some("expected object: Null"));
 }
 
 /// A launch of the stand-in at `quint` opens that file: the kernel opens a program it executes, and
@@ -2401,6 +2429,16 @@ fn run_beside(dispatch: &Dispatch, chosen: &[&str], models: &[(&str, Witness)]) 
     )
 }
 
+#[track_caller]
+fn assert_unknown(beside: Beside, name: &str, opens: &[(&str, usize)]) {
+    let (exit, stderr, calls, opened) = beside;
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = format!("quint-check: error: unknown cases: ['{name}']\n");
+    assert!(stderr.ends_with(&refusal), "{stderr}");
+    assert_eq!(calls, []);
+    assert_eq!(opened, counts(opens));
+}
+
 #[test]
 fn a_run_that_names_no_case_of_a_witness_family_opens_no_witness_file() {
     let (exit, stderr, calls, opened) = mixed_run(&["free"], Witness::File("a\nb\n"));
@@ -2417,21 +2455,11 @@ fn a_run_that_names_no_case_of_a_witness_family_opens_no_witness_file() {
 
 #[test]
 fn a_misspelt_case_of_a_family_without_a_model_is_refused_and_opens_no_witness_file() {
-    let chosen = &["free", "board-typo"];
-    let (exit, stderr, calls, opened) = mixed_run(chosen, Witness::File("a\nb\n"));
-    assert_eq!(exit, 2, "{stderr}");
-    let refusal = "quint-check: error: unknown cases: ['board-typo']\n";
-    assert!(stderr.ends_with(refusal), "{stderr}");
-    assert_eq!(calls, []);
-    assert_eq!(opened, counts(&[]));
-
-    let chosen = &["free", "burst-typo"];
-    let (exit, stderr, calls, opened) = mixed_run(chosen, Witness::File("a\nb\n"));
-    assert_eq!(exit, 2, "{stderr}");
-    let refusal = "quint-check: error: unknown cases: ['burst-typo']\n";
-    assert!(stderr.ends_with(refusal), "{stderr}");
-    assert_eq!(calls, []);
-    assert_eq!(opened, counts(&[(MODEL, 1)]));
+    let model = Witness::File("a\nb\n");
+    let refused = mixed_run(&["free", "board-typo"], model);
+    assert_unknown(refused, "board-typo", &[]);
+    let control = mixed_run(&["free", "burst-typo"], model);
+    assert_unknown(control, "burst-typo", &[(MODEL, 1)]);
 }
 
 #[test]
@@ -2440,19 +2468,10 @@ fn a_misspelt_bare_case_is_refused_once_the_models_that_declare_bare_names_are_r
         (MODEL, Witness::File("a\nb\n")),
         (PREFIXED, Witness::File("")),
     ];
-    let (exit, stderr, calls, opened) = run_beside(&THREE_DISPATCH, &["free", "typo"], &models);
-    assert_eq!(exit, 2, "{stderr}");
-    let refusal = "quint-check: error: unknown cases: ['typo']\n";
-    assert!(stderr.ends_with(refusal), "{stderr}");
-    assert_eq!(calls, []);
-    assert_eq!(opened, counts(&[(MODEL, 1)]));
-
-    let (exit, stderr, calls, opened) = run_beside(&THREE_DISPATCH, &["claims-typo"], &models);
-    assert_eq!(exit, 2, "{stderr}");
-    let refusal = "quint-check: error: unknown cases: ['claims-typo']\n";
-    assert!(stderr.ends_with(refusal), "{stderr}");
-    assert_eq!(calls, []);
-    assert_eq!(opened, counts(&[(PREFIXED, 1)]));
+    let refused = run_beside(&THREE_DISPATCH, &["free", "typo"], &models);
+    assert_unknown(refused, "typo", &[(MODEL, 1)]);
+    let control = run_beside(&THREE_DISPATCH, &["claims-typo"], &models);
+    assert_unknown(control, "claims-typo", &[(PREFIXED, 1)]);
 }
 
 #[test]
@@ -2461,19 +2480,10 @@ fn a_misspelt_bare_case_beside_the_committed_models_is_refused_once_the_session_
     let committed = |file| (file, Witness::Committed);
     let models: Vec<_> = DISPATCH.0.iter().filter_map(file).map(committed).collect();
     let chosen = &["tenure-typecheck", "reach-witnessNope"];
-    let (exit, stderr, calls, opened) = run_beside(&DISPATCH, chosen, &models);
-    assert_eq!(exit, 2, "{stderr}");
-    let refusal = "quint-check: error: unknown cases: ['reach-witnessNope']\n";
-    assert!(stderr.ends_with(refusal), "{stderr}");
-    assert_eq!(calls, []);
-    assert_eq!(opened, counts(&[("session.qnt", 1)]));
-
-    let (exit, stderr, calls, opened) = run_beside(&DISPATCH, &["extent-typo"], &models);
-    assert_eq!(exit, 2, "{stderr}");
-    let refusal = "quint-check: error: unknown cases: ['extent-typo']\n";
-    assert!(stderr.ends_with(refusal), "{stderr}");
-    assert_eq!(calls, []);
-    assert_eq!(opened, counts(&[("extent.qnt", 1)]));
+    let refused = run_beside(&DISPATCH, chosen, &models);
+    assert_unknown(refused, "reach-witnessNope", &[("session.qnt", 1)]);
+    let control = run_beside(&DISPATCH, &["extent-typo"], &models);
+    assert_unknown(control, "extent-typo", &[("extent.qnt", 1)]);
 }
 
 #[test]
@@ -2481,15 +2491,17 @@ fn a_case_name_that_two_listed_modules_generate_is_refused_and_a_run_of_one_hold
     // The witness model and `board` both supply the case `free`.
     let shared = Witness::File("free\nb\n");
     for chosen in [&[][..], &["free", "b"]] {
-        let (exit, stderr, calls, _) = mixed_run(chosen, shared);
+        let (exit, stderr, calls, opened) = mixed_run(chosen, shared);
         assert_eq!(exit, 1, "{chosen:?}: {stderr}");
         assert!(
             stderr.ends_with("duplicate case free\n"),
             "{chosen:?}: {stderr}"
         );
         assert_eq!(calls, [], "{chosen:?}");
+        assert_eq!(opened, counts(&[(MODEL, 1)]), "{chosen:?}");
     }
-    let (exit, stderr, calls, _) = mixed_run(&["free"], shared);
+    let (exit, stderr, calls, opened) = mixed_run(&["free"], shared);
     assert_eq!(exit, 0, "{stderr}");
     assert_eq!(calls, [("free".to_owned(), false)]);
+    assert_eq!(opened, counts(&[]));
 }
