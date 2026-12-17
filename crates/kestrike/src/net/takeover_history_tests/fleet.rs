@@ -1886,7 +1886,9 @@ impl Report {
     }
 
     /// In order: the first serving-duty exit the scenario does not script ([`hosts::unscripted_exit`]), in a host
-    /// run and in a restart run; the first verdict that fails; for a legal run, `Fail(INCOMPLETE, ..)` when a shard
+    /// run and in a restart run; the first rule of the Starting-order oracle a shard's supervision log breaks
+    /// ([`supervised::starting_order`]), in every run, which is no verdict of [`Verdicts::named`] and stands in
+    /// no list of [`Report::failures`]; the first verdict that fails; for a legal run, `Fail(INCOMPLETE, ..)` when a shard
     /// reported a blocker or lacks one of its two swept recoveries, then `Fail(TOOK_OVER, ..)` when a record changed
     /// owner; the first verdict that is `Unrun` or `Inconclusive`; `Unrun(HOSTILE)` for a hostile run; `Pass`.
     pub(crate) fn credit(&self) -> Verdict {
