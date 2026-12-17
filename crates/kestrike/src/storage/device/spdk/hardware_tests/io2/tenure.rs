@@ -71,7 +71,7 @@ pub(crate) trait Stand<'a> {
 ///
 /// `dir` first passes the cell's admission for the lock, and its name must still lead to the directory the lock holds: a name that leads to another is refused with the cell's words and nothing changed. The cell's admission reads the owner and the mode of the entry at the name, and the name is then read again against the lock, so the two reads can be of two directories where the name changes between them. The owner and the mode are therefore read once more through the path the lock holds, behind the read of the name against the lock: the directory judged private is the one the lock holds and the path returned leads to, whatever stood at the name when the cell's admission read it. The path returned leads through the descriptor and not through the name. The zeroing and the open resolve the path they are handed again at each of their steps: the zeroing at its admission of the store, its retirement of the owner file and its removal of the store, the open at its read and its retirement of the owner file. Through this path each of those steps acts in the directory the lock holds, whatever takes that directory's name behind this call. Its closing `.` makes the directory itself the path's last component, so the owner's check of the entry at the path reads the directory and not the descriptor's link.
 ///
-/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number: a lock that is released gives that number up, and the path then leads wherever the number's next descriptor does. This function checks nothing of that behind its return. [`captured`] opens a descriptor of its own on the directory at its admission and holds the lock its stand states to that descriptor's numbers at the three places [`Stand::lock`] names. The path rests on the cell's `held_state` being the path of that descriptor, as the binding file's head form, `cell/binding.rs`, gives it. Its start form, `cell/binding_start.rs`, gives the lock's state path, a name, and this module is built in no tree that takes the start form.
+/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number: a lock that is released gives that number up, and the path then leads wherever the number's next descriptor does. This function checks nothing of that behind its return. [`captured`] opens a descriptor of its own on the directory at its admission and holds the lock its stand states to that descriptor's numbers at the three places [`Stand::lock`] names. The path rests on the cell's `held_state` being the path of that descriptor, as the binding file's head form, `cell/binding.rs`, gives it. The binding file's start form, `cell/binding_start.rs`, gives the lock's state path, a name; it stands in for `cell/binding.rs` only in the tree the baseline of the kind `ebs` is built in, and this module is built in no tree that takes it. The start commit that this kind's own baseline is built from keeps a cell of its own, whose `cell/binding.rs` gives the descriptor's path as well, so the path is the descriptor's in both trees the module is built in.
 pub(crate) fn held_form(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
     held_form_with(lock, dir, || ())
 }
@@ -115,7 +115,7 @@ pub(crate) fn admitted<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<PathBu
 }
 
 /// A descriptor of the tenure's own on the directory it admitted through its stand's owner lock, opened by the path that lock holds. The numbers the tenure holds its stand's lock to are read from this descriptor at each check, and while it stands open the directory's inode passes to no other directory, whatever the stand does with its lock.
-struct Pin(std::fs::File);
+pub(super) struct Pin(std::fs::File);
 
 impl Pin {
     /// The device and inode numbers of the pinned directory, read from the descriptor ([`numbers_of`]).
@@ -126,12 +126,25 @@ impl Pin {
 
 /// [`admitted`] with the tenure's [`Pin`] on the directory the stand's owner lock holds, where it holds one. The directory and the pin are taken from one lock, at one ask of the stand: a stand that stated another lock at a second ask would have its tenure hold itself to a directory that passed no admission. A lock whose directory cannot be opened, or gives no numbers by that descriptor or by the lock's own, is cut with [`UNHELD`].
 fn admitted_pinned<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<(PathBuf, Option<Pin>), Cut> {
+    admitted_pinned_by(stand, dir, |pin, lock| (pin.numbers(), identity(lock)))
+}
+
+/// [`admitted_pinned`] with `read` in the place of its two reads of the directory's numbers, the one from the pin's descriptor and the one through the lock's own: a case hands reads that fail. Each is read once. The pin is taken only where both gave numbers and the two are equal: a read that gave none is cut with [`UNHELD`], the admission's words for a directory it could not read, whatever the other gave, so two reads that both failed are no agreement.
+pub(super) fn admitted_pinned_by<'a, S: Stand<'a>>(
+    stand: &S,
+    dir: &Path,
+    read: impl FnOnce(&Pin, &OwnerLock) -> (Option<(u64, u64)>, Option<(u64, u64)>),
+) -> Result<(PathBuf, Option<Pin>), Cut> {
     match stand.lock() {
         Some(lock) => {
             let dir = held_form(lock, dir)?;
             let pin = std::fs::File::open(&dir).ok().map(Pin);
-            let pin = pin.filter(|pin| pin.numbers().is_some() && pin.numbers() == identity(lock));
-            Ok((dir, Some(pin.ok_or_else(|| Cut::new(UNHELD))?)))
+            let agreed =
+                |pin: &Pin| matches!(read(pin, lock), (Some(pinned), Some(held)) if pinned == held);
+            Ok((
+                dir,
+                Some(pin.filter(agreed).ok_or_else(|| Cut::new(UNHELD))?),
+            ))
         }
         None => Ok((stand.admits(dir)?, None)),
     }
@@ -429,7 +442,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         self.left.samples.end(end_us)
     }
 
-    /// Runs the two capture spans and the pass's end, and keeps what the pass left whether or not a span was cut. A cut can end a span's loop at the clock's first reading behind the pass's last step, with no later step to hand that reading to the pass, so it is handed over here: where that step encoded the cut, the encode's time is stated from the two readings that were taken.
+    /// Runs the two capture spans and the pass's end, and keeps what the pass left whether or not a span was cut. A cut can end a span's loop at the clock's first reading behind the pass's last step, with no later step to hand that reading to the pass, so it is handed over here: where that step encoded the cut, the encode's time is stated from the two readings that were taken. A cut inside the spans, the one at the clock's reading behind the pass's start among them, leaves a pass that started short of its end: that pass is ended ahead of the cut's handing on ([`cut_off`](Self::cut_off)), so the tenure's stop finds no pass in flight.
     fn passed<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -439,6 +452,9 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let layout = plan.shape.admitted().map_err(Cut::new)?;
         let pass = RefCell::new(Pass::new(tenure.volume(), layout, outlast_us(plan)?)?);
         let ended = self.spans(rig, tenure, &pass);
+        if ended.is_err() {
+            self.cut_off(rig, tenure, &pass);
+        }
         let mut pass = pass.into_inner();
         if let Some(behind_us) = self.behind_us.take() {
             pass.polled(behind_us);
@@ -448,6 +464,35 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         left.encode_us = pass.encode_us();
         left.cut = pass.ended_early().cloned();
         ended
+    }
+
+    /// Ends the pass behind a cut inside the spans, through the pass's own end: the pass is cut ([`Pass::cut_off`]) and the owner's loop is stepped over the paced rig until the pass has ended. No step reads the tenure's clock: the paced rig hands the pass the clock's last reading. A pass with no unit command in the device ends at the first step where the capture mutex is free, and one with a command outstanding waits that command out first. The steps are bounded by the rig's patience, the cell's own bound of a wait on its device, and by nothing of the run's clock: a pass that has not ended inside it is left to the tenure's stop, started, as a pass that no step could end. A pass that never started, or that ended, takes no step.
+    fn cut_off<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        tenure: &mut Tenure<'s, 'a, R::Disk>,
+        pass: &RefCell<Pass<'s>>,
+    ) {
+        if !pass.borrow_mut().cut_off() {
+            return;
+        }
+        let (plan, read_us, behind_us) = (self.plan, self.read_us, self.behind_us);
+        let mut paced = Paced {
+            rig,
+            pass,
+            read_us,
+            behind_us,
+        };
+        let seed = self.tape.header().seed;
+        let Some(mut ops) = Local::new(&mut paced, tenure, seed, &plan.shape.classes) else {
+            return;
+        };
+        let (began, mut steps, mut ended) = (std::time::Instant::now(), 0, Vec::new());
+        while !pass.borrow().ended() && R::PATIENCE.allows(steps, began.elapsed()) {
+            ops.step(&mut ended);
+            ended.clear();
+            steps += 1;
+        }
     }
 
     fn spans<'s, 'a, R: CellRig<'a>>(
@@ -466,7 +511,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         steady.extend(prefix.iter().filter(hits).copied());
         let begin_us = self.now()?;
         self.left.samples.begin("steady", begin_us, None)?;
-        // The pass is in flight from its start, which lies behind the span's opening reading: the pass reads the clock once more, directly behind the storage's start, and the span counts from that reading, with the time up to it credited to no word.
+        // The pass is in flight from its start, which lies behind the span's opening reading: the pass reads the clock once more, directly behind the storage's start, and the span counts from that reading, with the time up to it credited to no word. A cut at that reading leaves the pass started, and `passed` ends it.
         pass.borrow_mut().start(begin_us, || self.now())?;
         let replay = Mode::Open {
             begin_us,

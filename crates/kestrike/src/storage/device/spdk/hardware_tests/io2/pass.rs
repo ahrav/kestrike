@@ -89,7 +89,7 @@ pub(super) struct Pass<'s> {
     encode_us: Option<u64>,
     intact: bool,
     ended_early: Option<Cut>,
-    /// A step over another volume than the pass's cut the pass short of its end: each later step over the pass's own volume takes the way of [`cut_short`](Self::cut_short).
+    /// A step over another volume than the pass's, or the pass's owner ([`cut_off`](Self::cut_off)), cut the pass short of its end: each later step over the pass's own volume takes the way of [`cut_short`](Self::cut_short).
     cut: bool,
     /// The reading a span counts from behind the pass's start: the later of the reading the start was handed and the clock's first reading behind the storage's start, which [`start`](Self::start) takes itself. It stands past every reading where the clock gave none there, so such a pass counts nothing.
     started_us: Option<u64>,
@@ -162,7 +162,7 @@ impl<'s> Pass<'s> {
 
     /// Starts the pass at the reading `now_us`, once, and takes the clock's first reading behind the storage's start from `behind`. It credits the policy a byte count that passes its byte trigger whatever the load wrote, so the pass is due at `now_us`, the reading the storage's start is handed. A pass that has started is not started again, and an idle pass that a step over another volume cut is not started: neither reads the clock.
     ///
-    /// `behind` is called once, directly behind the storage's start, and at no other place, so a pass has exactly one such reading: no caller can leave it out or hand a second. `now_us` was taken ahead of the start, and the pass is in flight only from the start itself, so a span counts nothing ahead of the later of the two readings: the last read of a span that stands open moves up to it, and the pass keeps it for each span opened behind the start. The time between the two readings is credited to no word. Where `behind` gives no reading its cut is returned with the pass started, so the pass's owner still ends it, and no span of that pass counts a microsecond.
+    /// `behind` is called once, directly behind the storage's start, and at no other place, so a pass has exactly one such reading: no caller can leave it out or hand a second. `now_us` was taken ahead of the start, and the pass is in flight only from the start itself, so a span counts nothing ahead of the later of the two readings: the last read of a span that stands open moves up to it, and the pass keeps it for each span opened behind the start. The time between the two readings is credited to no word. Where `behind` gives no reading its cut is returned with the pass started, so the pass's owner still ends it, by [`cut_off`](Self::cut_off) and the steps it owes behind that, and no span of that pass counts a microsecond.
     pub(crate) fn start(
         &mut self,
         now_us: u64,
@@ -318,22 +318,37 @@ impl<'s> Pass<'s> {
         };
     }
 
-    /// One step, over the pass's own volume, of a pass that a step over another volume cut. A unit command that is outstanding is waited out, since the stage is abandoned only with no command of it in the device; every other stage goes to the pass's end at once. The cut pass stages no write and no read-back and takes no proof, and an idle one stays idle.
+    /// Cuts a pass that started and has not ended, for an owner that hands a cut of its own on, and tells whether the pass still owes steps. From here on each step over the pass's own volume takes the way of [`cut_short`](Self::cut_short): the pass stages no further command, takes no proof and ends unpublished. A pass with no unit command in the device stands at its end's turn at once, so its next step ends the stage and then the pass in the storage, where the capture mutex is free; a unit command that is outstanding is waited out at the steps first. An idle pass and an ended one are left as they stand and owe no step. The call reads no clock, and a step is handed the reading its caller holds.
+    pub(crate) fn cut_off(&mut self) -> bool {
+        let reached = std::mem::replace(&mut self.reached, Stage::Ended);
+        self.reached = Self::cut_stage(reached);
+        let owes = !matches!(self.reached, Stage::Idle | Stage::Ended);
+        self.cut |= owes;
+        owes
+    }
+
+    /// The stage a cut pass stands at ahead of any step: its end's turn where it started and no unit command of it is in the device, and the stage it stood at otherwise.
+    fn cut_stage(reached: Stage) -> Stage {
+        match reached {
+            Stage::Walking(_) | Stage::Saving(_) | Stage::Encoding(_) => Stage::Finishing(None),
+            Stage::Unit(staged, Unit::Write(_) | Unit::Read(_)) | Stage::Proving(staged) => {
+                Stage::Finishing(Some(staged))
+            }
+            reached => reached,
+        }
+    }
+
+    /// One step, over the pass's own volume, of a pass that a step over another volume or its owner cut. A unit command that is outstanding is waited out, since the stage is abandoned only with no command of it in the device; every other stage goes to the pass's end at once ([`cut_stage`](Self::cut_stage)). The cut pass stages no write and no read-back and takes no proof, and an idle one stays idle.
     fn cut_short<D: Disk>(&mut self, volume: &mut RigVolume<'_, '_, D>, reached: Stage) -> Stage {
         match reached {
-            Stage::Idle => Stage::Idle,
-            Stage::Walking(_) | Stage::Saving(_) | Stage::Encoding(_) => Stage::Finishing(None),
             Stage::Unit(mut staged, unit @ (Unit::Written(_) | Unit::Reading(_))) => {
                 match volume.take_unit_for(&mut staged) {
                     None => Stage::Unit(staged, unit),
                     Some(_) => Stage::Finishing(Some(staged)),
                 }
             }
-            Stage::Unit(staged, Unit::Write(_) | Unit::Read(_)) | Stage::Proving(staged) => {
-                Stage::Finishing(Some(staged))
-            }
             Stage::Finishing(staged) => self.finish(staged),
-            Stage::Ended => Stage::Ended,
+            reached => Self::cut_stage(reached),
         }
     }
 

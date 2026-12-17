@@ -1,4 +1,4 @@
-//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need. It holds three: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with. This file is the form for this tree's cell, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures for the cell of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module calls these functions and writes none of these calls itself. The file holds nothing of the measure.
+//! The module's calls of the cell's items whose form differs between the two trees the module is built in, each as one function that takes what both forms need, but for one method of the cell's `Reads`, which is a macro that the kind's impl expands (`forward_located!`). It holds three such functions, `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, whether those values state the admitted directory by the numbers a tenure is asked with, and beside them the forward of `located`, which is that macro. This file is the form for this tree's cell, and the module's `mod` line names it. `cell_form.start.rs` holds the same functions with the same signatures, and the macro, for the cell of the start commit that the baseline's executor is built from, and the recipe of that executor copies it over this file when it lays the module over that tree. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. Every other file of the module calls these functions and writes none of these calls itself. The file holds nothing of the measure.
 
 use std::path::Path;
 
@@ -56,4 +56,47 @@ pub(super) fn scratch_base() -> std::path::PathBuf {
 /// The canonical form of `base` where only root and the cases' own user can rename an entry on the way to it: each directory from the root of the file system down to that form is owned by root or by that user with no write bit for its group and for others, or is sticky and root's. Where not, the first entry that the rule refuses. This tree's crate holds the rule as `scratch::checked`; the start commit's tree holds none, and its form states the same rule itself.
 pub(super) fn scratch_checked(base: &Path) -> Result<std::path::PathBuf, std::path::PathBuf> {
     crate::scratch::checked(base, crate::bind::fixture::euid())
+}
+
+/// The forward of `Reads::located`, which the kind's `Reads` impl in `admission.rs` expands as its last item; it is a macro since a method joins an impl only as an item of that impl. This tree's `Reads` holds `located`, which the read behind a release asks for the serial's controller. The binder answers it from its host's typed failure, which states a model or a PCI pair that could not be read as unread, and the read then checks the listing and asks again. The trait's default takes the failure from `resolved`'s text, which states neither as unread, and the read would end at that answer. The start commit's `Reads` ends at `resolved`, and its form of this macro expands to no item.
+macro_rules! forward_located {
+    () => {
+        fn located(
+            &self,
+            serial: &str,
+        ) -> Result<super::super::cell::binding::Resolved, super::super::cell::measure::Unlocated> {
+            super::super::cell::measure::Reads::located(&self.0, serial)
+        }
+    };
+}
+pub(super) use forward_located;
+
+mod located_tests {
+    use super::super::super::cell::binding::{BOOT, Binder, Host, INSTANCE};
+    use super::super::super::cell::measure::{MODEL, Reads};
+    use super::super::admission::Io2;
+    use super::super::tenure_tests::Dir;
+
+    /// The kind's steps answer `located` for a serial whose controller's model cannot be read as the binder does: unread by the model's name and not absent, so the read behind a release checks the listing and asks again, where the answer taken from `resolved`'s text would end it.
+    #[test]
+    fn the_kind_s_steps_locate_a_controller_of_an_unread_model_as_the_binder_does() {
+        const SERIAL: &str = "vol0123456789abcdef0";
+        let (root, state) = (Dir::new(), Dir::new());
+        let host = Host::rooted(root.path(), INSTANCE, BOOT);
+        let function = host.sys().join("bus/pci/devices/0000:00:1f.0");
+        let controller = host.sys().join("class/nvme/nvme1");
+        std::fs::create_dir_all(&function).unwrap();
+        std::fs::create_dir_all(&controller).unwrap();
+        std::fs::write(controller.join("serial"), format!("{SERIAL:<20}\n")).unwrap();
+        std::os::unix::fs::symlink(&function, controller.join("device")).unwrap();
+        let binder = Binder::new(host.clone(), state.path().to_owned());
+        let steps = Io2::over(Binder::new(host, state.path().to_owned()));
+        let binder_s = Reads::located(&binder, SERIAL).err();
+        let unread = binder_s
+            .as_ref()
+            .and_then(|unlocated| unlocated.unread.as_deref());
+        assert_eq!(unread, Some(MODEL), "premise: {binder_s:?}");
+        assert!(binder_s.as_ref().is_some_and(|unlocated| !unlocated.absent));
+        assert_eq!(Reads::located(&steps, SERIAL).err(), binder_s);
+    }
 }
