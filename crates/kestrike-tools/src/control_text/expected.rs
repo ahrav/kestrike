@@ -4,11 +4,11 @@
 //! see a `should_panic` that only an expansion adds. It reaches the attributes of the reader's
 //! item and those directly above the item's first line, and the inner attributes at the head of
 //! the function's body, which opens at the first `{` behind the header that stands outside the
-//! brackets of the signature. Among those, a `should_panic` in a form the read does not take
-//! gives [`ExpectedPanic::Unreadable`] and never reads as no attribute. Other code between an
-//! attribute and the function's header ends the run, and an attribute above it is not read.
-//! `const` or `extern "C"` on a line of its own is such code; `pub` and `async` on a line of
-//! their own belong to the header, so the attributes above them are read.
+//! brackets of the signature and behind no macro's name. Among those, a `should_panic` in a form
+//! the read does not take gives [`ExpectedPanic::Unreadable`] and never reads as no attribute.
+//! Other code between an attribute and the function's header ends the run, and an attribute
+//! above it is not read. `const` or `extern "C"` on a line of its own is such code; `pub` and
+//! `async` on a line of their own belong to the header, so the attributes above them are read.
 //!
 //! The text is the reader's. A root holds each included file in the place of its `include!`
 //! call, with no mark of where the file starts or ends: an attribute on the call reads as one of
@@ -216,7 +216,9 @@ fn pair(bytes: &[u8], at: usize) -> Option<usize> {
 /// Whether `code`, the masked code of an attribute, holds `should_panic` as an identifier of its
 /// own that no `::` precedes, plain or raw. A path that only ends in the word, as
 /// `kani::should_panic` or `kani::r#should_panic`, names another attribute, and so does a longer
-/// identifier that holds the word.
+/// identifier that holds the word. The word counts at every place of the attribute, since an
+/// attribute inside `cfg_attr` is one of its arguments: so it also counts as an argument of
+/// another attribute, as in `cfg(not(should_panic))`, which the read then calls unreadable.
 fn names(code: &str) -> bool {
     code.match_indices(SHOULD_PANIC).any(|(at, word)| {
         let head = &code[..at];

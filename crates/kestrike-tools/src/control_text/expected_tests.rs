@@ -188,6 +188,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             NoText,
         ),
         (
+            "the word as an option of a condition, which the read does not tell from an attribute",
+            "#[cfg(not(should_panic))]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "the word as the input of a macro in another attribute's value",
+            "#[doc = stringify!(should_panic)]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
             "in a comment above",
             "// #[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
             NoText,
