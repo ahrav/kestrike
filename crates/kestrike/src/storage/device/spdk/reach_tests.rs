@@ -3206,7 +3206,7 @@ unsafe impl Disk for Recording<'_> {
     }
 }
 
-type Cold<'s, 'a, 'l> =
+type NativeVolume<'s, 'a, 'l> =
     crate::storage::Volume<'s, 'a, crate::storage::test_platform::TestPlatform, Recording<'l>>;
 
 #[derive(Debug, Clone, Copy)]
@@ -3239,7 +3239,7 @@ fn overdue_probe<R>(
     bdf: &str,
     body: impl FnOnce(
         &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
-        &mut Cold<'_, '_, '_>,
+        &mut NativeVolume<'_, '_, '_>,
         Overdue,
     ) -> R,
 ) -> R {
@@ -3334,7 +3334,7 @@ struct Ticked {
     flag: bool,
 }
 
-fn ticked(volume: &mut Cold<'_, '_, '_>) -> Ticked {
+fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
     let polls =
         || SCRIPT.with_borrow(|script| (script.poll_limits.len(), script.poll_returns.len()));
     let (limits, returns) = polls();
@@ -3487,7 +3487,7 @@ fn root_reads() -> Vec<u64> {
     })
 }
 
-fn released_driver<'l>(mut volume: Cold<'_, '_, 'l>) -> SpdkDisk<'l, Scripted> {
+fn released_driver<'l>(mut volume: NativeVolume<'_, '_, 'l>) -> SpdkDisk<'l, Scripted> {
     SCRIPT.with_borrow_mut(|script| script.registers.clear());
     let mut attempts = 0;
     loop {
@@ -3511,7 +3511,7 @@ fn warm_overdue<R>(
     bdf: &str,
     body: impl FnOnce(
         &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
-        &mut Cold<'_, '_, '_>,
+        &mut NativeVolume<'_, '_, '_>,
         Overdue,
         std::collections::BTreeMap<u64, Vec<u8>>,
     ) -> R,
@@ -3638,8 +3638,8 @@ fn warm_overdue<R>(
 fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm()
  {
     use crate::storage::{IO_UNIT, MetadataOutcome, Readiness};
-    warm_overdue("0000:6a:00.2", |storage, volume, probe, copied| {
-        SCRIPT.with_borrow_mut(|script| script.spend.push_back(probe.cap));
+    warm_overdue("0000:6a:00.2", |storage, volume, overdue, copied| {
+        SCRIPT.with_borrow_mut(|script| script.spend.push_back(overdue.cap));
         let spent = ticked(volume);
         let (native, returned) = spent.native;
         assert!(
@@ -3648,9 +3648,9 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
         );
         assert_eq!(
             returned,
-            i32::try_from(native.min(probe.cap)).unwrap(),
+            i32::try_from(native.min(overdue.cap)).unwrap(),
             "premise: the native poll returned its effective budget min({native}, {})",
-            probe.cap
+            overdue.cap
         );
         assert_eq!(
             (
@@ -3680,12 +3680,12 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
         let applied = ticked(volume);
         assert_eq!(
             (applied.pick.tokens.clone(), applied.delivered, applied.flag),
-            (vec![probe.token], 1, false),
+            (vec![overdue.token], 1, false),
             "the next pick delivers the slot read's own token: {applied:?}"
         );
         assert_eq!(
             volume.report().metadata_done,
-            probe.metadata_done + 1,
+            overdue.metadata_done + 1,
             "the owner applies the slot read's terminal"
         );
         let mut out = Vec::with_capacity(16);
@@ -3761,8 +3761,8 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
             "the restored index finds each checkpoint object but the one the suffix removes"
         );
     });
-    let held = warm_overdue("0000:6a:00.3", |storage, volume, probe, _| {
-        SCRIPT.with_borrow_mut(|script| script.spend.push_back(probe.cap));
+    let held = warm_overdue("0000:6a:00.3", |storage, volume, overdue, _| {
+        SCRIPT.with_borrow_mut(|script| script.spend.push_back(overdue.cap));
         let spent = ticked(volume);
         let waited = (
             volume.metadata_outcome(),
@@ -3785,7 +3785,7 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
         );
         let owed = SCRIPT.with_borrow(|script| script.queued.len());
         let done = (volume.report().metadata_done)
-            .checked_sub(probe.metadata_done)
+            .checked_sub(overdue.metadata_done)
             .expect("the applied count only rises");
         (
             (spent.word, spent.flag, waited),
