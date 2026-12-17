@@ -704,6 +704,8 @@ pub(crate) struct Effected {
     pub(crate) stale: Option<(crate::net::ownership::Shard, super::Stale)>,
     /// Whether a read served the aim.
     pub(crate) stale_served: bool,
+    pub(crate) stall: Option<Option<VolumeId>>,
+    pub(crate) stalled: Option<(VolumeId, InstanceId)>,
 }
 
 /// A loop incarnation's crash boundary over the counted shared store: once the incarnation's arm fired, every read
@@ -987,6 +989,31 @@ impl Attacher for Effects<'_> {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
         use crate::failover::zone_loop::tests::world::AttachFault;
         self.sent[1] += 1;
+        let stalls = {
+            let effects = self.effects.borrow();
+            let armed = effects
+                .stall
+                .is_some_and(|only| only.is_none_or(|of| of == volume));
+            armed && !effects.dead && !self.down
+        };
+        if stalls {
+            {
+                let mut effects = self.effects.borrow_mut();
+                effects.calls += 1;
+                effects.stall = None;
+                effects.dead = true;
+                effects.stalled = Some((volume, instance));
+            }
+            let unlanded = AttachFault::Unknown { attached: false };
+            self.zone.faults.attach.push_front(unlanded);
+            return Attacher::attach(self.zone, volume, instance);
+        }
+        if !self.effects.borrow().dead
+            && !self.down
+            && super::held_attach::refuses(volume, instance)
+        {
+            self.zone.faults.attach.push_front(AttachFault::Refuse);
+        }
         let listed = |zone: &mut ZoneDouble| {
             ControlPlane::attachments(zone, &volume)
                 .ok()
@@ -1891,6 +1918,7 @@ impl Fleet<'_> {
         self.flip_across(r, &survey);
         let gate = StandbyGate::qualified();
         let effects = self.reconcilers[r].effects.clone();
+        effects.borrow_mut().stall = self.stall_armed(r);
         let commits = |fleet: &Self| -> Vec<usize> {
             let store = fleet.store.0.borrow();
             let keys = fleet
@@ -2033,6 +2061,10 @@ impl Fleet<'_> {
         self.recon.condition += condition;
         if dead && let Some(taken) = taken {
             self.crashed(r, taken);
+        }
+        let stalled = effects.borrow_mut().stalled.take();
+        if let Some((volume, instance)) = stalled {
+            self.stall_held(r, volume, instance);
         }
         self.retire_lost();
         let warm = !status.holds.warm_up;

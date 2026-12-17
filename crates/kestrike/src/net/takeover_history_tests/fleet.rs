@@ -132,6 +132,7 @@ pub(crate) mod draws;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
+pub(crate) mod held_attach;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
@@ -154,6 +155,8 @@ mod driven;
 mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod held_attach_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
@@ -3566,6 +3569,7 @@ enum Purpose {
     Degraded,
     /// A GET of the drawn cycles' background workload (`cycles::Work`).
     Background,
+    Probe,
 }
 
 pub(super) struct Flight {
@@ -4708,11 +4712,13 @@ impl<'c> Fleet<'c> {
         if self.repairs() {
             self.reconcile_round();
         }
+        self.stall_land();
         self.publish_listings();
         self.advance_clocks(live);
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.stall_probe(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
@@ -4764,6 +4770,10 @@ impl<'c> Fleet<'c> {
             let dropped = (live[flight.at].as_ref()).is_none_or(|s| s.tenure != flight.tenure);
             if flight.purpose == Purpose::Background && dropped {
                 self.interrupt(flight);
+                continue;
+            }
+            if flight.purpose == Purpose::Probe && dropped {
+                held_attach::interrupted();
                 continue;
             }
             let serving = live[flight.at].as_mut().expect("a flight's shard serves");
@@ -4942,6 +4952,7 @@ impl<'c> Fleet<'c> {
             }
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
+            Purpose::Probe => held_attach::settled(served, missing),
             Purpose::Neighbour | Purpose::Beside => {
                 self.neighbours.push(Settled {
                     at,
@@ -5034,14 +5045,15 @@ impl<'c> Fleet<'c> {
 
     fn drain(&mut self, live: &mut Live<'_>) -> Result<(), Stopped> {
         self.turns_while(live, (None, "a GET's outcome"), |fleet, _| {
-            !fleet.flights.is_empty()
+            (fleet.flights.iter()).any(|flight| flight.purpose != Purpose::Probe)
         })
     }
 
     /// [`Fleet::drain`] of every GET but the drawn cycles' background ones.
     fn drain_foreground(&mut self, live: &mut Live<'_>) -> Result<(), Stopped> {
         self.turns_while(live, (None, "a GET's outcome"), |fleet, _| {
-            (fleet.flights.iter()).any(|flight| flight.purpose != Purpose::Background)
+            let kept = [Purpose::Background, Purpose::Probe];
+            (fleet.flights.iter()).any(|flight| !kept.contains(&flight.purpose))
         })
     }
 
