@@ -411,9 +411,10 @@ fn unresolved_publishes_hold_their_slots_however_long_they_stay_unresolved() {
 /// acknowledged insert: the seal's cut is the late cut. Capture 2's Publish carries that cut, the store holds it and
 /// its caller sees an unknown outcome. A second insert lands at the late cut. Behind the tenure the store applies the
 /// held Publish: the record names capture 2 with the late cut and the tenure's suffix, and a successor's bump of the
-/// attempt count keeps all three. A reader under the successor's session loads exactly capture 2's entries and the
-/// insert at the cut: capture 2 is synthetic and holds no entry for the insert below its cut. The same image read by
-/// the same name and ancestry from the earlier cut, 0, loads the insert below the late cut as well.
+/// attempt count keeps all three. A reader under the session that the acknowledged bump activates loads exactly
+/// capture 2's entries and the insert at the cut, in an installable load that withholds nothing: capture 2 is
+/// synthetic and holds no entry for the insert below its cut. The same image read by the same name and ancestry from
+/// the earlier cut, 0, loads the insert below the late cut as well, and that load is installable too.
 #[test]
 fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
     let layout = wide();
@@ -511,7 +512,7 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
 
     let mut successor = client(&store);
     let current = read(&mut successor);
-    successor.bump(&current).unwrap();
+    let acknowledged = successor.bump(&current).unwrap();
     let bumped = stored(&store).1;
     assert_eq!(
         bumped,
@@ -521,19 +522,45 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
         },
         "the bump moves the attempt count alone: the name, the cut and the ancestry stay"
     );
-    let successor_session = (bumped.generation.get() << 32) | (2 * u64::from(bumped.attempts));
+    assert_eq!(
+        acknowledged.committed().value(),
+        &bumped,
+        "the bump acknowledges the record the store holds"
+    );
+    let successor_session = crate::storage::Session::activate(acknowledged)
+        .expect("the acknowledged bump activates a session")
+        .get();
+    assert!(
+        successor_session > SESSION,
+        "the bump activates a session later than the tenure's"
+    );
 
+    // The journal's report decides whether a load installs; `whole` reads the slot's damage, the verdict and the
+    // entries alone.
+    let installable = |slot: SlotLoad| {
+        assert!(
+            slot.installable(),
+            "the journal's replay is installable: {:?}",
+            slot.suffix
+        );
+        assert_eq!(
+            (slot.slot_withheld, slot.suffix.withheld.len()),
+            (0, 0),
+            "the load withholds no slot entry and no journal entry"
+        );
+        whole(slot)
+    };
     let from_late_cut: Vec<_> = entries.into_iter().chain([insert_at_cut]).collect();
     let load = recovered_with_suffix(&store, &layout, &bytes, successor_session);
     assert!(
-        whole(load) == GuardedLoad::Warm(canonical(from_late_cut.clone())),
+        installable(load) == GuardedLoad::Warm(canonical(from_late_cut.clone())),
         "the load is the late-named capture's entries and the insert at its cut"
     );
     let from_earlier_cut: Vec<_> = from_late_cut.into_iter().chain([insert_below]).collect();
     let manifest = (second, before.cut, bumped.ancestry.as_slice());
     let earlier = loaded_from(&layout, &bytes, manifest, successor_session);
     assert!(
-        whole(earlier) == GuardedLoad::Warm(canonical(from_earlier_cut)),
+        installable(earlier) == GuardedLoad::Warm(canonical(from_earlier_cut)),
         "control: a read from the earlier cut loads the insert below the late-named cut"
     );
 }
