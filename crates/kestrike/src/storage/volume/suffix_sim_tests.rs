@@ -198,9 +198,14 @@ fn expiring<'s, 'a>(
 }
 
 /// Ticks until the journal cell holds the command of the block of LSN `lsn`, staged or submitted, and returns the
-/// token of the last write the device accepted, of any region, or `None` when eight ticks stage no such command.
-/// Where the device accepted no write of the block before the call, the unit that write names shows whether it is
-/// the block's first write, still pending; the callers outside this module check it.
+/// token of the last write in the device's capture, of any region, or `None` when eight ticks stage no such
+/// command. In a capture that has not overflowed, that write is the last the device accepted. Where the device
+/// accepted no write of the block before the call, the unit that write names shows whether it is the block's first
+/// write, still pending; the callers outside this module check it.
+///
+/// # Panics
+///
+/// When the journal cell holds the block's command and the capture holds no write.
 pub(in crate::storage::volume) fn first_write(
     dev: &mut Device<'_, '_>,
     lsn: u64,

@@ -24,12 +24,13 @@
 //! `observe` reads every value before the fixtures drop and asserts nothing about the property, so a failed
 //! expectation ends the test with a result line. Its own `expect`s cover only the steps before the fault.
 //!
-//! The tenure is `warm::sim_tests::tenure` and the ticks are `bootstrap_tests::tick`. The block's first write is
-//! the one `first_write` of `warm::suffix_sim_tests` returns, which `warm::sim_tests` hands on; its ticks also
-//! release a parked helper pool's terminals, and this tenure parks none. `first_write` returns the last write the
-//! device accepted, of any region, so `observe` holds the token to the block's unit among the delta region's
-//! writes: the check shows that the write is the block's. `observe` faults the write itself, after it read the
-//! write's bytes: `fail_first_write` of `warm::suffix_sim_tests` hands back neither the token nor the bytes.
+//! The tenure is `warm::sim_tests::tenure` and `observe`'s own ticks are `bootstrap_tests::tick`. The block's
+//! first write is the one `first_write` of `warm::suffix_sim_tests` returns, which `warm::sim_tests` hands on; it
+//! ticks through `warm::tests::tick`, which also releases a parked helper pool's terminals, and this tenure parks
+//! none. `first_write` returns the last write in the device's capture, of any region, so `observe` holds the token
+//! to the block's unit among the delta region's writes: the check shows that the write is the block's. `observe`
+//! faults the write itself, after it read the write's bytes: `fail_first_write` of `warm::suffix_sim_tests` hands
+//! back neither the token nor the bytes.
 
 use std::sync::atomic::Ordering;
 
