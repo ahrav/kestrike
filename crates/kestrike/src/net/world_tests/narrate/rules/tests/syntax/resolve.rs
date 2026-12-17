@@ -519,6 +519,19 @@ impl Corpus {
             match event {
                 Event::Const {
                     name,
+                    local: false,
+                    string_type: true,
+                    conditional: true,
+                    ..
+                } => {
+                    return Err(self.diagnostic(
+                        file,
+                        site,
+                        &format!("conditional rule constant {name}"),
+                    ));
+                }
+                Event::Const {
+                    name,
                     value: Some(value),
                     local: false,
                     ..
@@ -1786,6 +1799,22 @@ impl<'a> Solver<'a> {
                         {
                             // A module-scope import of `last` or `*` in the
                             // target module can bind `last` to the helper.
+                            self.error(
+                                file,
+                                site,
+                                &format!("cannot resolve helper path {}", path.join("::")),
+                            );
+                        } else if !function.method
+                            && self.corpus.same_root(file, owner)
+                            && aliases.iter().flatten().any(|module| {
+                                self.corpus.reexports(module, last)
+                                    && self.corpus.declares_function(file, module, last)
+                                        != Some(true)
+                            })
+                        {
+                            // An alias of a module that imports `last` or
+                            // `*` can bind `last` to the helper. A definite
+                            // function of that module shadows its globs.
                             self.error(
                                 file,
                                 site,

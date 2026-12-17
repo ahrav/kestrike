@@ -175,6 +175,20 @@ fn conditional(attrs: &[Attribute]) -> bool {
     Attributes::read(attrs).is_ok_and(|attrs| attrs.conditional)
 }
 
+fn boolean(expr: &Expr) -> bool {
+    use syn::BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
+    match peel(expr) {
+        Expr::Lit(node) => matches!(node.lit, Lit::Bool(_)),
+        Expr::Binary(node) => matches!(
+            node.op,
+            Eq(_) | Ne(_) | Lt(_) | Le(_) | Gt(_) | Ge(_) | And(_) | Or(_)
+        ),
+        Expr::Unary(node) => matches!(node.op, syn::UnOp::Not(_)) && boolean(&node.expr),
+        Expr::MethodCall(call) => call.method.unraw() == "any",
+        _ => false,
+    }
+}
+
 fn type_ends(ty: &syn::Type, expected: &str) -> bool {
     match ty {
         syn::Type::Paren(ty) => type_ends(&ty.elem, expected),
@@ -325,7 +339,7 @@ struct Index {
     observing_return: bool,
     block: Option<(super::Place, super::Place)>,
     scopes: Vec<Scope>,
-    block_functions: BTreeMap<usize, usize>,
+    block_functions: BTreeMap<*const Signature, usize>,
     attribute_owners: BTreeMap<usize, usize>,
     /// The inline modules that enclose the visited node, outermost first.
     /// Each entry pairs the module's declaration part with the identity
@@ -349,6 +363,9 @@ struct Index {
     /// Whether an enclosing impl stands under a `cfg` predicate the scan
     /// cannot decide.
     conditional_impl: bool,
+    /// Whether the file or an enclosing item stands under a `cfg` predicate
+    /// the scan cannot decide.
+    conditional_item: bool,
     impl_owner: Option<Vec<String>>,
     /// The names of the macros whose parsed inputs enclose the visited
     /// node, outermost first.
@@ -398,6 +415,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         is_violation_impl: false,
         is_trait_impl: false,
         conditional_impl: false,
+        conditional_item: false,
         impl_owner: None,
         macro_names: Vec::new(),
         macro_block: None,
@@ -1123,7 +1141,7 @@ impl Index {
         }
         let id = self
             .block_functions
-            .remove(&sig.ident.span().byte_range().start)
+            .remove(&std::ptr::from_ref(sig))
             .unwrap_or_else(|| self.register(attrs, sig, visible, associated));
         let previous = self.function.replace(id);
         let saved_return = std::mem::replace(&mut self.observing_return, false);
@@ -1352,6 +1370,8 @@ impl Index {
     }
 
     fn active_item(&mut self, item: &Item) {
+        let enclosing = self.conditional_item;
+        self.conditional_item |= conditional(item_attrs(item));
         if let Item::Verbatim(tokens) = item {
             if self.verbatim_active(tokens) {
                 // The scan reads no import it cannot parse, so such an
@@ -1364,6 +1384,7 @@ impl Index {
         } else {
             visit::visit_item(self, item);
         }
+        self.conditional_item = enclosing;
     }
 
     fn constant(
@@ -1400,6 +1421,7 @@ impl Index {
 impl<'ast> Visit<'ast> for Index {
     fn visit_file(&mut self, file: &'ast syn::File) {
         self.test_gated = Attributes::test_only(&file.attrs);
+        self.conditional_item = conditional(&file.attrs);
         for attr in &file.attrs {
             self.visit_attribute(attr);
         }
@@ -1626,7 +1648,7 @@ impl<'ast> Visit<'ast> for Index {
             &item.expr,
             &item.ty,
             !self.scopes.is_empty(),
-            conditional(&item.attrs),
+            self.conditional_item || conditional(&item.attrs),
         );
         visit::visit_item_const(self, item);
     }
@@ -2157,15 +2179,18 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        let saved = self.owner;
+        let first = self.file.found.len();
+        self.inspect_meta(&attr.meta, attr.span());
         if let Some(owner) = self
             .attribute_owners
             .remove(&attr.span().byte_range().start)
         {
-            self.owner = owner;
+            for (site, event) in &mut self.file.found[first..] {
+                if matches!(event, Event::Opaque { .. }) {
+                    site.owner = owner;
+                }
+            }
         }
-        self.inspect_meta(&attr.meta, attr.span());
-        self.owner = saved;
     }
 
     fn visit_pat(&mut self, pat: &'ast Pat) {
@@ -2182,6 +2207,18 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
         if self.active(&field.attrs) {
             visit::visit_field_pat(self, field);
+        }
+    }
+
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        if self.active(&field.attrs) {
+            visit::visit_field(self, field);
+        }
+    }
+
+    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+        if self.active(&variant.attrs) {
+            visit::visit_variant(self, variant);
         }
     }
 
@@ -3027,8 +3064,8 @@ impl Index {
                         !matches!(item.vis, Visibility::Inherited),
                         false,
                     );
-                    let offset = item.sig.ident.span().byte_range().start;
-                    self.block_functions.insert(offset, id);
+                    self.block_functions
+                        .insert(std::ptr::from_ref(&item.sig), id);
                     if attrs.conditional {
                         // The name holds this function in some builds and
                         // the outer binding in the rest.
@@ -3233,7 +3270,9 @@ impl Index {
             Expr::Call(call) if matches!(peel(&call.func), Expr::Path(path) if self.option_variant(path, "Some")) => {
                 self.active_args(&call.args)
             }
-            Expr::MethodCall(call) if call.method.unraw() == "then_some" => {
+            Expr::MethodCall(call)
+                if call.method.unraw() == "then_some" && boolean(&call.receiver) =>
+            {
                 self.push(
                     call.method.span(),
                     Event::Library {
