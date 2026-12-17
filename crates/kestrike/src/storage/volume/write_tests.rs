@@ -1772,9 +1772,9 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
 
 /// The siblings' terminals behind the fill's end. Both payload commands are held beside the header's and released
 /// one at a time once the owner has aborted the fill, so a failed and then a written terminal reach the write set
-/// of an ended fill while the header's command is still at the device. Those terminals release nothing and free
-/// no set: behind each of them the slot counts one right and the volume keeps the write set, and behind both
-/// service holds the slot and the reservations lie outside the fill's extent. The held write then ends in the
+/// of an ended fill while the header's command is still at the device. Those terminals release no slot right and
+/// free no write set: behind each of them the slot counts one right and the volume keeps the write set, and behind
+/// both service holds the slot and the reservations lie outside the fill's extent. The held write then ends in the
 /// injected failed status, which releases the right, and a fill of the same size under another key takes the
 /// extent. None of the three terminals behind the fill's end changes what a recovery reads, judged behind each
 /// in turn. The written sibling's recorded attempt lies on the range its command submitted, the media differs
@@ -1798,14 +1798,15 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_late_sibling_
 /// The siblings' terminals behind the first service pass. Both payload commands are held beside the header's
 /// through the abort and one service pass, which returns nothing and holds the slot, and are then released one at
 /// a time, so a failed and then a written terminal reach the write set of an ended fill whose slot service has
-/// passed over. Those terminals release nothing and free no set: behind each of them the slot counts one right and
-/// the volume keeps the write set, the service pass behind both holds the slot again, and the reservations lie
-/// outside the fill's extent. The hold's readings keep both passes around the two terminals, so this order is
-/// told from the one that runs the terminals ahead of the one pass. The held write then ends written, which
-/// releases the right, and a fill of the same size under the ended fill's key takes the extent. None of the three
-/// terminals behind the fill's end changes what a recovery reads, judged behind each in turn. The recorded
-/// attempts of the written sibling and of the held command each lie on the range their command submitted, the
-/// media differs across each of those terminals by its attempt alone, and no byte differs across the failed one.
+/// passed over. Those terminals release no slot right and free no write set: behind each of them the slot counts
+/// one right and the volume keeps the write set, the service pass behind both holds the slot again, and the
+/// reservations lie outside the fill's extent. The hold's readings keep both passes around the two terminals, so
+/// this order is told from the one that runs the terminals ahead of the one pass. The held write then ends
+/// written, which releases the right, and a fill of the same size under the ended fill's key takes the extent.
+/// None of the three terminals behind the fill's end changes what a recovery reads, judged behind each in turn.
+/// The recorded attempts of the written sibling and of the held command each lie on the range their command
+/// submitted, the media differs across each of those terminals by its attempt alone, and no byte differs across
+/// the failed one.
 #[test]
 fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_terminals_behind_a_service() {
     under_each_layout(|layout| {
