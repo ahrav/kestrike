@@ -74,6 +74,14 @@
 //! the context pins, pays its guard bundle and hash charge, searches,
 //! validates and acquires under its own bracket exactly as an unrouted
 //! lookup does.
+//!
+//! A key that arrives outside a window takes its context from
+//! [`lone`](Preparation::lone), which derives the key's route at once and
+//! requests the lines the lookup's own derivation requests, the base
+//! bucket's and the placement window's records. The caller's work between
+//! the key's arrival and its lookup overlaps those misses, and the lookup
+//! starts from the route, so the key is hashed once. The ring takes no
+//! part in it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -135,6 +143,27 @@ impl<'s, P: Platform> PreparedLookup<'s, P> {
             origin,
             key: *key,
             route: None,
+        }
+    }
+
+    /// The context of a lookup of `key` that no window prepared, with the
+    /// key's route derived now and the lines the lookup's own derivation
+    /// hints requested ([`Storage::route_hinted`]): the base bucket's lines
+    /// and the record lines of the key's placement window. The caller's
+    /// work between this call and the lookup then runs while those lines
+    /// arrive, and the lookup starts from the route and hashes nothing.
+    /// This call reads no bucket and no record, pins nothing and charges
+    /// nothing; the lookup that consumes the context pays the hash charge.
+    /// A storage with no index, or an index with no enabled shard, gives
+    /// the context [`scalar`](Self::scalar) gives.
+    pub(super) fn ahead(origin: &'s Storage<P>, key: &Key) -> Self {
+        let route = origin
+            .index()
+            .and_then(|index| origin.route_hinted(index, key));
+        Self {
+            origin,
+            key: *key,
+            route,
         }
     }
 
@@ -354,6 +383,16 @@ impl<'s, P: Platform> Preparation<'s, P> {
     /// route, for a lookup no window prepared.
     pub(crate) fn scalar(&self, key: &Key) -> PreparedLookup<'s, P> {
         PreparedLookup::scalar(self.origin, key)
+    }
+
+    /// A lookup context for `key` over this preparation's storage for a
+    /// lookup no window prepared, its route derived and its search lines
+    /// hinted by this call, as [`PreparedLookup::ahead`] states. A caller
+    /// with work between a key's arrival and its lookup, such as its
+    /// frame's authentication, calls this before that work. The ring is
+    /// left as it is.
+    pub(crate) fn lone(&self, key: &Key) -> PreparedLookup<'s, P> {
+        PreparedLookup::ahead(self.origin, key)
     }
 
     /// The lookup context for `key` at `ordinal`: the entry derived for that

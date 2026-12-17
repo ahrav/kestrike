@@ -117,7 +117,7 @@ fn inject_gets(scene: &mut Scene<'_, '_>, peer: usize, headers: &[Header], packe
 /// eight, under batches below, equal to and above the index's batch limit
 /// and limits of one and zero, the receiving poll prepares its GETs in
 /// successive windows of at most `min(batch, limit)`, with a lone GET left
-/// to the scalar path, and submits one read command per GET
+/// outside every window, and submits one read command per GET
 /// it received while the volume's six read commands last, and the GETs
 /// past the batch submit theirs in the polls that receive them. The seventh and eighth
 /// GETs of a full burst find every read command taken: each is admitted and
@@ -137,7 +137,7 @@ fn every_ready_get_submits_its_first_command_in_the_receiving_poll() {
                 let first = width.min(4).min(share) + width.saturating_sub(4).min(share);
                 // The receive's GETs are contiguous: they form successive
                 // windows of `C = min(batch, limit)`, and a final run of one
-                // takes the scalar path.
+                // forms no window.
                 let capacity = (batch as usize).min(batch_max);
                 let (count, gets) = run_windows(first, capacity);
                 let now = scene.owner.windows();
@@ -733,7 +733,7 @@ pub(super) fn derivations() -> usize {
 
 /// A window hashes each of its keys once, ahead of that key's lookup, and
 /// each lookup starts from its prepared route without hashing again; a
-/// lone GET derives its own route. Four hits from one peer form one window of four.
+/// lone GET's key is hashed once as well. Four hits from one peer form one window of four.
 /// The packed arm sends the four hits as one datagram: each frame's key is
 /// hashed as often as the same frame's alone.
 #[test]
@@ -763,6 +763,54 @@ fn window_hashes_each_key_once(packed: bool) {
         scene.polls(1);
         assert_eq!(scene.owner.windows(), windows(1, 4));
         assert_eq!(derivations(), 1);
+    });
+}
+
+/// A GET frame that no window holds has its key hashed once, as its
+/// handling begins and before its tag is compared, and its lookup starts
+/// from that route. A lone GET whose tag fails to verify derives one route
+/// and hints its search lines, then is dropped unauthenticated before any
+/// lookup. A lone GET that verifies derives one route, its lookup hashes
+/// nothing more, and its read's first command is submitted in the
+/// receiving poll.
+#[test]
+fn a_lone_get_derives_its_route_before_its_tag_is_compared() {
+    use crate::storage::prefetch::READ_HINTS;
+    windowed(8, 8, |mut scene| {
+        let unauthenticated = super::DropReason::Unauthenticated as usize;
+        let (before, lookups) = (submitted(&scene.control), scene.owner.lookups());
+        let dropped = scene.owner.report().dropped_by[unauthenticated];
+        let forged = scene.get(0, request(0, 1), 1);
+        let mut datagram = scene.sealed(0, &forged, &[], |_| {});
+        // The tag is the header's last sixteen bytes, and a GET has no body.
+        *datagram.last_mut().expect("a header") ^= 1;
+        scene.nets[0].borrow_mut().inject(1, &datagram);
+        let hints = READ_HINTS.with(std::cell::Cell::get);
+        derivations();
+        scene.polls(1);
+        assert_eq!(scene.owner.windows(), windows(0, 0));
+        assert_eq!(
+            scene.owner.report().dropped_by[unauthenticated] - dropped,
+            1
+        );
+        assert_eq!(
+            derivations(),
+            1,
+            "the route is derived before the tag is compared"
+        );
+        assert!(
+            READ_HINTS.with(std::cell::Cell::get) > hints,
+            "the route's search lines are hinted"
+        );
+        assert_eq!(scene.owner.lookups() - lookups, 0);
+
+        let get = scene.get(0, request(1, 1), 1);
+        scene.inject(0, &get);
+        scene.polls(1);
+        assert_eq!(scene.owner.windows(), windows(0, 0));
+        assert_eq!(derivations(), 1, "the lookup starts from the frame's route");
+        assert_eq!(scene.owner.lookups() - lookups, 1);
+        assert_eq!(submitted(&scene.control) - before, 1);
     });
 }
 
