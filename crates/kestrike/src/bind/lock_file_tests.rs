@@ -1,6 +1,8 @@
 //! The owner lock's file is its directory's owner's alone, and a held lock refuses with one text.
 //!
-//! - LOCK-FILE: `OwnerLock::acquire` makes `bind.lock` with mode `0o600`, refuses on the descriptor it opened
+//! - LOCK-FILE: `OwnerLock::acquire` opens `bind.lock` and makes none; where none stands, a caller that is
+//!   the directory's owner makes it, with mode `0o600`, and any other caller is refused with nothing made.
+//!   It refuses on the descriptor it opened
 //!   a lock file whose owner is another user than the opened directory's, and sets the mode of a lock file it
 //!   opened to `0o600` where it reads another, ahead of the lock's attempt, so a lock file a wider mode was
 //!   left on is tightened by the acquisition that opens it, whether that acquisition takes the lock or its
@@ -46,20 +48,64 @@ fn a_new_lock_file_reads_mode_0600() {
     assert_eq!(second.unwrap(), 0o600, "the lock file as found");
 }
 
-/// A lock file reads mode `0o600` as `acquire` makes it: the call here is refused for the file's owner, which it
-/// reads on the descriptor it opened, ahead of the lock's attempt and of the mode's change. Under a umask that
-/// clears the group's and the others' bits a file made with `0o666` reads `0o600` as well, and the case does
-/// not tell the two.
+/// A lock file reads mode `0o600` as `acquire` makes it: the case reads the entry's mode behind the open that
+/// makes the file and ahead of the change of mode, through the step `acquire` makes between the two. Under a
+/// umask that clears the group's and the others' bits a file made with `0o666` reads `0o600` as well, and the
+/// case does not tell the two.
 #[test]
 fn a_lock_file_reads_mode_0600_as_made_ahead_of_the_lock() {
     let dir = scratch("made");
     let _live = Live::enter();
-    let made = OwnerLock::acquire_expecting_owner(&dir, euid().wrapping_add(1)).map(drop);
-    let as_made = fs::metadata(dir.join("bind.lock")).map(|found| found.mode() & 0o7777);
+    let read = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (as_made, entry) = (std::rc::Rc::clone(&read), dir.join("bind.lock"));
+    let ahead = super::replay_control::ahead_of("ownerLockMode", move || {
+        let found = fs::metadata(&entry).map(|found| found.mode() & 0o7777);
+        as_made.set(found.ok());
+    });
+    let made = OwnerLock::acquire(&dir).map(drop);
+    drop(ahead);
     let _ = fs::remove_dir_all(&dir);
-    let refusal = made.as_ref().err().and_then(LockOwnerRefusal::of);
-    assert!(refusal.is_some(), "the refusal precedes the lock: {made:?}");
-    assert_eq!(as_made.ok(), Some(0o600), "the lock file as made");
+    made.expect("the acquisition that makes the lock file takes it");
+    assert_eq!(read.get(), Some(0o600), "the lock file as made");
+}
+
+/// A caller that is another user than the directory's owner makes no lock file: in a directory that holds no
+/// `bind.lock`, an acquisition held to the next user ID as the directory's owner is refused with
+/// `PermissionDenied`, carries no refusal of a file's owner, and leaves the directory empty. The control, the
+/// same directory acquired against its own owner, makes the lock file and takes it; an acquisition held to
+/// the next user ID then opens the file that stands and is refused for its owner, with the file left.
+#[test]
+fn a_caller_that_is_not_the_directory_s_owner_leaves_no_lock_file_behind_its_refusal() {
+    let dir = scratch("absent");
+    let _live = Live::enter();
+    let own = euid();
+    let other = own.wrapping_add(1);
+    let entries = || fs::read_dir(&dir).unwrap().count();
+    let refused = OwnerLock::acquire_expecting_owner(&dir, other).map(drop);
+    let left = entries();
+    let made = OwnerLock::acquire(&dir).map(drop).map(|()| mode(&dir));
+    let stands = OwnerLock::acquire_expecting_owner(&dir, other).map(drop);
+    let kept = entries();
+    let _ = fs::remove_dir_all(&dir);
+    let kind = refused.as_ref().err().map(io::Error::kind);
+    assert_eq!(kind, Some(io::ErrorKind::PermissionDenied), "{refused:?}");
+    let of_file = refused.as_ref().err().and_then(LockOwnerRefusal::of);
+    assert_eq!(of_file, None, "no file's owner is refused: {refused:?}");
+    let said = refused.err().map(|error| error.to_string());
+    let absent = format!(
+        "the directory of user {other} holds no lock file bind.lock, and user {own} makes none there"
+    );
+    assert_eq!(said, Some(absent));
+    assert_eq!(left, 0, "the refused call made no file");
+    let made = made.expect("the control: the directory's owner makes the lock file");
+    assert_eq!(made, 0o600, "the control: the lock file as made and taken");
+    let refusal = stands.as_ref().err().and_then(LockOwnerRefusal::of);
+    let expected = LockOwnerRefusal {
+        owner: own,
+        directory: other,
+    };
+    assert_eq!(refusal, Some(expected), "{stands:?}");
+    assert_eq!(kept, 1, "the lock file that stood is left");
 }
 
 /// A lock file whose owner is another user than the one it is held to is refused with `LockOwnerRefusal`,
