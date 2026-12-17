@@ -567,13 +567,19 @@ pub(super) fn admitted(var: Var<'_>, base: &Base, ordinal: u64) -> Result<hold::
 /// later command finds states a start that left both. A start draws its ordinal above every start record that
 /// stands, behind its words' reading, so the start it holds the header to is an earlier one.
 ///
+/// A command that finds no writes record would begin it, as the cycle's first tenure under the instant. For
+/// that command `written` holds the cycle instead ([`unpreceded`]): no start that stands entered a tenure.
+/// A start has drawn no ordinal yet, so every tenure record that stands is an earlier start's.
+///
 /// # Errors
 ///
 /// [`instant::refused`] with the start the record states and the record of it that does not stand or read, or
-/// that is another start's than the one the header states.
+/// that is another start's than the one the header states; and as [`unpreceded`].
 pub(super) fn written(armed: hold::Armed, base: &Base) -> Result<hold::Armed, String> {
-    let hold::Armed::Later(_, writer) = armed else {
-        return Ok(armed);
+    let writer = match armed {
+        hold::Armed::Later(_, writer) => writer,
+        hold::Armed::First(_) => return unpreceded(armed, base, u64::MAX),
+        hold::Armed::Nothing => return Ok(armed),
     };
     let dir = base.state.as_path();
     let stands = started(dir, writer, base).and_then(|_| entered(dir, writer, base));
@@ -595,18 +601,56 @@ fn unwritten(writer: u64, why: &str) -> String {
     instant::refused(&rule)
 }
 
-/// `earlier` refuses, for the owner of the start `ordinal`, a writes record that [`written`] refuses or whose
-/// header states the owner's own start or a later one. The cell's owner enters a start at most once, and a
-/// cycle's starts are numbered in their order, so the record a later tenure finds states an earlier start.
+/// `unpreceded` holds a command that would begin the writes record to the cycle's first tenure: no start below
+/// `ordinal` entered a tenure of `base`'s run and cycle, by the cell's tenure records ([`hold::preceded`]).
+/// Behind an earlier entered tenure with no writes record, the record that tenure began is lost, or the tenure
+/// ended ahead of its record or ran under no instant. The tenure records do not tell these apart, and a record
+/// begun now would state this tenure's writes alone over a device that may hold the earlier tenure's: the
+/// command begins none and is refused. Every other `armed` passes as it is.
 ///
 /// # Errors
 ///
-/// As [`written`], and [`instant::refused`] with the start the record states where it is no earlier one.
+/// [`instant::refused`] with the earlier start that entered a tenure, or with the tenure record below
+/// `ordinal` that does not read or is not the run's and cycle's.
+fn unpreceded(armed: hold::Armed, base: &Base, ordinal: u64) -> Result<hold::Armed, String> {
+    let hold::Armed::First(_) = armed else {
+        return Ok(armed);
+    };
+    let quiet = super::authority::QUIET;
+    let rule = match hold::preceded(&base.state, base, ordinal) {
+        Ok(None) => return Ok(armed),
+        Ok(Some(earlier)) => format!(
+            "no {WRITES} stands and the start {earlier} entered a tenure of this cycle: the record of the \
+             cycle's first tenure is lost or was never begun, and a later start begins none in its place; a \
+             wipe begins a cycle, only {quiet}"
+        ),
+        Err(why) => format!(
+            "no {WRITES} stands beside a tenure record this cycle cannot place: {why}; a wipe removes it \
+             ahead of a cycle's first start, only {quiet}"
+        ),
+    };
+    Err(instant::refused(&rule))
+}
+
+/// `earlier` refuses, for the owner of the start `ordinal`, a writes record that [`written`] refuses or whose
+/// header states the owner's own start or a later one. The cell's owner enters a start at most once, and a
+/// cycle's starts are numbered in their order, so the record a later tenure finds states an earlier start.
+/// An owner that finds no writes record would begin it, and is held to the cycle's first tenure: no start
+/// below its own entered a tenure ([`unpreceded`]). The owner publishes its own tenure record behind this
+/// admission.
+///
+/// # Errors
+///
+/// As [`written`] and [`unpreceded`], and [`instant::refused`] with the start the record states where it is
+/// no earlier one.
 pub(super) fn earlier(
     armed: hold::Armed,
     base: &Base,
     ordinal: u64,
 ) -> Result<hold::Armed, String> {
+    if let hold::Armed::First(_) = armed {
+        return unpreceded(armed, base, ordinal);
+    }
     match written(armed, base)? {
         hold::Armed::Later(_, writer) if writer >= ordinal => {
             let why = format!("this owner is of the start {ordinal}");

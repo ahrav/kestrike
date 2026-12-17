@@ -51,7 +51,9 @@ refused. The gated attach makes no read of its own ahead of the cache, so each s
 cell-writes of another run, cycle or instant, one that opens with no header and one that states a start whose
 start record or tenure record does not stand, or whose start record is not the one its header states by its
 digest, exit 2; so does, at the owner, one that states the owner's own
-start or a later one. A start that finds its cycle's cell-writes and runs its bind step reads each piece a
+start or a later one. A start and an owner that find no cell-writes behind an earlier start's tenure record
+exit 2 as well: the record of the cycle's first tenure is lost or was never begun, and a later start begins
+none in its place. A start that finds its cycle's cell-writes and runs its bind step reads each piece a
 completed write left on the device, ahead of its bind or, where the kernel's node gives no read, through its
 owner's driver ahead of the cache, a road that gives no read on a cell while that driver stands under the
 medium gate, and writes cell-reading. The gated check then prints a passing result of the
