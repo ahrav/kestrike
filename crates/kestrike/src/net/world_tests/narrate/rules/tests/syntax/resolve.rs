@@ -1079,8 +1079,10 @@ impl<'a> Solver<'a> {
                         } else {
                             usize::MAX
                         };
-                        beside_file |=
-                            other != file && target == group && self.corpus.same_root(file, other);
+                        let module = qualified.as_ref().unwrap_or(&group);
+                        beside_file |= other != file
+                            && &target == module
+                            && self.corpus.same_root(file, other);
                         matches.push((
                             rank,
                             other == file && target == group,

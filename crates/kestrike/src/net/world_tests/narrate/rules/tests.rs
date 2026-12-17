@@ -7041,6 +7041,30 @@ fn a_constant_another_file_of_the_module_declares_ties_every_other_reading() {
             &[failure],
         );
     }
+    for (root, module, place) in [
+        (
+            "#[cfg(unix)] mod chosen { pub const RULE_TEXT: &str = \"unix\"; }\ninclude!(\"frag.rs\");\npub fn run() -> Failure { Failure::Violation(0, chosen::RULE_TEXT) }",
+            "#[cfg(not(unix))] mod chosen { pub const RULE_TEXT: &str = \"other\"; }",
+            "3:27",
+        ),
+        (
+            "#[cfg(not(unix))] mod chosen { pub const RULE_TEXT: &str = \"decoy\"; }\npub fn run() -> Failure { Failure::Violation(0, chosen::RULE_TEXT) }\n#[cfg(unix)] include!(\"frag.rs\");",
+            "mod chosen { pub const RULE_TEXT: &str = \"actual\"; }",
+            "2:27",
+        ),
+        (
+            "#[cfg(not(unix))] mod chosen { pub const RULE_TEXT: &str = \"decoy\"; }\npub fn run() -> Failure { Failure::Violation(0, chosen::RULE_TEXT) }\ninclude!(\"frag.rs\");",
+            "#[cfg(unix)] mod chosen { pub const RULE_TEXT: &str = \"actual\"; }",
+            "2:27",
+        ),
+    ] {
+        assert_ast_refusals(
+            &ast_fixture(&[("lib.rs", root), ("frag.rs", module)], false).scan(),
+            &[&format!(
+                "lib.rs:{place}: ambiguous rule constant RULE_TEXT"
+            )],
+        );
+    }
     let root = "mod m {\npub const RULE_TEXT: &str = \"own\";\ninclude!(\"frag.rs\");\npub fn run() { Failure::Violation(0, RULE_TEXT); }\n}";
     let opaque = ("frag.rs", "wrap! { const RULE_TEXT: &str = \"hidden\"; }");
     assert_ast_refusals(
