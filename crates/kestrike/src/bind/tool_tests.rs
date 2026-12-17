@@ -692,6 +692,7 @@ fn a_run_whose_output_read_fails_reaps_a_killed_tool_where_each_pause_between_it
             tool::refuse_polls_behind_signal(Some(libc::EPERM));
             refuse(libc::SYS_clock_nanosleep, libc::EPERM);
             refuse(libc::SYS_nanosleep, libc::EPERM);
+            let _counted = tool::pauses();
             let started = Instant::now();
             let error = (running.run()).expect_err("a run whose standard output cannot be read");
             let took = started.elapsed();
@@ -705,6 +706,16 @@ fn a_run_whose_output_read_fails_reaps_a_killed_tool_where_each_pause_between_it
                     && reaped_through_descriptor(&acts[1..]),
                 "one signal, then waits through the descriptor alone, four of them held: {acts:?}"
             );
+            // The first wait behind the signal stands ahead of the `poll` that fails, and a pause
+            // stands between each two of the waits that follow it: one pause for each of those waits
+            // that found the tool running.
+            let paused = tool::pauses();
+            assert_eq!(
+                paused,
+                acts.len() - 3,
+                "the pauses between the waits of {acts:?}"
+            );
+            assert!(paused >= 3, "the run paused {paused} times");
             assert!(took < LIMITS.cleanup, "the run took {took:?}");
             drop(running);
             assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
@@ -836,6 +847,51 @@ fn a_run_whose_instant_lies_its_tool_s_deadline_ahead_is_refused_ahead_of_its_wa
                     "{form} with an instant inside the deadline"
                 );
             }
+        },
+    );
+}
+
+/// The run's wait for a tool's exit pauses where the tool's descriptor
+/// reads as exited and a wait still finds the tool, as for a traced tool
+/// whose tracer holds its status, and waits again behind each pause. The
+/// tool here writes past its standard-output bound and is stopped; the
+/// case's hook answers the stop's first five waits behind its signal as a
+/// tool that still runs, with every `poll` the kernel's. The stop's wait
+/// in `poll` finds the descriptor readable and the tool running twice over
+/// two waits each, pauses once behind each of the two, and reaps the tool
+/// at its sixth wait: the case reads both pauses.
+#[test]
+fn a_wait_for_an_exit_pauses_where_the_descriptor_reads_as_exited_and_a_wait_finds_the_tool() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_for_an_exit_pauses_where_the_descriptor_reads_as_exited_and_a_wait_finds_the_tool",
+        CHILD_DEADLINE,
+        || {
+            let past = spawn_sh("head -c 1048577 /dev/zero; exec sleep 60");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            stopping.feed("");
+            tool::hold_behind_signal(5);
+            let _counted = tool::pauses();
+            let error = stopping.run().expect_err("the run past its bound");
+            let held = polled(By::Descriptor, Found::Running);
+            let mut waits = vec![BY_DESCRIPTOR];
+            waits.extend([held; 5]);
+            waits.push(polled(By::Descriptor, Found::Exited));
+            assert_eq!(
+                (tool::acts(), tool::pauses()),
+                (waits, 2),
+                "(the stop's signal and waits, its pauses)"
+            );
+            assert_eq!(
+                stop_record(&error),
+                Some(Stopped {
+                    pid,
+                    bound: Bound::Stdout,
+                    reaped: true,
+                }),
+                "{error}"
+            );
         },
     );
 }
