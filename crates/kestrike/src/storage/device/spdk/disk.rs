@@ -743,7 +743,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `connect_locked` holds the file to the running host by the instance and boot the binder stamps
     /// (`Host::shown_instance_and_boot`). Ahead of the device lock it takes and of the connect, it returns `Stale`
     /// where the file names another instance or boot and where the host shows no such pair: an ID's file cannot be
-    /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked.
+    /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked. With `Checked::Read`
+    /// the comparison with the caller's earlier read stands ahead of that: a file whose instance, boot or device
+    /// entry differs from it returns `AdmissionError::Binding`.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,

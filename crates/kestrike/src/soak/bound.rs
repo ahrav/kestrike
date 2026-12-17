@@ -729,8 +729,7 @@ pub(super) struct Recorded {
 ///
 /// # Errors
 ///
-/// `lock.mappings()` fails, the host cannot supply both identifiers, the instance or boot differs from the
-/// recorded value, or the mappings lack an NVMe binding.
+/// `lock.mappings()` fails, or [`current`] refuses the file it read.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
     let recorded = lock
         .mappings()
