@@ -26,7 +26,11 @@
 //!   input. A command that names no instant reads no record. The record's header binds it to the start that
 //!   created it by the digest of that start's own record, which the creating owner reads ahead of the
 //!   creation: a record beside another start record at its writer's ordinal is a refused input, and no
-//!   reading replays it.
+//!   reading replays it. The record's writer is the cycle's first tenure, and the cell's tenure records are
+//!   the evidence of which tenure that is: a command begins the record only where no earlier start of the
+//!   run and cycle entered a tenure ([`preceded`]). With no record behind an earlier entered tenure, that
+//!   tenure's record is lost or was never begun, and the two are not told apart: the command is refused, and
+//!   no reading replays a record whose writer stands behind an earlier entered tenure.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -40,6 +44,8 @@ use serde_json::{Value, json};
 
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::told;
+use super::super::cell::exercise::{entered, ordinals};
+use super::super::cell::inputs::Base;
 use super::super::cell::ledger;
 use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
@@ -142,6 +148,49 @@ impl Header {
             )),
         }
     }
+
+    /// `first` holds the header's writer to the cycle's first tenure: no start below it entered a tenure of
+    /// `base`'s run and cycle in `dir` ([`preceded`]). A record whose writer stands behind an earlier entered
+    /// tenure states the later tenure's writes alone, in the place of a record that the earlier tenure
+    /// began and that is lost, or beside writes of a tenure that ran under no instant: the device may hold
+    /// completed writes the record does not state.
+    ///
+    /// # Errors
+    ///
+    /// The reason, with the earlier start that entered a tenure, and as [`preceded`].
+    pub(crate) fn first(&self, dir: &Path, base: &Base) -> Result<(), String> {
+        let writer = self.ordinal;
+        match preceded(dir, base, writer)? {
+            None => Ok(()),
+            Some(earlier) => Err(format!(
+                "the start {earlier} entered a tenure ahead of the start {writer} that {WRITES} states: the \
+                 record is not the cycle's first tenure's, and the device may hold that tenure's writes"
+            )),
+        }
+    }
+}
+
+/// `preceded` is the lowest start below `ordinal` that entered a tenure of `base`'s run and cycle, by the
+/// cell's tenure records in `dir`, or `None` where no start below it did. The cell's owner publishes its
+/// tenure record ahead of its first device step, so a start that left none passed no write to the device,
+/// and the lowest start that left one is the cycle's first tenure. The records are the cell's own: this
+/// reads them and writes no entry of its own.
+///
+/// # Errors
+///
+/// The reason, where the directory's tenure records do not list, and where a tenure record below `ordinal`
+/// does not read or is not the run's and cycle's: such an entry states a tenure this cycle cannot place.
+pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u64>, String> {
+    let listed = ordinals(dir, "tenure");
+    let mut tenures = listed.map_err(|error| format!("the tenure records: {:?}", error.kind()))?;
+    tenures.retain(|tenure| *tenure < ordinal);
+    tenures.sort_unstable();
+    for tenure in tenures {
+        if entered(dir, tenure, base)? {
+            return Ok(Some(tenure));
+        }
+    }
+    Ok(None)
 }
 
 /// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name. It
@@ -187,7 +236,8 @@ pub(crate) fn created_by(dir: &Path, writer: u64) -> Result<(), String> {
 pub(crate) enum Armed {
     /// The command names no instant: the tenure runs unrecorded.
     Nothing,
-    /// No writes record stands: the tenure of this start is the cycle's first under the instant, and records.
+    /// No writes record stands: the tenure of this start is the cycle's first under the instant, and records,
+    /// where the command's admission finds no earlier start that entered a tenure ([`preceded`]).
     First(Instant),
     /// The cycle's writes record stands, written by the start of this ordinal: a later tenure of the cycle,
     /// which runs unrecorded.

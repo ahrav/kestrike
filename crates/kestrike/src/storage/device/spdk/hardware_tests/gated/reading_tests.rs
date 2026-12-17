@@ -3812,3 +3812,98 @@ fn a_writes_record_is_held_to_the_start_record_of_the_start_that_created_it() {
     assert_eq!((report.writer, report.observed.read), (Some(1), 9));
     assert_eq!(check(), passed, "the creating start's record again");
 }
+
+/// The writes record's writer is the cycle's first tenure, and the cell's tenure records are the evidence of
+/// which tenure that is. Where no record stands behind a start that entered a tenure, the record that tenure
+/// began is lost or was never begun, and the two are not told apart: the admission of a later start and of
+/// its owner begins no record in its place and is refused. So is it beside a tenure record there of another
+/// cycle, which states a tenure this cycle cannot place. The cycle's first start, with no tenure below it,
+/// is admitted, and so is a later start behind starts that entered none.
+#[test]
+fn a_start_behind_an_entered_tenure_with_no_writes_record_begins_none() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    started(dir, 1);
+    started(dir, 2);
+    let first = Armed::First(HELD);
+    let by_owner = |ordinal: u64| super::commands::earlier(first, &base(dir), ordinal);
+    let by_start = || super::commands::written(first, &base(dir));
+    assert_eq!(by_owner(2), Ok(first), "behind a start that entered none");
+    assert_eq!(by_start(), Ok(first), "behind starts that entered none");
+    // The start 1 entered its tenure, and no writes record stands.
+    tenured(dir, 1);
+    let lost = "no cell-writes stands and the start 1 entered a tenure of this cycle";
+    let refused = by_owner(2).expect_err("the owner of a start behind an entered tenure");
+    assert!(
+        refused.contains(lost) && refused.ends_with(super::instant::WORDS),
+        "{refused}"
+    );
+    let refused = by_start().expect_err("a start behind an entered tenure");
+    assert!(
+        refused.contains(lost) && refused.ends_with(super::instant::WORDS),
+        "{refused}"
+    );
+    assert_eq!(by_owner(1), Ok(first), "the cycle's first start itself");
+    let elsewhere = Base {
+        cycle: CYCLE + 1,
+        ..base(dir)
+    };
+    let foreign = tenure_record(&elsewhere, 1);
+    state::publish(dir, &record_name("tenure", 1), foreign.as_bytes()).unwrap();
+    for refused in [by_owner(2), by_start()] {
+        let refused = refused.expect_err("another cycle's tenure record below the start");
+        assert!(
+            refused.contains("a tenure record this cycle cannot place"),
+            "{refused}"
+        );
+    }
+}
+
+/// A writes record whose writer stands behind an earlier entered tenure is not the cycle's first tenure's:
+/// it states the later tenure's writes alone, over a device that may hold the earlier tenure's. No reading
+/// replays it, though every piece it states reads back, and the check reads `check:reading` beside it. The
+/// control: with no tenure ahead of its writer the same record replays, every piece is read and the check
+/// passes.
+#[test]
+fn a_writes_record_whose_writer_stands_behind_an_entered_tenure_is_not_replayed() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    // The start 1 entered its tenure; the start 2 entered its own and left the record; the start 3 reads.
+    tenured(dir, 1);
+    tenured(dir, 2);
+    started(dir, 3);
+    let lines = (0..9).flat_map(|number| {
+        [
+            write(number, number * UNIT, &piece(number as u8)),
+            completed(number, true),
+        ]
+    });
+    let lines: String = lines.map(|line| format!("{line}\n")).collect();
+    std::fs::write(dir.join(WRITES), format!("{}{lines}", header(2).line())).unwrap();
+    let stored: Vec<u8> = (0..9).flat_map(piece).collect();
+    let read = || {
+        let reread = |settled: &[Judged]| observed(&mut Stored::of(&stored), settled);
+        taken(dir, &start(3), Road::Kernel, reread).unwrap()
+    };
+    let check = || {
+        let (result, _) = checked(dir, None, &passing_cell());
+        (result["ok"].clone(), result["reason_code"].clone())
+    };
+    let report = read();
+    assert_eq!(
+        (report.writer, report.settled, report.observed.read),
+        (None, 0, 0),
+        "no replay behind the start 1's tenure"
+    );
+    let why = report.observed.unread.expect("the reason");
+    assert!(
+        why.contains("the start 1 entered a tenure ahead of the start 2"),
+        "{why}"
+    );
+    assert_eq!(check(), (json!(false), json!(UNREAD)));
+    // The control: the start 1 entered no tenure, so the start 2 is the cycle's first tenure.
+    std::fs::remove_file(dir.join(record_name("tenure", 1))).unwrap();
+    let report = read();
+    assert_eq!((report.writer, report.observed.read), (Some(2), 9));
+    assert_eq!(check(), (json!(true), json!("Warm")));
+}

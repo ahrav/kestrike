@@ -940,7 +940,9 @@ pub(crate) struct Replay {
 /// ordinal is not the one its header states ([`Header::created`]), and where the device may hold a later
 /// tenure's writes: the record states no earlier start than `by` or one more than [`STARTS_BEHIND`] starts
 /// back, or a start between the two entered its tenure or left a tenure record that is not the run's and
-/// cycle's.
+/// cycle's. It refuses as well a record whose writer is not the cycle's first tenure, by the cell's tenure
+/// records ([`Header::first`]): a start ahead of the writer entered a tenure, whose writes the device may
+/// hold and the record does not state.
 pub(crate) fn record(dir: &Path, by: &Start) -> Result<Replay, String> {
     let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT)
         .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?
@@ -974,6 +976,7 @@ pub(crate) fn record(dir: &Path, by: &Start) -> Result<Replay, String> {
             ));
         }
     }
+    header.first(dir, &base)?;
     Ok(replay)
 }
 

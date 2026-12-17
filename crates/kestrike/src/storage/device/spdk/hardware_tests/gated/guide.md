@@ -161,7 +161,13 @@ of the two words ahead of the cell's usage text.
 `cell-writes` stands in the state directory, on a local filesystem whose data sync makes an append durable, whose
 directory sync makes a new entry durable and whose cut leaves a prefix of an unsynced append, over a disk that
 honors a flush. The cycle's first tenure under an instant, the one that finds no `cell-writes`, creates it and
-runs with the recording wrapper inside the cap of its driver. The record is one more entry of the state
+runs with the recording wrapper inside the cap of its driver. The cell's tenure records are the evidence of
+which tenure is the cycle's first: a `start` and an owner that find no `cell-writes` begin it only where no
+earlier start of the run and cycle entered a tenure. Where one did, the record that tenure began is lost, or
+that tenure ended ahead of its record or ran under no instant; the tenure records do not tell these apart, a
+record begun then would state the later tenure's writes alone, and `start` and the owner exit 2, as they do
+beside a tenure record there that does not read or is of another run or cycle. A wipe begins a cycle. The
+record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal and `started`, the SHA-256 of that start's own start record, which states the start's boot
 and clock readings. The ordinal alone names no start: a start behind a wipe that left the record would draw
@@ -299,7 +305,11 @@ A record replays for a reading only where the device can hold no later tenure's 
 earlier start than the reading's, at most 64 starts back, and no start between the two entered a tenure. A
 tenure record of such a start that is not the run's and cycle's refuses the replay as well. So does a record
 whose header states another start record, by its digest, than the one that stands at the header's ordinal: the
-start that created the record is not the one whose records stand. A record in which
+start that created the record is not the one whose records stand. And so does a record whose writer is not
+the cycle's first tenure: a start ahead of the writer entered a tenure, by the cell's tenure records, or left
+a tenure record that does not read or is not the run's and cycle's. The device may then hold completed writes
+of that earlier tenure, which the record does not state, so a reading of the record alone would pass them
+unread. A record in which
 the shorter last piece of a write that the device took, may have taken or failed lies over a
 longer settled piece at the record's end
 does not replay either, since no digest holds that piece's remaining bytes, which a completed write left
@@ -387,7 +397,7 @@ published: the reading tells the two counts and removes `cell-reading`, and `che
 | `read` | the count of those pieces the road gave a read of |
 | `neither` | the count of the pieces read whole as neither what they stood as nor an unresolved write's, under a write with no recorded terminal that the profile does not qualify. They fail nothing and are among `unjudged` |
 | `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (the piece's place on the device and its extent, the most bytes an image the record admits for it holds) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
-| `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table or passes 1 MiB; it states more than 1,048,576 pieces of writes or 65,536 attaches, the most the replay retains; a shorter piece lies over a settled one at the record's end, with no later whole write over the piece; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read; or the start record that stands at its writer's ordinal does not read or is not the one its header states |
+| `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table or passes 1 MiB; it states more than 1,048,576 pieces of writes or 65,536 attaches, the most the replay retains; a shorter piece lies over a settled one at the record's end, with no later whole write over the piece; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read; or the start record that stands at its writer's ordinal does not read or is not the one its header states; or a start ahead of its writer entered a tenure or left a tenure record that does not read |
 
 A record that settles no piece is read by neither road and leaves a report whose `settled` is 0. The check
 passes such a report: the record states no completed write to judge.
