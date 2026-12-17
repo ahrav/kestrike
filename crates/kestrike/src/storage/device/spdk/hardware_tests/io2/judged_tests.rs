@@ -366,6 +366,148 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
     assert_eq!(both, (json!(false), json!("judged:capture-withheld")));
 }
 
+/// `changed` uses the published record's newline-terminated JSON format. It returns the checker's exit code and the `RESULT` line's `(ok, reason_code)` pair, or `None` for the pair if the checker emits no line.
+fn changed(state: &Path, change: &dyn Fn(&mut Value)) -> (i32, Option<(Value, Value)>) {
+    let mut record = whole();
+    change(&mut record);
+    std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+    let (exit, result) = checked(state);
+    let read = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
+    (exit, result.map(read))
+}
+
+/// For an exit-0 record, the checker requires `measures` to be an unsigned JSON integer at least as large as the number of arms marked `printed`.
+#[test]
+fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
+    let dir = holding();
+    let state = dir.path();
+    let whole = whole();
+    let printed = json!({"printed": true, "withheld": null});
+    let withheld = |word: &str| json!({"printed": false, "withheld": word});
+    assert_eq!((&whole["exit"], &whole["measures"]), (&json!(0), &json!(6)));
+    assert_eq!(whole["arms"], json!({"none": printed, "capture": printed}));
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record");
+    for lines in [0, 1] {
+        let short = changed(state, &|record| record["measures"] = lines.into());
+        assert_eq!(short, (1, None), "{lines} lines beside two printed arms");
+    }
+    let two = changed(state, &|record| record["measures"] = 2.into());
+    assert_eq!(two, ok, "one line an arm");
+
+    let share = (0, Some((json!(false), json!("judged:capture-withheld"))));
+    let one_arm = |lines: u64| {
+        changed(state, &|record| {
+            record["arms"]["capture"] = withheld("share");
+            record["measures"] = lines.into();
+        })
+    };
+    assert_eq!(one_arm(0), (1, None), "no line beside one printed arm");
+    assert_eq!(one_arm(1), share, "one line beside one printed arm");
+    let no_line = changed(state, &|record| {
+        record["arms"]["none"] = withheld("lines");
+        record["arms"]["capture"] = withheld("share");
+        record["measures"] = 0.into();
+        record["verdict"] = "none".into();
+    });
+    assert_eq!(no_line, share, "an end with no line and no printed arm");
+
+    let unread = [
+        Some(json!("6")),
+        Some(Value::Null),
+        Some(json!(-1)),
+        Some(json!(6.5)),
+        Some(json!(6.0)),
+        None,
+    ];
+    for count in unread {
+        let stated = changed(state, &|record| {
+            let members = record.as_object_mut().unwrap();
+            match &count {
+                Some(count) => members.insert("measures".to_owned(), count.clone()),
+                None => members.remove("measures"),
+            };
+        });
+        assert_eq!(stated, (1, None), "{count:?}");
+    }
+}
+
+/// For the exit-0 record with printed arms, the checker requires null `teardown`, `unstopped`, `release`, `judge`, `limit`, and `verdict`. It accepts an absent or null `unsynced`.
+#[test]
+fn a_record_of_exit_0_with_a_failure_mark_is_refused() {
+    let dir = holding();
+    let state = dir.path();
+    let whole = whole();
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    assert_eq!(whole["exit"], 0);
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record");
+    let marked = |mark: &str, value: Option<Value>| {
+        changed(state, &|record| {
+            let members = record.as_object_mut().unwrap();
+            match &value {
+                Some(value) => members.insert(mark.to_owned(), value.clone()),
+                None => members.remove(mark),
+            };
+        })
+    };
+    for mark in [
+        "teardown",
+        "unstopped",
+        "release",
+        "judge",
+        "limit",
+        "verdict",
+    ] {
+        assert_eq!(whole.get(mark), Some(&Value::Null), "{mark}");
+        for value in [Some(json!("made")), Some(json!(false)), None] {
+            assert_eq!(marked(mark, value.clone()), (1, None), "{mark}: {value:?}");
+        }
+        assert_eq!(marked(mark, Some(Value::Null)), ok, "{mark}: null");
+    }
+    assert_eq!(whole.get("unsynced"), None, "a sealed record of exit 0");
+    for value in [json!("WouldBlock"), json!(false)] {
+        let unsynced = marked("unsynced", Some(value.clone()));
+        assert_eq!(unsynced, (1, None), "unsynced: {value}");
+    }
+    assert_eq!(marked("unsynced", Some(Value::Null)), ok, "a null unsynced");
+    assert_eq!(marked("unsynced", None), ok, "the whole record again");
+}
+
+/// A failed seal preserves both arms' `printed` flags even though the record reports zero `measures`. The checker accepts the exit-1 record with `reason_code` `judged:cut` and rejects the same record with exit 0.
+#[test]
+fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 6), "both arms");
+    let mut printed = Vec::new();
+    let exit = finished_sealed(&inputs, ended, false, &mut printed, || {});
+    let name = run.state.path().join(RECORD);
+    assert!(exit == 1 && !name.exists(), "a seal that published nothing");
+    let printed = String::from_utf8(printed).unwrap();
+    let text = printed.strip_prefix("\nRECORD ").expect("the record alone");
+    let mut record: Value = serde_json::from_str(text).unwrap();
+    let stated = ["exit", "measures", "cut"].map(|member| record[member].clone());
+    assert_eq!(stated, [json!(1), json!(0), Value::Null]);
+    assert!(record["unsynced"].is_string(), "{record}");
+    let arm = json!({"printed": true, "withheld": null});
+    assert_eq!(record["arms"], json!({"none": arm, "capture": arm}));
+
+    std::fs::write(&name, text).unwrap();
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    assert_eq!(
+        (exit, &result["ok"], &result["reason_code"]),
+        (0, &json!(false), &json!("judged:cut"))
+    );
+    assert_eq!(result["open"], "cold", "the run's opens stand");
+
+    record["exit"] = 0.into();
+    std::fs::write(&name, format!("{record}\n")).unwrap();
+    assert_eq!(checked(run.state.path()), (1, None), "with exit 0");
+}
+
 /// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond.
 #[test]
 fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
