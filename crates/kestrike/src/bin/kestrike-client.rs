@@ -163,7 +163,9 @@
 //! host's count differs from the first), `check:release` (the release
 //! held), `check:start` (the start did not meet its own rule, the arena's
 //! backing pages among its facts). It exits 0
-//! once the line is printed.
+//! once the line went out whole on standard output, and 1, with the reason
+//! on the error stream, where standard output refuses the line, as a
+//! descriptor open for reading alone does.
 //!
 //! Every step exits 2 for words it refuses, with the usage line, before any
 //! effect. A start, a stop and a check exit 1 where the step could not run

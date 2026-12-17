@@ -1007,3 +1007,23 @@ fn a_check_whose_output_takes_no_byte_holds_no_lock_against_a_start() {
     assert_eq!(String::from_utf8_lossy(&taken[filled..]), line);
     assert_eq!(check.wait().unwrap().code(), Some(0));
 }
+
+/// A `check` whose standard output refuses the line exits 1 and says so on
+/// the error stream, where it would otherwise exit 0 with no line: here
+/// descriptor 1 is open for reading alone, and a write to it fails as a
+/// write to a bad descriptor.
+#[test]
+fn a_check_whose_standard_output_takes_no_write_exits_one() {
+    let client = Locked::new("unwritten");
+    let mut check = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+    let state = client.state.as_os_str();
+    check
+        .env_clear()
+        .args(["check".as_ref(), "--state".as_ref(), state])
+        .stdin(Stdio::null())
+        .stdout(fs::File::open("/dev/null").unwrap());
+    let output = ran(&mut check);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("standard output: "), "{stderr}");
+}

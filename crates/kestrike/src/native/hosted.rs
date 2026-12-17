@@ -60,7 +60,12 @@
 //!   that moment. A monitor runs one `check` at a time for one state
 //!   directory. `check` renders its line under the lock and gives the
 //!   lock back ahead of the line's write, so a monitor that takes none of
-//!   the line holds no lock and no start beside it.
+//!   the line holds no lock and no start beside it. The line goes out
+//!   through a duplicate of standard output that `check` takes ahead of the
+//!   lock, as a start takes its own: `check` ends at 1 where that
+//!   duplicate, the line's write or its flush fails, as a write does on a
+//!   descriptor open for reading alone, and at 0 once the line went out
+//!   whole.
 //! - RECORDS: a start holds the lock of its mappings' directory and the
 //!   lock of its state directory, one lock where the two are one directory,
 //!   and under them removes the state directory's `end` and `ready`
@@ -1570,7 +1575,8 @@ pub(crate) fn check(
 /// written to `out` once it has dropped the lock, so a reader that takes
 /// none of the line holds no lock and no start beside it. The line stands
 /// ahead of the refusal's line on the error stream. Returns the step's
-/// status: 0 once `out` took the line whole, 1 where it did not.
+/// status: 0 once `out` took the line whole and flushed, 1 where it did
+/// not.
 fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn Write) -> u8 {
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
     let lock = trust()
@@ -1593,7 +1599,7 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
     let line = check(held.map_err(|(_, code)| *code), counts);
     // RECORDS: the lock goes back here, ahead of the write, which can wait on its reader.
     let refused = lock.err();
-    let written = out.write_all(line.as_bytes());
+    let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
     if let Some((refused, _)) = refused {
         complain(format_args!("--state: {refused}"));
     }
@@ -1638,6 +1644,13 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             program,
             arguments,
         } => stop(&state, &program, &arguments),
-        Step::Check { state } => checked(&state, &mut counts, &mut std::io::stdout()),
+        Step::Check { state } => {
+            // STATUS: the line goes out through a duplicate of standard output, taken ahead of the lock. The process's own handle reports a write that fails with a bad descriptor, as on a descriptor open for reading alone, as done; a write through the duplicate returns its error.
+            let out = std::io::stdout().as_fd().try_clone_to_owned();
+            match out {
+                Ok(out) => checked(&state, &mut counts, &mut File::from(out)),
+                Err(error) => failed(format_args!("standard output: {error}")),
+            }
+        }
     }
 }
