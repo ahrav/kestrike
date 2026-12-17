@@ -63,7 +63,8 @@ pub(super) struct Ledger {
     pub kind: Kind,
     pub doc: Value,
     /// Whether the path enters the list of ledgers with this change: the run reads the list,
-    /// a base stands, and the base's list does not name the path. No run that reads the list
+    /// a base stands, and the base's list does not name the path to a run, which a list that
+    /// the head's reader refuses does for none of its lines. No run that reads the list
     /// read the file the base holds there, so the comparison against the base takes none of
     /// that file's entries as standing and each entry of the ledger enters.
     pub enters: bool,
@@ -262,7 +263,10 @@ fn named(bytes: &[u8]) -> impl Iterator<Item = &str> {
 /// so that a listed ledger leaves the list by no change the admission passes; the base's list is
 /// held by each path that [`named`] reads of it, whatever the form of its other lines. Beside
 /// each path it tells whether the path enters the list, as [`Ledger::enters`] reads it: a base
-/// stands, and its list does not name the path.
+/// stands, and its list does not name the path to a run. A base's list names a path to a run
+/// only where [`lines`], the head's reader, takes the whole list: a run at the base refused any
+/// other list and read no ledger from it, so a path that [`named`] recovers from such a list
+/// stood in no list a run read, and the head that repairs the list has each such ledger enter.
 fn listed(
     tree: &Tree,
     base: Option<&Side>,
@@ -285,9 +289,13 @@ fn listed(
         None => None,
     };
     let listed: HashSet<&str> = head.iter().map(String::as_str).collect();
+    let before = before.as_deref().unwrap_or_default();
+    let read = lines(before).is_ok();
     let mut stood = HashSet::new();
-    for path in named(before.as_deref().unwrap_or_default()) {
-        stood.insert(path);
+    for path in named(before) {
+        if read {
+            stood.insert(path);
+        }
         if !listed.contains(path) {
             let reason = format!("the base's list names {path} and the head's does not");
             refusals.push(refused(LISTED, LIST, &reason));
