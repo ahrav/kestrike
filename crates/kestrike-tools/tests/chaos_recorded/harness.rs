@@ -30,7 +30,7 @@ use super::support::{
     Outcome, Tree, document, found, items_of, object, replayed, snapshot, string, text_of, unnamed,
     unruled as adapted, with_exit, with_text,
 };
-use crate::restart::{Holder, Start as Token, bounded, started_again};
+use crate::restart::{Holder, Start as Token, bounded, install_beside, started_again};
 
 /// The judge scripts a recorded ledger row can name.
 const JUDGES: [&str; 6] = [
@@ -135,7 +135,9 @@ fn window() {
     let row = document.rows().find(|row| text_of(row, "id") == WINDOW_ROW);
     let row = row.expect("the document holds the row");
     let mut holders = Vec::new();
-    let tree = Tree::build_beside(&document, row, &mut || holders.push(Holder::forked()));
+    let tree = Tree::build_with(&document, row, &mut |path, data, mode| {
+        install_beside(path, data, mode, || holders.push(Holder::forked()))
+    });
     let before = snapshot(&tree.root);
     assert_eq!(
         holders.len(),

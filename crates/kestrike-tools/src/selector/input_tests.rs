@@ -21,8 +21,9 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    DEFAULT_BLOCK, READ_BYTES, Status, block_of, bytes_of, in_blocks, read, read_through,
-    read_within, status_of, without_ansi, zeroed,
+    DEFAULT_BLOCK, READ_BYTES, Status, anchored, block_of, bytes_of, in_blocks, read, read_bytes,
+    read_plain_walked, read_stream, read_through, read_walked, read_within, status_of, walked_with,
+    without_ansi, zeroed,
 };
 use crate::classes::compiled;
 use crate::fixtures::close;
@@ -1124,4 +1125,251 @@ fn the_bytes_between_the_classes_end_no_sequence() {
             assert_eq!(without_ansi(text.clone()), text);
         }
     }
+}
+
+#[test]
+fn bytes_in_hand_give_the_text_of_a_stream_of_them_and_are_decoded_in_their_buffer() {
+    let inputs: [&[u8]; 7] = [
+        b"",
+        b"test a::one ... ok\n",
+        b"one\r\ntwo\rthree\n",
+        b"\x1b[32mok\x1b[0m\r\n",
+        b"caf\xc3\xa9\n",
+        b"\xff",
+        b"\xed\xa0\x80",
+    ];
+    for bytes in inputs {
+        let streamed = read_stream("held.txt", bytes);
+        assert_eq!(
+            read_bytes("held.txt", bytes.to_vec()),
+            streamed,
+            "{bytes:?}"
+        );
+    }
+    assert_eq!(
+        read_bytes("held.txt", inputs[3].to_vec()),
+        Ok(Text::from("ok\n"))
+    );
+    let reason = |refused: Result<Text, Error>| match refused {
+        Err(Error::Refused(refusal)) => refusal.reason().to_string(),
+        other => panic!("{other:?} is no refusal"),
+    };
+    assert!(
+        reason(read_bytes("held.txt", inputs[5].to_vec()))
+            .starts_with("unreadable input held.txt: invalid utf-8 sequence")
+    );
+    // A text with no `\r` and no ANSI sequence stands in the buffer the caller gave.
+    let plain = inputs[1].to_vec();
+    let stood = plain.as_ptr();
+    let text = read_bytes("held.txt", plain).expect("the bytes are UTF-8");
+    assert_eq!(text.as_bytes().as_ptr(), stood);
+    // The bound is inclusive, and a buffer past it is refused with no byte of it read: the zeroed
+    // pages stay untouched.
+    let length = usize::try_from(READ_BYTES).expect("the bound fits");
+    let at_bound = zeroed(length).expect("the allocator grants the bound");
+    let stood = at_bound.as_ptr();
+    let text = read_bytes("held.txt", at_bound).expect("NUL bytes are UTF-8");
+    assert_eq!((text.len(), text.as_bytes().as_ptr()), (length, stood));
+    drop(text);
+    let past = zeroed(length + 1).expect("the allocator grants one byte more");
+    assert_eq!(
+        reason(read_bytes("held.txt", past)),
+        "unreadable input held.txt: over 268435456 bytes"
+    );
+}
+
+/// The successful `read` distinguishes `read_walked`'s symlink refusal from a target lookup failure.
+#[test]
+fn a_walked_read_refuses_a_linked_directory_below_its_top_and_names_the_link() {
+    let row = row("a link in the directories of the path");
+    let scratch = Scratch::new("selector-input");
+    let path = made(row, &scratch);
+    let text = expected(row, &path);
+    assert_eq!(written(&read(&path)), text);
+    let link = Text::from_os(scratch.0.join("via").as_os_str());
+    let words = format!("{} is a symbolic link", link.to_str().expect("UTF-8"));
+    for top in [scratch.0.as_path(), Path::new("/"), Path::new("elsewhere")] {
+        assert_eq!(
+            written(&read_walked(top, &path)),
+            refusal_at(&path, &words),
+            "{top:?}"
+        );
+    }
+    let real = scratch.0.join("real/input");
+    assert_eq!(written(&read_walked(&scratch.0, &real)), text);
+    assert_eq!(written(&read_walked(Path::new("elsewhere"), &real)), text);
+    assert_eq!(written(&read_walked(Path::new(""), &real)), text);
+    assert_eq!(written(&read_walked(&scratch.0.join("via"), &path)), text);
+}
+
+#[test]
+fn a_walk_starts_at_the_top_the_root_directory_or_the_working_directory() {
+    for (top, path, root, name) in [
+        (
+            "/top",
+            "/top/verification/file",
+            "/top",
+            "verification/file",
+        ),
+        ("/top/../top", "/top/../top/file", "/top/../top", "file"),
+        ("/top", "/topmost/file", "/", "topmost/file"),
+        ("/top", "/other/file", "/", "other/file"),
+        ("/top", "other/file", ".", "other/file"),
+        ("top", "top/file", "top", "file"),
+        (".", "./file", ".", "file"),
+        ("", "file", ".", "file"),
+        ("", "/abs/file", "/", "abs/file"),
+        ("/top", "/top", "/top", ""),
+    ] {
+        assert_eq!(
+            anchored(Path::new(top), Path::new(path)),
+            (Path::new(root), Path::new(name)),
+            "{top:?} {path:?}"
+        );
+    }
+}
+
+#[test]
+fn a_walked_path_with_a_parent_component_or_with_no_name_below_its_root_is_refused() {
+    let row = row("a link in the directories of the path");
+    let scratch = Scratch::new("selector-input");
+    made(row, &scratch);
+    let top = scratch.0.as_path();
+    let below = format!("it names no file below {}", top.to_str().expect("UTF-8"));
+    for path in [top.join("real/../real/input"), top.to_owned()] {
+        assert_eq!(written(&read_walked(top, &path)), refusal_at(&path, &below));
+    }
+    let outside = Path::new("../input");
+    assert_eq!(
+        written(&read_walked(top, outside)),
+        refusal_at(outside, "it names no file below .")
+    );
+}
+
+#[test]
+fn a_plain_walked_read_keeps_the_control_sequences_a_walked_read_removes() {
+    let scratch = Scratch::new("selector-input");
+    let path = scratch.0.join("input");
+    fs::write(&path, "a\x1b[0mb\r\n").expect("the file is written");
+    let text = |result: Result<Text, Error>| result.expect("the file reads");
+    assert_eq!(text(read_walked(&scratch.0, &path)), "ab\n");
+    assert_eq!(text(read_plain_walked(&scratch.0, &path)), "a\x1b[0mb\n");
+}
+
+/// A reader that resolves `one/input` by name behind the swap reads `second`.
+#[test]
+fn a_walked_read_keeps_the_directory_and_the_file_it_opened_through_a_swap_of_their_names() {
+    for swapped_at in ["one", "one/input"] {
+        let scratch = Scratch::new("selector-input");
+        let top = scratch.0.as_path();
+        for (directory, text) in [("one", "first"), ("two", "second")] {
+            fs::create_dir(top.join(directory)).expect("the directory is made");
+            fs::write(top.join(directory).join("input"), text).expect("the file is written");
+        }
+        let path = top.join("one/input");
+        let mut swap = |reached: &Path| {
+            if reached == Path::new(swapped_at) {
+                fs::rename(top.join("one"), top.join("gone")).expect("the directory is moved");
+                symlink("two", top.join("one")).expect("the link is made");
+            }
+        };
+        let held = walked_with(top, &path, true, &mut swap).expect("the held file reads");
+        assert_eq!(held, "first", "{swapped_at}");
+        let joined = fs::read_to_string(&path).expect("the joined path reads");
+        assert_eq!(joined, "second", "{swapped_at}");
+        let link = Text::from_os(top.join("one").as_os_str());
+        let words = format!("{} is a symbolic link", link.to_str().expect("UTF-8"));
+        assert_eq!(
+            written(&read_walked(top, &path)),
+            refusal_at(&path, &words),
+            "{swapped_at}"
+        );
+    }
+}
+
+#[test]
+fn a_walked_read_refuses_a_fifo_a_directory_and_a_device_and_reports_an_absent_path() {
+    for name in ["a fifo", "a directory", "a character device"] {
+        let scratch = Scratch::new("selector-input");
+        let path = made(row(name), &scratch);
+        let found = deadline_read(&path, {
+            let (top, path) = (scratch.0.clone(), path.clone());
+            move || read_walked(&top, &path)
+        });
+        assert_eq!(
+            written(&found),
+            refusal_at(&path, "not a regular file"),
+            "{name}"
+        );
+    }
+    let scratch = Scratch::new("selector-input");
+    let absent = made(row("an absent path"), &scratch);
+    assert_eq!(
+        written(&read_walked(&scratch.0, &absent)),
+        refusal_at(&absent, &os_words(libc::ENOENT))
+    );
+}
+
+#[test]
+fn a_walked_path_spelled_with_a_trailing_separator_requires_a_directory() {
+    let row = row("a link in the directories of the path");
+    let scratch = Scratch::new("selector-input");
+    made(row, &scratch);
+    let top = scratch.0.as_path();
+    symlink("input", top.join("real/alias")).expect("the link is made");
+    let spelled = |name: &str| {
+        let mut path = top.as_os_str().to_owned();
+        path.push(name);
+        PathBuf::from(path)
+    };
+    let link = Text::from_os(top.join("real/alias").as_os_str());
+    let linked = format!("{} is a symbolic link", link.to_str().expect("UTF-8"));
+    for suffix in ["/", "/.", "//", "/./"] {
+        let file = spelled(&format!("/real/input{suffix}"));
+        for start in [top, Path::new("elsewhere")] {
+            assert_eq!(
+                written(&read_walked(start, &file)),
+                refusal_at(&file, &os_words(libc::ENOTDIR)),
+                "{suffix} {start:?}"
+            );
+        }
+        let alias = spelled(&format!("/real/alias{suffix}"));
+        assert_eq!(
+            written(&read_walked(top, &alias)),
+            refusal_at(&alias, &linked),
+            "{suffix}"
+        );
+        let directory = spelled(&format!("/real{suffix}"));
+        assert_eq!(
+            written(&read_walked(top, &directory)),
+            refusal_at(&directory, "not a regular file"),
+            "{suffix}"
+        );
+    }
+    let interior = spelled("/real/./input");
+    assert_eq!(
+        written(&read_walked(top, &interior)),
+        expected(row, &interior)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_walked_read_makes_no_data_open_of_a_fifo_and_one_of_a_regular_file() {
+    use crate::control_text::roots_tests::{opens, watched};
+
+    let scratch = Scratch::new("selector-input");
+    let pipe = made(row("a fifo"), &scratch);
+    let plain = scratch.0.join("plain.txt");
+    fs::write(&plain, "x\n").expect("the file is written");
+    let (mut at_pipe, mut at_plain) = (watched(&pipe), watched(&plain));
+    let found = deadline_read(&pipe, {
+        let (top, path) = (scratch.0.clone(), pipe.clone());
+        move || read_walked(&top, &path)
+    });
+    assert_eq!(written(&found), refusal_at(&pipe, "not a regular file"));
+    assert_eq!(opens(&mut at_pipe), 0);
+    let text = read_walked(&scratch.0, &plain).expect("the file reads");
+    assert_eq!(text, "x\n");
+    assert_eq!(opens(&mut at_plain), 1);
 }

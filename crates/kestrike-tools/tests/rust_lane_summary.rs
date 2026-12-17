@@ -11,12 +11,14 @@
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::json::{Value, parse};
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 
+use crate::mount_cases::lane::entry;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::shell_word;
 use crate::rust_lane::Lane;
@@ -102,18 +104,12 @@ fn summarized_as(lane: &Lane, cwd: &Path, words: &[&str], row: &str) -> String {
     lane.read("summary.md")
 }
 
-/// `failed` checks that it can read `failure.txt` and that its contents start with
-/// `rust-lane.sh failed at line `.
 #[track_caller]
 fn failed(lane: &Lane, cwd: &Path, words: &[&str], reason: &str) {
     let step = started(lane, cwd, words);
     assert_eq!(step.code, Some(1), "{words:?}: {step:?}");
     assert!(step.stderr.contains(reason), "{reason:?}: {step:?}");
-    let failure = lane.read("evidence/failure.txt");
-    assert!(
-        failure.starts_with("rust-lane.sh failed at line "),
-        "{failure:?}: {step:?}"
-    );
+    absent(&lane.path("evidence/failure.txt"));
 }
 
 /// `absent` returns only for `NotFound` and panics for an existing entry, including a dangling
@@ -1050,5 +1046,225 @@ fn a_summary_whose_inventory_read_fails_is_red_with_the_launcher_s_reason() {
     assert!(
         shown.contains("- reason: the declared inventory was not read: the launcher failed"),
         "{step:?}"
+    );
+}
+
+#[test]
+fn a_failure_txt_that_is_a_fifo_or_a_link_ends_the_summary_with_its_line_within_the_limit() {
+    let lane = Lane::new();
+    let root = lane.path("root");
+    for directory in [&root, &root.join("evidence")] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    }
+    let outside = lane.path("outside.txt");
+    write(&outside, "a refusal the writer did not make\n");
+    let named = root.join("evidence/failure.txt");
+    let lead = "lane-summary: evidence/failure.txt: ";
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for row in [
+        "a FIFO",
+        "a symbolic link to outside.txt",
+        "a symbolic link to the null device",
+    ] {
+        unlink(&named, true);
+        match row {
+            "a FIFO" => mknodat(CWD, &named, FileType::Fifo, Mode::from_raw_mode(0o600), 0)
+                .map_err(io::Error::from),
+            "a symbolic link to outside.txt" => symlink(&outside, &named),
+            _ => symlink("/dev/null", &named),
+        }
+        .unwrap_or_else(|error| panic!("{row}: {error}"));
+        let step = report(&lane, &root, &["miri", "evidence", ""]);
+        let refused = if row == "a FIFO" {
+            step.stderr == format!("{lead}it is no regular file\n")
+        } else {
+            step.stderr.starts_with(lead) && step.stderr.lines().count() == 1
+        };
+        ended.push((row, step.code, step.stdout, refused));
+        expected.push((row, Some(1), String::new(), true));
+    }
+    assert_eq!(ended, expected);
+    unlink(&named, false);
+    write(&named, "the lane's refusal\n");
+    let step = report(&lane, &root, &["miri", "evidence", ""]);
+    assert_eq!(step.stderr, "", "{step:?}");
+    holds(&step.stdout, ": red\n");
+    holds(&step.stdout, "\n- reason: the lane's refusal\n");
+}
+
+const REASON_LIMIT: usize = 1 << 16;
+
+const CREDITED: &str = concat!(
+    r#"{"credited": true, "tests": {"t": {"outcome": "allowed", "positive": 1, "#,
+    r#""negative": 0}}}"#,
+);
+
+#[test]
+fn a_summary_whose_reader_refuses_failure_txt_ends_with_the_reader_s_line_and_leaves_the_entry() {
+    const PAST: &str = "a file past the reason's limit";
+    let lane = Lane::new();
+    let root = checkout(&lane, &[]);
+    let evidence = evidence_dir(&lane);
+    let outside = lane.path("outside.txt");
+    let written = "a refusal the writer did not make\n";
+    write(&outside, written);
+    let named = evidence.join("failure.txt");
+    let long = "r".repeat(REASON_LIMIT + 1);
+    let lead = format!("lane-summary: {}: ", named.display());
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for row in [
+        "a FIFO",
+        "a symbolic link to outside.txt",
+        "a symbolic link to the null device",
+        PAST,
+    ] {
+        unlink(&named, true);
+        match row {
+            "a FIFO" => mknodat(CWD, &named, FileType::Fifo, Mode::from_raw_mode(0o600), 0)
+                .map_err(io::Error::from),
+            "a symbolic link to outside.txt" => symlink(&outside, &named),
+            "a symbolic link to the null device" => symlink("/dev/null", &named),
+            _ => fs::write(&named, &long),
+        }
+        .unwrap_or_else(|error| panic!("{row}: {error}"));
+        let step = started(&lane, &root, &["miri"]);
+        let (refused, planted) = match row {
+            "a FIFO" => (
+                step.stderr == format!("{lead}it is no regular file\n"),
+                "a FIFO".to_owned(),
+            ),
+            PAST => (
+                step.stderr == format!("{lead}it holds more than {REASON_LIMIT} bytes\n"),
+                format!("a file of 1 links holding {long:?}"),
+            ),
+            _ => (
+                step.stderr.starts_with(&lead) && step.stderr.lines().count() == 1,
+                if row == "a symbolic link to outside.txt" {
+                    format!("a link to {}", outside.display())
+                } else {
+                    "a link to /dev/null".to_owned()
+                },
+            ),
+        };
+        let mut names: Vec<String> = fs::read_dir(&evidence)
+            .expect("the evidence lists")
+            .map(|name| {
+                let name = name.expect("an evidence entry reads").file_name();
+                name.to_string_lossy().into_owned()
+            })
+            .collect();
+        names.sort();
+        ended.push((
+            row,
+            step.code,
+            step.stdout,
+            refused,
+            entry(&named),
+            fs::read_to_string(&outside).ok(),
+            names,
+        ));
+        expected.push((
+            row,
+            Some(1),
+            String::new(),
+            true,
+            planted,
+            Some(written.to_owned()),
+            vec!["failure.txt".to_owned()],
+        ));
+    }
+    assert_eq!(ended, expected);
+}
+
+#[test]
+fn an_evidence_path_that_names_no_directory_ends_the_summary_with_the_open_s_line() {
+    let lane = Lane::new();
+    let root = lane.path("root");
+    let made = |directory: &Path| {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    };
+    made(&root);
+    let named = root.join("evidence");
+    let mut ended = Vec::new();
+    let mut expected = Vec::new();
+    for (row, error) in [
+        ("no entry", "No such file or directory (os error 2)"),
+        ("a regular file", "Not a directory (os error 20)"),
+        (
+            "a symbolic link to an absent name",
+            "No such file or directory (os error 2)",
+        ),
+    ] {
+        unlink(&named, true);
+        match row {
+            "no entry" => Ok(()),
+            "a regular file" => fs::write(&named, ""),
+            _ => symlink(root.join("absent"), &named),
+        }
+        .unwrap_or_else(|error| panic!("{row}: {error}"));
+        let step = report(&lane, &root, &["rc11", "evidence", ""]);
+        ended.push((row, step.code, step.stdout, step.stderr));
+        expected.push((
+            row,
+            Some(1),
+            String::new(),
+            format!("lane-summary: evidence/failure.txt: {error}\n"),
+        ));
+    }
+    assert_eq!(ended, expected);
+    unlink(&named, false);
+    made(&named);
+    write(&named.join("report.json"), CREDITED);
+    write(&root.join("report.json"), CREDITED);
+    for evidence in ["evidence", "."] {
+        let step = report(&lane, &root, &["rc11", evidence, ""]);
+        assert_eq!(
+            (step.code, step.stderr.as_str()),
+            (Some(0), ""),
+            "{evidence}: {step:?}"
+        );
+        holds(&step.stdout, "### RC11 litmus oracle: credited\n");
+    }
+}
+
+#[test]
+fn a_failure_txt_past_the_reason_s_limit_ends_the_summary_with_its_line() {
+    let lane = Lane::new();
+    let root = lane.path("root");
+    for directory in [&root, &root.join("evidence")] {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    }
+    write(&root.join("evidence/report.json"), CREDITED);
+    let named = root.join("evidence/failure.txt");
+    let reason = "r".repeat(REASON_LIMIT - 1);
+    write(&named, &format!("{reason}\n"));
+    let step = report(&lane, &root, &["rc11", "evidence", ""]);
+    assert_eq!(
+        (step.code, step.stderr.as_str()),
+        (Some(0), ""),
+        "a file of the limit's length"
+    );
+    holds(&step.stdout, ": red\n");
+    holds(&step.stdout, &format!("\n- reason: {reason}\n"));
+    write(&named, &format!("{reason}r\n"));
+    let step = report(&lane, &root, &["rc11", "evidence", ""]);
+    assert_eq!(
+        (step.code, step.stdout.as_str(), step.stderr.as_str()),
+        (
+            Some(1),
+            "",
+            "lane-summary: evidence/failure.txt: it holds more than 65536 bytes\n"
+        )
     );
 }

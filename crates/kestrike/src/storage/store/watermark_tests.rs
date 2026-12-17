@@ -146,3 +146,260 @@ fn a_rename_over_the_path_during_the_reload_refuses_the_reload() {
         "each case: whether a file was renamed over the path, and the reload"
     );
 }
+
+#[test]
+fn a_second_hard_link_to_the_log_refuses_an_in_place_raise_and_both_names_keep_their_bytes() {
+    use std::os::unix::fs::MetadataExt;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-linked", 0o700);
+    let (path, second) = (directory.join("mark"), directory.join("second"));
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    let marked = |version| {
+        let mut mark = Watermark::default();
+        assert_eq!(
+            mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+            Ok(true)
+        );
+        mark
+    };
+    let (first, raised) = (marked(1), marked(2));
+    let mut seen = Vec::new();
+    for linked in [true, false] {
+        let mut log = FileLog::new(path.clone()).unwrap();
+        log.record(&first).unwrap();
+        let held = std::fs::read(&path).unwrap();
+        let inode = std::fs::metadata(&path).unwrap().ino();
+        if linked {
+            std::fs::hard_link(&path, &second).unwrap();
+        }
+        let raise = log
+            .raise(&raised, &[key])
+            .map_err(|error| (error.kind(), error.to_string()));
+        let kept = [&path, &second].map(|name| std::fs::read(name).ok().map(|bytes| bytes == held));
+        let in_place = std::fs::metadata(&path).unwrap().ino() == inode;
+        let loaded = log.load().map_err(|error| error.kind());
+        seen.push((linked, raise, kept, in_place, loaded));
+        std::fs::remove_file(&second).ok();
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        seen,
+        [
+            (
+                true,
+                Err((std::io::ErrorKind::InvalidData, LINKED.to_owned())),
+                [Some(true), Some(true)],
+                true,
+                Ok(first)
+            ),
+            (false, Ok(()), [Some(false), None], true, Ok(raised)),
+        ],
+        "each case: whether a second name links the file, the raise with its error's text, whether the path and \
+         the second name hold the recorded bytes, whether the path names the recorded file, and a later load of \
+         the path"
+    );
+}
+
+const LINKED: &str = "the watermark file has more than one hard link";
+
+/// A reload writes the file it read and keeps it for in-place raises, so the log rejects the reload of a file
+/// with a second hard link before it writes. A write-back changes the file's modification time.
+#[test]
+fn a_second_hard_link_to_the_log_refuses_the_reload_ahead_of_its_write_back() {
+    let directory =
+        crate::scratch::own_dir(&std::env::temp_dir(), "watermark-linked-reload", 0o700);
+    let (path, second) = (directory.join("mark"), directory.join("second"));
+    let mut mark = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        mark.observe(key, (Version::new(1).unwrap(), (7, 7))),
+        Ok(true)
+    );
+    FileLog::new(path.clone()).unwrap().record(&mark).unwrap();
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    let mut seen = Vec::new();
+    for linked in [true, false] {
+        if linked {
+            std::fs::hard_link(&path, &second).unwrap();
+        }
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(past).unwrap();
+        drop(file);
+        let reloaded = FileLog::new(path.clone()).unwrap().reload();
+        let unwritten = std::fs::metadata(&path).unwrap().modified().unwrap() == past;
+        let reloaded = reloaded.map_err(|error| (error.kind(), error.to_string()));
+        seen.push((linked, reloaded, unwritten));
+        std::fs::remove_file(&second).ok();
+    }
+    std::fs::write(&path, b"no watermark\n").unwrap();
+    std::fs::hard_link(&path, &second).unwrap();
+    let undecoded = FileLog::new(path.clone()).unwrap().reload();
+    let undecoded = undecoded.map_err(|error| (error.kind(), error.to_string() == LINKED));
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        seen,
+        [
+            (
+                true,
+                Err((std::io::ErrorKind::InvalidData, LINKED.to_owned())),
+                true
+            ),
+            (false, Ok(mark), false)
+        ],
+        "each case: whether a second name links the file, the reload with its error's text, and whether the file \
+         keeps the modification time set ahead of the reload"
+    );
+    assert_eq!(
+        undecoded,
+        Err((std::io::ErrorKind::InvalidData, false)),
+        "a file under two names that does not decode refuses with the same kind and the decode's text"
+    );
+}
+
+fn marked(key: Key, version: u64) -> Watermark {
+    let mut mark = Watermark::default();
+    assert_eq!(
+        mark.observe(key, (Version::new(version).unwrap(), (7, 7))),
+        Ok(true)
+    );
+    mark
+}
+
+#[test]
+fn a_replaced_log_file_under_two_other_names_refuses_an_in_place_raise_as_linked() {
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-aliases", 0o700);
+    let [path, other, one, two] = ["mark", "other", "one", "two"].map(|name| directory.join(name));
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    let theirs = marked(Key::Page(Shard::new(2).unwrap(), 0), 5);
+    let mut log = FileLog::new(path.clone()).unwrap();
+    log.record(&marked(key, 1)).unwrap();
+    FileLog::new(other.clone())
+        .unwrap()
+        .record(&theirs)
+        .unwrap();
+    let held = std::fs::read(&path).unwrap();
+    std::fs::hard_link(&path, &one).unwrap();
+    std::fs::hard_link(&path, &two).unwrap();
+    std::fs::rename(&other, &path).unwrap();
+    let raise = log
+        .raise(&marked(key, 2), &[key])
+        .map_err(|error| (error.kind(), error.to_string()));
+    let kept = [&one, &two].map(|name| std::fs::read(name).unwrap() == held);
+    let loaded = log.load().map_err(|error| error.kind());
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        (raise, kept, loaded),
+        (
+            Err((std::io::ErrorKind::InvalidData, LINKED.to_owned())),
+            [true, true],
+            Ok(theirs)
+        ),
+        "the raise with its error's text, whether each other name of the recorded file holds the recorded \
+         bytes, and a later load of the path"
+    );
+}
+
+#[test]
+fn a_log_file_renamed_or_linked_after_the_reload_s_read_refuses_the_reload_ahead_of_its_write_back()
+{
+    use super::watermark::DECODED;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-displaced", 0o700);
+    let [path, other, one, two] = ["mark", "other", "one", "two"].map(|name| directory.join(name));
+    let ours = marked(Key::Page(Shard::new(1).unwrap(), 0), 1);
+    let theirs = marked(Key::Page(Shard::new(2).unwrap(), 0), 5);
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    let mut seen = Vec::new();
+    for case in [
+        "linked",
+        "renamed aside",
+        "linked and replaced",
+        "linked twice and replaced",
+        "control",
+    ] {
+        for (at, mark) in [(&path, &ours), (&other, &theirs)] {
+            FileLog::new(at.clone()).unwrap().record(mark).unwrap();
+        }
+        let read = std::fs::File::options().write(true).open(&path).unwrap();
+        read.set_modified(past).unwrap();
+        let (from, to) = (path.clone(), other.clone());
+        let (first, second) = (one.clone(), two.clone());
+        let change: Box<dyn FnOnce()> = match case {
+            "linked" => Box::new(move || std::fs::hard_link(&from, &first).unwrap()),
+            "renamed aside" => Box::new(move || std::fs::rename(&from, &first).unwrap()),
+            "linked and replaced" => Box::new(move || {
+                std::fs::hard_link(&from, &first).unwrap();
+                std::fs::rename(&to, &from).unwrap();
+            }),
+            "linked twice and replaced" => Box::new(move || {
+                std::fs::hard_link(&from, &first).unwrap();
+                std::fs::hard_link(&from, &second).unwrap();
+                std::fs::rename(&to, &from).unwrap();
+            }),
+            _ => Box::new(|| ()),
+        };
+        DECODED.set(Some(change));
+        let reloaded = FileLog::new(path.clone()).unwrap().reload();
+        assert!(
+            DECODED.take().is_none(),
+            "{case}: premise: the reload decoded the file"
+        );
+        let reloaded = reloaded.map_err(|error| (error.kind(), error.to_string() == LINKED));
+        let unwritten = read.metadata().unwrap().modified().unwrap() == past;
+        seen.push((case, reloaded, unwritten));
+        for name in [&path, &other, &one, &two] {
+            std::fs::remove_file(name).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let linked = Err((std::io::ErrorKind::InvalidData, true));
+    let renamed = Err((std::io::ErrorKind::NotFound, false));
+    assert_eq!(
+        seen,
+        [
+            ("linked", linked.clone(), true),
+            ("renamed aside", renamed.clone(), true),
+            ("linked and replaced", renamed, true),
+            ("linked twice and replaced", linked, true),
+            ("control", Ok(ours), false),
+        ],
+        "each case: the reload, with whether its error's text names the hard link, and whether the file the \
+         reload read keeps the modification time set ahead of the reload"
+    );
+}
+
+#[test]
+fn a_raise_that_replaces_the_log_file_whole_leaves_a_second_name_its_file_and_bytes() {
+    use std::os::unix::fs::MetadataExt;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-replaced", 0o700);
+    let (path, second) = (directory.join("mark"), directory.join("second"));
+    let [held_key, new, newer] = [0, 1, 2].map(|page| Key::Page(Shard::new(1).unwrap(), page));
+    let first = marked(held_key, 1);
+    let mut raised = first.clone();
+    for key in [new, newer] {
+        assert_eq!(
+            raised.observe(key, (Version::new(1).unwrap(), (7, 7))),
+            Ok(true)
+        );
+    }
+    let mut log = FileLog::new(path.clone()).unwrap();
+    log.record(&first).unwrap();
+    let held = std::fs::read(&path).unwrap();
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    std::fs::hard_link(&path, &second).unwrap();
+    let raise = log
+        .raise(&raised, &[new, newer])
+        .map_err(|error| error.kind());
+    let replaced = std::fs::metadata(&path).unwrap().ino() != inode;
+    let kept = std::fs::metadata(&second).unwrap().ino() == inode
+        && std::fs::read(&second).unwrap() == held;
+    let loaded = log.load().map_err(|error| error.kind());
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        (raise, replaced, kept, loaded),
+        (Ok(()), true, true, Ok(raised)),
+        "the raise of two new marks, whether the path names a new file, whether the second name keeps the \
+         recorded file and its bytes, and a later load of the path"
+    );
+}

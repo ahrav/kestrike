@@ -249,6 +249,17 @@
 //! reconciler principal no write on any coverage page, so its client's page creates are denied, and runs
 //! [`Reconciler::create_shard`] under the shard-provisioning principal, which creates the empty pages.
 //!
+//! STANDBY-GATE: crate tests construct a [`StandbyGate`] or an [`OperatorRelease`], and a build under the lab cfg
+//! constructs a `StandbyGate` through `StandbyGate::lab`, from a qualification, which names the instance and the
+//! volume of an assignment that verified under the key its caller passed (`host::gate`); that the key is the
+//! host's own and the names are the running host's is the caller's to show. The operator's release has no lab
+//! constructor. A default build compiles no constructor
+//! of either type, and naming the lab constructor there fails to compile:
+//!
+//! ```compile_fail,E0599
+//! let _ = kestrike::failover::reconcile::StandbyGate::lab;
+//! ```
+//!
 //! [`check`]: crate::failover::attachments::check
 
 use crate::failover::admission::AdmissionError;
@@ -274,6 +285,8 @@ use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
     own_entry_closed, standby_ended,
 };
+#[cfg(kestrike_lab)]
+use crate::host::gate::LabQualification;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
 use crate::storage::store::{
@@ -458,8 +471,9 @@ pub struct Binding<'a> {
 /// [`Reconciler::create_replacement`], [`Reconciler::create_attempt`], [`Reconciler::latch`],
 /// [`Reconciler::abandon`], [`Reconciler::flip`] and [`Reconciler::flip_to`], and the owner's planned transfer
 /// (`Client::transfer`), which the gate's holder issues after its withdrawal. An [`OperatorRelease`] authorizes the
-/// operator steps [`Reconciler::release_hold`] and [`Reconciler::flip_for`]. Only crate tests can authorize a
-/// `Reconciler` flip because `StandbyGate` and `OperatorRelease` have test-only constructors.
+/// operator steps [`Reconciler::release_hold`] and [`Reconciler::flip_for`]. Only crate tests and a build under
+/// the lab cfg can authorize a `Reconciler` flip: `StandbyGate` has a test-only constructor and a lab-only one,
+/// and `OperatorRelease` a test-only constructor alone.
 /// [`Reconciler::flip`] activates a replacement after actual volume loss. Its caller invokes it only under the
 /// replacement receipt started on that loss: the gate authorizes the step, and the receipt records the loss
 /// decision. [`Reconciler::flip_for`] serves a host's retirement request under an operator's release: the request
@@ -482,6 +496,16 @@ impl StandbyGate {
     /// [`StandbyGate`]. Removing the attribute lets the constructor call compile, which fails the doctest.
     #[cfg(test)]
     pub fn qualified() -> Self {
+        Self(())
+    }
+
+    /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:
+    /// the gate names no host and no volume. Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:
+    /// the `compile_fail` doctest in the module documentation names this constructor and passes only while no
+    /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one
+    /// predicate.
+    #[cfg(kestrike_lab)]
+    pub fn lab(_qualification: &LabQualification) -> Self {
         Self(())
     }
 }
@@ -708,8 +732,6 @@ impl Successor {
     /// `started` recognizes the designated tenure by its identity and initial record state. Among this build's
     /// writers the successor write alone makes a clean single-reach record at a generation [`follows`] admits:
     /// [`Reconciler::create_shard`] writes no single-reach record (CREATE-WITHIN-WRITES in `failover::records`).
-    /// The recognition rests on that rule: a record that a create of a build declaring writes of shard format 4
-    /// made at such a generation equals the successor write's in every field this predicate reads.
     fn started(&self, record: &ShardRecord) -> bool {
         let written = follows(self.generation);
         let named = self.names(record) && record.attempts == 0;
@@ -2395,7 +2417,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         request: &Retirement,
     ) -> Result<Retired, ReconcileError> {
         let judged = self.judge_spare(shard, request)?;
-        self.retire_judged(judged)
+        Ok(self.retire_judged(judged)?)
     }
 
     /// [`Reconciler::retire_spare`] completes `judge_spare` before issuing its first write.
@@ -2447,10 +2469,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     }
 
     /// `retire_judged` issues the writes of [`Reconciler::retire_spare`] over the reads in `judged`.
-    pub(crate) fn retire_judged(
-        &mut self,
-        judged: SpareJudged<'_>,
-    ) -> Result<Retired, ReconcileError> {
+    ///
+    /// # Errors
+    ///
+    /// `retire_judged` returns [`Unsettled`] on the first write failure.
+    pub(crate) fn retire_judged(&mut self, judged: SpareJudged<'_>) -> Result<Retired, Unsettled> {
         let SpareJudged {
             request,
             read,
@@ -2459,18 +2482,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         } = judged;
         let record = match plan {
             SparePlan::Remove(receipt) => {
-                self.fence(receipt.as_ref(), request.volume)?;
-                let removed = self.client.retire(&record, request)?;
-                self.write_retired(&read)?;
+                let fenced = self.fence(receipt.as_ref(), request.volume);
+                fenced.map_err(Unsettled::ahead)?;
+                let removed = self.client.retire(&record, request);
+                let removed = removed.map_err(|error| Unsettled::ahead(error.into()))?;
+                self.write_retired(&read).map_err(Unsettled::at)?;
                 removed
             }
             SparePlan::Retire => {
-                self.write_retired(&read)?;
+                self.write_retired(&read).map_err(Unsettled::at)?;
                 record
             }
             SparePlan::Settle => record,
         };
-        self.settle_on(&record, request.volume)
+        let settled = self.settle_on(&record, request.volume);
+        settled.map_err(Unsettled::behind)
     }
 
     /// RETIRE-AFTER-ISSUED-CREATE for a retirement step over `held`, a volume record that names `shard` and that the
@@ -2545,6 +2571,51 @@ enum SparePlan {
 impl SpareJudged<'_> {
     pub(crate) fn volume(&self) -> &VolumeRecord {
         self.read.value()
+    }
+}
+
+/// [`Unsettled`] records the write failure that ended a [`Reconciler::retire_judged`] call and what that failure
+/// leaves of the volume's retirement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unsettled {
+    /// The error of the write that ended the call.
+    pub(crate) error: ReconcileError,
+    /// True when the volume's record reads retired or the call's retired-state write can still commit. When
+    /// false, the writes of this call leave the record short of retired. A retired state the record later holds
+    /// then comes from another writer, or from an earlier call of the same caller whose retired-state write
+    /// returned an unknown outcome and commits later.
+    pub(crate) retires: bool,
+}
+
+impl Unsettled {
+    /// The fence or the spare's removal failed, and the call ended ahead of its retired-state write.
+    fn ahead(error: ReconcileError) -> Self {
+        let retires = false;
+        Self { error, retires }
+    }
+
+    /// `Unsettled::at` treats `StoreError::Unknown`, `StoreError::Log`, and `StoreError::Regression(_)` as
+    /// possible commits of the retired-state write.
+    fn at(error: ReconcileError) -> Self {
+        let retires = matches!(
+            error,
+            ReconcileError::Store(
+                StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
+            )
+        );
+        Self { error, retires }
+    }
+
+    /// The settling shard write failed. It follows a volume record at or past retired.
+    fn behind(error: ReconcileError) -> Self {
+        let retires = true;
+        Self { error, retires }
+    }
+}
+
+impl From<Unsettled> for ReconcileError {
+    fn from(unsettled: Unsettled) -> Self {
+        unsettled.error
     }
 }
 

@@ -396,9 +396,10 @@ fn declares(text: &str, name: &str) -> bool {
 }
 
 fn hold_models(rule: &str) {
+    let path = Path::new("session.qnt");
     let rows = rule_rows(&MODELS, rule);
     for row in &rows {
-        let judged = model_actions(text(get(row, "text")));
+        let judged = model_actions(text(get(row, "text")), path);
         match object(row).get("actions") {
             Some(actions) => assert_eq!(judged.unwrap(), texts(actions), "{}", source(row)),
             None => assert_eq!(judged.unwrap_err().0, text(get(row, "refused"))),
@@ -410,10 +411,11 @@ fn hold_models(rule: &str) {
             "the_replay_actions_are_the_models_init_and_step_actions",
         )
     });
-    let original = SessionModel::new(text(get(original.unwrap(), "text"))).unwrap();
+    let original = SessionModel::new(text(get(original.unwrap(), "text")), path).unwrap();
     assert_eq!(original, recorded_session());
     let text = crate::text::newlines(String::from_utf8(MODEL.to_vec()).unwrap());
-    let live = SessionModel::new(&text).unwrap();
+    let live = SessionModel::new(&text, path).unwrap();
+    assert!(live.actions.len().max(live.witnesses.len()) <= LISTED / 100);
     assert_eq!(live.actions.first().map(String::as_str), Some("init"));
     let distinct: std::collections::BTreeSet<_> = live.actions.iter().collect();
     assert_eq!(distinct.len(), live.actions.len(), "{:?}", live.actions);
@@ -435,6 +437,69 @@ fn a_model_line_declares_its_action_by_the_whole_word() {
     assert!(declares(text, "stabilize"));
     assert!(!declares(text, "stable"));
     assert!(!declares(text, "stabilize_"));
+}
+
+fn made_model(words: usize, witnesses: usize) -> String {
+    let block = "a\n".repeat(words);
+    let declared = "  val witnessA =\n".repeat(witnesses);
+    format!("  action step = any {{\n{block}  }}\n{declared}")
+}
+
+const MADE_PATH: &str = "made/session.qnt";
+
+fn lengths(text: &str) -> Result<(usize, usize), String> {
+    let model = SessionModel::new(text, Path::new(MADE_PATH));
+    let model = model.map_err(|refusal| refusal.0)?;
+    Ok((model.actions.len(), model.witnesses.len()))
+}
+
+fn more(what: &str) -> Result<(usize, usize), String> {
+    Err(format!(
+        "{MADE_PATH}: the model lists more than {LISTED} {what}"
+    ))
+}
+
+#[test]
+fn a_session_model_lists_at_most_the_bound_of_actions_and_of_witnesses() {
+    // `init` stands first among the actions, so `LISTED - 1` words fill their list.
+    let full = SessionModel::new(&made_model(LISTED - 1, LISTED), Path::new(MADE_PATH)).unwrap();
+    assert_eq!((full.actions.len(), full.witnesses.len()), (LISTED, LISTED));
+    assert_eq!(full.actions[..2], ["init", "a"]);
+    assert!(full.witnesses.iter().all(|name| name == "witnessA"));
+    assert_eq!(lengths(&made_model(LISTED, 0)), more("actions"));
+    assert_eq!(lengths(&made_model(0, LISTED + 1)), more("witnesses"));
+    assert_eq!(lengths(&made_model(LISTED, LISTED + 1)), more("actions"));
+    let blockless = "  val witnessA =\n".repeat(LISTED + 1);
+    let refused = Err("the model has no `step` action".to_owned());
+    assert_eq!(lengths(&blockless), refused);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_session_model_of_millions_of_step_words_is_refused_ahead_of_their_list() {
+    use crate::quint_check::FIXTURE_LIMIT;
+    let words = 6_000_000;
+    let text = made_model(words, 0);
+    assert!(u64::try_from(text.len()).unwrap() < FIXTURE_LIMIT);
+    // The heap limit refuses the buffer of a `Vec<String>` that holds the block's words.
+    let twice = usize::try_from(2 * FIXTURE_LIMIT).unwrap();
+    assert!(words * size_of::<String>() > twice);
+    let listed = crate::heap::limited(twice, || lengths(&text));
+    assert_eq!(listed, more("actions"));
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_session_model_of_millions_of_witnesses_is_refused_ahead_of_their_list() {
+    use crate::quint_check::FIXTURE_LIMIT;
+    let witnesses: usize = 3_000_000;
+    let text = made_model(0, witnesses);
+    assert!(u64::try_from(text.len()).unwrap() < FIXTURE_LIMIT);
+    // A `Vec<String>` that grows by doubling holds these names in a buffer above the heap limit.
+    let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+    assert!(witnesses.next_power_of_two() * size_of::<String>() > limit);
+    let listed = crate::heap::limited(limit, || lengths(&text));
+    assert_eq!(listed, more("witnesses"));
 }
 
 #[test]

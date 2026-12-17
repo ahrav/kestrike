@@ -2664,7 +2664,7 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     assert_eq!(volume.write_room(), 0, "the writes hold the metadata slot");
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        super::placement_tests::test_layout(),
+        super::placement_tests::default_prefix_layout(),
         None,
     );
     volume.stage_unit_read(&possible, (0, 0)).expect("staged");

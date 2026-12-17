@@ -1692,7 +1692,7 @@ fn reserve_fails(outcomes: &[Outcome]) -> bool {
 }
 
 /// Whether the loop holds a write-yield mark of shard `number`'s `Replace` step.
-fn replace_marked(cell: &Cell, number: u32) -> bool {
+pub(super) fn replace_marked(cell: &Cell, number: u32) -> bool {
     let mut tried = cell.zone.tried.iter();
     tried.any(|(step, ..)| step.shard() == shard(number) && matches!(step, Step::Replace { .. }))
 }
@@ -1898,49 +1898,55 @@ fn a_latch_that_failed_for_a_hold_no_longer_due_leaves_the_attach_request_its_tu
 
 /// A retirement's mark ends when the created volume lists available again. Shard 1's replacement reads in
 /// error until the loop's listing memory reads it lost, and the retirement that shard 1's `Replace` step
-/// writes returns unknown: the receipt and the volume record stay as they were. The mark stands through a
-/// survey whose listing holds no row of the replacement. The volume then lists as it did before the error.
+/// writes returns unknown: the receipt and the volume record stay as they were. In the first row the mark
+/// stands through a survey whose listing holds no row of the replacement; in the second the survey behind the
+/// failed retirement reads the volume's row. The volume then lists as it did before the error.
 /// With one write and one call per tick, shard 4's `Reserve` takes the write on every tick. The survey that
 /// reads the volume available clears the mark, and shards 1 and 2 send their attach requests on alternate
 /// ticks, shard 1 first.
 #[test]
 fn a_retirement_that_failed_for_a_volume_that_lists_available_again_leaves_the_attach_request_its_turn()
  {
-    let (mut cell, config) = two_replacements_beside_a_failing_reserve();
-    let first = made(&cell, 1).unwrap();
-    let listed = |cell: &Cell| {
-        let mut rows = cell.fixture.world.volumes.iter();
-        rows.find(|row| row.volume == first).unwrap().condition
-    };
-    let available = listed(&cell);
-    let held = (receipt(&cell, 1), record_of(&cell, first));
-    cell.fixture.world.volume(first, error());
-    (cell.faults.borrow_mut().unwritten).push(Key::Volume(first));
-    let mut retiring = None;
-    for _ in 0..12 {
-        let (_, outcomes) = cell.tick();
-        let step = replace_of(&outcomes, 1).unwrap();
-        if step.verdict != Verdict::Wait(Reason::Unhealthy) {
-            retiring = Some((step.verdict, step.replaced, reserve_fails(&outcomes)));
-            break;
+    for rowless in [true, false] {
+        let (mut cell, config) = two_replacements_beside_a_failing_reserve();
+        let first = made(&cell, 1).unwrap();
+        let listed = |cell: &Cell| {
+            let mut rows = cell.fixture.world.volumes.iter();
+            rows.find(|row| row.volume == first).unwrap().condition
+        };
+        let available = listed(&cell);
+        let held = (receipt(&cell, 1), record_of(&cell, first));
+        cell.fixture.world.volume(first, error());
+        (cell.faults.borrow_mut().unwritten).push(Key::Volume(first));
+        let mut retiring = None;
+        for _ in 0..12 {
+            let (_, outcomes) = cell.tick();
+            let step = replace_of(&outcomes, 1).unwrap();
+            if step.verdict != Verdict::Wait(Reason::Unhealthy) {
+                retiring = Some((step.verdict, step.replaced, reserve_fails(&outcomes)));
+                break;
+            }
+            assert!(!replace_marked(&cell, 1));
         }
-        assert!(!replace_marked(&cell, 1));
+        let unknown = Verdict::Wait(Reason::Unknown);
+        assert_eq!(retiring, Some((unknown, None, true)));
+        assert!(replace_marked(&cell, 1));
+        assert_eq!((receipt(&cell, 1), record_of(&cell, first)), held);
+        one_write_one_call(&mut cell, config);
+        if rowless {
+            let rows = &mut cell.fixture.world.volumes;
+            let at = rows.iter().position(|row| row.volume == first).unwrap();
+            let row = rows.remove(at);
+            let (_, outcomes) = cell.tick();
+            assert!(replace_marked(&cell, 1) && reserve_fails(&outcomes));
+            cell.fixture.world.volumes.insert(at, row);
+        }
+        cell.fixture.world.volume(first, available);
+        (cell.faults.borrow_mut().unwritten).retain(|key| *key != Key::Volume(first));
+        let turns = request_turns(&mut cell, 6);
+        assert_eq!(turns, [[1, 0], [0, 1]].repeat(3), "rowless {rowless}");
+        assert_eq!((receipt(&cell, 1), record_of(&cell, first)), held);
     }
-    let unknown = Verdict::Wait(Reason::Unknown);
-    assert_eq!(retiring, Some((unknown, None, true)));
-    assert!(replace_marked(&cell, 1));
-    assert_eq!((receipt(&cell, 1), record_of(&cell, first)), held);
-    one_write_one_call(&mut cell, config);
-    let rows = &mut cell.fixture.world.volumes;
-    let at = rows.iter().position(|row| row.volume == first).unwrap();
-    let row = rows.remove(at);
-    let (_, outcomes) = cell.tick();
-    assert!(replace_marked(&cell, 1) && reserve_fails(&outcomes));
-    cell.fixture.world.volumes.insert(at, row);
-    cell.fixture.world.volume(first, available);
-    (cell.faults.borrow_mut().unwritten).retain(|key| *key != Key::Volume(first));
-    assert_eq!(request_turns(&mut cell, 6), [[1, 0], [0, 1]].repeat(3));
-    assert_eq!((receipt(&cell, 1), record_of(&cell, first)), held);
 }
 
 /// WRITE-YIELD marks survive a survey whose census read fails. At `writes_per_tick = 1`, each of three shards

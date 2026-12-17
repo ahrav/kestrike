@@ -1596,6 +1596,8 @@ fn host_loss_controls_fail_retention_and_untouched_shards_and_a_removed_crash_re
     assert_eq!(missed.verdicts.retained, unserved);
     let skipped = judged(&|report| {
         *last_sweep(report) = None;
+        let recoveries = &mut report.shards[1].recoveries;
+        recoveries.last_mut().expect("s1's recoveries").sweep = None;
         report.evidence.retention[1].judged = oracles::Judged::Unserved(NEVER_SERVED);
     });
     let unswept = Verdict::Unrun("the retained-set sweep did not run");
@@ -5849,12 +5851,13 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
         Some(owed),
         "the returning shard's capture row at another shard's number"
     );
-    // A restart row that names no shard of the report reads no shard's row: it fails as a restart with no bump.
+    // `zone_outcome` returns `UNROWED` for a restart shard number outside `1..=report.shards.len() as u32`.
     for stray in [0, report.shards.len() as u32 + 1] {
         let mut unplaced = report.clone();
         unplaced.zones.restarts[0].0 = stray;
-        let no_bump = Verdict::Fail(hosts::NO_BUMP, format!("shard {stray} host {H0}"));
-        assert_eq!(hosts::zone_outcome(&unplaced), Some(no_bump));
+        let at = format!("a zone restart of shard {stray} host {H0}");
+        let unrowed = Verdict::Fail(hosts::UNROWED, at);
+        assert_eq!(hosts::zone_outcome(&unplaced), Some(unrowed));
     }
 }
 
@@ -5933,6 +5936,34 @@ fn a_returning_restart_is_judged_by_the_rows_of_its_shard_and_the_bump_of_its_ge
         unbumped,
         "the restart's recovery under another tenure"
     );
+}
+
+#[test]
+fn a_returning_restart_whose_bump_or_recovery_names_another_host_fails_the_zone_rule_with_no_bump()
+{
+    let script = lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint, Some(2));
+    let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
+    let shard = hosts::FAULTED as u32 + 1;
+    let restart = Tenure { g: 4, a: 4 };
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(hosts::zone_outcome(&report), None);
+    let mut elsewhere = report.clone();
+    let versions = elsewhere.evidence.histories[hosts::FAULTED].1.iter_mut();
+    let bump = versions.into_iter().find(|version| {
+        (version.generation.get(), u64::from(version.attempts) * 2) == (restart.g, restart.a)
+    });
+    let bump = bump.expect("the restart's bump");
+    assert_eq!(bump.owner.get(), H0);
+    bump.owner = Host::new(H1).unwrap();
+    let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {shard} host {H0}"));
+    assert_eq!(hosts::zone_outcome(&elsewhere), Some(unbumped.clone()));
+    let mut rehosted = report.clone();
+    let recoveries = rehosted.shards[hosts::FAULTED].recoveries.iter_mut();
+    let recovered = recoveries.rev().find(|r| r.tenure == restart);
+    let recovered = recovered.expect("the restart's recovery");
+    assert_eq!(recovered.host.get(), H0);
+    recovered.host = Host::new(H1).unwrap();
+    assert_eq!(hosts::zone_outcome(&rehosted), Some(unbumped));
 }
 
 /// A takeover over a replacement whose first tenure published loads that checkpoint warm. s3's volume is lost

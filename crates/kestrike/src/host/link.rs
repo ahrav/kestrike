@@ -89,7 +89,7 @@ enum Kind {
     Request = 4,
 }
 
-const PHASES: [Phase; 8] = [
+pub(super) const PHASES: [Phase; 8] = [
     Phase::Starting,
     Phase::Recovering,
     Phase::Held,
@@ -100,7 +100,7 @@ const PHASES: [Phase; 8] = [
     Phase::Parked,
 ];
 
-const ENDINGS: [Ended; 8] = [
+pub(super) const ENDINGS: [Ended; 8] = [
     Ended::Stopped,
     Ended::Rerun,
     Ended::Held,

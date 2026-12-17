@@ -42,8 +42,18 @@
 //! approved write-combining VFIO modules and a dedicated dataplane ENI per
 //! process, and, at an owner, an EBS volume whose namespace is unmounted and
 //! reserved for exclusive access by the owning process's [`storage::SpdkDisk`];
-//! the bind tool and the endpoints run as root. The `net` module's
-//! documentation lists the production gates by subject.
+//! the bind tool and the endpoints run as root. An owner's volume of kind `ebs`,
+//! the kind whose reach is shared, is a Multi-Attach io2 volume. The kind's
+//! ownership rests on NVMe reservations, and its attach requires the extended
+//! form of the Reservation Report, which a controller offers where
+//! bit 0 of CTRATT (support for a 128-bit host identifier) is set; the attach
+//! refuses a controller that reports that bit clear with
+//! [`ExtendedReportUnsupported`](storage::SpdkAttachError::ExtendedReportUnsupported).
+//! So the attach refuses a gp3 volume and an io2 volume without Multi-Attach,
+//! which the requirement takes to report that bit clear. Under kinds `nvme` and
+//! `hdd`, whose ownership is a single reach or none, the attach makes no such
+//! check. The `net` module's documentation lists the production gates by
+//! subject.
 //!
 //! On 64-bit Linux, the [`net`] module holds the network GET and PUT endpoints' substrate: exclusive owner-thread leases over the arena's packet pools, generation-checked request slots with a conserved census, shared request admission and wire routing, the checked fragment-to-buffer geometry, the one datagram seam both endpoint roles drive, which holds transmit sources until the device returns them, the frame codec, authenticated sessions, the owner and client transfer cores, the run-to-completion client endpoint, and the owner endpoint serving GETs and PUTs from a cache, a registration and a volume. Both endpoints run over the DPDK transport, and the client on its caller's thread, which polls it.
 //!

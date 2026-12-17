@@ -21,8 +21,12 @@
 //!   reservation under
 //!   [`EnvConfig::hugepage_dir`](crate::native::EnvConfig::hugepage_dir),
 //!   outside the engine budget, DPDK allocates each mempool's native pool
-//!   structure and the device queues an
-//!   [`EnaPort`](crate::native::EnaPort) sets up when it starts;
+//!   structure and the host-side queue allocations of an
+//!   [`EnaPort`](crate::native::EnaPort) when it starts. The transmit
+//!   submission ring is not one of them: under the low-latency placement
+//!   an `EnaPort` requires, that ring lives in the device's memory, and
+//!   the host allocates its bookkeeping, its bounce buffers and a header
+//!   staging buffer.
 //!   [`crate::native`] states the accounts.
 //! - [`EndpointConfig::validate`] checks the configuration against the
 //!   arena's configuration. It refuses a configuration with no peers,
@@ -225,7 +229,7 @@ impl<T> ValidEndpointConfig<T> {
     ///
     /// A table is one part of a client's memory. A client built again over the arena of an earlier [`initialize`](Self::initialize) also takes:
     ///
-    /// - that call's receive view, by reference. The arena gives one view of each packet kind at a time, so every build shares it. Each client checks its own fetch boxes against the view's whole data cap, and its transport's receive ring plus its batch against the view's whole control reserve, so the caller sizes both for the sum over the clients that live together. A transport that a closed client handed back can still hold receive buffers it posted; a successor over another transport leaves room for them in the control reserve until they return.
+    /// - that call's receive view, by reference. The arena gives one view of each packet kind at a time, so every build shares it. Each client checks its own fetch boxes against the view's whole data cap, and its transport's receive ring plus its batch against the view's whole control reserve, so the caller sizes both for the sum over the clients that live together. A transport that posts its receive buffers through the view, and that a closed client handed back, can still hold buffers it posted; a successor over another such transport leaves room for them in the control reserve until they return. A native receive mempool ([`PacketMempool::receive`](crate::native::PacketMempool::receive)) serves the view's kind alone and claims it only while every receive buffer is free, so a native successor keeps the earlier client's mempools and reuses what its close returned. The returned transport, a [`Burst`](crate::native::Burst), borrows its pools and carries its addressing. Where that addressing still fits, the successor takes the `Burst` whole. Otherwise, from a `Burst` that is not [poisoned](crate::native::Burst::poisoned), it takes the port out with [`Burst::into_port`](crate::native::Burst::into_port), which stops the port of a poisoned one, and passes the port and a new [`Wire`](crate::native::Wire) to [`Burst::over`](crate::native::Burst::over) with the same pools; the new `Wire` and the new `Burst` each charge their state to the budget they are given. Only replacing the receive mempool itself needs the earlier mempool's [`release`](crate::native::PacketMempool::release), which takes the device's stop proof and so ends the port's use, and every receive buffer free. Dropping a `PacketMempool` does not end its claim. A refused rebuild consumes the transport: [`Client::initialize`](super::Client::initialize) takes it by value and returns only its error, so the `Burst` drops with the [`EnaPort`](crate::native::EnaPort) it owns, and a dropped port stops a started device and never returns its lease. Behind that the caller has no stop proof, so it can neither `release` that device's mempools nor undo the registration; only a proven stop does either.
     /// - a release board ([`Releases`](super::Releases)) of at least the table's slots. A board serves one live client at a time and passes to a successor once the earlier client is closed and dropped. On the earlier client's board, the fragment leases the application still holds from it stay counted against the successor's fetch boxes until they drop; for a client on another board, the caller leaves room for them in the view's data cap.
     /// - source slots of its own for the PUT data it streams, from [`sources`], which charges them to the budget it is given; a client that streams none takes an empty slice.
     /// - the application's one [`ShardRoutes`](super::ShardRoutes) table, which all its clients share.
@@ -244,6 +248,20 @@ impl<T> ValidEndpointConfig<T> {
     /// ) -> Result<RequestTable<ClientRequest>, EngineBudgetExceeded> {
     ///     valid.request_table(budget)
     /// }
+    /// ```
+    ///
+    /// The raw constructors stay inside `net`, so code outside it builds no table without its charge:
+    ///
+    /// ```compile_fail,E0624
+    /// use kestrike::net::{ClientRequest, RequestTable};
+    ///
+    /// let uncharged = RequestTable::<ClientRequest>::new(4, 1, 4);
+    /// ```
+    ///
+    /// ```compile_fail,E0624
+    /// use kestrike::net::{ClientRequest, RequestTable};
+    ///
+    /// let uncharged = RequestTable::<ClientRequest>::with_generation_limit(4, 1, 4, 1);
     /// ```
     ///
     /// # Errors
@@ -313,7 +331,7 @@ pub enum SourcesError {
     Count,
     /// A `ReadResponse` buffer is shorter than one fragment, for a `count` above zero.
     Capacity,
-    /// Fewer than `count` `ReadResponse` buffers are free, or a packet view or a device mempool claims the kind.
+    /// Fewer than `count` `ReadResponse` buffers are free, or the arena refuses an acquire.
     Exhausted,
     Budget(EngineBudgetExceeded),
 }
@@ -322,7 +340,7 @@ pub enum SourcesError {
 ///
 /// # Errors
 ///
-/// The first failing check, in this order: `Count`, `Capacity`, `Budget`, then `Exhausted`, which a pool with fewer than `count` free buffers meets before a buffer leaves it and a claimed kind at the first acquire, both before the slots allocate. Each leaves `budget` unchanged and holds no buffer.
+/// The first failing check, in this order: `Count`, `Capacity`, `Budget`, then `Exhausted`, when fewer than `count` `ReadResponse` buffers are free, refused before a buffer leaves the pool, or when the arena refuses an acquire, at the first one before the slots allocate. Each leaves `budget` unchanged and holds no buffer.
 pub fn sources<'a, P: Platform>(
     arena: &'a BufferArena<P>,
     count: u32,
@@ -345,7 +363,7 @@ pub fn sources<'a, P: Platform>(
     }
     let mut slots = Vec::new();
     for at in 0..count {
-        // An acquire can still refuse behind the count, for a kind that a packet view or a device mempool claims: the first one does, before the vector allocates. Slots built ahead of a later refusal drop with the vector and release their buffers.
+        // The arena can still refuse an acquire behind the count; a refusal at the first one stands before the vector allocates. Slots built ahead of a later refusal drop with the vector and release their buffers.
         let buffer = arena
             .acquire(PoolKind::ReadResponse)
             .map_err(|_| SourcesError::Exhausted)?;
@@ -355,6 +373,7 @@ pub fn sources<'a, P: Platform>(
         }
         slots.push(SourceSlot::new(buffer));
     }
+    let slots = slots.into_boxed_slice();
     *budget = staged;
-    Ok(slots.into_boxed_slice())
+    Ok(slots)
 }

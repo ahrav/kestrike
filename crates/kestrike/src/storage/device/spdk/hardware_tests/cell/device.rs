@@ -370,10 +370,10 @@ struct Draws {
     latest: BTreeMap<(u64, u64), u64>,
 }
 
-fn state_of(lock: &OwnerLock) -> std::io::Result<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let state = std::fs::metadata(super::binding::held_state(lock))?;
-    Ok((state.dev(), state.ino()))
+/// `state_of` reads the device and inode of the directory at `binding::held_state(lock)`: the directory the lock
+/// holds in the head form of the binding file, and the directory at the lock's state path in the start form.
+pub(crate) fn state_of(lock: &OwnerLock) -> std::io::Result<(u64, u64)> {
+    super::owner::dir_identity(&super::binding::held_state(lock))
 }
 
 /// Once `begun` succeeds, `tenancy` refuses sessions queued by earlier draws for the same state directory, even if every subsequent `binding::draw` in the batch panics.
@@ -454,7 +454,7 @@ pub(crate) fn held_dir_with(
 
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
-    lock: &'b mut OwnerLock,
+    pub(crate) lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
@@ -520,7 +520,7 @@ pub(crate) struct Bound<'a, 'b> {
 }
 
 impl Bound<'_, '_> {
-    fn stopped(&self) -> Result<(), Cut> {
+    pub(crate) fn stopped(&self) -> Result<(), Cut> {
         match self.unstopped {
             true => Err(Cut::unproven("a driver's stop is unproven")),
             false => Ok(()),
@@ -677,6 +677,16 @@ impl<'a, 'l> Spdk<'a, 'l> {
 
     fn start(&mut self, pair: Pair) -> Result<Capped<SpdkDisk<'l>>, Refused> {
         self.start_by((pair, Medium::Canary), ArenaRegistration::register, attach)
+    }
+
+    /// `start_gated` starts a driver under the rig's `pair` and `Medium::Gate`.
+    /// An owner that fences the device itself issues its first medium read or write after its fence passes the gate.
+    pub(crate) fn start_gated(&mut self) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        self.start_by(
+            (self.pair, Medium::Gate),
+            ArenaRegistration::register,
+            attach,
+        )
     }
 
     pub(super) fn start_under(

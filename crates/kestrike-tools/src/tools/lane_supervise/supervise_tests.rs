@@ -5,13 +5,13 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, probed, reporting, run,
-    settled, stopped, supervised,
+    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, pinned, probed, reporting,
+    run, settled, stated, stopped, supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -58,6 +58,8 @@ fn words(words: &[&str]) -> Vec<OsString> {
 fn requested<'a>(limit: Duration, shown: &str, command: &'a [OsString]) -> Request<'a> {
     Request {
         drain: false,
+        end: None,
+        stated: super::STATED,
         launch: super::LAUNCH,
         limit,
         shown: shown.to_owned(),
@@ -496,7 +498,7 @@ fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
             ..Kernel::REAL
         };
         let began = Instant::now();
-        let reaped = stopped(&kernel, &mut child, "sleep");
+        let reaped = stopped(&kernel, None, &mut child, "sleep");
         let took = began.elapsed();
         assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL], "{refusal}");
         assert!(took < super::GRACE, "a refused TERM holds no grace");
@@ -926,7 +928,7 @@ enum Stop {
 
 /// What a run of [`cut`] left: the tool's code, the signals the tool sent, the lines with the
 /// child's ID replaced, the time it took, whether the child is reaped, with `None` for a run that
-/// showed no child, and whether the command's program ran.
+/// showed no child, whether the command's program ran, and the end file's UTF-8 text.
 type Cut = (
     u8,
     Vec<libc::c_int>,
@@ -934,6 +936,7 @@ type Cut = (
     Duration,
     Option<bool>,
     bool,
+    String,
 );
 
 /// `cut` runs a command under a launch bound of `launch` and records SIGTERM at `stop` where one
@@ -942,7 +945,7 @@ type Cut = (
 /// signalled where no report arrived, and a run with neither showed no child.
 fn cut(launch: Duration, stop: Option<Stop>) -> Cut {
     let scratch = Scratch::new("lane-supervise");
-    let mark = scratch.0.join("ran");
+    let (mark, end) = (scratch.0.join("ran"), scratch.0.join("end"));
     let command = words(&[
         "sh",
         "-c",
@@ -987,6 +990,7 @@ fn cut(launch: Duration, stop: Option<Stop>) -> Cut {
         ..Kernel::REAL
     };
     let request = Request {
+        end: Some(&end),
         launch,
         ..requested(Duration::from_secs(600), "600", &command)
     };
@@ -1004,20 +1008,24 @@ fn cut(launch: Duration, stop: Option<Stop>) -> Cut {
         .map(|line| line.replace(&named, "(ID)"))
         .collect();
     let ran = mark.exists();
-    (code, sends.into_inner(), lines, took, reaped, ran)
+    let stated = std::fs::read_to_string(&end).expect("the end file reads");
+    (code, sends.into_inner(), lines, took, reaped, ran, stated)
 }
 
 /// The child stalls ahead of its `execve`, so the start of the command does not return. A SIGTERM
 /// recorded once the child has reported from its hook cuts the launch: the child gets its KILL,
 /// the tool reaps it and returns 143 inside the reap's bound, and the command's program never ran.
+/// The end file records the SIGKILL that terminated the child; the tool's exit code 143 reflects
+/// the SIGTERM that triggered shutdown.
 #[test]
 fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
-    let (code, sends, lines, took, reaped, ran) = cut(HANG, Some(Stop::AtTheStall));
+    let (code, sends, lines, took, reaped, ran, stated) = cut(HANG, Some(Stop::AtTheStall));
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
     assert!(took < REAP, "{took:?}");
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
+    assert_eq!(stated, "signal 9\n");
 }
 
 /// A SIGTERM recorded inside the probe's state reading stands when the tool reads the record
@@ -1025,11 +1033,12 @@ fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
 /// reports to the case, and no group gets a signal.
 #[test]
 fn a_stop_recorded_ahead_of_the_start_starts_no_command_and_sends_no_signal() {
-    let (code, sends, lines, _, reaped, ran) = cut(HANG, Some(Stop::AheadOfTheStart));
+    let (code, sends, lines, _, reaped, ran, stated) = cut(HANG, Some(Stop::AheadOfTheStart));
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [] as [libc::c_int; 0]);
     assert_eq!(reaped, None, "the tool forked a child for the command");
     assert!(!ran, "the command's program ran");
+    assert_eq!(stated, "");
 }
 
 /// The child stalls ahead of its `execve` under a launch bound of 300 milliseconds. At the bound
@@ -1038,11 +1047,362 @@ fn a_stop_recorded_ahead_of_the_start_starts_no_command_and_sends_no_signal() {
 #[test]
 fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_an_unread_exit() {
     let launch = Duration::from_millis(300);
-    let (code, sends, lines, took, reaped, ran) = cut(launch, None);
+    let (code, sends, lines, took, reaped, ran, stated) = cut(launch, None);
     let said = "deadline: the start of sh passed its 300ms; stopping it".to_owned();
     assert_eq!((code, lines), (UNREAD, vec![said]));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
     assert!(took >= launch && took < REAP, "{took:?}");
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
+    assert_eq!(stated, "signal 9\n");
+}
+
+#[test]
+fn a_run_states_the_status_of_the_command_it_reaped_once() {
+    let scratch = Scratch::new("lane-supervise");
+    let rows = [
+        (&["sh", "-c", "exit 5"][..], 30, 5, "exit 5\n"),
+        (&["sh", "-c", "kill -KILL $$"][..], 30, 137, "signal 9\n"),
+        (&["sleep", "600"][..], 0, TIMED_OUT, "signal 15\n"),
+    ];
+    for (index, (command, limit, code, line)) in rows.into_iter().enumerate() {
+        let end = scratch.0.join(format!("end-{index}"));
+        let kernel = Kernel {
+            say: &|_| {},
+            ..Kernel::REAL
+        };
+        let command = words(command);
+        let request = Request {
+            end: Some(&end),
+            ..requested(Duration::from_secs(limit), "0", &command)
+        };
+        assert_eq!(
+            supervised(&request, &kernel, &Interrupt::new()),
+            code,
+            "{command:?}"
+        );
+        let stated = std::fs::read_to_string(&end).expect("the end file reads");
+        assert_eq!(stated, line, "{command:?}");
+    }
+}
+
+#[test]
+fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
+    let scratch = Scratch::new("lane-supervise");
+    let rows: [(&[&str], u64, usize); 2] =
+        [(&["sh", "-c", "exit 5"], 30, 1), (&["sleep", "600"], 0, 2)];
+    for (index, (command, limit, said)) in rows.into_iter().enumerate() {
+        let end = scratch.0.join(format!("end-{index}"));
+        let lines = RefCell::new(Vec::new());
+        let kernel = Kernel {
+            ended: |_, _| Err(io::Error::from_raw_os_error(libc::ENOSPC)),
+            say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
+        };
+        let command = words(command);
+        let request = Request {
+            end: Some(&end),
+            ..requested(Duration::from_secs(limit), "0", &command)
+        };
+        let code = supervised(&request, &kernel, &Interrupt::new());
+        let lines = lines.into_inner();
+        assert_eq!((code, lines.len()), (UNREAD, said), "{lines:?}");
+        let last = lines.last().expect("the run says a line");
+        let name = command[0].to_string_lossy();
+        assert!(
+            last.starts_with(&format!("deadline: the end of {name} ("))
+                && last.ends_with(
+                    ") was not written to its end file: No space left on device (os error 28)"
+                ),
+            "{lines:?}"
+        );
+    }
+}
+
+/// `BOUND` sets the deadline for end-file operations in these tests.
+const BOUND: Duration = Duration::from_secs(5);
+
+const STALL: Duration = Duration::from_secs(90);
+
+/// A run that waits the full `GRACE` takes at least `PROMPT`.
+const PROMPT: Duration = Duration::from_secs(30);
+
+const _: () =
+    assert!(PROMPT.as_nanos() <= super::GRACE.as_nanos() && PROMPT.as_nanos() < STALL.as_nanos());
+
+/// `STALL` exceeds `PROMPT`, so a run that waits for the scripted write fails the timing
+/// assertion.
+#[test]
+fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_at_the_bound() {
+    let scratch = Scratch::new("lane-supervise");
+    let rows: [(&[&str], u64, usize); 2] =
+        [(&["sh", "-c", "exit 5"], 30, 1), (&["sleep", "600"], 0, 2)];
+    for (index, (command, limit, said)) in rows.into_iter().enumerate() {
+        let end = scratch.0.join(format!("end-{index}"));
+        let lines = RefCell::new(Vec::new());
+        let kernel = Kernel {
+            ended: |_, _| {
+                thread::sleep(STALL);
+                Ok(())
+            },
+            say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
+        };
+        let command = words(command);
+        let request = Request {
+            end: Some(&end),
+            stated: BOUND,
+            ..requested(Duration::from_secs(limit), "0", &command)
+        };
+        let began = Instant::now();
+        let code = supervised(&request, &kernel, &Interrupt::new());
+        let took = began.elapsed();
+        let lines = lines.into_inner();
+        assert_eq!((code, lines.len()), (UNREAD, said), "{lines:?}");
+        let last = lines.last().expect("the run says a line");
+        let name = command[0].to_string_lossy();
+        assert!(
+            last.starts_with(&format!("deadline: the end of {name} ("))
+                && last.ends_with(
+                    ") was not written to its end file: the call did not return within 5s"
+                ),
+            "{lines:?}"
+        );
+        assert!(took >= BOUND && took < PROMPT, "{command:?}: {took:?}");
+        let id = last
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'));
+        let pid = id
+            .and_then(|(id, _)| id.parse().ok())
+            .expect("the line names the ID");
+        let left = process::held(pid).expect("the child's state reads");
+        assert_eq!(left, Held::Gone, "{command:?} stays unreaped");
+        let stated = std::fs::read(&end).expect("the end file reads");
+        assert_eq!(stated, b"", "{command:?}");
+    }
+}
+
+fn closed(
+    command: &[&str],
+    close: fn(File) -> io::Result<()>,
+) -> (u8, Vec<String>, Duration, String) {
+    written(command, Kernel::REAL.ended, close)
+}
+
+fn written(
+    command: &[&str],
+    ended: fn(&File, ExitStatus) -> io::Result<()>,
+    close: fn(File) -> io::Result<()>,
+) -> (u8, Vec<String>, Duration, String) {
+    let scratch = Scratch::new("lane-supervise");
+    let end = scratch.0.join("end");
+    let lines = RefCell::new(Vec::new());
+    let kernel = Kernel {
+        ended,
+        close,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(command);
+    let request = Request {
+        end: Some(&end),
+        stated: BOUND,
+        ..requested(Duration::from_secs(30), "30", &command)
+    };
+    let began = Instant::now();
+    let code = supervised(&request, &kernel, &Interrupt::new());
+    let took = began.elapsed();
+    let stated = std::fs::read_to_string(&end).expect("the end file reads");
+    (code, lines.into_inner(), took, stated)
+}
+
+/// The write returns, so the end file holds its line, and the scripted close then sleeps `STALL`.
+/// The timing assertion detects a wait for `close` if `STALL >= PROMPT`.
+#[test]
+fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_unread_exit() {
+    let (code, lines, took, stated) = closed(&["sh", "-c", "exit 5"], |file| {
+        thread::sleep(STALL);
+        drop(file);
+        Ok(())
+    });
+    assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
+    assert!(
+        lines[0].starts_with("deadline: the end of sh (")
+            && lines[0]
+                .ends_with(") was not written to its end file: the call did not return within 5s"),
+        "{lines:?}"
+    );
+    assert!(took >= BOUND && took < PROMPT, "{took:?}");
+    assert_eq!(stated, "exit 5\n");
+}
+
+#[test]
+fn a_close_of_the_end_file_that_fails_gives_the_code_of_an_unread_exit() {
+    let (code, lines, _, stated) = closed(&["sh", "-c", "exit 5"], |_| {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
+    assert!(
+        lines[0].starts_with("deadline: the end of sh (")
+            && lines[0]
+                .ends_with(") was not written to its end file: Input/output error (os error 5)"),
+        "{lines:?}"
+    );
+    assert_eq!(stated, "exit 5\n");
+}
+
+const ABSENT: &str = "/kestrike-absent/program";
+
+const PART: Duration = Duration::from_secs(3);
+
+/// The write and the close each sleep `PART`, which is less than `BOUND`, and together they sleep
+/// more than `BOUND`. The write and close share one deadline.
+#[test]
+fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unread_exit() {
+    let (code, lines, took, end) = written(
+        &["sh", "-c", "exit 5"],
+        |file, status| {
+            let wrote = stated(file, status);
+            thread::sleep(PART);
+            wrote
+        },
+        |file| {
+            thread::sleep(PART);
+            drop(file);
+            Ok(())
+        },
+    );
+    assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
+    assert!(
+        lines[0].starts_with("deadline: the end of sh (")
+            && lines[0]
+                .ends_with(") was not written to its end file: the call did not return within 5s"),
+        "{lines:?}"
+    );
+    assert!(took >= BOUND && took < PROMPT, "{took:?}");
+    assert_eq!(end, "exit 5\n");
+}
+
+fn unclosed(lines: &[String], error: &str) -> bool {
+    lines.len() == 2
+        && lines[0].starts_with(&format!("deadline: {ABSENT} is not started: "))
+        && lines[1].starts_with("deadline: the end file ")
+        && lines[1].ends_with(&format!(" of {ABSENT} was not closed: {error}"))
+}
+
+/// Because `ABSENT` fails to start, `ran` leaves the empty end file for `supervised` to close.
+/// The timing assertion detects a wait for `close` if `STALL >= PROMPT`.
+#[test]
+fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of_an_unread_exit() {
+    let (code, lines, took, stated) = closed(&[ABSENT], |file| {
+        thread::sleep(STALL);
+        drop(file);
+        Ok(())
+    });
+    assert_eq!(code, UNREAD, "{lines:?}");
+    assert!(
+        unclosed(&lines, "the call did not return within 5s"),
+        "{lines:?}"
+    );
+    assert!(took >= BOUND && took < PROMPT, "{took:?}");
+    assert_eq!(stated, "");
+}
+
+#[test]
+fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_gives_an_unread_exit() {
+    let (code, lines, _, stated) = closed(&[ABSENT], Kernel::REAL.close);
+    assert_eq!((code, lines.len()), (127, 1), "{lines:?}");
+    assert_eq!(stated, "");
+    let (code, lines, _, stated) =
+        closed(&[ABSENT], |_| Err(io::Error::from_raw_os_error(libc::EIO)));
+    assert_eq!(code, UNREAD, "{lines:?}");
+    assert!(
+        unclosed(&lines, "Input/output error (os error 5)"),
+        "{lines:?}"
+    );
+    assert_eq!(stated, "");
+}
+
+/// `STALL` exceeds `PROMPT`, so a run that waits for the scripted create fails the timing
+/// assertion.
+#[test]
+fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
+    let scratch = Scratch::new("lane-supervise");
+    let (end, mark) = (scratch.0.join("end"), scratch.0.join("ran"));
+    let (lines, prepared) = (RefCell::new(Vec::new()), Cell::new(false));
+    let kernel = Kernel {
+        prepare: &|_| prepared.set(true),
+        create: |path| {
+            thread::sleep(STALL);
+            File::create_new(path)
+        },
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&[
+        "sh",
+        "-c",
+        ": > \"$1\"",
+        "sh",
+        mark.to_str().expect("UTF-8"),
+    ]);
+    let request = Request {
+        end: Some(&end),
+        stated: BOUND,
+        ..requested(Duration::from_secs(30), "30", &command)
+    };
+    let began = Instant::now();
+    let code = supervised(&request, &kernel, &Interrupt::new());
+    let took = began.elapsed();
+    let said = format!(
+        "deadline: the end file {} of sh was not created: the call did not return within 5s; sh is not started",
+        end.display()
+    );
+    assert_eq!((code, lines.into_inner()), (UNREAD, vec![said]));
+    assert!(took >= BOUND && took < PROMPT, "{took:?}");
+    assert!(!prepared.get(), "the run prepared a launch");
+    assert!(!mark.exists(), "the command's program ran");
+}
+
+#[test]
+fn an_end_file_holds_one_line_of_the_exit_code_or_of_the_signal() {
+    let scratch = Scratch::new("lane-supervise");
+    let rows = [
+        (0, Some("exit 0\n")),
+        (7 << 8, Some("exit 7\n")),
+        (255 << 8, Some("exit 255\n")),
+        (libc::SIGKILL, Some("signal 9\n")),
+        (libc::SIGSEGV | 0x80, Some("signal 11\n")),
+        (0x7f | (libc::SIGSTOP << 8), None),
+    ];
+    for (index, (raw, line)) in rows.into_iter().enumerate() {
+        let path = scratch.0.join(format!("end-{index}"));
+        let file = File::create_new(&path).expect("the end file is made");
+        let wrote = stated(&file, ExitStatus::from_raw(raw));
+        assert_eq!(wrote.is_ok(), line.is_some(), "{raw:#x}: {wrote:?}");
+        let text = std::fs::read_to_string(&path).expect("the end file reads");
+        assert_eq!(text, line.unwrap_or(""), "{raw:#x}");
+    }
+}
+
+#[test]
+fn a_reported_id_of_a_process_that_is_no_child_is_refused_at_the_first_open_and_each_retry() {
+    use std::io::Write;
+    let (read, mut write) = std::io::pipe().expect("premise: a pipe");
+    let report = File::from(std::os::fd::OwnedFd::from(read));
+    let parent = std::os::unix::process::parent_id();
+    let id = libc::pid_t::try_from(parent).expect("a process id fits pid_t");
+    write
+        .write_all(&id.to_ne_bytes())
+        .expect("premise: the report is written");
+    drop(write);
+    let mut kept = None;
+    for call in 0..3 {
+        let descriptor = pinned(&report, &mut kept);
+        assert!(
+            descriptor.is_none(),
+            "call {call}: the parent {parent} is pinned"
+        );
+        assert_eq!(kept, Some(parent), "call {call}: the kept ID");
+    }
 }

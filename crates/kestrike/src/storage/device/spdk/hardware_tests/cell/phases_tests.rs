@@ -4,20 +4,21 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use std::cell::{Cell, RefCell};
-use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
+use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::measure::{StepEnds, stepping};
 use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
-    Bench, Peer, Plan, Ran, Runner, Step, Stretch, WORDS, five_phases, gated, packet_bytes,
-    released,
+    Bench, FLOOR, PHASES, Peer, Plan, Ran, Runner, Step, Stretch, WATCH, five_phases, gated,
+    packet_bytes, released,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -40,10 +41,9 @@ pub(crate) const WARM_TAPE: &str = include_str!("fixtures/tape.jsonl");
 const WARM_WORKLOAD: &str = include_str!("fixtures/workload.json");
 
 const MARKER: u8 = 0xA5;
-const FIRST_US: u64 = 5_000_000;
+pub(crate) const FIRST_US: u64 = 5_000_000;
 const SECOND_US: u64 = 1_000_000;
 const SLOW_US: u64 = 7_000;
-const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
 pub(crate) fn planned(large: usize) -> Plan {
     Plan {
@@ -113,6 +113,7 @@ struct Watched<'a, 'c> {
     gone_from_us: Option<u64>,
     unproven_from_us: Option<u64>,
     attached_at: Vec<u64>,
+    depths: Vec<u16>,
     caps: Cell<u32>,
     other_cap_at: Option<u32>,
     stepped: Vec<(u64, usize)>,
@@ -131,6 +132,7 @@ impl<'a, 'c> Watched<'a, 'c> {
             gone_from_us: None,
             unproven_from_us: None,
             attached_at: Vec::new(),
+            depths: Vec::new(),
             caps: Cell::new(0),
             other_cap_at: None,
             stepped: Vec::new(),
@@ -151,7 +153,9 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
         authority: ServingAuthority,
     ) -> RigVolume<'s, 'a, Self::Disk> {
         self.starts += 1;
-        self.sim.attach(storage, authority)
+        let volume = self.sim.attach(storage, authority);
+        self.depths.push(volume.table_report().depth);
+        volume
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
@@ -238,6 +242,7 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
         }
         let volume = self.sim.try_attach(storage, authority)?;
         self.starts += 1;
+        self.depths.push(volume.table_report().depth);
         Ok(volume)
     }
 
@@ -280,6 +285,7 @@ pub(crate) struct Watch {
     starts: u32,
     stops: u32,
     attached_at: Vec<u64>,
+    depths: Vec<u16>,
     attached: bool,
     log: Vec<u64>,
     writes: Vec<usize>,
@@ -355,6 +361,7 @@ fn watched(plan: &Plan, tape: &str, scratch: &Scratch, faults: Faults) -> Watch 
         starts: rig.starts,
         stops: rig.sim.stops,
         attached_at: rig.attached_at,
+        depths: rig.depths,
         attached: rig.sim.attached(),
         log,
         writes: writes.take(),
@@ -939,7 +946,7 @@ fn a_limit_at_a_commanded_attach_reading_or_inside_the_refill_is_named_limit() {
 #[test]
 fn each_zeroing_removes_the_owner_file_ahead_of_its_open() {
     let scratch = Scratch::new();
-    state::publish(scratch.path(), state::OWNER, b"stale\n").unwrap();
+    state::publish(&scratch.anchored(), state::OWNER, b"stale\n").unwrap();
     let plan = Plan {
         steady_s: 3,
         restart_span_s: 2,
@@ -1041,7 +1048,7 @@ fn a_plan_of_no_slot_or_of_a_samples_limit_above_the_form_s_is_refused_ahead_of_
     let above = format!("samples: a limit above {FILE_LIMIT} bytes");
     for (plan, named) in [(slotless, "concurrency"), (unbounded, above.as_str())] {
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let tape = Tape::parse(TAPE).unwrap();
         let arena = self::plan().shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, plan.shape.bytes);
@@ -1153,7 +1160,7 @@ fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
             ..plan
         };
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let arena = plan.shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, plan.shape.bytes);
         rig.media.borrow_mut().fill(MARKER);
@@ -1250,7 +1257,7 @@ fn each_phase_ends_at_its_last_end_and_the_saturation_at_the_later_of_that_and_i
 #[test]
 fn a_limit_reached_ahead_of_a_zero_or_an_open_starts_neither() {
     let scratch = Scratch::new();
-    state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+    state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
     let at_once = Plan {
         limit_us: FIRST_US + STEP_US,
         ..plan()
@@ -1356,7 +1363,7 @@ fn a_cut_between_phases_stops_the_live_tenure_and_names_a_failed_stop() {
     for name in ["saturation_s", "restart_span_s", "refill_cap_s"] {
         let far = with_span(name, u64::MAX / SECOND_US + 1);
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let spanned = watched(&far, TAPE, &scratch, Faults::default());
         let named = format!("{name}: a span past the clock");
         assert_eq!(cut_of(&spanned.ran), Some(named.as_str()));
@@ -1733,7 +1740,7 @@ fn a_plan_whose_slots_times_its_largest_class_pass_the_staged_limit_is_refused_a
         plan.shape.concurrency = 4;
         plan.shape.classes[largest].body = body - plan.shape.classes[largest].metadata;
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let tape = Tape::parse(TAPE).unwrap();
         let arena = self::plan().shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, self::plan().shape.bytes);
@@ -1774,7 +1781,7 @@ fn a_plan_at_the_staged_limit_reaches_the_first_clock_reading_and_a_byte_over_is
             "the volume admits the shape"
         );
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let tape = Tape::parse(TAPE).unwrap();
         let arena = self::plan().shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, self::plan().shape.bytes);
@@ -1839,7 +1846,7 @@ fn a_plan_with_a_class_of_no_body_is_refused_ahead_of_its_tape() {
         };
         plan.shape.classes[class].body = 0;
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let tape = Tape::parse(TAPE).unwrap();
         let arena = self::plan().shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, self::plan().shape.bytes);
@@ -1874,7 +1881,7 @@ fn a_shape_the_storage_refuses_is_cut_ahead_of_the_first_zero() {
     for (plan, refusal) in [(long, "shape "), (wide, "shape storage: Envelope")] {
         assert!(plan.shape.prefix().is_err());
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let store = scratch.path().join(crate::soak::STORE_DIR);
         std::fs::create_dir(&store).unwrap();
         std::fs::write(store.join("watermark"), b"kept").unwrap();
@@ -2331,13 +2338,18 @@ fn a_reading_under_the_one_before_it_cuts_the_run_with_clock_and_writes_no_insta
     }
 }
 
+fn stepped(go: impl Into<OwnedFd>, ready: impl Into<OwnedFd>) -> StepEnds {
+    stepping((go.into(), ready.into())).unwrap()
+}
+
 pub(crate) fn gate() -> ((PipeWriter, PipeReader), Step) {
     let (go, release) = std::io::pipe().unwrap();
     let (word, ready) = std::io::pipe().unwrap();
-    ((release, word), Step::new(go, ready).unwrap())
+    ((release, word), Step::new(stepped(go, ready)).unwrap())
 }
 
 fn secs(seconds: u64) -> u64 {
+    const _: () = assert!(WATCH.as_micros() == SECOND_US as u128);
     seconds * SECOND_US
 }
 
@@ -2357,8 +2369,10 @@ fn micro_ticks() -> impl FnMut() -> Option<u64> {
     }
 }
 
+/// When `go` and `ready` come from one pipe, `stepping` returns an error and preserves both descriptors' status flags. For ends from distinct pipes, `Step::new` sets `O_NONBLOCK` on both and preserves all other status flags, including `O_DIRECT` on `ready`.
 #[test]
-fn a_step_of_one_pipe_s_two_ends_is_refused_with_both_ends_status_flags_unchanged() {
+fn stepping_refuses_one_pipe_s_two_ends_with_their_status_flags_unchanged_and_a_step_of_two_pipes_sets_o_nonblock()
+ {
     let (go, ready) = std::io::pipe().unwrap();
     let looks = (go.try_clone().unwrap(), ready.try_clone().unwrap());
     let flags = |looks: &(PipeReader, PipeWriter)| {
@@ -2370,16 +2384,21 @@ fn a_step_of_one_pipe_s_two_ends_is_refused_with_both_ends_status_flags_unchange
         |flags: [i32; 2]| (flags.iter()).all(|flags| *flags >= 0 && flags & libc::O_NONBLOCK == 0);
     let before = flags(&looks);
     assert!(blocking(before));
-    let refused = Step::new(go, ready).err().map(|error| error.kind());
-    assert_eq!(refused, Some(std::io::ErrorKind::InvalidInput));
+    let refused = stepping((go.into(), ready.into())).err();
+    let one = "KESTRIKE_CELL_STEP: go and ready are ends of one pipe";
+    assert_eq!(refused.as_deref(), Some(one));
     assert_eq!(flags(&looks), before);
 
     let (go, _release) = std::io::pipe().unwrap();
-    let (_word, ready) = std::io::pipe().unwrap();
+    let (_word, ready) = packet_pipe();
+    let ready = PipeWriter::from(ready);
     let looks = (go.try_clone().unwrap(), ready.try_clone().unwrap());
     let before = flags(&looks);
     assert!(blocking(before));
-    let _step = Step::new(go, ready).unwrap();
+    assert_ne!(before[1] & libc::O_DIRECT, 0, "{before:x?}");
+    let ends = stepped(go, ready);
+    assert_eq!(flags(&looks), before);
+    let _step = Step::new(ends).unwrap();
     assert_eq!(flags(&looks), before.map(|flags| flags | libc::O_NONBLOCK));
 }
 
@@ -2394,15 +2413,24 @@ fn the_go_read_buffer_holds_one_page_and_no_less_than_pipe_buf_and_an_unread_pag
     assert_eq!(sized(Err(OsCode(libc::EINVAL))), Err(Some(libc::EINVAL)));
 }
 
-fn packet_gate() -> (PipeWriter, PipeReader, Step) {
+/// `packet_pipe` returns the read end and the write end of a packet-mode pipe, whose write end holds `O_DIRECT` in its status flags.
+fn packet_pipe() -> (OwnedFd, OwnedFd) {
     let mut ends = [0; 2];
     // SAFETY: `ends` is writable for the two descriptors that `pipe2` returns.
     let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_DIRECT | libc::O_CLOEXEC) };
     assert_eq!(made, 0);
     // SAFETY: the kernel opened both descriptors for this call, and these two values alone own them.
-    let (go, release) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    let (read, written) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    // SAFETY: `F_GETFL` takes only the descriptor and command arguments, and `written` holds the descriptor open.
+    let flags = unsafe { libc::fcntl(written.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0 && flags & libc::O_DIRECT != 0, "{flags:#x}");
+    (read, written)
+}
+
+fn packet_gate() -> (PipeWriter, PipeReader, Step) {
+    let (go, release) = packet_pipe();
     let (word, ready) = std::io::pipe().unwrap();
-    let step = Step::new(PipeReader::from(go), ready).unwrap();
+    let step = Step::new(stepped(go, ready)).unwrap();
     (PipeWriter::from(release), word, step)
 }
 
@@ -2464,33 +2492,39 @@ fn a_run_reaches_its_first_stretch_with_no_allocation_of_a_size_by_the_load_s_ro
     let at = |opening: &str| lines.iter().position(|line| line.starts_with(opening));
     let open_at = at("{\"section\":\"open\"").unwrap();
     let behind = at("{\"section\":\"saturation\"").unwrap();
-    let mut text = format!("{}\n{{\"section\":\"load\",\"rows\":{ROWS}}}\n", lines[0]);
-    for key in 0..ROWS {
-        text += &format!("[null,\"fill\",{key},1,1]\n");
-    }
-    for line in &lines[open_at..behind] {
-        text += &format!("{line}\n");
-    }
-    text += &format!("{{\"section\":\"saturation\",\"rows\":{ROWS}}}\n");
-    for key in 0..ROWS {
-        text += &format!("[null,\"get\",{key},1,1]\n");
-    }
-    let tape = Tape::parse(&text).unwrap();
-    let plan = Plan {
-        population: ROWS as u64,
-        ..plan()
+    let taken = |rows: usize| {
+        let mut text = format!("{}\n{{\"section\":\"load\",\"rows\":{rows}}}\n", lines[0]);
+        for key in 0..rows {
+            text += &format!("[null,\"fill\",{key},1,1]\n");
+        }
+        for line in &lines[open_at..behind] {
+            text += &format!("{line}\n");
+        }
+        text += &format!("{{\"section\":\"saturation\",\"rows\":{rows}}}\n");
+        for key in 0..rows {
+            text += &format!("[null,\"get\",{key},1,1]\n");
+        }
+        let tape = Tape::parse(&text).unwrap();
+        let plan = Plan {
+            population: rows as u64,
+            ..plan()
+        };
+        let mut bench = FirstStretch { allocated: None };
+        let before = crate::instrument::allocated_bytes();
+        let ran = five_phases(&mut bench, std::path::Path::new(""), &plan, &tape, || {
+            Some(1)
+        });
+        assert_eq!(cut_of(&ran), Some("the first stretch"));
+        bench.allocated.map(|at| at.wrapping_sub(before))
     };
-    let mut bench = FirstStretch { allocated: None };
-    let before = crate::instrument::allocated_bytes();
-    let ran = five_phases(&mut bench, std::path::Path::new(""), &plan, &tape, || {
-        Some(1)
-    });
-    let taken = bench.allocated.map(|at| at.wrapping_sub(before));
-    assert_eq!(cut_of(&ran), Some("the first stretch"));
+    let (taken, doubled) = (taken(ROWS), taken(2 * ROWS));
+    const AHEAD: usize = 16 * 1024;
+    const { assert!(AHEAD < ROWS, "a byte a load row passes the bound") };
     assert!(
-        taken.is_some_and(|taken| taken < ROWS * std::mem::size_of::<u64>()),
+        taken.is_some_and(|taken| taken < AHEAD),
         "{taken:?} bytes allocated ahead of the first stretch"
     );
+    assert_eq!(doubled, taken, "twice the load rows");
 }
 
 #[test]
@@ -2565,15 +2599,73 @@ fn a_wait_ends_with_step_at_another_word_the_channel_s_end_or_a_refused_write() 
         let ((release, word), mut step) = gate();
         let (mut release, mut word) = (Some(release), Some(word));
         act(&mut release, &mut word);
-        let mut clock = ticks(1);
-        let waited = released(&mut step, "steady", (&mut clock, secs(40)), &mut || {});
+        let waited = counted(&mut step, ticks(1), secs(40));
         drop(quiet);
-        assert_eq!(
-            waited.map_err(|cut| cut.what),
-            Err("step".to_owned()),
-            "{case}"
-        );
+        assert_eq!(waited.cut(), Some("step"), "{case}");
+        assert!(waited.ended_at_a_look(), "{case}: {waited:?}");
     }
+}
+
+/// The second wait's `go` holds the first wait's line, whose length equals the second line's, so a worker that kept the first line across the refused write would release the second wait with `Ok`.
+#[test]
+fn a_refused_write_of_a_later_word_leaves_no_earlier_line_to_match() {
+    let quiet = super::binding::spawn_quiet();
+    let ((mut release, mut word), mut step) = gate();
+    release.write_all(b"steady\n").unwrap();
+    let mut clock = ticks(1);
+    let waited = released(&mut step, "steady", (&mut clock, secs(40)), &mut || {});
+    assert_eq!(waited, Ok(()));
+    let said = line_of(&mut word, Instant::now() + HELD);
+    assert_eq!(said.as_deref(), Some("steady\n"));
+    drop(word);
+    release.write_all(b"steady\n").unwrap();
+    assert_eq!("steady\n".len(), "refill\n".len());
+    let waited = released(&mut step, "refill", (&mut clock, secs(40)), &mut || {});
+    drop(quiet);
+    assert_eq!(waited.map_err(|cut| cut.what), Err("step".to_owned()));
+}
+
+/// Before the first writer opens `go`, each poll reports zero ready descriptors, so `released` retries until `limit`. Closing the writer makes EOF observable on the first poll, so `released` returns `step`.
+#[test]
+fn a_wait_on_a_named_pipe_no_writer_opened_turns_to_its_limit_and_one_a_writer_left_ends_with_step()
+{
+    use std::os::unix::fs::OpenOptionsExt;
+    let quiet = super::binding::spawn_quiet();
+    for written in [false, true] {
+        let scratch = Scratch::new();
+        let named = scratch.path().join("go");
+        super::inputs_tests::fifo(&named);
+        let mut opened = std::fs::OpenOptions::new();
+        let go = opened
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&named);
+        let go = go.unwrap();
+        if written {
+            drop(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&named)
+                    .unwrap(),
+            );
+        }
+        let probe = PipeReader::from(OwnedFd::from(go.try_clone().unwrap()));
+        assert_eq!(readable(&probe).ok(), Some(written), "{written}");
+        drop(probe);
+        let (_word, ready) = std::io::pipe().unwrap();
+        let mut step = Step::new(stepped(go, ready)).unwrap();
+        let limit = if written { secs(40) } else { secs(4) };
+        let waited = counted(&mut step, ticks(1), limit);
+        match written {
+            true => assert!(
+                waited.cut() == Some("step") && waited.ended_at_a_look(),
+                "{waited:?}"
+            ),
+            false => assert_eq!((waited.cut(), waited.turns), (Some("limit"), 3)),
+        }
+    }
+    drop(quiet);
 }
 
 #[test]
@@ -2614,7 +2706,7 @@ fn a_wait_on_an_empty_pipe_turns_until_its_word_arrives_whole_or_in_two_parts() 
 fn within<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(run()));
-    ended.recv_timeout(Duration::from_secs(20)).ok()
+    ended.recv_timeout(HELD).ok()
 }
 
 #[test]
@@ -2625,7 +2717,7 @@ fn a_wait_whose_ready_holds_no_room_for_its_word_is_cut_with_step_and_does_not_s
     // SAFETY: `F_GETPIPE_SZ` takes only the descriptor and command arguments, and `ready` holds the descriptor open.
     let room = unsafe { libc::fcntl(ready.as_raw_fd(), libc::F_GETPIPE_SZ) };
     ready.write_all(&vec![0u8; room as usize]).unwrap();
-    let mut step = Step::new(go, ready).unwrap();
+    let mut step = Step::new(stepped(go, ready)).unwrap();
     let waited = within(move || {
         let mut clock = ticks(1);
         released(&mut step, "steady", (&mut clock, secs(8)), &mut || {})
@@ -2650,7 +2742,7 @@ fn a_wait_whose_go_reads_ready_and_holds_no_byte_turns_to_its_limit_and_does_not
         seen.fetch_add(usize::from(ready), Relaxed);
         Ok(ready)
     };
-    let mut step = Step::polled(go, ready, Box::new(seen_and_drained)).unwrap();
+    let mut step = Step::polled(stepped(go, ready), Box::new(seen_and_drained)).unwrap();
     let waited = within(move || {
         let (mut clock, mut turns) = (ticks(1), 0);
         let waited = released(&mut step, "steady", (&mut clock, secs(4)), &mut || {
@@ -2662,6 +2754,35 @@ fn a_wait_whose_go_reads_ready_and_holds_no_byte_turns_to_its_limit_and_does_not
     drop(release);
     assert_eq!(waited, Some((Err("limit".to_owned()), 3)));
     assert_eq!(readied.load(Relaxed), 3);
+}
+
+/// The failed readiness check leaves `steady\n` pending on `go`. The second wait's `Ok(())` confirms that the same `Step` can still serve a wait.
+#[test]
+fn a_wait_whose_go_s_readiness_check_fails_ends_with_step_and_its_worker_serves_the_next_wait() {
+    let (go, mut release) = std::io::pipe().unwrap();
+    let (_word, ready) = std::io::pipe().unwrap();
+    release.write_all(b"steady\n").unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let polled = polls.clone();
+    let unread_once = move |pipe: &PipeReader| match polled.fetch_add(1, Relaxed) {
+        0 => Err(std::io::Error::other("readiness")),
+        _ => readable(pipe),
+    };
+    let mut step = Step::polled(stepped(go, ready), Box::new(unread_once)).unwrap();
+    let waited = within(move || {
+        let first = counted(&mut step, ticks(1), secs(40));
+        (first, counted(&mut step, ticks(1), secs(40)))
+    });
+    let (first, second) = waited.expect("both waits' ends within the bound");
+    assert!(
+        first.cut() == Some("step") && first.ended_at_a_look(),
+        "{first:?}"
+    );
+    assert!(
+        second.waited == Ok(()) && second.ended_at_a_look(),
+        "{second:?}"
+    );
+    assert_eq!(polls.load(Relaxed), 2);
 }
 
 const HELD: Duration = Duration::from_secs(20);
@@ -2744,6 +2865,38 @@ fn parked(
 }
 
 type Waited = (Step, Result<(), String>, u32);
+
+#[derive(Debug)]
+struct Counted {
+    waited: Result<(), String>,
+    turns: u32,
+    reads: u32,
+}
+
+impl Counted {
+    fn cut(&self) -> Option<&str> {
+        self.waited.as_ref().err().map(String::as_str)
+    }
+
+    /// When a look ends the wait, a final clock reading precedes the next turn, giving `reads == turns + 2`. A cutoff at the reading after a turn gives `reads == turns + 1`.
+    fn ended_at_a_look(&self) -> bool {
+        self.turns + 2 == self.reads
+    }
+}
+
+fn counted(step: &mut Step, mut clock: impl FnMut() -> Option<u64>, limit_us: u64) -> Counted {
+    let (mut reads, mut turns) = (0, 0);
+    let mut read = || {
+        reads += 1;
+        clock()
+    };
+    let waited = released(step, "steady", (&mut read, limit_us), &mut || turns += 1);
+    Counted {
+        waited: waited.map_err(|cut| cut.what),
+        turns,
+        reads,
+    }
+}
 
 fn waited_within(
     mut step: Step,
@@ -2874,9 +3027,8 @@ fn a_dropped_step_with_a_look_pending_returns_within_one_watch_interval() {
     });
     let _ = stalled.release.send(());
     assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true));
-    let watch = Duration::from_secs(1);
     assert!(
-        took.is_some_and(|took| watch <= took && took < 2 * watch),
+        took.is_some_and(|took| WATCH <= took && took < 2 * WATCH),
         "{took:?}"
     );
 }
@@ -2899,47 +3051,105 @@ fn a_reply_wait_behind_a_reading_that_moved_toward_the_limit_lasts_what_that_rea
     assert_eq!((waited, turned.len()), (Err("limit".to_owned()), 2));
     let took = turned[1] - turned[0];
     let left = Duration::from_millis(50);
-    assert!(left <= took && took < Duration::from_secs(1), "{took:?}");
+    assert!(left <= took && took < WATCH, "{took:?}");
 }
 
+/// The clock sets the second reading to `limit_us - 1` and keeps the same offset for the third, so their difference measures elapsed time. The `FLOOR` lower bound checks the minimum wait; the cutoff at `limit_us + WATCH / 2` allows for scheduling delay while still detecting a full `WATCH` wait.
+#[test]
+fn a_wait_behind_a_reading_under_the_floor_of_its_limit_waits_the_floor_and_ends_under_half_a_watch_past_it()
+ {
+    let (stalled, mut step) = parked(1, 0, |_| Some(0), None);
+    let limit_us = secs(10);
+    let timed = within(move || {
+        let (mut start, mut ahead, mut readings) = (None, None, Vec::new());
+        let mut clock = || {
+            let elapsed = start.get_or_insert_with(Instant::now).elapsed().as_micros() as u64;
+            if readings.len() == 1 {
+                ahead = Some(limit_us - 1 - (elapsed + 1));
+            }
+            let at = elapsed + 1 + ahead.unwrap_or(0);
+            readings.push(at);
+            Some(at)
+        };
+        let waited = released(&mut step, "steady", (&mut clock, limit_us), &mut || {});
+        (step, waited.map_err(|cut| cut.what), readings)
+    });
+    let _ = stalled.release.send(());
+    assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true));
+    let (_step, waited, readings) = timed.expect("the wait's end within the bound");
+    assert_eq!((waited, readings.len()), (Err("limit".to_owned()), 3));
+    let (stale, last) = (readings[1], readings[2]);
+    assert_eq!(stale, limit_us - 1);
+    let floor = FLOOR.as_micros() as u64;
+    const { assert!(FLOOR.as_millis() == 20 && FLOOR.as_micros() > super::tools::POLL.as_micros()) };
+    assert!(last - stale >= floor, "{readings:?}");
+    let past = (WATCH / 2).as_micros() as u64;
+    assert!(last - limit_us < past, "{readings:?}");
+}
+
+/// `Step::answered` queues the reply before the first look. The second clock reading follows that look and can override its result with `limit` or `clock`.
 #[test]
 fn a_reading_at_the_limit_or_a_failed_one_behind_the_reply_that_ends_a_wait_cuts_it_with_limit_or_clock()
  {
-    let late = |go: &'static [u8], open: bool, behind: Option<u64>, readings: u32| {
-        let quiet = super::binding::spawn_quiet();
-        let ((mut release, _word), step) = gate();
-        release.write_all(go).unwrap();
-        let release = open.then_some(release);
-        let mut reads = 0;
-        let clock = move || {
-            reads += 1;
-            assert!(reads <= readings, "reading {reads} of {readings}");
-            match reads {
-                1 => Some(secs(1)),
-                _ => behind.map(secs),
-            }
-        };
-        let waited = waited_within(step, clock, secs(8));
-        drop((release, quiet));
-        waited.map(|(_step, waited, _)| waited)
+    let late = |reply: Option<usize>, behind: Option<u64>| {
+        let (mut step, _asks) = Step::answered(reply);
+        let mut readings = [Some(secs(1)), behind.map(secs)].into_iter();
+        let clock = || readings.next().expect("a third reading");
+        let waited = counted(&mut step, clock, secs(8));
+        assert!(
+            waited.ended_at_a_look() && waited.turns == 0,
+            "{reply:?} {behind:?}: {waited:?}"
+        );
+        waited.waited
     };
-    let cut = |what: &str| Some(Err(what.to_owned()));
-    assert_eq!(late(b"steady\n", true, Some(7), 2), Some(Ok(())));
-    assert_eq!(late(b"steady\n", true, Some(8), u32::MAX), cut("limit"));
-    assert_eq!(late(b"steady\n", true, None, u32::MAX), cut("clock"));
-    assert_eq!(late(b"load\n", true, Some(7), u32::MAX), cut("step"));
-    assert_eq!(late(b"load\n", true, Some(8), u32::MAX), cut("limit"));
-    assert_eq!(late(b"", false, Some(7), u32::MAX), cut("step"));
-    assert_eq!(late(b"", false, None, u32::MAX), cut("clock"));
+    let cut = |what: &str| Err(what.to_owned());
+    let whole = Some("steady\n".len());
+    assert_eq!(late(whole, Some(7)), Ok(()));
+    assert_eq!(late(whole, Some(8)), cut("limit"));
+    assert_eq!(late(whole, None), cut("clock"));
+    assert_eq!(late(None, Some(7)), cut("step"));
+    assert_eq!(late(None, Some(8)), cut("limit"));
+    assert_eq!(late(None, None), cut("clock"));
 }
 
-/// `held_on` returns descriptor numbers in the calling process that refer to the same pipe as `end`. A descriptor can close after enumeration, so `held_on` skips listed descriptors whose metadata lookup returns `NotFound`. Other lookup errors cause a panic.
+/// `Asleep` holds the first look until the wait has returned, so the reply wait times out. The reading behind the turn that follows the timeout cuts the wait with `limit` or `clock`.
+#[test]
+fn a_reading_at_the_limit_or_a_failed_one_behind_a_reply_timeout_cuts_the_wait_behind_one_turn() {
+    let limit_us = secs(8);
+    for (behind, cut) in [(Some(limit_us), "limit"), (None, "clock")] {
+        let (stalled, mut step) = asleep(0, |_| Some(0));
+        let waited = within(move || {
+            let mut readings = [Some(limit_us - 1), behind].into_iter();
+            let clock = move || readings.next().expect("a third reading");
+            let waited = counted(&mut step, clock, limit_us);
+            (step, waited)
+        });
+        let (_step, waited) = waited.expect("the wait's end within the bound");
+        let _ = stalled.release.send(());
+        assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true), "{cut}");
+        let ended = (waited.cut(), waited.turns, waited.reads);
+        assert_eq!(ended, (Some(cut), 1, 2));
+        assert!(!waited.ended_at_a_look(), "{waited:?}");
+    }
+}
+
+/// `held_on` returns descriptor numbers in the calling process that refer to the same pipe as `end`. It enumerates `/proc/self/fd` once, then calls `fstat` directly on each listed descriptor. A descriptor can close after enumeration, so `held_on` skips listed descriptors on `EBADF` and panics on other `fstat` errors.
 pub(crate) fn held_on(end: &impl AsRawFd) -> Vec<i32> {
-    use std::os::unix::fs::MetadataExt;
-    let placed = |fd: i32| match std::fs::metadata(format!("/proc/self/fd/{fd}")) {
-        Ok(meta) => Some((meta.dev(), meta.ino())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => panic!("descriptor {fd}: {error}"),
+    let placed = |fd: i32| {
+        let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `found` provides aligned, writable storage for one `libc::stat`, which `fstat` uses as an output buffer.
+        if unsafe { libc::fstat(fd, found.as_mut_ptr()) } != 0 {
+            let error = std::io::Error::last_os_error();
+            assert_eq!(
+                error.raw_os_error(),
+                Some(libc::EBADF),
+                "descriptor {fd}: {error}"
+            );
+            return None;
+        }
+        // SAFETY: a zero result means the kernel filled the whole record.
+        let found = unsafe { found.assume_init() };
+        Some((found.st_dev, found.st_ino))
     };
     let pipe = placed(end.as_raw_fd()).expect("an open pipe end");
     let open = std::fs::read_dir("/proc/self/fd").unwrap();
@@ -2952,7 +3162,11 @@ pub(crate) fn held_on(end: &impl AsRawFd) -> Vec<i32> {
             .parse()
             .unwrap()
     });
-    open.filter(|&fd| placed(fd) == Some(pipe)).collect()
+    let listed: Vec<i32> = open.collect();
+    listed
+        .into_iter()
+        .filter(|&fd| placed(fd) == Some(pipe))
+        .collect()
 }
 
 #[test]
@@ -2969,7 +3183,7 @@ fn a_dropped_step_returns_with_both_pipe_ends_closed_or_behind_one_watch_interva
         }
         readable(pipe)
     };
-    let mut step = Step::polled(go, ready, Box::new(stalled)).unwrap();
+    let mut step = Step::polled(stepped(go, ready), Box::new(stalled)).unwrap();
     release.write_all(b"load\n").unwrap();
     let waited = released(&mut step, "load", (&mut ticks(1), secs(8)), &mut || {});
     assert_eq!(waited, Ok(()));
@@ -3005,12 +3219,11 @@ fn a_dropped_step_returns_with_both_pipe_ends_closed_or_behind_one_watch_interva
         let _ = done.send(start.elapsed());
     });
     let start = begun.recv_timeout(HELD).expect("the drop's start");
-    let watch = Duration::from_secs(1);
-    std::thread::sleep((start + watch / 2).saturating_duration_since(Instant::now()));
+    std::thread::sleep((start + WATCH / 2).saturating_duration_since(Instant::now()));
     stalled.release.send(()).unwrap();
     assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true));
     let took = ended.recv_timeout(HELD).expect("the drop's return");
-    assert!(watch <= took && took < watch * 3 / 2, "{took:?}");
+    assert!(WATCH <= took && took < WATCH * 3 / 2, "{took:?}");
     drop(stay);
 }
 
@@ -3064,9 +3277,8 @@ fn a_dropped_step_starts_no_look_that_was_queued_behind_a_stalled_write() {
         drop(step);
         start.elapsed()
     });
-    let watch = Duration::from_secs(1);
     assert!(
-        took.is_some_and(|took| watch <= took && took < 2 * watch),
+        took.is_some_and(|took| WATCH <= took && took < 2 * WATCH),
         "{took:?}"
     );
     release.send(()).unwrap();
@@ -3089,12 +3301,187 @@ fn a_wait_whose_first_reading_fails_or_is_at_the_limit_writes_no_word() {
     assert_eq!(read_whole(word), Some(b"steady\n".to_vec()));
 }
 
+/// `CAPTURE` limits the bytes `read_whole` returns. `read_whole` probes for one extra byte to distinguish EOF at `CAPTURE` from overflow.
+const CAPTURE: usize = 4096;
+
+/// `captured` retries interrupted reads and returns the captured bytes at EOF. It returns `None` on overflow, timeout, polling errors, or other read errors. A poll started before the `until` deadline can finish after it.
+fn captured(pipe: &mut PipeReader, until: Instant) -> Option<Vec<u8>> {
+    captured_on(pipe, until, &mut Instant::now, &mut readable)
+}
+
+fn captured_on(
+    pipe: &mut PipeReader,
+    until: Instant,
+    now: &mut dyn FnMut() -> Instant,
+    ready: &mut dyn FnMut(&PipeReader) -> std::io::Result<bool>,
+) -> Option<Vec<u8>> {
+    let mut all = Vec::new();
+    let mut block = [0u8; CAPTURE + 1];
+    while now() < until && all.len() <= CAPTURE {
+        if !ready(pipe).ok()? {
+            continue;
+        }
+        match pipe.read(&mut block[..CAPTURE + 1 - all.len()]) {
+            Ok(0) => return Some(all),
+            Ok(read) => all.extend_from_slice(&block[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 fn read_whole(mut pipe: PipeReader) -> Option<Vec<u8>> {
-    let read = move || {
-        let mut all = Vec::new();
-        pipe.read_to_end(&mut all).map(|_| all).ok()
+    within(move || captured(&mut pipe, Instant::now() + HELD)).flatten()
+}
+
+/// `LINE_MOST` bounds the bytes of one line the starter reads, its line feed included.
+const LINE_MOST: usize = 64;
+
+/// `line_of` includes the line feed and leaves subsequent bytes for the next call. At EOF it returns the accumulated text, including an empty string at immediate EOF. It returns `None` if the next poll would start after `until` or if all `LINE_MOST` bytes precede the line feed.
+fn line_of(word: &mut PipeReader, until: Instant) -> Option<String> {
+    line_on(word, until, &mut Instant::now, &mut readable)
+}
+
+fn line_on(
+    word: &mut PipeReader,
+    until: Instant,
+    now: &mut dyn FnMut() -> Instant,
+    ready: &mut dyn FnMut(&PipeReader) -> std::io::Result<bool>,
+) -> Option<String> {
+    let mut line = Vec::new();
+    while line.last() != Some(&b'\n') {
+        if now() > until || line.len() == LINE_MOST {
+            return None;
+        }
+        if !ready(word).unwrap() {
+            continue;
+        }
+        let mut byte = [0u8; 1];
+        match word.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => line.push(byte[0]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => panic!("ready: {error}"),
+        }
+    }
+    Some(String::from_utf8(line).unwrap())
+}
+
+/// The writer thread lets `read` drain inputs larger than the one-page pipe. `HELD` bounds the wait for the write result after `read` returns.
+fn fed<T>(
+    bytes: Vec<u8>,
+    read: impl FnOnce(PipeReader) -> T,
+) -> (T, Option<Result<usize, std::io::ErrorKind>>) {
+    let (pipe, mut writer) = std::io::pipe().unwrap();
+    let page = LinuxPlatform.page_size().unwrap();
+    let page = libc::c_int::try_from(page).unwrap();
+    // SAFETY: `F_SETPIPE_SZ` takes only the descriptor, command and size arguments, and `writer` holds the descriptor open.
+    let sized = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, page) };
+    assert_eq!(sized, page);
+    let (wrote, written) = channel();
+    std::thread::spawn(move || {
+        let count = writer.write_all(&bytes).map(|()| bytes.len());
+        drop(writer);
+        let _ = wrote.send(count.map_err(|error| error.kind()));
+    });
+    let read = read(pipe);
+    (read, written.recv_timeout(HELD).ok())
+}
+
+/// Closing the writer permits EOF. Both `captured` calls and the `line_of` call that rejects an oversized line return within `HELD / 2`. Capture overflow consumes `CAPTURE + 1` bytes; line overflow consumes `LINE_MOST` bytes and leaves the line feed for the next call. The deadline cases keep the writer open and the input below the byte limit, with lines unterminated, so only the scripted deadline triggers `None`.
+#[test]
+fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bounds() {
+    for (bytes, tail, whole) in [
+        (CAPTURE, &b""[..], true),
+        (CAPTURE + 1, &b"tail"[..], false),
+    ] {
+        let fed_bytes = [&vec![b'x'; bytes][..], tail].concat();
+        let count = fed_bytes.len();
+        let (read, wrote) = fed(fed_bytes, |mut pipe| {
+            within(move || {
+                let start = Instant::now();
+                let read = captured(&mut pipe, start + HELD).map(|all| all.len());
+                let quick = start.elapsed() < HELD / 2;
+                let mut rest = Vec::new();
+                let _ = pipe.read_to_end(&mut rest);
+                (read, quick, rest)
+            })
+        });
+        let kept = Some((whole.then_some(bytes), true, tail.to_vec()));
+        assert_eq!(read, kept, "{bytes}");
+        assert_eq!(wrote, Some(Ok(count)), "{bytes}");
+    }
+    let line = |bytes: usize| [vec![b'x'; bytes - 1], b"\n".to_vec()].concat();
+    let fits = String::from_utf8(line(LINE_MOST)).unwrap();
+    let lines = [fits.as_bytes(), b"next\n"].concat();
+    let (read, wrote) = fed(lines.clone(), |mut word| {
+        let until = Instant::now() + HELD;
+        (line_of(&mut word, until), line_of(&mut word, until))
+    });
+    assert_eq!(read, (Some(fits), Some("next\n".to_owned())));
+    assert_eq!(wrote, Some(Ok(lines.len())));
+    let past = [&line(LINE_MOST + 1)[..], b"next\n"].concat();
+    let (read, wrote) = fed(past.clone(), |mut word| {
+        let start = Instant::now();
+        let refused = line_of(&mut word, start + HELD);
+        let quick = start.elapsed() < HELD / 2;
+        let rest = [(); 2].map(|()| line_of(&mut word, start + HELD));
+        (refused, quick, rest)
+    });
+    let rest = [Some("\n".to_owned()), Some("next\n".to_owned())];
+    assert_eq!((read, wrote), ((None, true, rest), Some(Ok(past.len()))));
+
+    // Each readiness poll follows a clock reading under the deadline, and the reading past the deadline is the reader's last event.
+    let scripted = |polls: &[&'static str]| {
+        let (start, ahead) = (Instant::now(), polls.len());
+        let (until, seen) = (start + HELD, Arc::new(Mutex::new(Vec::new())));
+        let (clocked, polled) = (seen.clone(), seen.clone());
+        let now = move || {
+            let readings = {
+                let mut seen = clocked.lock().unwrap();
+                seen.push("clock");
+                seen.iter().filter(|event| **event == "clock").count()
+            };
+            match readings {
+                readings if readings <= ahead => start,
+                readings if readings == ahead + 1 => until + Duration::from_millis(1),
+                readings => panic!("reading {readings} behind the deadline's"),
+            }
+        };
+        let ready = move |pipe: &PipeReader| -> std::io::Result<bool> {
+            let ready = readable(pipe)?;
+            let event = if ready { "ready" } else { "empty" };
+            polled.lock().unwrap().push(event);
+            Ok(ready)
+        };
+        let each = polls.iter().flat_map(|poll| ["clock", *poll]);
+        let order: Vec<&str> = each.chain(["clock"]).collect();
+        (until, now, ready, seen, order)
     };
-    within(read).flatten()
+    let (mut pipe, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"xy").unwrap();
+    let (until, mut now, mut ready, seen, order) = scripted(&["ready", "empty"]);
+    let read = within(move || {
+        let read = captured_on(&mut pipe, until, &mut now, &mut ready);
+        (read, readable(&pipe).ok())
+    });
+    assert_eq!(read, Some((None, Some(false))));
+    assert_eq!(*seen.lock().unwrap(), order);
+    drop(writer);
+    let rows: [(&[u8], &[&str]); 2] = [(b"lo", &["ready", "ready", "empty"]), (b"", &["empty"])];
+    for (ahead, polls) in rows {
+        let (mut word, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(ahead).unwrap();
+        let (until, mut now, mut ready, seen, order) = scripted(polls);
+        let read = within(move || {
+            let read = line_on(&mut word, until, &mut now, &mut ready);
+            (read, readable(&word).ok())
+        });
+        assert_eq!(read, Some((None, Some(false))), "{ahead:?}");
+        assert_eq!(*seen.lock().unwrap(), order, "{ahead:?}");
+        drop(writer);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3109,16 +3496,12 @@ fn starter(
     steps: &AtomicUsize,
     act: impl Fn(&str) -> Release,
 ) -> Vec<String> {
-    let (mut word, mut heard) = (BufReader::new(word), Vec::new());
-    for _ in WORDS {
-        let until = Instant::now() + WALL;
-        while word.buffer().is_empty() && !readable(word.get_ref()).unwrap() {
-            if Instant::now() > until {
-                return heard;
-            }
-        }
-        let mut line = String::new();
-        if word.read_line(&mut line).unwrap() == 0 {
+    let (mut word, mut heard) = (word, Vec::new());
+    for _ in PHASES {
+        let Some(line) = line_of(&mut word, Instant::now() + WALL) else {
+            return heard;
+        };
+        if line.is_empty() {
             break;
         }
         heard.push(line.clone());
@@ -3214,7 +3597,7 @@ fn a_gated_run_waits_at_each_word_and_steps_its_open_tenure_between_looks() {
     };
     let (ran, stepped, heard) = gated_run(&plan, pause);
     assert_eq!(ran.cut, None);
-    assert_eq!(heard, WORDS.map(|word| format!("{word}\n")));
+    assert_eq!(heard, PHASES.map(|word| format!("{word}\n")));
     let (_, _, phases) = form(ran.samples.text());
     let [load, steady, saturation, ..] = phases.as_slice() else {
         panic!("{}", ran.samples.text());
@@ -3234,13 +3617,13 @@ fn a_gated_run_waits_at_each_word_and_steps_its_open_tenure_between_looks() {
 #[test]
 fn a_gated_run_released_ahead_makes_two_readings_a_wait_ahead_of_each_phase_s_first_reading() {
     let plan = plan();
-    let lines = WORDS.map(|word| format!("{word}\n")).concat();
+    let lines = PHASES.map(|word| format!("{word}\n")).concat();
     let ran = released_ahead(&plan, &lines);
     assert_eq!(ran.cut, None);
     let (_, _, gated) = form(ran.samples.text());
     let (ungated, _) = run_with(&plan, TAPE, &Scratch::new(), STEP_US);
     let (_, _, ungated) = form(ungated.samples.text());
-    assert_eq!(names(&gated), WORDS);
+    assert_eq!(names(&gated), PHASES);
     for (waits, (gated, ungated)) in (1..).zip(gated.iter().zip(&ungated)) {
         let moved = |at: u64| at + 2 * waits * STEP_US;
         let read = (gated.begin_us, gated.command_us, gated.end_us);
@@ -3344,14 +3727,22 @@ fn drained_plan() -> (Plan, String) {
 /// The baseline run supplies the saturation start time for the second run's [`Exchange`]. The second run reports the first saturation get from the draining state: a hit when `lends` is true, an error when `lends` is false.
 pub(crate) fn drained_in_saturation(scratch: &Scratch, lends: bool) -> (Watch, Watch) {
     let (plan, tape) = drained_plan();
+    assert_eq!(plan.shape.values().table_depth, 12, "the planned depth");
     let whole = watched(&plan, &tape, scratch, Faults::default());
+    assert_eq!(whole.ran.cut, None, "the baseline run");
     let (_, _, phases) = form(whole.ran.samples.text());
+    assert_eq!(names(&phases), PHASES, "the baseline run's phases");
     let planted = Faults {
         exchange: Some((phases[2].begin_us, lends)),
         ..Faults::default()
     };
     let other = Scratch::new();
     let watch = watched(&plan, &tape, &other, planted);
+    for (run, attached) in [("baseline", &whole), ("planted", &watch)] {
+        let depths = &attached.depths;
+        let twelve = !depths.is_empty() && depths.iter().all(|&depth| depth == 12);
+        assert!(twelve, "the {run} run's attached table depths: {depths:?}");
+    }
     (whole, watch)
 }
 
@@ -3363,6 +3754,31 @@ fn counts(ran: &Ran) -> Vec<(&'static str, u64, u64)> {
     PHASES.iter().map(of).collect()
 }
 
+/// Tests expect these counts when the draining state reports the first saturation `get` as a hit.
+const ONE_DRAINED_HIT: [(&str, u64, u64); 5] = [
+    ("load", 0, 0),
+    ("steady", 0, 0),
+    ("saturation", 1, 0),
+    ("restart", 0, 0),
+    ("refill", 0, 0),
+];
+
+const DRAINED_CUT: &str = "saturation: 1 of its hits reported from the draining state";
+
+/// Gated and ungated runs share the same cut contract: when the draining state reports the first saturation `get` as a hit, sampling ends with saturation closed.
+fn cut_at_its_drained_hit(ran: &Ran) -> Vec<Phase> {
+    assert_eq!(counts(ran), ONE_DRAINED_HIT);
+    assert_eq!(cut_of(ran), Some(DRAINED_CUT));
+    let (_, _, phases) = form(ran.samples.text());
+    assert_eq!(names(&phases), ["load", "steady", "saturation"]);
+    assert!(ran.samples.whole(), "the saturation is closed");
+    let first = (phases[2].rows.iter())
+        .min_by_key(|row| row.start_us)
+        .unwrap();
+    assert_eq!((first.op.as_str(), first.outcome.as_str()), ("get", "hit"));
+    phases
+}
+
 #[test]
 fn a_hit_reported_from_the_draining_state_is_counted_in_its_phase_and_cuts_the_run_behind_it() {
     let (whole, watch) = drained_in_saturation(&Scratch::new(), true);
@@ -3371,26 +3787,13 @@ fn a_hit_reported_from_the_draining_state_is_counted_in_its_phase_and_cuts_the_r
     assert_eq!(entries, PHASES);
     assert_eq!(counts(&whole.ran), PHASES.map(|phase| (phase, 0, 0)));
 
-    let read = [
-        ("load", 0, 0),
-        ("steady", 0, 0),
-        ("saturation", 1, 0),
-        ("restart", 0, 0),
-        ("refill", 0, 0),
-    ];
-    assert_eq!(counts(&watch.ran), read);
-    let cut = "saturation: 1 of its hits reported from the draining state";
-    assert_eq!(cut_of(&watch.ran), Some(cut));
-    let (_, _, phases) = form(watch.ran.samples.text());
-    assert_eq!(names(&phases), ["load", "steady", "saturation"]);
-    assert!(watch.ran.samples.whole(), "the saturation is closed");
+    let phases = cut_at_its_drained_hit(&watch.ran);
     let saturation = &phases[2];
     let cutoff = saturation.begin_us + SECOND_US;
     assert!(saturation.end_us.is_some_and(|end_us| end_us >= cutoff));
     let first = (saturation.rows.iter())
         .min_by_key(|row| row.start_us)
         .unwrap();
-    assert_eq!((first.op.as_str(), first.outcome.as_str()), ("get", "hit"));
     let overtaken = (saturation.rows.iter())
         .filter(|row| row.start_us > first.start_us && row.end_us < first.end_us)
         .count();
@@ -3434,25 +3837,19 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_its_phase_and_c
 fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_with_its_compared_bytes_and_writes_no_later_word()
  {
     let (plan, tape) = drained_plan();
-    let lines = WORDS.map(|word| format!("{word}\n")).concat();
+    let lines = PHASES.map(|word| format!("{word}\n")).concat();
     let (whole, written) = released_over(&plan, &tape, &lines, None);
     assert_eq!((cut_of(&whole), written.as_str()), (None, lines.as_str()));
     assert_eq!(counts(&whole), PHASES.map(|phase| (phase, 0, 0)));
     let (_, _, phases) = form(whole.samples.text());
     let (ran, written) = released_over(&plan, &tape, &lines, Some(phases[2].begin_us));
 
-    let (_, _, phases) = form(ran.samples.text());
-    assert_eq!(names(&phases), ["load", "steady", "saturation"]);
+    let phases = cut_at_its_drained_hit(&ran);
     let saturation = &phases[2];
     let end_us = saturation.end_us.expect("the saturation's closing line");
     let closing = format!("{{\"phase\":\"saturation\",\"end_us\":{end_us}}}\n");
     assert!(ran.samples.text().ends_with(&closing));
-    assert!(ran.samples.whole());
     let hits = saturation.of("get", "hit");
-    let first = (saturation.rows.iter())
-        .min_by_key(|row| row.start_us)
-        .unwrap();
-    assert_eq!((first.op.as_str(), first.outcome.as_str()), ("get", "hit"));
     assert!(hits.len() > 1, "{} hits", hits.len());
     let staged = plan.shape.classes[1].staged() as u64;
     let span = ran.samples.spanned("saturation").unwrap();
@@ -3463,16 +3860,6 @@ fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_
     );
     assert!(span.compared_bytes > Some(span.hit_bytes));
 
-    let cut = "saturation: 1 of its hits reported from the draining state";
-    assert_eq!(cut_of(&ran), Some(cut));
-    let read = [
-        ("load", 0, 0),
-        ("steady", 0, 0),
-        ("saturation", 1, 0),
-        ("restart", 0, 0),
-        ("refill", 0, 0),
-    ];
-    assert_eq!(counts(&ran), read);
     let state = Scratch::new();
     let inputs = super::measure_tests::inputs(state.path());
     let unstarted =
@@ -3485,11 +3872,11 @@ fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_
         super::measure_tests::provenance(),
     );
     let counted = &end.record["gets_reported_from_draining"];
-    for (phase, hit, other) in read {
+    for (phase, hit, other) in ONE_DRAINED_HIT {
         let pair = (&counted[phase]["hit"], &counted[phase]["other"]);
         assert_eq!(pair, (&hit.into(), &other.into()), "{phase}");
     }
-    assert_eq!((end.exit, &end.record["cut"]), (1, &cut.into()));
+    assert_eq!((end.exit, &end.record["cut"]), (1, &DRAINED_CUT.into()));
 
     assert_eq!(written, "load\nsteady\nsaturation\n");
     assert_eq!(ran.opens.len(), 1);

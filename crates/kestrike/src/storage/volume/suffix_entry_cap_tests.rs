@@ -69,9 +69,16 @@
 //! publishes or the pass does not publish. Once an unrecorded change released a pass, a replacement pass holds the
 //! suffix required, so a fill or an invalidation attempted while it is in flight refuses `History` before its
 //! acknowledgment.
+//!
+//! One history runs, as `two_extent_tenure` does, on `sequence_storage`, the storage with a sequence arena, under a
+//! checkpoint it publishes and a suffix it opens, and holds another property, which `placement_behind_a_close`
+//! states: behind `Storage::close` and a slot that service returned under the closed admission, a promised
+//! object's placement takes units of the returned extent, its owner is refused `Closed` at the shard hold, the
+//! device accepts no write command from the close to the crash, and the successor's warm load restores the removed
+//! entry, whose REMOVE never became durable, and serves its exact published bytes.
 
 use super::super::sim_tests::{PREFIX, storage, storage_of};
-use super::super::tests::{live, tick};
+use super::super::tests::{live, tick, units};
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
@@ -96,23 +103,24 @@ use crate::storage::store::{Client, Read, Store, WatermarkLog};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume::checkpoint::UnitDone;
+use crate::storage::volume::journal_tests::position as slot_position;
 use crate::storage::volume_fixture::{
     Device, MEDIA, arena_with, attach_under, bootstrap, fenced, read_back,
 };
 use crate::storage::{
-    CaptureError, FillPublishError, InvalidateError, MetadataOutcome, ReadStatus, ServingAuthority,
-    Storage, WarmSource, WorkBudget,
+    CaptureError, FillPublishError, FillReserveError, InvalidateError, MetadataOutcome, ReadStatus,
+    RetireOutcome, ServingAuthority, Storage, WarmSource, WorkBudget,
 };
 
 thread_local! {
     /// The entry cap of the layout of the history that runs: 41 unless a test sets another.
-    static ENTRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(UNIT_ENTRIES as u32) };
+    pub(super) static ENTRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(UNIT_ENTRIES as u32) };
 }
 
 /// The records layout of the volume: three checkpoint slots over the fixture's prefix, each of the units its entry
 /// cap needs, so under the cap of 41 a slot holds the entries of one data unit; the rest of the prefix is the delta
 /// region.
-fn layout() -> Layout {
+pub(super) fn layout() -> Layout {
     let entries = ENTRIES.with(std::cell::Cell::get);
     Layout {
         units: PREFIX,
@@ -124,7 +132,7 @@ fn layout() -> Layout {
 
 /// The suffix bounds of every tenure: a block seals at the next delta stage, and a tenure reserves eight blocks, so
 /// its recorded changes meet the entry cap and not the reservation.
-const BOUNDS: SuffixBounds = SuffixBounds {
+pub(super) const BOUNDS: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
         flush_ns: 0,
         queue_blocks: 8,
@@ -195,7 +203,12 @@ fn replaced(storage: &Storage<TestPlatform>, counter: u32) -> u32 {
 /// Publishes pass `counter` as a checkpoint of the tenure of `session` and `possible` over the record `read`, whose named
 /// checkpoint is `known`: walks the pass, stages the checkpoint, writes and reads back each unit, publishes and
 /// ends the pass. Returns the committed record.
-fn publish_pass<'s, S: Store, L: WatermarkLog>(
+///
+/// The helper stages its first unit write before any tick, so the caller settles the suffix first: while a sealed
+/// or outstanding suffix block waits, the unit write refuses `Busy` and the helper panics at its premise. The
+/// helper stages the checkpoint under the `Atomic` block-write verdict, so the volume's metadata area holds that
+/// verdict; under another the unit write refuses.
+pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, '_>,
     (host, possible): (&mut Client<S, L>, &mut PossiblyNamed),
@@ -291,7 +304,7 @@ fn fresh_records() -> Shared {
 
 /// The first tenure executes these steps in field order around its checkpoint of keys `1..=before`.
 #[derive(Clone, Copy, Default)]
-struct First {
+pub(super) struct First {
     /// While the first capture pass is in flight, the tenure acknowledges fills for this many keys following
     /// `before`. Their insertions are unrecorded and release the pass, so the tenure ends it and publishes a
     /// replacement pass, whose checkpoint holds them.
@@ -307,7 +320,7 @@ struct First {
 }
 
 /// The returned keys are every key whose fill the tenure acknowledged and that no invalidation removed.
-fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
+pub(super) fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
@@ -458,13 +471,18 @@ struct Warm {
     alone: Option<u8>,
     /// The suffix damage holes the tenure's load reports.
     damaged: u32,
+    /// The tenure runs the storage with a sequence arena of `sequence_storage`, whose pool is fixed, in place of the
+    /// fixture's storage; a plan that sets it names no `slots`.
+    arena: bool,
 }
 
-/// How a warm tenure ended: the outcome of its load, the keys it does not serve, the entries its load installed,
-/// and whether its invalidation removed an entry and its fill was acknowledged.
+/// How a warm tenure ended: the outcome of its load, the keys it does not serve, those of them its lookup did not
+/// find, the entries its load installed, and whether its invalidation removed an entry and its fill was acknowledged.
+#[derive(Debug)]
 struct Tenure {
     outcome: MetadataOutcome,
     lost: Vec<u8>,
+    missing: Vec<u8>,
     installed: u64,
     removed: bool,
     published: bool,
@@ -478,8 +496,9 @@ fn first_block() -> u32 {
 /// A warm tenure of session `(3, e)`, whose fenced coverage holds version 0 of each key of `covered`: it bumps `E`
 /// and attaches a fresh storage over `medium` with the warm source of the stored record, under the read fault of
 /// `plan`. `lost` is each of `keys` that misses or serves other bytes than its fill published when the load ended
-/// `Open`, every key otherwise. A tenure whose load ended `Open` then runs the steps of `plan` in the order of its
-/// fields and lets every write land.
+/// `Open`, every key otherwise, and `missing` is each key of `lost` that no lookup found: one whose lookup ended
+/// `Missing`, and every key of a load that did not end `Open`. A tenure whose load ended `Open` then runs the steps
+/// of `plan` in the order of its fields and lets every write land.
 fn warm_tenure(
     records: &Shared,
     medium: &Media,
@@ -509,9 +528,16 @@ fn warm_tenure(
         authority.warm.is_some(),
         "premise: the record mints a warm source"
     );
-    let storage = plan
-        .slots
-        .map_or_else(|| storage(1), |(slots, shards)| storage_of(slots, shards));
+    let storage = if plan.arena {
+        assert!(
+            plan.slots.is_none(),
+            "premise: a plan names the storage with a sequence arena or a pool of slots, and not both"
+        );
+        super::super::sim_tests::sequence_storage()
+    } else {
+        plan.slots
+            .map_or_else(|| storage(1), |(slots, shards)| storage_of(slots, shards))
+    };
     let buffers = arena_with(4, 9);
     let (mut volume, control) =
         attach_under(&storage, &buffers, medium, authority).expect("premise: the warm attach");
@@ -557,6 +583,7 @@ fn warm_tenure(
     let mut tenure = Tenure {
         outcome,
         lost: keys.to_vec(),
+        missing: keys.to_vec(),
         installed: report.installed,
         removed: false,
         published: false,
@@ -567,6 +594,7 @@ fn warm_tenure(
     live(&storage, &mut volume);
     let mut reader = storage.register().expect("premise: a reader registers");
     tenure.lost.clear();
+    tenure.missing.clear();
     for &n in keys {
         let expected: Vec<u8> = key(n)[..4].iter().chain(&body(n)).copied().collect();
         let served = match lookup(&mut reader, &key(n), 4) {
@@ -574,7 +602,10 @@ fn warm_tenure(
                 let delivered = read_back(&mut volume, &control, &lease);
                 (delivered.status == ReadStatus::Complete).then_some(delivered.bytes)
             }
-            Err(LookupError::Missing) => None,
+            Err(LookupError::Missing) => {
+                tenure.missing.push(n);
+                None
+            }
             Err(other) => panic!("premise: the lookup of key {n} ends {other:?}"),
         };
         if served != Some(expected) {
@@ -1564,6 +1595,359 @@ fn a_guard_that_counts_members_acknowledges_a_fill_whose_checkpoint_is_refused_f
             PlacementRefusal::Entries { entries: 4, cap: 3 }
         ))))
     );
+}
+
+/// The bystander of the placement history. It is filled first, so the entry's extent lies behind it and opens the
+/// free run once it returns.
+const BYSTANDER: u8 = 1;
+/// The entry the placement history removes. Its REMOVE record never reaches the media.
+const ENTRY: u8 = 2;
+/// The key of the object of two extents that the placement history promises and never publishes.
+const PROMISED: u8 = 3;
+
+/// What one placement history showed, in plain values that the tests judge once both tenures are gone.
+#[derive(Debug)]
+struct Placement {
+    /// The first unit and the unit count of the entry's extent.
+    extent: (u64, u32),
+    /// Step 4: the allocator's free units behind `Storage::close`, which step 3 asserts equal to those behind the
+    /// slot service under open admission, and behind the slot service under the closed admission.
+    free: [u64; 2],
+    /// Step 4: whether the allocator's bitmap held every unit of the entry's extent free behind that service.
+    returned: bool,
+    /// The LSN of the block the entry's REMOVE record lies in, from the position word of the entry's slot in step 2.
+    block: u64,
+    /// Step 4: the durable prefix behind that service; every block of the tenure below it is durable.
+    prefix: u64,
+    /// The write commands the device had accepted: at the suffix's open, ahead of the wait for its blocks to land,
+    /// at the close, behind step 4's slot service and at the crash.
+    writes: [usize; 4],
+    /// Step 5: the extents the builder's sequence listed, first unit and unit count each.
+    placed: Vec<(u64, u32)>,
+    /// Step 6: how the shard hold answered the placement, `Ok` for a grant, whose fill the history aborts.
+    hold: Result<(), FillReserveError>,
+    /// Step 8: the successor's tenure over the entry and the bystander: how its load ended, the entries it
+    /// installed, the keys it does not serve with their published bytes, and those of them its lookup did not find.
+    successor: Tenure,
+}
+
+/// The extents the sequence of slot `slot` lists, first unit and unit count each, read under one pool hold.
+fn listed(storage: &Storage<TestPlatform>, slot: usize) -> Vec<(u64, u32)> {
+    let pool = storage.live_pool().expect("premise: a live storage");
+    let mut access = pool.lock().expect("premise: the pool gate");
+    let mut tables = access.tables();
+    let (block, count, owner) =
+        (tables.sequence(slot)).expect("premise: the slot holds a sequence");
+    let listed = (tables.blocks().prefix(block, owner, count))
+        .expect("premise: the sequence's block answers its owner")
+        .iter()
+        .map(|&bits| crate::storage::ExtentLocator::from_bits(bits))
+        .map(|extent| (extent.start_unit(), extent.len_units()))
+        .collect();
+    access.release();
+    listed
+}
+
+/// The placement history, on the storage with a sequence arena. Its property is the closed case of
+/// EXCLUSION-BEFORE-REUSE of the `storage` module, for the one claim that the close does not refuse under the pool
+/// gate: after a pool-gate holder observes the close, service returns held slots, and no write of the tenure
+/// reaches a returned extent. A builder's placement reads the readiness word under the pool gate and no admission
+/// cutoff, and `Storage::close` leaves that word, so behind the close a placement can still take units, those of a
+/// returned extent included; the shard hold that would build its owner reads the cutoff.
+///
+/// 1. A cold tenure fills the bystander and then the entry, one extent each, publishes a checkpoint of both
+///    through the store double and opens its suffix. Once the suffix's blocks landed the history calls nothing on
+///    the volume but the reads of its readiness word and of its durable prefix word, so the tenure's device is
+///    given no command from there to the crash.
+/// 2. A fill of an object of two extents is promised. The entry is removed by `Storage::remove`, which tells no
+///    client and adds no coverage, and slot service runs.
+/// 3. `Storage::close`.
+/// 4. Slot service runs under the closed admission.
+/// 5. The builder places both extents.
+/// 6. The placement asks for its shard hold.
+/// 7. With `plant`, one unit that holds a valid record of the promised key is written over the entry's extent,
+///    a unit the placement took, on the media, with no device command. The tenure crashes: its device is dropped
+///    with no quiesce.
+/// 8. A successor loads warm over the same media and store double, on the storage with a sequence arena, and
+///    looks the entry and the bystander up.
+///
+/// The helper asserts the premises of steps 1 to 3, that step 5 places both extents, and the premises of the crash
+/// and of the successor's load, and returns the values the judgments of steps 4 to 8 read.
+fn placement_behind_a_close(plant: bool) -> Placement {
+    use crate::storage::attempt_tests::begin;
+    use crate::storage::owner_fixture::units_free;
+    use crate::storage::publication_tests::{admit, drain as serve};
+    use crate::storage::publish_tests::{TRIES, budget};
+    use crate::storage::volume_fixture::{place, record_bytes, writes};
+    use std::sync::atomic::Ordering;
+    let storage = super::super::sim_tests::sequence_storage();
+    let buffers = arena_with(4, 9);
+    let mut dev = super::super::sim_tests::cold(&storage, &buffers);
+    let medium = dev.control.shared_media();
+    let session = dev.volume.tenure_session();
+    let records = fresh_records();
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(StoreKey::Shard(shard()))
+        .expect("premise: the shard record reads");
+    let own = Own::of(read.value());
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+
+    // Step 1.
+    for n in [BYSTANDER, ENTRY] {
+        assert!(
+            acknowledged(&storage, &mut dev, n),
+            "premise: the fill of key {n} is acknowledged"
+        );
+    }
+    let counter = start_pass(&storage);
+    let committed = publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, own, None),
+        (session, counter),
+    );
+    let (read, opened) = open_suffix(
+        &mut host,
+        &mut possible,
+        (committed, own),
+        (&storage, &[]),
+        BOUNDS,
+    )
+    .expect("premise: the tenure's suffix is recorded");
+    assert!(opened, "premise: the tenure's suffix log opens");
+    let at_open = writes(&dev.control);
+    landed(&storage, &mut dev);
+    let checkpoint = read.value().checkpoint;
+    assert_eq!(
+        (
+            checkpoint.map(|named| (named.session, named.capture)),
+            membership(&storage).0
+        ),
+        (Some((session, counter)), 2),
+        "premise: the store's record names the checkpoint of the history's pass, and the membership holds the \
+         entry and the bystander"
+    );
+    let entry = {
+        let mut reader = storage.register().expect("premise: a reader registers");
+        (lookup(&mut reader, &key(ENTRY), 4).expect("premise: the entry is served")).id()
+    };
+    let locator = storage.pool().records()[entry.slot_index()].locator();
+    let extent = (locator.start_unit(), locator.len_units());
+    let free_units = || units(&storage).0;
+    let durable = |dev: &Device<'_, '_>| dev.volume.journal_words.prefix.load(Ordering::Acquire);
+    // The suffix log's open block and its queue, read under the capture mutex: the blocks that wait for
+    // durability, the open block counted once it holds a record, and the open block's bytes.
+    let queue = || {
+        let capture = (storage.pool().capture_lock()).expect("premise: the capture mutex");
+        (capture.suffix.head(), capture.suffix.queued())
+    };
+
+    // Step 2. The promise takes the slot the claim cursor names.
+    let two = two_extents(PROMISED);
+    let admitted = admit(&storage, 4, two.len());
+    let slot = storage.pool().claim_order(None, 1)[0];
+    let mut placing = begin(&storage, &key(PROMISED))
+        .expect("premise: the fill of the promised key begins")
+        .promise_storage(admitted, Some(4), Some(two.len()), &mut budget())
+        .expect("premise: the object of two extents is promised");
+    let (head, idle) = queue();
+    let removed = storage.remove(&key(ENTRY), entry, TRIES, &mut budget());
+    let (open, queued) = queue();
+    let position = slot_position(&storage, entry.slot_index());
+    let tail = storage.pool().suffix_tail.load(Ordering::Relaxed);
+    let block = position >> 32;
+    assert_eq!(
+        (idle, queued.0, queued.1 > 0, open, block),
+        ((0, 0), 1, true, head, open),
+        "premise: the suffix log holds no record ahead of the removal and one block with a record behind it, \
+         its open block, the one open ahead of the removal, whose LSN the position word of the entry's slot \
+         names: queued {queued:?}"
+    );
+    let before = free_units();
+    serve(&storage);
+    let waiting =
+        (storage.service(&mut WorkBudget::new(1 << 10))).map(|pass| pass.awaiting_journal);
+    let (prefix_served, free_served) = (durable(&dev), free_units());
+    assert_eq!(
+        (
+            placing.placed(),
+            listed(&storage, slot).len(),
+            removed,
+            position.checked_add(1),
+            waiting,
+            free_served
+        ),
+        (0, 0, Ok(RetireOutcome::Recorded), Some(tail), Ok(1), before),
+        "premise: the promise placed nothing and its sequence lists no extent, the removal is recorded, the log's \
+         tail is past the entry's REMOVE record, and slot service under open admission leaves one retired slot \
+         with no right waiting for the journal and frees no unit"
+    );
+    assert!(
+        prefix_served <= block,
+        "premise: the durable prefix {prefix_served} is not past the block {block} of the entry's REMOVE record"
+    );
+
+    // Step 3. The close itself returns nothing: the units step 4 judges return under the slot service behind it.
+    storage.close();
+    let free_closed = free_units();
+    assert_eq!(
+        (
+            storage.is_closed(),
+            dev.volume.readiness(),
+            free_closed,
+            units_free(&storage, extent)
+        ),
+        (true, crate::storage::Readiness::Live, free_served, false),
+        "premise: behind the close the storage reads closed, the readiness word reads Live, and the close freed \
+         no unit and left the entry's extent held"
+    );
+    let at_close = writes(&dev.control);
+
+    // Step 4.
+    serve(&storage);
+    let free = [free_closed, free_units()];
+    let returned = units_free(&storage, extent);
+    let prefix = durable(&dev);
+    let at_return = writes(&dev.control);
+
+    // Step 5. One call's budget funds both extents.
+    assert_eq!(
+        placing.place(&mut budget()),
+        Ok(true),
+        "premise: behind the close the builder places both extents"
+    );
+    let placed = listed(&storage, slot);
+    assert_eq!(
+        placed.len(),
+        2,
+        "premise: behind the close the builder's sequence lists both extents: {placed:?}"
+    );
+
+    // Step 6. A granted fill is aborted, and the judge reports the grant.
+    let hold = placing
+        .reserve_storage(TRIES, &mut budget())
+        .map(|fill| fill.abort());
+
+    // Step 7. The plant is a valid one-extent record of the promised key under the entry's own allocation, so in
+    // the header's identity the key alone differs from the entry's record.
+    if plant {
+        let promised = key(PROMISED);
+        let record = record_bytes(
+            &storage,
+            promised,
+            entry,
+            session,
+            &promised[..4],
+            &body(PROMISED),
+        );
+        place(&storage, &dev.control, locator, &record);
+    }
+    let accepted = [at_open, at_close, at_return, writes(&dev.control)];
+    drop(dev);
+    let kept = client(&records)
+        .read::<ShardRecord>(StoreKey::Shard(shard()))
+        .expect("premise: the shard record reads at the crash");
+    assert_eq!(
+        kept.value().checkpoint,
+        checkpoint,
+        "premise: at the crash the store's record still names the checkpoint of the history's pass"
+    );
+
+    // Step 8.
+    let plan = Warm {
+        arena: true,
+        ..Warm::default()
+    };
+    let successor = warm_tenure(&records, &medium, (4, &[]), &[ENTRY, BYSTANDER], plan);
+    Placement {
+        extent,
+        free,
+        returned,
+        block,
+        prefix,
+        writes: accepted,
+        placed,
+        hold,
+        successor,
+    }
+}
+
+/// Judges one placement history in the order of its steps 4 to 8. Behind the suffix's landing the history calls
+/// nothing on the volume but the reads of its readiness word and of its durable prefix word, which stage and
+/// submit no command, so the device's count cannot move from there whatever the storage does: its two comparisons
+/// pin that schedule and show that the REMOVE's block reached no device. The first comparison starts at the
+/// suffix's open, so it also fails for a write command the device accepts during the wait for the suffix's blocks.
+/// Step 8 judges the bystander's bytes ahead of the entry's, and that the successor's lookup found the entry's key
+/// ahead of the entry's bytes, so the control, which expects the message of the entry's bytes, passes only where
+/// the bystander is served and the successor's index holds the entry.
+fn judge_placement(seen: &Placement) {
+    let (start, units) = seen.extent;
+    let [free_before, free_after] = seen.free;
+    let [at_open, at_close, at_return, at_crash] = seen.writes;
+    assert_eq!(
+        (
+            free_after,
+            seen.returned,
+            seen.prefix <= seen.block,
+            at_return
+        ),
+        (free_before + u64::from(units), true, true, at_open),
+        "slot service under the closed admission frees the units of the entry's extent while the REMOVE's block \
+         lies outside the durable prefix and the device has accepted no write since the suffix opened: {seen:?}"
+    );
+    assert!(
+        (seen.placed.iter()).any(|&(at, len)| (at..at + u64::from(len)).contains(&start)),
+        "one extent the placement took behind the close holds the first unit of the returned extent: {seen:?}"
+    );
+    assert_eq!(
+        seen.hold,
+        Err(FillReserveError::Closed),
+        "the shard hold refuses the placement's owner Closed: {seen:?}"
+    );
+    assert_eq!(
+        at_crash, at_close,
+        "the device accepts no write command from the close to the crash: {seen:?}"
+    );
+    assert_eq!(
+        (seen.successor.outcome, seen.successor.installed),
+        (MetadataOutcome::Open, 2),
+        "the successor's load ends open with the entry and the bystander installed: {seen:?}"
+    );
+    assert!(
+        !seen.successor.lost.contains(&BYSTANDER),
+        "the successor's load serves the bystander's exact published bytes: {seen:?}"
+    );
+    assert!(
+        !seen.successor.missing.contains(&ENTRY),
+        "the successor's lookup finds the removed entry's key: {seen:?}"
+    );
+    assert!(
+        !seen.successor.lost.contains(&ENTRY),
+        "the successor's load serves the removed entry's exact published bytes: {seen:?}"
+    );
+}
+
+/// Behind `Storage::close` and a slot returned under the closed admission, a promised object's placement takes
+/// units of the returned extent and its owner is refused `Closed` at the shard hold; the device accepts no write
+/// command from the close to the crash, and the successor's load restores the entry, whose removal never became
+/// durable, and serves it and the bystander their exact published bytes.
+#[test]
+fn a_placement_behind_a_close_takes_units_of_a_closed_return_and_no_write_of_the_tenure_reaches_them()
+ {
+    judge_placement(&placement_behind_a_close(false));
+}
+
+/// Planted defect: a valid record of the promised key lies on the entry's extent, a unit the refused owner's
+/// placement took. Every premise holds, the judgments of steps 4 to 7, of the load, of the bystander's bytes and of
+/// the lookup of the entry's key pass, and the successor does not serve the entry its published bytes, which fails
+/// the judgment of the entry's bytes.
+#[test]
+#[should_panic(expected = "the successor's load serves the removed entry's exact published bytes")]
+fn negative_control_a_record_of_the_promised_key_on_the_returned_extent_fails_the_successors_read()
+{
+    judge_placement(&placement_behind_a_close(true));
 }
 
 /// A writer of 64 slots under an entry cap of 82 records a key in a slot at or past 41, in its checkpoint or through

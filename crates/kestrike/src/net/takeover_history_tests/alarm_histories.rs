@@ -365,24 +365,13 @@ fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usi
             let _inline = Inline::set();
             let log = crate::storage::store::sim::MemLog::default();
             let client = StoreClient::open(world.records.clone(), log);
-            let duties = crate::host::Duties::new(
-                (
-                    &crate::host::HostGate::qualified(),
-                    crate::failover::reconcile::StandbyGate::qualified(),
-                ),
-                crate::host::Lane::inline(
-                    client.expect("the duties' store client"),
-                    serving.storage,
-                ),
-                crate::host::duties::tests::records_for(host),
-                None,
-                suffix_bounds(),
-                super::fleet::duty_periods(&world.bounds),
+            let periods = super::fleet::duty_periods(&world.bounds);
+            let duties = capturing_duties(
+                serving,
+                host,
+                client.expect("the duties' store client"),
+                (periods, policy_bounded(NEVER, slot_bound)),
             );
-            let budget = crate::storage::EngineBudget::unlimited();
-            let Ok(duties) = duties.capturing(policy_bounded(NEVER, slot_bound), budget) else {
-                panic!("the duties take the capture policy");
-            };
             let mut duties = duties.linked(linked);
             while driver.sealed.len() < limit {
                 let now = serving.step();

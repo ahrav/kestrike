@@ -41,7 +41,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::net::ena_hardware_tests::hex;
+use crate::net::ena_hardware_tests::{hex, private_parent};
 use crate::storage::seeded::SplitMix64;
 
 /// The most GETs one run plans, which bounds the samples the cell reserves before it brings up a
@@ -261,19 +261,6 @@ impl Plan {
 fn unix_ms() -> u64 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     u64::try_from(since.expect("the clock is past the epoch").as_millis()).unwrap()
-}
-
-/// Checks that only root or the running user can write `path`'s directory and each of its
-/// ancestors, as [`crate::bind::private_state_dir`] defines it, so no other user can replace an
-/// entry on the path between this check and the file's creation.
-///
-/// # Errors
-///
-/// The first directory on the path that fails the check.
-fn private_parent(path: &Path) -> Result<(), std::path::PathBuf> {
-    let parent = path.parent().unwrap_or(path);
-    // SAFETY: reads the effective user ID.
-    crate::bind::private_state_dir(parent, unsafe { libc::geteuid() })
 }
 
 /// Creates the samples file at `path`, readable and writable by its owner only. The open fails

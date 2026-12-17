@@ -123,13 +123,13 @@ impl Registry {
 /// allocation failure in `load_registry`'s own code outside [`json::try_parse`], including during row
 /// vector growth, aborts the process.
 pub fn load_registry(path: &Path, baseline: &str) -> Result<Registry, Error> {
-    registry_through(path, baseline, read)
+    registry_through(path, baseline, &read)
 }
 
 pub(super) fn registry_through(
     path: &Path,
     baseline: &str,
-    reader: fn(&Path) -> Result<Text, Error>,
+    reader: &dyn Fn(&Path) -> Result<Text, Error>,
 ) -> Result<Registry, Error> {
     let text = reader(path)?;
     // `reader` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.

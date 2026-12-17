@@ -788,7 +788,7 @@ impl Command {
                 &format!("the archive is refused before {name}"),
             )
         })?;
-        let mut command = approved.command();
+        let mut command = approved.carried();
         command.args(args);
         let watchdog = self.watchdog.unwrap_or(WATCHDOG);
         let launched = launch(

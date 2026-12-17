@@ -1181,28 +1181,39 @@ pub(crate) fn bound(
     source: &impl LocalSource,
     volume: &VolumeRecord,
 ) -> Result<Pair, Local> {
-    bound_record(holder, source, volume).map(|(_, own)| own)
+    bound_record(holder, source, volume).map(|record| record.pair())
 }
 
-/// Both checks use the same `source` read: `holder` must bind the record, and its pair must already be enrolled in
-/// `volume`.
+/// `bound_record` reads `source` once and returns the same record that passed both the binding check and the
+/// enrollment check of [`enrolled`].
+///
+/// # Errors
+///
+/// `bound_record` returns the error of `source.local()`, [`Local::Binding`] when `holder` does not bind the record,
+/// and the error of [`enrolled`] for the record's pair.
 pub(crate) fn bound_record(
     holder: &Holder,
     source: &impl LocalSource,
     volume: &VolumeRecord,
-) -> Result<(LocalRecord, Pair), Local> {
+) -> Result<LocalRecord, Local> {
     let record = source.local()?;
     if !holder.binds(record.binding()) {
         return Err(Local::Binding);
     }
-    let own = enrolled(holder, volume, record.pair())?;
-    Ok((record, own))
+    enrolled(holder, volume, record.pair())?;
+    Ok(record)
 }
 
-/// The pair `volume` enrolls for the holder's live attach when it is `pair`. INSTANCE-BOUND: an entry for that attach
-/// that binds an instance other than `holder.instance` refuses `Binding`, so a host whose attach another instance
-/// made takes no tenure from it; an entry that binds none passes.
-pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Result<Pair, Local> {
+/// `enrolled` checks the instance bound by the live attach entry for `holder.host` before checking the enrolled
+/// pair. INSTANCE-BOUND: `volume`'s live attach entry for `holder.host` passes the instance check when the entry
+/// binds `holder.instance` or no instance.
+///
+/// # Errors
+///
+/// `enrolled` returns [`Local::Binding`] when the live attach entry binds an instance other than `holder.instance`,
+/// [`Local::Unenrolled`] when `volume` enrolls no pair for `holder.host`, and [`Local::Altered`] when the enrolled
+/// pair differs from `pair`.
+pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Result<(), Local> {
     if volume
         .live(holder.host)
         .and_then(|live| volume.event(live))
@@ -1214,7 +1225,7 @@ pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Re
     match volume.enrolled(holder.host) {
         None => Err(Local::Unenrolled),
         Some(enrolled) if enrolled != pair => Err(Local::Altered),
-        Some(enrolled) => Ok(enrolled),
+        Some(_) => Ok(()),
     }
 }
 

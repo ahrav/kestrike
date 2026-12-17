@@ -77,6 +77,7 @@ fn driven_under(
     });
     let (lock, env) = began.unwrap().unwrap();
     env.registered();
+    let admitted = super::super::device::state_of(&lock).unwrap();
     rebound();
 
     let shape = shape();
@@ -84,6 +85,7 @@ fn driven_under(
     let of = Tenures {
         binder: &binder,
         state: given,
+        admitted,
         binding: &held,
         shape: &shape,
         scope: (super::super::sim::RUN, super::super::sim::CYCLE),

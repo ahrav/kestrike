@@ -11,16 +11,18 @@
 //! the usage and `select-tests: error: <words>` to standard error and exits 2; `-h` writes the help. A
 //! failed or short write to either stream makes the exit 120.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+use super::input::read_walked;
 use super::inventory::{Documents, declared_with_registry};
 use super::{
-    CREDITED, Day, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Identities, Listing, Registry,
-    Reported, Summary, TOOL_FAILURE, ZERO_SELECTION, check_scoped_filter, judge_asan, judge_loom,
-    judge_miri, judge_ordinary, judge_qualified, judge_registry, judge_rows, judge_run,
+    CREDITED, Day, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Identities, Inputs, Listing,
+    Registry, Reported, Summary, TOOL_FAILURE, ZERO_SELECTION, check_scoped_filter, judge_asan,
+    judge_loom, judge_miri, judge_ordinary, judge_qualified, judge_registry, judge_rows, judge_run,
     judge_scoped, judge_sweep, loom_summaries, parse_listing, parse_summaries, read,
 };
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, integer_check};
@@ -321,18 +323,28 @@ fn registry_cfgs(cfg: &str) -> Vec<&str> {
 }
 
 pub(super) fn load_declared(top: &Path) -> Result<(Value, Registry), Error> {
-    load_documents(top, read).map(|loaded| (loaded.declared, loaded.registry))
+    load_documents(top, read_walked).map(|loaded| (loaded.declared, loaded.registry))
 }
 
 pub(super) fn load_documents(
     top: &Path,
-    reader: fn(&Path) -> Result<Text, Error>,
+    reader: fn(&Path, &Path) -> Result<Text, Error>,
+) -> Result<Documents, Error> {
+    load_with_catalog(top, &top.join(CATALOG), reader)
+}
+
+/// `load_with_catalog` gives `reader` the root `top` with each path it reads: the inventory and the
+/// registry below `top`, and `catalog`, which an operand may place outside `top`.
+pub(super) fn load_with_catalog(
+    top: &Path,
+    catalog: &Path,
+    reader: fn(&Path, &Path) -> Result<Text, Error>,
 ) -> Result<Documents, Error> {
     declared_with_registry(
         &top.join(INVENTORY),
         &top.join(REGISTRY),
-        &top.join(CATALOG),
-        reader,
+        catalog,
+        &|path| reader(top, path),
     )
 }
 
@@ -344,7 +356,7 @@ pub(super) fn judge(
     declared: Option<(&Value, &Registry)>,
     args: &Args,
     state: &mut Judgment,
-    inputs: &dyn Fn(&Path) -> Result<Text, Error>,
+    inputs: &Inputs<'_>,
 ) -> Result<Object, Reported> {
     let loaded;
     let (inventory, registry) = match declared {
@@ -359,8 +371,14 @@ pub(super) fn judge(
         _ => return Err(fault("the declared inventory holds no baseline")),
     };
     state.baseline = Some(baseline);
-    let listing = parse_listing(&inputs(&args.list)?, "--list")?;
-    let ignored = parse_listing(&inputs(&args.ignored)?, "--ignored")?;
+    let listing = {
+        let text = inputs(&args.list)?;
+        parse_listing(&text, "--list")?
+    };
+    let ignored = {
+        let text = inputs(&args.ignored)?;
+        parse_listing(&text, "--ignored")?
+    };
     let cfg = args.cfg.to_str().unwrap_or_default();
     let module = args.module.as_ref();
     let has = |entry: &str, name: Option<&Text>| match (member(inventory, entry), name) {
@@ -403,9 +421,11 @@ pub(super) fn judge(
             Some(Value::Integer(seeds)) => seeds.clone(),
             _ => return Err(fault("the miri_sweep entry holds no seed count")),
         };
-        return judge_sweep(&output?, &seeds, report, &identities, exit);
+        let output = output?;
+        return judge_sweep(&output, &seeds, report, &identities, exit);
     }
-    judge_output(top, args, state, inventory, &output?, report, &identities)
+    let output = output?;
+    judge_output(top, args, state, inventory, &output, report, &identities)
 }
 
 fn judge_listings(
@@ -610,11 +630,7 @@ pub(super) fn document(
 /// `verdict` judges `args` and returns its report with the state the judgment ended in. The report's
 /// `targets` is the judge's report on a credit, the one its refusal carried on a refusal, and empty on a
 /// fault.
-pub(super) fn verdict(
-    top: &Path,
-    args: &Args,
-    inputs: &dyn Fn(&Path) -> Result<Text, Error>,
-) -> (Value, Judgment) {
+pub(super) fn verdict(top: &Path, args: &Args, inputs: &Inputs<'_>) -> (Value, Judgment) {
     verdict_of_declared(top, None, args, inputs)
 }
 
@@ -622,7 +638,7 @@ pub(super) fn verdict_of_declared(
     top: &Path,
     declared: Option<(&Value, &Registry)>,
     args: &Args,
-    inputs: &dyn Fn(&Path) -> Result<Text, Error>,
+    inputs: &Inputs<'_>,
 ) -> (Value, Judgment) {
     let mut state = Judgment::default();
     let (code, reason, targets) = match judge(top, declared, args, &mut state, inputs) {
@@ -678,7 +694,7 @@ fn judged_command(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut 
         Ok(args) => args,
         Err(exit) => return exit,
     };
-    let (report, state) = verdict(top, &args, &|path| read(path));
+    let (report, state) = verdict(top, &args, &|path| read(path).map(Cow::Owned));
     let line = format!("{}\n", json::line_sorted(&report));
     if written(out, &line).is_err() {
         return STREAM_FAILED;

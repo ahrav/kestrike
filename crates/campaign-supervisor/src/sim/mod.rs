@@ -163,6 +163,8 @@ mod class_tests;
 mod evidence_tests;
 #[cfg(test)]
 mod input_tests;
+#[cfg(test)]
+mod launch_tests;
 
 pub use self::command::{Ended, Input, Options, sim};
 pub use self::input::seconds;

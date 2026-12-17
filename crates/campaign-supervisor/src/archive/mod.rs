@@ -64,6 +64,8 @@
 //! a file, a loader listing past its deadline, or a published archive that
 //! fails its verification. A use whose archive fails [`Archive::verify`]
 //! exits by the same rule, `Invalid::exit` before a worker ran.
+//! A nonzero build exit yields 3 before the post-build checks, so a build
+//! that also changed or removed the lockfile exits 3.
 
 mod build;
 mod command;

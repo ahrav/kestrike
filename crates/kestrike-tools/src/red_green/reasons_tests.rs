@@ -72,9 +72,12 @@ fn base_reason_names_each_outcome_of_the_base_leg() {
          Some(format!("the test failed on the base without the expected text: {red}; the search skips framing and \
                        backtrace lines")), Some(vec![])),
         ("the text in a framing line alone", 1, red,
-         read(&[("stdout", &format!("test {TEST} ... {EXPECT}\n")), ("stderr", "")]),
+         read(&[("stdout", &format!("test result: {EXPECT}\n")), ("stderr", "")]),
          Some(format!("the test failed on the base without the expected text: {red}; the search skips framing and \
                        backtrace lines")), Some(vec![])),
+        ("the text behind the opening of the result line", 1, red,
+         read(&[("stdout", &format!("test {TEST} ... {EXPECT}\nFAILED\n")), ("stderr", "")]), None,
+         Some(vec!["stdout"])),
         ("a failure without evidence", 1, red, Evidence::Absent, Some(failed.clone()), None),
         ("a red base on both streams", 1, red, read(&[("stderr", EXPECT), ("stdout", EXPECT)]), None,
          Some(vec!["stdout", "stderr"])),

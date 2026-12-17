@@ -5,7 +5,8 @@
 //! ([`status`]). The operator's guide is `docs/agents/reconciler.md`.
 //!
 //! STANDBY-GATE: the reconciler's standby, census, replacement and flip steps take a `StandbyGate` or an
-//! `OperatorRelease`, whose constructors exist only in `kestrike`'s own test builds. [`run`] moves its
+//! `OperatorRelease`, whose constructors exist only in `kestrike`'s own test builds and, for `StandbyGate`, in a
+//! build under the lab cfg, which this crate names nowhere. [`run`] moves its
 //! `Reconciler` into `ZoneLoop::new` and calls only `ZoneLoop::tick` and `ZoneLoop::deadline`, the survey makes
 //! reads only, and the binary constructs the store table and the zone listings alone. Naming the gate's constructor
 //! here fails to compile:

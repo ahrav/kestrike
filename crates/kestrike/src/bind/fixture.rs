@@ -150,6 +150,7 @@ pub(crate) struct Live(());
 
 impl Live {
     pub(crate) fn enter() -> Self {
+        observed(Edge::Start);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         Self(())
     }
@@ -157,9 +158,38 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        observed(Edge::End);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
         LIVE.1.notify_all();
     }
+}
+
+/// The calling thread's [`EDGES`] observer receives an `Edge` before the [`LIVE`] count changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Start,
+    End,
+}
+
+type Observer = Box<dyn FnMut(Edge)>;
+
+thread_local! {
+    /// Taking the observer from `EDGES` prevents nested membership transitions from reentering that observer.
+    pub(crate) static EDGES: Cell<Option<Observer>> = const { Cell::new(None) };
+}
+
+fn observed(edge: Edge) {
+    let Ok(Some(mut observer)) = EDGES.try_with(Cell::take) else {
+        return;
+    };
+    observer(edge);
+    EDGES.set(Some(observer));
+}
+
+/// `memberships` returns the count of memberships in [`LIVE`] at the call. When a case holds every membership in
+/// [`LIVE`], as in a one-case child, the count is that case's own.
+pub(crate) fn memberships() -> u32 {
+    *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Holds off new fixtures, once none lives, for the guard's life.
@@ -326,7 +356,7 @@ impl ReplayScratch {
     }
 
     pub(crate) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
-        let scratch = Self::create(&std::env::temp_dir(), name);
+        let scratch = Self::create(&temp_base(), name);
         let status = status_quiet(&mut replay_tool(tool, args, scratch.path())).unwrap();
         assert!(status.success(), "trace generation completed");
         scratch
@@ -343,38 +373,82 @@ impl Drop for ReplayScratch {
     }
 }
 
-/// The base for a test's fixture tree. The first call selects `/dev/shm` if it is a directory on a tmpfs that
-/// this process may write to and search, or `std::env::temp_dir()` otherwise. Later calls reuse that path.
+/// `temp_base` supplies the root for test scratch trees.
+pub(crate) fn temp_base() -> PathBuf {
+    crate::scratch::temp_base(euid(), super::prepare_state_dir)
+}
+
+pub(crate) fn euid() -> u32 {
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    unsafe { libc::geteuid() }
+}
+
+/// The first call selects the fixture root; later calls reuse that path.
 pub(super) fn tmpfs_or_temp_dir() -> PathBuf {
     static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BASE.get_or_init(|| {
-        let shm = Path::new("/dev/shm");
-        if on_writable_tmpfs(shm) {
-            shm.to_path_buf()
-        } else {
-            std::env::temp_dir()
-        }
-    })
-    .clone()
+    BASE.get_or_init(|| tmpfs_or(Path::new("/dev/shm"), temp_base))
+        .clone()
+}
+
+pub(super) fn tmpfs_or(shm: &Path, fallback: fn() -> PathBuf) -> PathBuf {
+    match crate::scratch::checked(shm, euid()) {
+        Ok(base) if on_writable_tmpfs(&base) => base,
+        _ => fallback(),
+    }
 }
 
 pub(super) fn on_writable_tmpfs(dir: &Path) -> bool {
+    tmpfs_probe(dir, system_statfs, effective_access)
+}
+
+type Statfs = fn(&std::ffi::CStr, &mut libc::statfs) -> libc::c_int;
+
+fn system_statfs(path: &std::ffi::CStr, found: &mut libc::statfs) -> libc::c_int {
+    // SAFETY: `path` is NUL-terminated and `found` is writable for one `statfs` record.
+    unsafe { libc::statfs(path.as_ptr(), found) }
+}
+
+/// `effective_access` asks the kernel through `faccessat2` whether the
+/// effective user and groups, which `mkdir` uses, may write and search the
+/// directory at `path`. A kernel or sandbox that blocks or lacks the syscall
+/// answers `ENOSYS` or `EPERM`, and `effective_access` returns `false`.
+fn effective_access(path: &std::ffi::CStr) -> bool {
+    use super::tool::{Word, raw};
+    // SAFETY: the number selects `faccessat2(dirfd, pathname, mode, flags)`, which reads the
+    // NUL-terminated `path`, which outlives the call, writes no memory of the caller and keeps no
+    // pointer. `faccessat2` reads four arguments, and entry observers see zeros in slots five
+    // and six.
+    let answered = unsafe {
+        raw(
+            libc::SYS_faccessat2,
+            [
+                Word::from(libc::AT_FDCWD),
+                path.as_ptr().expose_provenance() as Word,
+                Word::from(libc::W_OK | libc::X_OK),
+                Word::from(libc::AT_EACCESS),
+                0,
+                0,
+            ],
+        )
+    };
+    answered == 0
+}
+
+/// A `statfs` that returns `0` and writes nothing leaves the zeroed record's
+/// type at `0`, which differs from `TMPFS_MAGIC`.
+fn tmpfs_probe(dir: &Path, statfs: Statfs, access: fn(&std::ffi::CStr) -> bool) -> bool {
     let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
         return false;
     };
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: `path` is NUL-terminated and `found` is writable for one `statfs` record.
-    let result = unsafe { libc::statfs(path.as_ptr(), found.as_mut_ptr()) };
-    // SAFETY: a zero result means the kernel filled the whole record.
-    if result != 0 || unsafe { found.assume_init() }.f_type != libc::TMPFS_MAGIC {
+    // SAFETY: `statfs` holds integers alone, so the zeroed record is initialized.
+    let mut found = unsafe { std::mem::MaybeUninit::<libc::statfs>::zeroed().assume_init() };
+    if statfs(&path, &mut found) != 0 || found.f_type != libc::TMPFS_MAGIC {
         return false;
     }
     if !fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
-    // For a directory, `X_OK` tests search permission.
-    // SAFETY: `path` is NUL-terminated.
-    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    access(&path)
 }
 
 impl Fixture {
@@ -382,7 +456,7 @@ impl Fixture {
     /// one namespace of `sector`-byte sectors, beside the boot volume `nvme0`,
     /// `vfio-pci` loaded and VFIO in no-IOMMU mode.
     pub(super) fn new(sector: u32) -> Self {
-        Self::under(&std::env::temp_dir(), sector)
+        Self::under(&temp_base(), sector)
     }
 
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
@@ -795,6 +869,70 @@ pub(super) fn host_at(root: &Path) -> Host {
         dev: root.join("dev"),
         file_nodes: true,
         ..Host::system()
+    }
+}
+
+/// A `StandInOverflow` selects an overflow user ID file for the calling thread while the guard lives. Dropping the
+/// guard clears the selection and removes a file that [`holding`](Self::holding) made. The guard stays on the thread
+/// that made it.
+#[must_use]
+pub(crate) struct StandInOverflow {
+    made: Option<PathBuf>,
+    _one_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl StandInOverflow {
+    /// `reading` selects `path` as the calling thread's overflow user ID file. The guard leaves the file as it finds
+    /// it.
+    ///
+    /// # Panics
+    ///
+    /// When another guard of the calling thread lives.
+    pub(crate) fn reading(path: &Path) -> Self {
+        super::lock::STAND_IN_OVERFLOW.with_borrow_mut(|standing| {
+            assert!(
+                standing.is_none(),
+                "a thread reads one stand-in overflow file at a time"
+            );
+            *standing = Some(path.to_owned());
+        });
+        Self {
+            made: None,
+            _one_thread: std::marker::PhantomData,
+        }
+    }
+
+    /// `holding` creates `overflowuid` exclusively in `dir` with mode `0o600`, writes `text` to it and selects it as
+    /// the calling thread's overflow user ID file. The guard's drop removes that file.
+    ///
+    /// # Panics
+    ///
+    /// When another guard of the calling thread lives, or when the file's creation or write fails.
+    pub(crate) fn holding(dir: &Path, text: &str) -> Self {
+        use std::io::Write;
+        let path = dir.join("overflowuid");
+        let mut guard = Self::reading(&path);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        guard.made = Some(path);
+        file.write_all(text.as_bytes()).unwrap();
+        guard
+    }
+}
+
+impl Drop for StandInOverflow {
+    fn drop(&mut self) {
+        drop(super::lock::STAND_IN_OVERFLOW.try_with(|standing| standing.replace(None)));
+        if let Some(made) = &self.made {
+            let removed = fs::remove_file(made);
+            if !std::thread::panicking() {
+                removed.unwrap();
+            }
+        }
     }
 }
 
@@ -1645,7 +1783,12 @@ pub(super) fn body_ran(id: &str) -> String {
     format!("body ran {id}")
 }
 
-pub(super) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
+/// Runs `body` as the case `id` in a one-case child of the test executable, and judges the child's run
+/// within `deadline` of its spawn. `id` is the calling test thread's name. The spawn waits for every live
+/// fixture and lock-holding membership to end, so the caller holds none. Where the child's body returns with
+/// no call of [`not_run`] in the child's own process, the child reports [`body_ran`] and the caller prints it;
+/// a body that forks passes a copy's skip to [`not_run`] in the child as a code.
+pub(crate) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
     let caller = std::thread::current();
     assert_eq!(
         caller.name(),
@@ -1754,3 +1897,6 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
+
+#[path = "fixture_base_tests.rs"]
+mod base_tests;

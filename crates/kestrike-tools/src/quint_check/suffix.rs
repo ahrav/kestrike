@@ -5,6 +5,8 @@
 //! ends in a state holding that outcome. A mutant replaces model text and declares a violating trace of its
 //! recipe's length plus one states. A case concatenates a recipe's parts in turn order, so related recipes
 //! share turns.
+//!
+//! A trace of a recipe's length plus one states holds the initial state and the state after each action.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -30,7 +32,7 @@ const SEARCH_BOUND: usize = 9;
 #[rustfmt::skip]
 const INVARIANTS: &[&str] = &["OneOwner", "ReplayReflectsCut", "NoResurrection", "RecoveredIntact", "Retained",
                               "NoConflict", "HistoryNotReused", "InTenureCapacity", "RefusalChangesNothing",
-                              "UncertifiedBounded"];
+                              "UncertifiedBounded", "DroppedNeverReturns", "UnnamedHoldsNothing", "ColdOpenIsEmpty"];
 
 /// A cap that binds inside one tenure.
 const TIGHT: &[(&str, &str)] = &[("UNCERTIFIED", "2")];
@@ -40,6 +42,8 @@ const WITNESSES: &[&str] = &[
     "witnessDamage",
     "witnessRefused",
     "witnessWrapped",
+    "witnessFallBack",
+    "witnessColdOpen",
 ];
 
 /// The parts of a recipe in turn order.
@@ -64,6 +68,12 @@ const SPLIT_TOMB_OUTCOME: &str =
 #[rustfmt::skip]
 const WRAP_REFUSED: &[&str] = &[FILL_X, "seal", COMPLETE, "lose", "recover", FILL_Y, "seal", COMPLETE, EVICT_X];
 const CAP_HEAD: &[&str] = &[FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, EVICT_X];
+#[rustfmt::skip]
+const COLD_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify", "corrupt(1)", "lose"];
+const COLD: Recipe = &[COLD_ROOT, &["fallBack", "recover"]];
+#[rustfmt::skip]
+const COLD_REMOVED: Recipe = &[PUBLISHED_X, &[EVICT_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify",
+                                              "corrupt(2)", "lose", "fallBack", "recover"]];
 
 /// The third field specifies the predicate each run's final state must satisfy.
 #[rustfmt::skip]
@@ -125,6 +135,21 @@ const RUNS: &[(&str, Recipe, &str)] = &[
     ("removedAgain", &[&[FILL_X, "seal", COMPLETE, EVICT_X, "seal", COMPLETE, "certify", "fill(2, 1, false)", "lose",
                         "corrupt(1)", "recover", EVICT_X, "seal", "lose", "recover"]],
      "damage and tombAt.get(1).size() == 2 and recovered.exists(r => r.id == 1 and payload.get(r.unit) != r.id)"),
+    ("coldFallback", COLD,
+     concat!(r#"ev == "coldOpen" and recovered.size() == 0 and live.size() == 0 and not(damage) "#,
+             "and base.size() == 0 and chain.length() == 0 and not(named) and cut == 3 and dropFloor == 3 ",
+             "and session == 6")),
+    ("coldFallbackRemovedKey", COLD_REMOVED,
+     r#"ev == "coldOpen" and recovered.size() == 0 and tombstoned(1) and dropFloor == 3"#),
+    ("coldThenWarm", &[COLD_ROOT, &["fallBack", "recover", FILL_X, "seal", COMPLETE, "publish", "lose", "recover"]],
+     concat!(r#"ev == "recover" and recovered.size() == 1 and recovered.forall(r => r.id == 3 and r.key == 1) "#,
+             "and not(damage) and named and session == 8")),
+    ("coldAgain", &[COLD_ROOT, &["fallBack", "recover", FILL_X, "seal", COMPLETE, "lose", "recover"]],
+     concat!(r#"ev == "coldOpen" and recovered.size() == 0 and live.size() == 0 and chain.length() == 0 "#,
+             "and not(named) and not(damage) and cut == 6 and dropFloor == 3 and session == 8")),
+    ("fallBackUnnames", &[COLD_ROOT, &["fallBack"]],
+     concat!(r#"ev == "fallBack" and phase == "dropped" and not(named) and base.size() == 0 "#,
+             "and chain.length() == 0 and cut == 3 and session == 4")),
 ];
 
 const RUN_SETTINGS: &[(&str, Pairs)] = &[("uncertifiedCap", TIGHT)];
@@ -138,6 +163,12 @@ const EXCLUDED: &str =
 #[rustfmt::skip]
 const RELEASE_EARLY: &[(&str, &str)] = &[("        held' = held.union(Set(r.unit)), removedIds' = removedIds.union(Set(r.id)),",
                                           "        held' = held, removedIds' = removedIds.union(Set(r.id)),")];
+const DROP: &str = "base' = Set(), cut' = reserved, chain' = [],";
+const KEEPS_CHAIN: &str = concat!(
+    "base' = Set(), cut' = cut, ",
+    "chain' = chain.append({ session: session, start: start, certified: certified, end: reserved }),"
+);
+const UNNAME: (&str, &str) = ("    named' = false,", "    named' = named,");
 const TOMB_BLOCKS: &str = "damagedLsns.contains(t._1) or damagedLsns.contains(t._2)";
 
 /// Each mutant uses the second field's run settings and default recipe. The third field names the property
@@ -167,6 +198,14 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
         "sameRecord, live' = Set(), ever' = ever, nextId' = nextId, held' = held, payload' = payload, \
          sameGhost, phase' = phase }")]),
     ("release-before-durable", "tombLost", "RecoveredIntact", RELEASE_EARLY),
+    ("fallback-keeps-base", "coldFallbackRemovedKey", "NoResurrection",
+     &[(DROP, "base' = base, cut' = reserved, chain' = [],"), UNNAME]),
+    ("fallback-keeps-chain", "coldFallback", "DroppedNeverReturns", &[(DROP, KEEPS_CHAIN), UNNAME]),
+    ("fallback-leaves-suffix", "fallBackUnnames", "UnnamedHoldsNothing", &[(DROP, KEEPS_CHAIN)]),
+    ("cold-open-reloads-durable", "coldAgain", "ColdOpenIsEmpty",
+     &[(RECOVERED_DAMAGE, "recovered' = if (cold) durableLive else loaded.map(p => p._2), damage' = damaged,"),
+       ("live' = loaded.map(p => p._2), ever' = ever,",
+        "live' = if (cold) durableLive else loaded.map(p => p._2), ever' = ever,")]),
     ("cut-at-publish", "publishAfterRecordedRemoval", "RecoveredIntact",
      &[("cut' = passCut, base' = passBase,", "cut' = lsnHead, base' = passBase,")]),
     ("cap-skipped", "uncertifiedCap", "UncertifiedBounded",
@@ -251,6 +290,8 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[(RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = false,")]),
 ];
 
+const FALLBACK_TURNS: usize = 7;
+const FALLBACK_WITNESSES: &[&str] = &["witnessWarmBehindDrop", "witnessColdAgain"];
 const DRAIN_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "certify"];
 const DRAIN_TURNS: usize = 10;
 const HANDOFF_WITNESSES: &[&str] = &[
@@ -310,7 +351,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     for &(name, recipe, outcome) in RUNS {
         let recipe = recipe.concat();
         let bound = settings(recipe.len(), run_settings(name));
-        cases.extend(run_cases(name, &recipe, outcome, bound, None)?);
+        cases.extend(run_cases(name, &recipe, outcome, bound)?);
     }
     for &(name, run, property, mutations) in MUTANTS {
         let Some(&(_, run_recipe, _)) = RUNS.iter().find(|row| row.0 == run) else {
@@ -331,7 +372,35 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
         )?);
     }
     handoff_cases(&mut cases)?;
+    fallback_cases(&mut cases)?;
     Ok(cases)
+}
+
+fn fallback_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    let root: Vec<_> = COLD_ROOT.iter().copied().map(String::from).collect();
+    let bound = COLD_ROOT.len() + FALLBACK_TURNS;
+    let common = CaseFields {
+        step: Some("prefixed".into()),
+        settings: settings(bound, &[]),
+        extra: prefixed(&root, Some("step")),
+        ..forms::declaration(FAMILY, "suffix-fallback-safety".into())
+    };
+    cases.push(Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        depth: Some(Depth::after(&Integer::from(bound))),
+        ..common.clone()
+    })?);
+    for witness in FALLBACK_WITNESSES {
+        cases.push(Case::try_from(CaseFields {
+            name: format!("suffix-fallback-reach-{witness}"),
+            invariant: Some("unreached".into()),
+            expected: Expected::Violation,
+            after: Some(Integer::from(COLD_ROOT.len() + 1)),
+            extra: format!("{}  val unreached = not({witness})\n", common.extra),
+            ..common.clone()
+        })?);
+    }
+    Ok(())
 }
 
 // The safety depth counts the initial state and all drain turns.
@@ -361,13 +430,8 @@ fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     }
     for &(name, recipe, outcome) in HANDOFF_RUNS {
         let recipe = recipe.concat();
-        cases.extend(run_cases(
-            name,
-            &recipe,
-            outcome,
-            settings(recipe.len(), &[]),
-            Some(Integer::from(recipe.len() + 1)),
-        )?);
+        let bound = settings(recipe.len(), &[]);
+        cases.extend(run_cases(name, &recipe, outcome, bound)?);
     }
     for &(name, property, recipe, mutations) in HANDOFF_MUTANTS {
         cases.push(mutant(name, property, recipe, mutations, &[])?);
@@ -397,12 +461,12 @@ fn mutant(
 }
 
 /// A run's safety case and its `-reached` twin share the recipe and `settings`. The twin checks `unreached`.
+/// A trace shorter than the twin's declared length ends before the recipe's last action.
 fn run_cases(
     name: &str,
     recipe: &[&str],
     outcome: &str,
     settings: Settings,
-    trace: Option<Integer>,
 ) -> Result<[Case; 2], Refusal> {
     let len = recipe.len();
     let mut run = forms::declaration(FAMILY, format!("{FAMILY}-run-{name}"));
@@ -414,7 +478,7 @@ fn run_cases(
     reached.name.push_str("-reached");
     reached.invariant = Some("unreached".into());
     reached.expected = Expected::Violation;
-    reached.trace = trace;
+    reached.trace = Some(Integer::from(len + 1));
     reached.extra = format!("  val unreached = not(turn == {len} and ({outcome}))\n");
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }

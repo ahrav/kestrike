@@ -215,6 +215,18 @@ pub(super) fn test_layout() -> Layout {
     }
 }
 
+/// The layout over the default test volume's prefix of [`TEST_METADATA_UNITS`](crate::storage::TEST_METADATA_UNITS)
+/// units, which that volume admits: three slots of two units, each holding one data unit's entries, and one delta
+/// block.
+pub(super) fn default_prefix_layout() -> Layout {
+    Layout {
+        units: crate::storage::TEST_METADATA_UNITS,
+        slots: 3,
+        slot_units: 2,
+        entries: crate::failover::records::UNIT_ENTRIES as u32,
+    }
+}
+
 #[test]
 fn checkpoint_units_only_to_unnamed_slots() {
     use super::super::checkpoint::PossiblyNamed;
@@ -627,10 +639,10 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
         Err(UnitRefused::Range),
         "a slot past the layout"
     );
+    // The layout keeps the volume's metadata units, so the volume admits it, and its third slot starts past them.
     let mut beyond = PossiblyNamed::new(
         dev.pair(),
         Layout {
-            units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 64,
             slot_units: 64,
             entries: 63 * crate::failover::records::UNIT_ENTRIES as u32,
             ..layout
@@ -647,6 +659,30 @@ fn a_failed_unit_command_ends_once_and_leaves_the_metadata_open() {
         dev.volume.stage_unit_write(&beyond, &mut far, 0),
         Err(UnitRefused::Range),
         "a prefix unit past the metadata area"
+    );
+    let mut wider = PossiblyNamed::new(
+        dev.pair(),
+        Layout {
+            units: layout.units + 1,
+            ..layout
+        },
+        None,
+    );
+    let mut other = StagedCheckpoint::reserved_at(
+        &mut wider,
+        checkpoint(dev.pair(), 2),
+        0,
+        vec![Box::new([0; super::super::recovery::checkpoint::UNIT_LEN])],
+    );
+    assert_eq!(
+        dev.volume.stage_unit_write(&wider, &mut other, 0),
+        Err(UnitRefused::Layout),
+        "a layout over other metadata units than the cold volume's"
+    );
+    assert_eq!(
+        dev.volume.stage_unit_read(&wider, (0, 0)),
+        Err(UnitRefused::Layout),
+        "the read-back under that layout"
     );
     poll(&mut dev);
     assert_eq!(

@@ -96,11 +96,17 @@ pub struct DeviceState {
 /// Why a bind or release refused or failed.
 #[derive(Debug)]
 pub enum BindError {
-    /// An [`OwnerLock::acquire`] error, which is `WouldBlock` while a bind, release, or state-directory owner holds the owner lock; another bind, release, or driver holds a requested device's lock; or the device lock directory is a link, grants group or other users access, or has an owner other than the caller's effective user, read as the owner of `/proc/thread-self`; or another [`DeviceLock::acquire`] error, such as a failed read of `/proc/thread-self` or `AlreadyExists` for an existing non-directory entry at the lock directory path.
+    /// An [`OwnerLock::acquire`] error, which is `WouldBlock` while a bind, release, or state-directory owner holds the owner lock, and carries [`LockOwnerRefusal`](super::LockOwnerRefusal) where the owner lock's file has another owner than the state directory; another bind, release, or driver holds a requested device's lock; or the device lock directory is a link, grants group or other users access, or has an owner other than the caller's effective user, read as the owner of `/proc/thread-self`; or another [`DeviceLock::acquire`] error, such as a failed read of `/proc/thread-self` or `AlreadyExists` for an existing non-directory entry at the lock directory path.
     Lock(io::Error),
     /// Another owner's state directory records the device at this address.
     OtherOwner {
         bdf: String,
+        state_dir: PathBuf,
+    },
+    /// The first or the confirming lookup of another owner's mappings record
+    /// finds an entry, and the read returns `NotFound`. `state_dir` is the
+    /// path supplied in `others`.
+    RecordChanged {
         state_dir: PathBuf,
     },
     /// A mappings file already records a bound device; release it first.
@@ -239,18 +245,24 @@ pub fn mappings_path(state_dir: &Path) -> PathBuf {
 /// canonical form, and every entry the resolution of `state_dir` reads on
 /// the way, a link inside another link's target and the directories above
 /// it included, must be owned by root or `owner`, and every directory among
-/// them writable by neither group nor others.
+/// them writable by neither group nor others. The kernel reports every owner
+/// that the caller's user namespace leaves unmapped as the overflow user ID
+/// of `/proc/sys/kernel/overflowuid`, so the check rejects an owner that
+/// reads as that ID even when the ID equals root or `owner`.
 ///
 /// # Errors
 ///
-/// The first path, walking up the ancestors of `state_dir` as given and then
-/// those of its canonical form, whose `lstat` fails, such as a missing one,
-/// or reports an owner other than root or `owner`, or a non-link with a group
-/// or other write bit; `state_dir` itself when its canonical form or, for a
-/// relative path, the working directory cannot be resolved; otherwise the
-/// first such entry the resolution reads, from the root down, spelled by the
-/// link-free path that reaches it. A final component spelled with a trailing
-/// `/`, `//` or `/.` makes `lstat` read the entry that a final link names.
+/// `state_dir` itself when `/proc/sys/kernel/overflowuid` cannot be read or
+/// holds text other than decimal digits and one line feed; then the first
+/// path, walking up the ancestors of `state_dir` as given and then those of
+/// its canonical form, whose `lstat` fails or reports an owner other than
+/// root or `owner`, an owner equal to the overflow user ID, or a non-link
+/// with a group or other write bit; `state_dir` itself when its canonical
+/// form or, for a relative path, the working directory cannot be resolved;
+/// otherwise the first such entry the resolution reads, from the root down,
+/// spelled by the link-free path that reaches it. A final component spelled
+/// with a trailing `/`, `//` or `/.` makes `lstat` read the entry that a
+/// final link names.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
     private_canonical(state_dir, owner).map(drop)
 }
@@ -261,32 +273,76 @@ pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
 /// canonical form; one walk then checks both chains and the path is returned
 /// as given.
 pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
-    canonical_where(state_dir, |component| private(component, owner))
+    let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
+    trusted.canonical(state_dir)
 }
 
+/// Checks `state_dir` as [`private_canonical`] does and returns its
+/// canonical form, and refuses each path the walk reads at or below `/proc`
+/// or a mount point in `proc_mounts`, naming that path, ahead of its owner
+/// and mode check.
 pub(crate) fn private_canonical_outside_proc(
     state_dir: &Path,
     owner: u32,
     proc_mounts: &[PathBuf],
 ) -> Result<PathBuf, PathBuf> {
-    canonical_where(state_dir, |component| {
-        if component.starts_with("/proc")
-            || proc_mounts.iter().any(|mount| component.starts_with(mount))
-        {
-            return Err(component.to_owned());
-        }
-        private(component, owner)
-    })
+    let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
+    trusted.canonical_outside_proc(state_dir, proc_mounts)
 }
 
-fn private(component: &Path, owner: u32) -> Result<fs::Metadata, PathBuf> {
-    fs::symlink_metadata(component)
-        .ok()
-        .filter(|meta| {
-            (meta.uid() == 0 || meta.uid() == owner)
-                && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
+/// The owners the state-directory rule trusts: root and `owner`, each only
+/// where it differs from the kernel's overflow user ID.
+#[derive(Clone, Copy)]
+pub(crate) struct Trusted {
+    owner: u32,
+    overflow: u32,
+}
+
+impl Trusted {
+    pub(crate) fn read(owner: u32) -> io::Result<Self> {
+        let overflow = super::lock::overflow_uid()?;
+        Ok(Self { owner, overflow })
+    }
+
+    /// Each walk reuses the overflow UID that `Trusted::read` captured.
+    pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, PathBuf> {
+        canonical_where(state_dir, |component| self.private(component))
+    }
+
+    /// [`canonical`](Self::canonical), refusing each path the walk reads at
+    /// or below `/proc` or a mount point in `proc_mounts`, naming that
+    /// path, ahead of its owner and mode check.
+    pub(crate) fn canonical_outside_proc(
+        self,
+        state_dir: &Path,
+        proc_mounts: &[PathBuf],
+    ) -> Result<PathBuf, PathBuf> {
+        canonical_where(state_dir, |component| {
+            if component.starts_with("/proc")
+                || proc_mounts.iter().any(|mount| component.starts_with(mount))
+            {
+                return Err(component.to_owned());
+            }
+            self.private(component)
         })
-        .ok_or_else(|| component.to_owned())
+    }
+
+    /// The check returns the metadata from `lstat` when it reports a trusted
+    /// owner and the component is a symlink or has both group and other
+    /// write bits clear. On failure, the check returns `component`.
+    fn private(self, component: &Path) -> Result<fs::Metadata, PathBuf> {
+        fs::symlink_metadata(component)
+            .ok()
+            .filter(|meta| {
+                self.admits(meta.uid())
+                    && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
+            })
+            .ok_or_else(|| component.to_owned())
+    }
+
+    pub(crate) fn admits(self, uid: u32) -> bool {
+        uid != self.overflow && (uid == 0 || uid == self.owner)
+    }
 }
 
 fn canonical_where(
@@ -364,10 +420,14 @@ fn canonical_where(
 ///
 /// # Errors
 ///
-/// `PermissionDenied` naming the component another user owns or could write;
-/// otherwise the creation error.
+/// `prepare_state_dir` propagates errors from `Trusted::read(owner)` before
+/// creating any directory. If `canonical_where` returns an error,
+/// `prepare_state_dir` returns `PermissionDenied` with a message naming the
+/// failing component. `prepare_state_dir` propagates unhandled directory
+/// creation errors.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
+    let trusted = Trusted::read(owner)?;
     let shared = |component: PathBuf| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -377,6 +437,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             ),
         )
     };
+    let private = |path: &Path| trusted.canonical(path).map(drop).map_err(shared);
     let levels: Vec<&Path> = state_dir
         .ancestors()
         .map(|ancestor| {
@@ -392,7 +453,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         .take_while(|level| fs::symlink_metadata(level).is_err())
         .count();
     let existing = levels.get(missing).copied().unwrap_or(Path::new("/"));
-    private_state_dir(existing, owner).map_err(shared)?;
+    private(existing)?;
     if missing == 0 {
         // Nothing to create: an existing entry that is no directory fails
         // as its creation does.
@@ -403,7 +464,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     }
     for depth in (0..missing).rev() {
         if depth + 1 < missing {
-            private_state_dir(levels[depth + 1], owner).map_err(shared)?;
+            private(levels[depth + 1])?;
         }
         match fs::DirBuilder::new().mode(0o700).create(levels[depth]) {
             Ok(()) => {}
@@ -411,7 +472,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
-    private_state_dir(state_dir, owner).map_err(shared)
+    private(state_dir)
 }
 
 impl<K: Kernel> Binder<K> {
@@ -653,10 +714,12 @@ impl<K: Kernel> Binder<K> {
     ///
     /// `Lock` when another holder has a requested device's lock,
     /// `OtherOwner` when one of `request.others` records a requested device,
+    /// `RecordChanged` with the directory when a lookup of another owner's
+    /// record finds an entry and its read returns `NotFound`,
     /// and `Mappings` when one of `request.others` is not a readable
     /// directory or holds an unreadable, malformed or other-version file,
     /// or when, around a read that finds no record in a directory of
-    /// `request.others`, a lookup of the record's name finds an entry or
+    /// `request.others`, a lookup of the record's name
     /// fails, or that directory then has another device or inode, all
     /// before any neighbor change. A refusal before the record is
     /// written writes no driver attribute;
@@ -915,7 +978,8 @@ impl<K: Kernel> Binder<K> {
     ///
     /// `check_unrecorded` looks up and reads each record through one directory descriptor, and refuses with
     /// `Mappings(Format("state directory"))` when the entry of `others` names another directory once the record
-    /// is read or confirmed absent.
+    /// is read or confirmed absent. It returns `RecordChanged` with the entry of `others` when either lookup
+    /// finds an entry at the record's name and the read returns `NotFound`.
     fn check_unrecorded(
         &self,
         lock: &OwnerLock,
@@ -924,7 +988,9 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<(), BindError> {
         let io = |error| BindError::Mappings(MappingsError::Io(error));
         let replaced = || BindError::Mappings(MappingsError::Format("state directory"));
-        let changed = || BindError::Mappings(MappingsError::Format("record changed"));
+        let changed = |state_dir: &PathBuf| BindError::RecordChanged {
+            state_dir: state_dir.clone(),
+        };
         let absent = |lookup: &io::Result<fs::Metadata>| matches!(lookup, Err(error) if error.kind() == io::ErrorKind::NotFound);
         let own = lock.directory().metadata().map_err(io)?;
         let name = OsStr::new(MAPPINGS_NAME);
@@ -946,14 +1012,14 @@ impl<K: Kernel> Binder<K> {
                     match ahead {
                         lookup if absent(&lookup) => {}
                         Err(lookup) => return Err(io(lookup)),
-                        Ok(_) => return Err(changed()),
+                        Ok(_) => return Err(changed(state_dir)),
                     }
                     #[cfg(test)]
                     super::replay_control::act_ahead_of("confirmAbsent");
                     match held.link_metadata(name) {
                         lookup if absent(&lookup) => None,
                         Err(lookup) => return Err(io(lookup)),
-                        Ok(_) => return Err(changed()),
+                        Ok(_) => return Err(changed(state_dir)),
                     }
                 }
                 Err(error) => return Err(BindError::Mappings(error)),
@@ -1316,10 +1382,13 @@ impl<K: Kernel> Binder<K> {
     /// lock, taken for every recorded device before any device's checks and
     /// held through the restores; `OtherOwner` when another owner's directory
     /// records a recorded device, checked once every lock is held and before
-    /// any `NotRecorded` check; `Mappings` for an unreadable or malformed
-    /// file, a file of another format version, or a file from another
-    /// instance or boot, and for one of `others` that is not a readable
-    /// directory or holds an unreadable, malformed or other-version file;
+    /// any `NotRecorded` check; `RecordChanged` with the entry of `others`
+    /// when, in that check, a lookup of another owner's record finds an
+    /// entry and its read returns `NotFound`; `Mappings` for an unreadable
+    /// or malformed file, a file of another format version, or a file
+    /// from another instance or boot, and for one of `others` that is not
+    /// a readable directory or holds an unreadable, malformed or
+    /// other-version file;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
     /// manifest; `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its

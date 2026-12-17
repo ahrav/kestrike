@@ -22,6 +22,7 @@ use sys::{
 use super::super::acceptance::{
     AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict, mechanism,
 };
+use super::super::disk::LossLatch;
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
     SubmitRefusal,
@@ -42,7 +43,7 @@ use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
     recorded_namespace, refusal_for,
 };
-use super::connect::Inspected;
+use super::connect::{Inspected, Within};
 use super::limits::{Limits, LimitsError, NamespaceFacts};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
@@ -113,7 +114,8 @@ pub enum SpdkAttachError {
     /// A timeout threshold or the depth is zero.
     Config,
     Authority(AdmissionError),
-    /// CTRATT bit 0 is clear, so SPDK would select the short host-ID Report format.
+    /// The device is of a kind whose ownership mechanism is NVMe reservations and its controller reports CTRATT bit 0
+    /// clear, so SPDK would select the short host-ID Report format.
     ExtendedReportUnsupported,
     /// The reservation share or Report buffer of a kind whose ownership mechanism is NVMe reservations exceeds the
     /// effective queue limits. Attach requires reservation limits for each such kind.
@@ -138,8 +140,8 @@ pub enum SpdkAttachError {
     Geometry,
     /// SPDK returned no namespace Identify data to copy.
     Capture,
-    /// SPDK could not allocate the I/O qpair.
-    Qpair,
+    /// Attach returns the acceptance record when SPDK fails to allocate the I/O qpair.
+    Qpair(Box<DeviceAcceptance>),
     /// Get Features read a host identifier other than the one the controller was connected with.
     HostIdMismatch,
     /// Get Features left the host identifier unconfirmed; `HostIdFailure` records the cause.
@@ -298,6 +300,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     /// Host ID and key of the own Report record.
     own: Option<Pair>,
     state: State,
+    /// Each assignment of `State::Gone` to `state` is followed by a store of `true` to `loss` with `Ordering::Release`.
+    loss: LossLatch,
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
     registered: Option<(usize, usize)>,
@@ -668,7 +672,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             registration,
             config,
             Checked::Mapped(&authority),
-            (reservation_limits, claim),
+            (reservation_limits, claim, None),
         )?;
         disk.install_authority(authority.into_record());
         Ok(disk)
@@ -678,6 +682,25 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         &self.acceptance
     }
 
+    pub(crate) fn inspect_within(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (provenance, nvme): (Provenance<'_>, &NvmeBinding),
+        limits: ReservationLimits,
+        within: Within<'_>,
+    ) -> Result<Inspected<'l, N>, SpdkAttachError> {
+        let read = Checked::Read {
+            instance: provenance.instance,
+            boot: provenance.boot,
+            nvme,
+        };
+        let claimed = (Some(limits), None, Some(within));
+        Self::connect_locked(host, lock, registration, config, read, claimed).map(Inspected::new)
+    }
+
+    #[cfg(test)]
     pub(crate) fn inspect(
         host: &Host,
         lock: &'l OwnerLock,
@@ -692,8 +715,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             boot: provenance.boot,
             nvme,
         };
-        Self::connect_locked(host, lock, registration, config, read, (Some(limits), None))
-            .map(Inspected::new)
+        let claimed = (Some(limits), None, None);
+        Self::connect_locked(host, lock, registration, config, read, claimed).map(Inspected::new)
     }
 
     #[cfg(test)]
@@ -706,7 +729,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         let held = Checked::Unchecked(own);
-        Self::connect_locked(host, lock, registration, config, held, (Some(limits), None))
+        let claimed = (Some(limits), None, None);
+        Self::connect_locked(host, lock, registration, config, held, claimed)
     }
 
     /// `connect_locked` connects the controller that the locked mappings file records. With
@@ -719,7 +743,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
         checked: Checked<'_>,
-        (reservation_limits, claim): (Option<ReservationLimits>, Option<DeviceClaim>),
+        (reservation_limits, claim, mut within): (
+            Option<ReservationLimits>,
+            Option<DeviceClaim>,
+            Option<Within<'_>>,
+        ),
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
@@ -751,6 +779,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if host.driver(&binding.bdf).as_deref() != Some(crate::bind::VFIO) {
             return Err(SpdkAttachError::KernelBinding);
         }
+        if let Some(within) = &within {
+            super::connect::admit(
+                within.deadline,
+                "the attach outlived its deadline ahead of its device lock",
+            );
+        }
         let device = match claim {
             None => DeviceClaim::acquire(host, binding)?.lock,
             Some(claim)
@@ -761,6 +795,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             }
             Some(_) => return Err(SpdkAttachError::Authority(AdmissionError::Binding)),
         };
+        if let Some(within) = &mut within {
+            let share = device.share().map_err(SpdkAttachError::of_device_lock)?;
+            *within.claim = Some(share);
+        }
         let address = CString::new(format!("trtype:PCIe traddr:{}", binding.bdf))
             .map_err(|_| SpdkAttachError::Connect)?;
         let mut trid = sys::spdk_nvme_transport_id::default();
@@ -790,6 +828,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             opts.disable_read_changed_ns_list_log_page = 1;
             NonNull::new(N::connect(&trid, &opts))
         };
+        if let Some(within) = &within {
+            super::connect::admit(
+                within.deadline,
+                "the attach outlived its deadline at its connect",
+            );
+        }
         let Some(ctrlr) = ctrlr else {
             attached().remove(&binding.bdf);
             return Err(SpdkAttachError::Connect);
@@ -991,6 +1035,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             reservation_limits: reservation_limits.filter(|_| reserves(kind, expected.pci)),
             own,
             state: State::Running,
+            loss: LossLatch::default(),
             registered: None,
             medium_withheld: false,
             reservation_registered: None,
@@ -1140,7 +1185,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         qopts.__bindgen_anon_1.delay_cmd_submit = true;
         // SAFETY: the controller is connected and `qopts` holds its defaults with the sizes above.
         let qpair = unsafe { N::alloc_io_qpair(ctrlr.as_ptr(), &qopts) };
-        let qpair = NonNull::new(qpair).ok_or(SpdkAttachError::Qpair)?;
+        let Some(qpair) = NonNull::new(qpair) else {
+            return Err(SpdkAttachError::Qpair(Box::new(acceptance)));
+        };
         let slots = Slots::new(limits.depth);
         // SAFETY: the timeout argument stays allocated until detach, after which SPDK holds no pointer to it.
         unsafe {
@@ -1359,6 +1406,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
             }),
             state: State::Running,
+            loss: LossLatch::default(),
             registered: None,
             medium_withheld: false,
             reservation_registered: None,
@@ -1615,7 +1663,10 @@ impl<N: Native> SpdkDisk<'_, N> {
     fn failed(&mut self, event: ControllerEvent, code: Option<i32>) {
         self.event.get_or_insert(event);
         match self.state {
-            State::Running | State::Gone(None) => self.state = State::Gone(code),
+            State::Running | State::Gone(None) => {
+                self.state = State::Gone(code);
+                self.loss.latch();
+            }
             State::Gone(Some(_)) | State::Stopping | State::Stopped | State::Detached => {}
         }
     }
@@ -1687,12 +1738,14 @@ impl<N: Native> SpdkDisk<'_, N> {
             if start.elapsed() > deadline {
                 std::mem::forget(buffer);
                 self.state = State::Gone(None);
+                self.loss.latch();
                 return Err(CanaryError::Timeout);
             }
             self.pick_completions(&mut CompletionSink::new(&mut out, 1));
         }
         if out[0].status.classify(READ) != Classification::Success {
             self.state = State::Gone(None);
+            self.loss.latch();
             return Err(CanaryError::Status(out[0].status));
         }
         if buffer.bytes()[READ as usize..2 * READ as usize]
@@ -1700,6 +1753,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             .any(|&byte| byte != 0xa5)
         {
             self.state = State::Gone(None);
+            self.loss.latch();
             return Err(CanaryError::Guard);
         }
         self.registered = Some(registered);
@@ -2116,6 +2170,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn lost(&self) -> bool {
         matches!(self.state, State::Gone(_))
+    }
+
+    fn loss_word(&self) -> Option<super::super::disk::LossWord> {
+        Some(self.loss.word())
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

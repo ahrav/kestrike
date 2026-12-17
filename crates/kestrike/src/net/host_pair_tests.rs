@@ -94,8 +94,6 @@ use super::requests::{RequestId, RequestTable};
 use super::serving::Serving;
 use super::upload::{PrepareRefused, SourceSlot, SupplyRefused, UploadOutcome};
 use crate::bind::{Host, Mappings, OwnerLock};
-use crate::failover::evidence::Pair;
-use crate::failover::identity::{Exhid, Key};
 use crate::native::{
     ArenaRegistration, Burst, CallerStage, Dataplane, DeviceStopped, EnaPort, PacketMempool, Port,
     Station, Unregistered, Wire, stations,
@@ -250,7 +248,9 @@ struct Controller<'l> {
     disk: Option<SpdkDisk<'l, Spdk>>,
 }
 
-/// Disables `disk`'s controller within the patience. A quiesce that found
+/// Polls `disk`'s quiesce until the controller is disabled, and gives up
+/// once a quiesce that is still pending has outlasted the patience: the
+/// patience bounds the polling, not one quiesce call. A quiesce that found
 /// nothing outstanding leaves the controller enabled; its stop proof needs
 /// the disable.
 fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
@@ -273,13 +273,12 @@ impl CallerStage<TestPlatform> for Controller<'_> {
     /// A refused attach whose rollback ended its lease leaves the
     /// registration as it found it. One whose rollback detach the device
     /// refused leaves the controller's lease counted with no driver to stop
-    /// it: the registration's undo then refuses, and the release holds
-    /// there with the arena mapped.
+    /// it: the release counts that lease ahead of the teardown watchdog and
+    /// holds at the undo's stage with the arena mapped, the undo itself not
+    /// attempted.
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), String> {
-        let own = Pair {
-            exhid: Exhid::new([1; 16]).unwrap(),
-            key: Key::decode((1 << 32) | 1).unwrap(),
-        };
+        // The pair the case's authority carries.
+        let own = crate::storage::gate_fixture::own();
         let host = Host::system();
         let limits = reservations();
         let disk =
