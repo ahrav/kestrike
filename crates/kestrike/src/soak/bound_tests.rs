@@ -1433,12 +1433,10 @@ fn a_single_reach_mapping_on_a_host_with_neither_identifier_ends_by_its_reach_co
 /// it cannot hold the file to.
 #[test]
 fn the_bound_read_refuses_instance_and_boot_where_a_mount_covers_the_host_s_instance_or_boot() {
-    use crate::bind::authority_tests::{Setup, assert_covered, covering_tables};
+    use crate::bind::authority_tests::{Setup, covering_tables};
     let read = covering_tables().map(|table| {
         let setup = Setup::new();
-        let shown = setup.host().proc.join("thread-self/mountinfo");
-        fs::write(shown, crate::bind::fixture::mountinfo(&table, "/")).unwrap();
-        assert_covered(&setup, &table);
+        setup.cover(&table);
         super::bound::recorded(setup.host(), &setup.lock).map(drop)
     });
     let refused: Result<(), String> = Err("instance and boot".to_owned());
@@ -1468,9 +1466,7 @@ fn the_bound_run_refuses_instance_and_boot_ahead_of_its_soak_store_where_a_mount
  {
     use super::bound::receipted;
     use super::policy::tests::mapped;
-    use crate::bind::authority_tests::{
-        Setup, assert_covered, covering_tables, remove_mount_table,
-    };
+    use crate::bind::authority_tests::{Setup, covering_tables, remove_mount_table};
     /// The read's result, whether it reached the receipt and whether a soak store stands behind it.
     type Row = (Result<(), String>, bool, bool);
     let run = |world: &dyn Fn(&Setup)| -> Row {
@@ -1486,15 +1482,10 @@ fn the_bound_run_refuses_instance_and_boot_ahead_of_its_soak_store_where_a_mount
         let stored = store_files(&setup.state).is_some();
         (ended.map(drop), called.get(), stored)
     };
-    let cover = |setup: &Setup, table: &str| {
-        let shown = setup.host().proc.join("thread-self/mountinfo");
-        fs::write(shown, crate::bind::fixture::mountinfo(table, "/")).unwrap();
-        assert_covered(setup, table);
-    };
     let [tag, boot] = covering_tables();
     let rows = [
-        run(&|setup| cover(setup, &tag)),
-        run(&|setup| cover(setup, &boot)),
+        run(&|setup| setup.cover(&tag)),
+        run(&|setup| setup.cover(&boot)),
         run(&remove_mount_table),
     ];
     let refused: Row = (Err("instance and boot".to_owned()), true, false);

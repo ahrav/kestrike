@@ -572,7 +572,7 @@ pub(crate) fn covering_tables() -> [String; 2] {
 /// The premise of a case on a host that shows `table`: the covered file still reads the value the mappings file
 /// records, so `instance_and_boot` gives the recorded pair, and the binder's read, which judges the cover, gives
 /// none over a mount table it reads and accepts.
-pub(crate) fn assert_covered(setup: &Setup, table: &str) {
+fn assert_covered(setup: &Setup, table: &str) {
     let recorded = setup.lock.mappings().unwrap();
     assert_eq!(
         setup.host().instance_and_boot(),
@@ -589,6 +589,15 @@ pub(crate) fn assert_covered(setup: &Setup, table: &str) {
         None,
         "premise: the binder's read gives no pair under {table:?}"
     );
+}
+
+impl Setup {
+    /// Shows the setup's host `table` as its mount table, through the binder's fixture, and asserts the premise of
+    /// a case under that table, as [`assert_covered`] states it.
+    pub(crate) fn cover(&self, table: &str) {
+        self.host.mounts(table);
+        assert_covered(self, table);
+    }
 }
 
 /// Removes the mount table of a setup's host and asserts the premise of a case on such a host: both identifier
@@ -620,8 +629,7 @@ pub(crate) fn remove_mount_table(setup: &Setup) {
 fn a_restart_authority_refuses_instance_where_a_mount_covers_the_host_s_instance_or_boot() {
     let refused = covering_tables().map(|table| {
         let setup = Setup::new();
-        setup.host.mounts(&table);
-        assert_covered(&setup, &table);
+        setup.cover(&table);
         let authority = setup.lock.restart_authority(setup.host(), record());
         authority.unwrap().map(drop)
     });
@@ -662,8 +670,7 @@ fn each_admission_path_refuses_instance_before_any_write_where_a_mount_covers_th
     for table in covering_tables() {
         for (path, run) in paths {
             let mut setup = Setup::new();
-            setup.host.mounts(&table);
-            assert_covered(&setup, &table);
+            setup.cover(&table);
             let before = snapshot(&setup);
             let ran = run(&mut setup);
             rows.push((path, ran, snapshot(&setup) == before));
@@ -691,8 +698,7 @@ fn the_fresh_records_persist_refuses_instance_before_any_write_where_a_mount_cov
     type Row = (Result<LocalRecord, AdmissionError>, Vec<RecordStep>, bool);
     let rows: [Row; 2] = covering_tables().map(|table| {
         let setup = Setup::new();
-        setup.host.mounts(&table);
-        assert_covered(&setup, &table);
+        setup.cover(&table);
         let before = snapshot(&setup);
         let key = record().pair().key;
         let persist = || fresh_records(&setup).persist(&holder(), 0, key);
@@ -744,8 +750,7 @@ fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_co
     let observed = |cover: Option<&str>, (path, run): Run| -> Row {
         let mut setup = Setup::earlier();
         if let Some(table) = cover {
-            setup.host.mounts(table);
-            assert_covered(&setup, table);
+            setup.cover(table);
         }
         let before = snapshot(&setup);
         let (ran, draws) = counted(DRAWN, || run(&mut setup));
@@ -881,8 +886,7 @@ fn each_owner_lock_check_keeps_its_place_among_its_checks_where_a_mount_covers_t
     for table in covering_tables() {
         for (check, _, run) in checks {
             let setup = Setup::new();
-            setup.host.mounts(&table);
-            assert_covered(&setup, &table);
+            setup.cover(&table);
             rows.push((check, run(&setup)));
         }
     }

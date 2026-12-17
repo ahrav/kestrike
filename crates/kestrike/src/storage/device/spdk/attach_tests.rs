@@ -2887,13 +2887,11 @@ fn spdk_attach_error_stale() {
 #[test]
 fn a_connect_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_the_host_s_instance_or_boot()
  {
-    use crate::bind::authority_tests::{assert_covered, covering_tables};
+    use crate::bind::authority_tests::covering_tables;
     let [instance, boot] = covering_tables();
     let rows = [(instance, "0000:ae:00.3"), (boot, "0000:ae:00.4")].map(|(table, bdf)| {
         let setup = recorded_attach(0, Live::Recorded, bdf);
-        let shown = setup.host().proc.join("thread-self/mountinfo");
-        std::fs::write(shown, crate::bind::fixture::mountinfo(&table, "/")).unwrap();
-        assert_covered(&setup, &table);
+        setup.cover(&table);
         let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
         let held =
             DeviceLock::acquire(&locks, bdf).expect("the device lock is free ahead of the run");
@@ -2919,13 +2917,11 @@ fn a_connect_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_the_ho
 fn a_connect_makes_no_device_lock_entry_ahead_of_its_stale_refusal_where_a_mount_covers_the_host_s_instance_or_boot()
  {
     use super::connect_tests::{held_device_lock, lock_entry_stands};
-    use crate::bind::authority_tests::{assert_covered, covering_tables};
+    use crate::bind::authority_tests::covering_tables;
     let [instance, boot] = covering_tables();
     let rows = [(instance, "0000:ae:00.5"), (boot, "0000:ae:00.6")].map(|(table, bdf)| {
         let setup = recorded_attach(0, Live::Recorded, bdf);
-        let shown = setup.host().proc.join("thread-self/mountinfo");
-        std::fs::write(shown, crate::bind::fixture::mountinfo(&table, "/")).unwrap();
-        assert_covered(&setup, &table);
+        setup.cover(&table);
         assert!(
             !lock_entry_stands(&setup, bdf),
             "premise: {bdf} has no lock entry ahead of the connect"
@@ -2998,14 +2994,12 @@ fn a_connect_and_a_restart_attach_refuse_ahead_of_the_driver_check_where_the_hos
 #[test]
 fn an_inspection_refuses_stale_ahead_of_the_device_claim_where_a_mount_covers_the_host_s_instance_or_boot()
  {
-    use crate::bind::authority_tests::{assert_covered, covering_tables};
+    use crate::bind::authority_tests::covering_tables;
     use crate::storage::Provenance;
     let [instance, boot] = covering_tables();
     let rows = [(instance, "0000:ae:01.6"), (boot, "0000:ae:01.7")].map(|(table, bdf)| {
         let setup = recorded_attach(0, Live::Recorded, bdf);
-        let shown = setup.host().proc.join("thread-self/mountinfo");
-        std::fs::write(shown, crate::bind::fixture::mountinfo(&table, "/")).unwrap();
-        assert_covered(&setup, &table);
+        setup.cover(&table);
         let read = setup.lock.mappings().unwrap();
         let provenance = Provenance {
             instance: &read.instance,
@@ -3116,21 +3110,20 @@ fn a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_s
 
 /// A mount that covers the board asset tag's file or the boot ID's between the restart's authority read and the
 /// connect refuses `Stale` ahead of the device claim and with no call of the controller's native interface: a
-/// connect behind an admission holds the file to the host by its own read. The table is written only behind a
-/// passed admission, so the authority read admitted the host. The case holds the address's device lock across
-/// the run, so a connect that took the covered file's text would refuse `DeviceLock`.
+/// connect behind an admission holds the file to the host by its own read. The step between the restart's two
+/// reads installs the table and asserts the case's premise, so the authority read admitted the host. The case
+/// holds the address's device lock across the run, so a connect that took the covered file's text would refuse
+/// `DeviceLock`.
 #[test]
 fn a_restart_attach_refuses_stale_at_its_connect_where_a_mount_covers_the_host_s_instance_or_boot_behind_its_admission()
  {
-    use crate::bind::authority_tests::{assert_covered, covering_tables};
+    use crate::bind::authority_tests::covering_tables;
+    use std::rc::Rc;
     let [instance, boot] = covering_tables();
     let rows = [(instance, "0000:ae:01.4"), (boot, "0000:ae:01.5")].map(|(table, bdf)| {
-        let setup = recorded_attach(0, Live::Recorded, bdf);
-        let shown = setup.host().proc.join("thread-self/mountinfo");
-        let cover = crate::bind::fixture::mountinfo(&table, "/");
-        BETWEEN_RESTART_READS.set(Some(Box::new(move || {
-            std::fs::write(shown, cover).unwrap()
-        })));
+        let setup = Rc::new(recorded_attach(0, Live::Recorded, bdf));
+        let covered = Rc::clone(&setup);
+        BETWEEN_RESTART_READS.set(Some(Box::new(move || covered.cover(&table))));
         let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
         let held =
             DeviceLock::acquire(&locks, bdf).expect("the device lock is free ahead of the run");
@@ -3138,9 +3131,8 @@ fn a_restart_attach_refuses_stale_at_its_connect_where_a_mount_covers_the_host_s
         drop(held);
         assert!(
             BETWEEN_RESTART_READS.with_borrow(Option::is_none),
-            "the restart wrote the table behind its admission and ahead of the connect's read"
+            "the restart installed the table behind its admission and ahead of the connect's read"
         );
-        assert_covered(&setup, &table);
         (refused, calls(), attached().contains(bdf))
     });
     let refused = (Some(SpdkAttachError::Stale), Vec::<Call>::new(), false);
