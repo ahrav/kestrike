@@ -1,6 +1,6 @@
 //! A matching `[[test]]` table takes precedence over `package.autotests`.
 
-use super::{Rooting, names_library, rooting};
+use super::{COMPARED, Named, Rooting, components, names_library, rooting};
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::witnesses_tests::written;
@@ -158,6 +158,41 @@ fn a_path_names_the_flat_root_by_its_package_relative_components() {
     }
     let quoted = format!("{OPEN}{}", table("test", r#""""tests/other.rs""""#));
     assert_eq!(rooted(&quoted, FLAT), Ok(elsewhere("tests/other.rs")));
+}
+
+/// `Named::kept` uses [`COMPARED`] slice slots regardless of path length. When `count` exceeds
+/// [`COMPARED`], `Named::parts()` returns `None`.
+#[test]
+fn a_path_s_comparison_keeps_three_components_of_a_path_of_any_length() {
+    const DEEP: usize = 1 << 16;
+    let deep = format!("tests/probe.rs{}", "/a".repeat(DEEP));
+    let Named { kept, count } = components(&deep).expect("a relative path that names a file");
+    let kept: [&str; COMPARED] = kept;
+    assert_eq!(
+        (COMPARED, kept, count),
+        (3, ["tests", "probe.rs", "a"], DEEP + 2)
+    );
+    assert_eq!(components(&deep).unwrap().parts(), None);
+    let short = components("./tests//probe/main.rs").unwrap();
+    assert_eq!(short.parts(), Some(&["tests", "probe", "main.rs"][..]));
+    let padded = format!("{}tests{}probe.rs", "./".repeat(DEEP), "/".repeat(DEEP));
+    let flat = components(&padded).unwrap();
+    assert_eq!(flat.parts(), Some(&["tests", "probe.rs"][..]));
+    let absolute = format!("/{deep}");
+    let climbing = format!("{deep}/..");
+    let open = format!("{deep}/");
+    let dotted = format!("{deep}/.");
+    for path in [&absolute, &climbing, &open, &dotted] {
+        assert_eq!(components(path), None, "{}", &path[path.len() - 8..]);
+    }
+    let own = |path: &str| format!("{OPEN}{}", table("test", &format!("\"{path}\"")));
+    assert_eq!(rooted(&own(&padded), FLAT), Ok(Rooting::Tests));
+    for path in [&deep, &absolute, &climbing, &open, &dotted] {
+        assert_eq!(rooted(&own(path), FLAT), Ok(elsewhere(path)));
+    }
+    let other = |path: &str| format!("{OPEN}\n[[test]]\nname = \"other\"\npath = \"{path}\"\n");
+    assert_eq!(rooted(&other(&padded), FLAT), Ok(Rooting::Unbuilt));
+    assert_eq!(rooted(&other(&deep), FLAT), Ok(Rooting::Tests));
 }
 
 #[test]

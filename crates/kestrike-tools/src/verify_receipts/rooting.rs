@@ -190,19 +190,61 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
     })
 }
 
-fn components(path: &str) -> Option<Vec<&str>> {
-    let parts: Vec<&str> = path.split('/').collect();
-    let file = parts.last().is_some_and(|last| !matches!(*last, "" | "."));
-    if path.starts_with('/') || parts.contains(&"..") || !file {
+/// `COMPARED` bounds the number of named components that [`components`] keeps for exact
+/// matching.
+const COMPARED: usize = 3;
+
+/// The named components of a package-relative file path: the first [`COMPARED`] of them and
+/// the count of all.
+#[derive(Debug, PartialEq, Eq)]
+struct Named<'p> {
+    kept: [&'p str; COMPARED],
+    count: usize,
+}
+
+impl<'p> Named<'p> {
+    /// Every named component of the path, or `None` for a path of more than [`COMPARED`].
+    fn parts(&self) -> Option<&[&'p str]> {
+        self.kept.get(..self.count)
+    }
+}
+
+/// `components` reads `path` as a package-relative file path in one pass and stores at most
+/// [`COMPARED`] slices. It skips each empty component and each `.` component. It returns
+/// `None` for a path that starts with `/`, for a path that holds a `..` component, and for a
+/// path whose last component is empty or `.`.
+fn components(path: &str) -> Option<Named<'_>> {
+    if path.starts_with('/') {
         return None;
     }
-    let named = parts.into_iter().filter(|part| !matches!(*part, "" | "."));
-    Some(named.collect())
+    let mut kept = [""; COMPARED];
+    let mut count = 0_usize;
+    let mut last = "";
+    for part in path.split('/') {
+        if part == ".." {
+            return None;
+        }
+        last = part;
+        if matches!(part, "" | ".") {
+            continue;
+        }
+        if let Some(slot) = kept.get_mut(count) {
+            *slot = part;
+        }
+        count += 1;
+    }
+    (!matches!(last, "" | ".")).then_some(Named { kept, count })
+}
+
+/// `names` returns `true` exactly when [`components`] accepts `path` and its named components
+/// match `shape` within the [`COMPARED`]-component limit.
+fn names(path: &str, shape: &[&str]) -> bool {
+    components(path).is_some_and(|named| named.parts() == Some(shape))
 }
 
 fn rooted_at(path: &str, test: bool, target: &str) -> Rooting {
     let flat = format!("{target}.rs");
-    match components(path).as_deref() {
+    match components(path).as_ref().and_then(Named::parts) {
         Some(["tests", file]) if test && *file == flat => Rooting::Tests,
         Some(["src", "lib.rs"]) => Rooting::First,
         Some(["src", "main.rs"]) => Rooting::Binary,
@@ -235,9 +277,7 @@ fn library(declared: &Declared, target: &str) -> Rooting {
     }
     match &library.path {
         Written::Absent => Rooting::First,
-        Written::Text(path) if components(path).as_deref() == Some(&["src", "lib.rs"]) => {
-            Rooting::First
-        }
+        Written::Text(path) if names(path, &["src", "lib.rs"]) => Rooting::First,
         Written::Text(path) => Rooting::Unread(format!("roots its library at {path}")),
         Written::Untyped => Rooting::Unread(format!(
             "gives the target {target} a path that is no string"
@@ -298,7 +338,7 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
         let flat = format!("{target}.rs");
         let taken = |parts: &[&str]| {
             let mut claims = declared.claimed.iter();
-            claims.any(|path| components(path).as_deref() == Some(parts))
+            claims.any(|path| names(path, parts))
         };
         match found {
             Rooting::Tests if taken(&["tests", &flat]) => Rooting::Unbuilt,
