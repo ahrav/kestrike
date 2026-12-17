@@ -15766,6 +15766,7 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     const STOP_SKIPPED: &str = "skipped: stop's release needs a caller the guard admits";
     const NARROWEST: usize = "cell-".len() + 1 + 1 + 16;
     const WIDEST: usize = "cell-".len() + 7 + 1 + 16;
+    const LONG: usize = 107 - (1 + NARROWEST) - "/state/".len() - SOCKET.len();
     if std::env::var_os(PANICKED).is_some() {
         let scratch = private_scratch();
         let root = scratch.path().to_str().unwrap();
@@ -15779,13 +15780,19 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
         Unset,
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let scratch = Scratch::new();
-    let long = scratch.path().join("t".repeat(32));
-    super::owner_tests::private(&long);
-    assert!(long.as_os_str().len() >= 60, "{}", long.display());
     let rooted = |base: &Path, width: usize| base.join("r".repeat(width));
     let roomless = |base: &Path| matrix_socket_room(&rooted(base, NARROWEST)).is_err();
     let stateless = |base: &Path| state_socket_room(&rooted(base, NARROWEST)).is_err();
+    let deep = |base: &Path| base.join("t".repeat(LONG));
+    let shortest = deep(Path::new("/"));
+    assert!(
+        roomless(&shortest) && stateless(&shortest),
+        "premise: a root under {} has no room",
+        shortest.display()
+    );
+    let scratch = Scratch::new();
+    let long = deep(scratch.path());
+    super::owner_tests::private(&long);
     let premise = "premise: no root under the long TMPDIR has room";
     assert!(
         roomless(&long) && stateless(&long),
@@ -15813,7 +15820,7 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
         rows.push((row, Home::Inherited, first));
     }
     let staged = Scratch::under(beside);
-    let staging = staged.path().join("t".repeat(32));
+    let staging = deep(staged.path());
     super::owner_tests::private(&staging);
     assert!(roomless(&staging), "premise: {}", staging.display());
     let linked = staging.join("kestrike");
