@@ -1192,3 +1192,162 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
     assert_eq!(names(&own), names(&cell));
     assert_eq!(names(&cell).len(), MEMBERS.len());
 }
+
+/// One change of a record's `capture` member.
+type Change<'c> = &'c dyn Fn(&mut Value);
+
+/// For exit 0, `arms.capture.printed == true` requires `capture` to meet the measure case's printing conditions. Either span's `released_us == 1` invalidates the claim even when `in_flight_us` covers at least 95% of `length_us`.
+#[test]
+fn a_record_of_exit_0_with_a_printed_capture_arm_beside_a_capture_that_could_not_print_is_refused()
+{
+    let dir = holding();
+    let state = dir.path();
+    let whole = whole();
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let capture = &whole["capture"];
+    let printed = &whole["arms"]["capture"]["printed"];
+    assert_eq!((&whole["exit"], printed), (&json!(0), &json!(true)));
+    let marks = ["cut", "judge"].map(|mark| capture.get(mark));
+    assert_eq!(marks, [Some(&Value::Null); 2]);
+    assert_eq!(capture["pass"]["intact"], true);
+    assert!(capture["samples_sha256"].is_string(), "{capture}");
+    let spans = capture["spans"].as_array().expect("the capture spans");
+    let phases: Vec<&Value> = spans.iter().map(|span| &span["phase"]).collect();
+    assert_eq!(phases, ["steady", "saturation"]);
+    for span in spans {
+        let us = |member: &str| span[member].as_u64().unwrap();
+        assert_eq!(us("released_us"), 0, "{span}");
+        assert!(us("in_flight_us") * 100 >= us("length_us") * 95, "{span}");
+    }
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record");
+
+    let unstated = |capture: &mut Value, member: &str| {
+        capture.as_object_mut().unwrap().remove(member);
+    };
+    let refused: [(&str, Change); 15] = [
+        ("a refusal of its judge", &|capture: &mut Value| {
+            capture["judge"] = "made: refused".into()
+        }),
+        ("no judge", &|capture: &mut Value| {
+            unstated(capture, "judge")
+        }),
+        ("a cut", &|capture: &mut Value| {
+            capture["cut"] = "capture-end".into()
+        }),
+        ("no cut", &|capture: &mut Value| unstated(capture, "cut")),
+        ("a digest of null", &|capture: &mut Value| {
+            capture["samples_sha256"] = Value::Null
+        }),
+        ("no digest", &|capture: &mut Value| {
+            unstated(capture, "samples_sha256")
+        }),
+        ("a pass that did not end intact", &|capture: &mut Value| {
+            capture["pass"]["intact"] = false.into()
+        }),
+        ("a pass with no word on its end", &|capture: &mut Value| {
+            capture["pass"]["intact"] = Value::Null
+        }),
+        ("a steady that released", &|capture: &mut Value| {
+            capture["spans"][0]["released_us"] = 1.into()
+        }),
+        ("a saturation that released", &|capture: &mut Value| {
+            capture["spans"][1]["released_us"] = 1.into()
+        }),
+        ("a span with no released_us", &|capture: &mut Value| {
+            unstated(&mut capture["spans"][1], "released_us")
+        }),
+        ("the saturation removed", &|capture: &mut Value| {
+            capture["spans"].as_array_mut().unwrap().truncate(1)
+        }),
+        ("the steady removed", &|capture: &mut Value| {
+            capture["spans"].as_array_mut().unwrap().remove(0);
+        }),
+        ("a third span", &|capture: &mut Value| {
+            let third = capture["spans"][1].clone();
+            capture["spans"].as_array_mut().unwrap().push(third)
+        }),
+        (
+            "a steady under the saturation's name",
+            &|capture: &mut Value| capture["spans"][0]["phase"] = "saturation".into(),
+        ),
+    ];
+    for (what, change) in refused {
+        let read = changed(state, &|record| change(&mut record["capture"]));
+        assert_eq!(read, (1, None), "{what}");
+    }
+    let uncaptured = changed(state, &|record| unstated(record, "capture"));
+    assert_eq!(uncaptured, (1, None), "no capture beside a printed arm");
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record once more");
+}
+
+/// A printed capture arm requires each span to satisfy `length_us > 0` and `100 * in_flight_us >= 95 * length_us`, even when the products exceed `u64::MAX`.
+#[test]
+fn a_printed_capture_arm_s_spans_are_held_to_the_share_in_whole_numbers() {
+    let dir = holding();
+    let state = dir.path();
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let shared = |at: usize, length: u64, flown: u64| {
+        changed(state, &|record| {
+            let span = &mut record["capture"]["spans"][at];
+            (span["length_us"], span["in_flight_us"]) = (length.into(), flown.into());
+        })
+    };
+    let most = u64::MAX;
+    for at in [0, 1] {
+        assert_eq!(shared(at, 2_000_000, 1_900_000), ok, "{at}: 95 percent");
+        assert_eq!(shared(at, 2_000_000, 1_899_999), (1, None), "{at}: below");
+        assert_eq!(shared(at, 0, 0), (1, None), "{at}: no length");
+        assert_eq!(shared(at, most, most), ok, "{at}: past 64 bits");
+        let below = most / 100 * 95;
+        assert_eq!(
+            shared(at, most, below),
+            (1, None),
+            "{at}: below, past 64 bits"
+        );
+        let unread = changed(state, &|record| {
+            record["capture"]["spans"][at]["in_flight_us"] = json!(-1);
+        });
+        assert_eq!(unread, (1, None), "{at}: no count of microseconds");
+    }
+}
+
+/// At exit 0, `arms.capture.printed == true` triggers the capture check. For a withheld capture arm, `share` yields `judged:capture-withheld`; `judge`, `cut`, and `unrun` yield `judged:lines`. At exit 1, `BrokenPipe` yields `judged:cut` even when `capture.judge` is `made: refused`.
+#[test]
+fn a_withheld_capture_arm_and_a_record_of_another_exit_keep_their_reasons() {
+    let dir = holding();
+    let state = dir.path();
+    let withheld = |word: &str| arm_stated(Some(word), &[], Some(&OWED_CAPTURE));
+    let reads = |reason: &str| (0, Some((json!(false), json!(reason))));
+    let judge = changed(state, &|record| {
+        record["arms"]["capture"] = withheld("judge");
+        record["capture"]["judge"] = "made: refused".into();
+    });
+    assert_eq!(judge, reads("judged:lines"), "a refused capture judge");
+    let cut = changed(state, &|record| {
+        record["arms"]["capture"] = withheld("cut");
+        record["capture"]["cut"] = "capture-end".into();
+        record["capture"]["samples_sha256"] = Value::Null;
+        record["capture"]["pass"]["intact"] = false.into();
+        record["capture"]["spans"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+    });
+    assert_eq!(cut, reads("judged:lines"), "a capture tenure cut early");
+    let share = changed(state, &|record| {
+        record["arms"]["capture"] = withheld("share");
+        record["capture"]["spans"][1]["in_flight_us"] = 0.into();
+    });
+    assert_eq!(share, reads("judged:capture-withheld"), "the share rule");
+    let unrun = changed(state, &|record| {
+        record["arms"]["capture"] = withheld("unrun");
+        record.as_object_mut().unwrap().remove("capture");
+    });
+    assert_eq!(unrun, reads("judged:lines"), "no capture tenure");
+    let exit = changed(state, &|record| {
+        record["exit"] = 1.into();
+        record["undelivered"] = "BrokenPipe".into();
+        record["capture"]["judge"] = "made: refused".into();
+    });
+    assert_eq!(exit, reads("judged:cut"), "a record of exit 1");
+}
