@@ -1,7 +1,8 @@
 //! The rows and cases of [`Reader::expected_panic`]. Each row's source is the root of a crate
 //! `k`, and its answer is what the attributes of the `fn t` the reader selects there say. The
-//! case of the scope that holds the item plants crates and roots of its own, and the last two
-//! cases hold the premise of the read on a carriage return in this checkout's own sources.
+//! cases of the scope, the crate and the module that hold the item plant crates and roots of
+//! their own, and the last two cases hold the premise of the read on a carriage return in this
+//! checkout's own sources.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -10,8 +11,7 @@ use std::path::{Component, Path};
 use super::{ExpectedPanic, Reader};
 use crate::paths::tests::Scratch;
 
-/// A checkout that holds each of `files`, a path of plain names below `crates` and its text, and
-/// a manifest for the crate of each.
+/// A checkout that holds each of `files`, a path of plain names below `crates` and its text.
 ///
 /// # Panics
 ///
@@ -26,13 +26,8 @@ fn checkout(files: &[(&str, &str)]) -> Scratch {
     let top = Scratch::new("expected-panic");
     for (path, text) in files {
         let path = top.0.join("crates").join(path);
-        let source = path.parent().unwrap();
-        fs::create_dir_all(source).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text).unwrap();
-        let package = source.parent().unwrap();
-        let name = package.file_name().unwrap().to_str().unwrap();
-        let manifest = format!("[package]\nname = \"{name}\"\n");
-        fs::write(package.join("Cargo.toml"), manifest).unwrap();
     }
     top
 }
@@ -46,15 +41,14 @@ fn text(text: &str) -> ExpectedPanic {
 #[test]
 fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
     use ExpectedPanic::{NoText, Unreadable};
-    let two_places = |second: &str| {
-        let place = |cfg: &str, expected: &str| {
-            format!(
-                "#[cfg({cfg})]\n#[should_panic(\n    expected = \"{expected}\"\n)]\n#[test]\nfn t() {{}}\n"
-            )
-        };
-        place("a", "a text") + &place("not(a)", second)
+    let place = |cfg: &str, expected: &str| {
+        format!(
+            "#[cfg({cfg})]\n#[should_panic(\n    expected = \"{expected}\"\n)]\n#[test]\nfn t() {{}}\n"
+        )
     };
-    let (agreeing, differing) = (two_places("a text"), two_places("another text"));
+    let agreeing = place("a", "a text") + &place("not(a)", "a text");
+    let differing = place("a", "a text") + &place("not(a)", "another text");
+    let third_differs = agreeing.clone() + &place("b", "another text");
     let rows = [
         (
             "a comma behind the literal",
@@ -84,6 +78,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         ("two places that agree", agreeing.as_str(), text("a text")),
         ("two places that differ", differing.as_str(), Unreadable),
         (
+            "three places, the last of which differs",
+            third_differs.as_str(),
+            Unreadable,
+        ),
+        (
             "above an attribute that nests brackets",
             "#[should_panic(expected = \"a text\")]\n#[cases([1, [2]])]\n#[test]\nfn t() {}\n",
             text("a text"),
@@ -104,6 +103,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             text("a text"),
         ),
         (
+            "a direction mark between the sign of the attribute and its list",
+            "#\u{200e}[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
+            text("a text"),
+        ),
+        (
             "the other direction mark ahead of the literal",
             "#[should_panic(expected =\u{200f}\"a text\")]\n#[test]\nfn t() {}\n",
             text("a text"),
@@ -119,13 +123,38 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
-            "above a qualifier on a line of its own, which ends the run",
+            "above `const` on a line of its own, which ends the run",
             "#[test]\n#[should_panic(expected = \"a text\")]\nconst\nfn t() {}\n",
             NoText,
         ),
         (
+            "above `pub` on a line of its own, which belongs to the header",
+            "#[should_panic(expected = \"a text\")]\n#[test]\npub\nfn t() {}\n",
+            text("a text"),
+        ),
+        (
             "the word inside a longer word",
             "#[should_panic_free]\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
+        (
+            "the word at the end of a longer word",
+            "#[my_should_panic]\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
+        (
+            "a path that starts with the word",
+            "#[should_panic::x]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "the word alone as a raw identifier",
+            "#[r#should_panic]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "a tool's path with white space behind its separator",
+            "#[kani::proof]\n#[kani:: should_panic]\nfn t() {}\n",
             NoText,
         ),
         (
@@ -289,6 +318,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "in an inner attribute with white space ahead of its list",
+            "#[test]\nfn t() {\n    #! [should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
             "in an inner attribute of a body that opens behind a block of the signature",
             "#[test]\nfn t() where [(); { 1 }]: Sized {\n    #![should_panic]\n}\n",
             Unreadable,
@@ -359,6 +393,42 @@ fn the_text_and_the_expected_text_are_read_in_the_scope_that_holds_the_item() {
     );
 }
 
+/// The expected text is read in the crate and in the module that the id names, as the control's
+/// text is. The crates `j` and `k` each define `m::t` and `n::t`, every one under a text of its
+/// own. A crate's name gives that crate's text of the module the id names, and no function of
+/// the same last name in another module or crate is read. Under `*` the id has no one
+/// definition, so it has no text and no expected text.
+#[test]
+fn the_expected_text_is_read_in_the_crate_and_the_module_the_id_names() {
+    let library = |krate: &str| {
+        let module = |name: &str| {
+            format!(
+                "mod {name} {{\n    #[test]\n    #[should_panic(expected = \"{name} of {krate}\")]\n    fn t() {{}}\n}}\n"
+            )
+        };
+        module("m") + &module("n")
+    };
+    let top = checkout(&[
+        ("j/src/lib.rs", &library("j")),
+        ("k/src/lib.rs", &library("k")),
+    ]);
+    let mut reader = Reader::new(&top.0);
+    for (id, krate, expected) in [
+        ("m::t", "j", "m of j"),
+        ("m::t", "k", "m of k"),
+        ("n::t", "k", "n of k"),
+    ] {
+        let read = reader.expected_panic(id, OsStr::new(krate)).unwrap();
+        assert_eq!(read, text(expected), "{id} in {krate}");
+    }
+    let any = OsStr::new("*");
+    assert_eq!(
+        reader.expected_panic("m::t", any).unwrap(),
+        ExpectedPanic::NoText
+    );
+    assert_eq!(reader.control_text("m::t", any).unwrap(), "");
+}
+
 /// `#[test]` above an attribute over several lines stands outside the reader's item, so the id
 /// names no `#[test]` fn to [`Reader::declares_test`], while the text of the item and the
 /// expected text of the attribute above it are read.
@@ -419,7 +489,7 @@ fn lone_returns(directory: &Path) -> (usize, Vec<String>) {
 /// file of the workspace's crates is read from, holds such a byte.
 #[test]
 fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let crates = super::recorded_tests::checkout().join("crates");
     let (read, held) = lone_returns(&crates);
     assert!(read > 0, "no source was read below {}", crates.display());
     assert_eq!(held, [] as [String; 0]);
