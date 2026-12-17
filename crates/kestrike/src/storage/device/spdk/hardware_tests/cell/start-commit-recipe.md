@@ -58,6 +58,8 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `HeldLog` | the hold on the lines SPDK and DPDK log, over the shim's log callback and stream, in `cell/binding/held_log.rs`; `HeldLog::aside` starts a thread that writes the lines held so far | a type with no value, whose `begin` and `begin_at` return none and whose `aside` does nothing: the start commit's shim has no log callback, and the start form holds no line |
 | `serving` | the owner's SIGTERM guard, installed with no write, and the banner the owner queues through `said` | the start commit's `Serving::start`, which writes the banner at once, and no banner to queue |
 | `forward_single_reach!` | the capped driver's forwards of the single-reach statement, the drain word, the latched loss and the loss word | expands to nothing |
+| `cold_authority` | the authority a cold open attaches under, carrying the shape's layout: the head's attach binds that layout and admits the tenure's checkpoint units and suffix blocks under it alone | the authority as given: the start commit's cold attach admits a layout by its count of metadata units |
+| `membership` | `capture_membership_guard`, the pool's one try of the capture mutex for a membership change, which settles a poisoned mutex and returns the guard | the start commit's `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone, where the head's method of that name returns the guard beside the poisoned flag |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission

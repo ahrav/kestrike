@@ -2499,6 +2499,52 @@ fn the_monitored_entry_records_each_refusal_once() {
     );
 }
 
+/// The first tenure's checkpoint units and suffix blocks take their address from the volume record's layout, so a
+/// fresh activation carries the layout of its enrollment's volume record, and the serving authority built from
+/// it binds that layout at its cold attach. The stored layout differs from the fixture's in every field.
+#[test]
+fn a_fresh_activation_carries_its_volume_records_layout_to_its_attach() {
+    use crate::failover::records::Layout;
+    use crate::storage::gate_fixture::ZeroClock;
+    let stored = Layout {
+        units: 96,
+        slots: 4,
+        slot_units: 4,
+        entries: 100,
+    };
+    assert_eq!(stored.check_floor(), Ok(()), "premise: a valid layout");
+    let fixture = volume_record().layout;
+    assert!(
+        (stored.units != fixture.units && stored.slots != fixture.slots)
+            && (stored.slot_units != fixture.slot_units && stored.entries != fixture.entries),
+        "premise: {fixture:?} differs in every field"
+    );
+    let log = Log::default();
+    let volume = VolumeRecord {
+        layout: stored,
+        ..volume_record()
+    };
+    let store = store(shard_record(0), volume);
+    let activated = run(
+        &store,
+        &mut plane(),
+        &mut records(&log),
+        &mut Card::new(&log),
+    )
+    .unwrap();
+    assert_eq!(activated.layout(), stored, "the capability's layout");
+    let (authority, _) = crate::storage::ServingAuthority::activated(
+        bounds_of(limits()),
+        Box::new(ZeroClock),
+        activated,
+    );
+    assert_eq!(
+        authority.bound_layout(),
+        Some(stored),
+        "the layout the authority binds at its attach"
+    );
+}
+
 /// ENDED-GRANTS-NOTHING at the serving poll of a fresh activation's authority.
 #[test]
 fn a_served_poll_after_a_fresh_activation_withdraws_once_the_own_entry_left_the_record() {
@@ -2728,7 +2774,7 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
             &mut Refusals::default(),
         )
         .unwrap();
-    let (.., recorded, ended) = activated.into_parts();
+    let (.., (recorded, ended), _) = activated.into_parts();
     assert_eq!((recorded, ended), (vec![own()], Vec::new()));
     assert_eq!(log.borrow()[..4], ["record", "volume", "shard", "host"]);
     assert_eq!(

@@ -516,6 +516,60 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
     assert_eq!(naming, Vec::<&str>::new());
 }
 
+/// The start commit's crate holds no `ServingAuthority` method that carries a layout and no settled try of the capture mutex under the head's name, and its own try returns the guard alone where the head's returns the guard with the poisoned flag. A file of the executor that names one of the three outside the binding file stops the start form's build, so each stands in one form of the binding file and every other file calls `cold_authority` and `membership`.
+#[test]
+fn the_layout_carrier_and_the_capture_mutex_s_try_are_named_in_the_binding_file_alone() {
+    let carrier = concat!("laid", "_out");
+    let tries = [
+        concat!("capture_membership", "_guard"),
+        concat!("capture_membership", "_lock"),
+    ];
+    let names = |text: &str| text.contains(carrier) || tries.iter().any(|name| text.contains(name));
+    for sample in [
+        format!("let volume = cold(rig, storage, authority.{carrier}(layout))?;"),
+        format!("let capture = storage.pool().{}().ok()?;", tries[0]),
+        format!("let (capture, poisoned) = pool.{}()?;", tries[1]),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "let volume = cold(rig, storage, super::binding::cold_authority(authority, layout))?;",
+        "let capture = super::binding::membership(storage).ok()?;",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["ops.rs", "owner.rs", "owner_tests.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let forms = ["binding.rs", "binding_start.rs"];
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| !forms.contains(&path.as_str()) && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        for function in ["fn cold_authority(", "fn membership("] {
+            assert_eq!(text.matches(function).count(), 1, "{form}: {function}");
+        }
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    for row in ["| `cold_authority` | ", "| `membership` | "] {
+        assert_eq!(recipe.matches(row).count(), 1, "{row}");
+    }
+    if head != start {
+        assert!(head.contains(carrier) && head.contains(tries[0]));
+        assert!(!head.contains(tries[1]));
+        assert!(!start.contains(carrier) && !start.contains(tries[0]));
+        assert!(start.contains(tries[1]));
+    }
+}
+
 #[test]
 fn the_fixture_s_volume_on_a_cpu_set_is_named_in_the_binding_file_alone() {
     let entry = concat!("test_volume", "_on");
@@ -716,6 +770,7 @@ const SOAK: &str = "soak";
 const INSTALL: &str = "install";
 const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
+const TENURE: &str = "tenure";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -841,8 +896,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on SPDK's log lines, which the start form declares as a type with no value.
-const REPLACEMENTS: [(&str, &str, &str); 53] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name.
+const REPLACEMENTS: [(&str, &str, &str); 55] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -975,6 +1030,16 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
         VERDICT,
         "    Area::new(profile, units, facts.block_write)\n",
         concat!("    let _ = facts;\n", "    Area::new(profile, units)\n"),
+    ),
+    (
+        TENURE,
+        concat!("    authority.laid", "_out(layout)\n"),
+        concat!("    let _ = layout;\n", "    authority\n"),
+    ),
+    (
+        TENURE,
+        concat!("    storage.pool().capture_membership", "_guard()\n"),
+        concat!("    storage.pool().capture_membership", "_lock()\n"),
     ),
     (
         VERDICT,

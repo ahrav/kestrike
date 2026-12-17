@@ -16,7 +16,7 @@ use crate::failover::evidence::{
 };
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{RecordedPair, Registration, VolumeRecord};
+use crate::failover::records::{Layout, RecordedPair, Registration, VolumeRecord};
 use crate::failover::retire::Target;
 use crate::failover::serving::{self, Cause, Event, Machine, Operation, Outcome, State, Token};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
@@ -146,6 +146,11 @@ pub struct ServingAuthority {
     pub(super) pending_fence: Option<super::fence::Fenced>,
     /// The warm source a restart's or takeover's record names, which the attach moves into its metadata owner.
     pub(super) warm: Option<Box<super::warm::WarmSource>>,
+    /// The layout of the volume record the restart, takeover or fresh activation judged before it built this
+    /// authority, which the attach binds where the authority carries no warm source
+    /// ([`bound_layout`](Self::bound_layout)); `None` for an authority built from no volume record, whose volume
+    /// admits no checkpoint unit and no suffix work.
+    pub(super) layout: Option<Layout>,
     pub(super) label: crate::storage::recovery::Labeled,
     /// The activation's recorded pairs, which each [`Volume::owner_poll`] volume-record read replaces.
     pub(super) recorded: Option<Box<[Pair]>>,
@@ -418,6 +423,7 @@ impl ServingAuthority {
             held: false,
             pending_fence: None,
             warm: None,
+            layout: None,
             label: crate::storage::recovery::Labeled::Shared,
             recorded: None,
             ended_admitted: 0,
@@ -433,36 +439,47 @@ impl ServingAuthority {
         }
     }
 
-    /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and on a driver that states reservation limits the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach reads the named slot in place of the probes. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
+    /// The authority of a restart that reached the fencing boundary, or a takeover that reached its admission capability, with its coverage fencing: its machine starts before the boundary without a token, and on a driver that states reservation limits the attach gate passes on the restart's FB value with no gate command, issuing the token for the pair Report #2 confirmed. The warm source the record named moves in, so the attach's bootstrap probes both root slots and then reads the named slot and its suffix blocks in place of the cold RESET, and the volume record's layout moves in beside it, so a cold attach binds the layout a warm attach would read under. The source checks restored entries against a copy of the returned fencing's coverage, so the caller keeps that fencing's coverage unchanged until the warm load's `LoadComplete` and hands it to the owner with no `hold`, `cover_begin` or `cover_page` before then; an INVALIDATE the owner receives while the readiness reads `Detached` or `Loading` refuses `Contended`, which keeps the two equal.
     pub fn restarted(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,
         restarted: crate::failover::restart::Restarted,
     ) -> (Self, crate::storage::page_coverage::Fencing) {
         let attach = restarted.attach();
-        let (session, fenced, (recorded, ended), fencing, warm, ended_pairs) =
+        let (session, fenced, (recorded, ended), fencing, (layout, warm), ended_pairs) =
             restarted.into_parts();
         let mut authority = Self::crossed(bounds, clock, session, fenced, (recorded, ended_pairs));
         authority.attach = attach;
         authority.ended_admitted = ended;
         authority.warm = warm.map(Box::new);
+        authority.layout = Some(layout);
         (authority, fencing)
     }
 
     /// Creates the authority for a fresh activation that reached the fencing boundary and returns its coverage
-    /// fencing.
+    /// fencing. The authority carries the layout of the enrollment's volume record, which its cold attach binds.
     pub fn activated(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,
         activated: crate::failover::fresh::Activated,
     ) -> (Self, crate::storage::page_coverage::Fencing) {
         let attach = activated.attach();
-        let (session, fenced, fencing, recorded, ended) = activated.into_parts();
+        let (session, fenced, fencing, (recorded, ended), layout) = activated.into_parts();
         let authority = Self {
             attach,
+            layout: Some(layout),
             ..Self::crossed(bounds, clock, session, fenced, (recorded, ended))
         };
         (authority, fencing)
+    }
+
+    /// The layout the attach binds for its volume's checkpoint units and suffix blocks: the layout the warm source
+    /// reads the named slot and the suffix blocks under, and with no warm source the volume record's layout the
+    /// authority carries. A restart or takeover builds both from one volume record, so they are one value. `None`
+    /// for an authority that carries neither, whose volume admits no layout.
+    pub(crate) fn bound_layout(&self) -> Option<Layout> {
+        let read = self.warm.as_deref().map(|source| *source.layout());
+        read.or(self.layout)
     }
 
     pub(crate) fn labeled(self, label: crate::storage::recovery::Labeled) -> Self {
@@ -477,6 +494,16 @@ impl ServingAuthority {
     #[cfg(test)]
     pub(crate) fn take_warm(&mut self) -> Option<Box<super::warm::WarmSource>> {
         self.warm.take()
+    }
+
+    /// This authority carrying `layout` as its volume record's layout, as a restart, a takeover and a fresh
+    /// activation carry theirs, so its cold attach binds `layout`.
+    #[cfg(test)]
+    pub(crate) fn laid_out(self, layout: Layout) -> Self {
+        Self {
+            layout: Some(layout),
+            ..self
+        }
     }
 
     /// The warm source a restart or takeover named, until the attach takes it.
