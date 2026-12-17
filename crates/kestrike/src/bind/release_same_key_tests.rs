@@ -327,17 +327,40 @@ fn a_route_that_stands_leaves_the_routes_behind_it_their_commands() {
 /// A read that fails keeps the record and writes no route. Each listing of
 /// the route read fails in turn, the other device's route standing under
 /// the recorded key: the release ends at the `network` step with the record
-/// kept, behind the address and ahead of every route command.
+/// kept, behind the address and ahead of every route command. The listings
+/// hold a route that lists its table, so the judgment of the tables has
+/// nothing to refuse: the failure the release answers is the failed run's
+/// own error,
+/// and with no listing failing the same release ends `Ok`.
 #[test]
 fn a_failed_route_read_fails_the_network_step_with_the_record_kept_and_no_route_command() {
+    let released = |failing: Option<&str>| {
+        released_after("", |outputs| {
+            outputs.insert(
+                OWN_ROUTES.into(),
+                Some(format!("{PREFIX_ROUTE} \n{OWN_LOCAL}")),
+            );
+            outputs.insert(
+                HOST_ROUTES.into(),
+                Some(format!("{OTHER_PREFIX}{OTHER_LOCAL}")),
+            );
+            if let Some(failing) = failing {
+                outputs.insert(failing.into(), None);
+            }
+        })
+    };
+    let control = released(None);
+    assert_eq!(
+        (control.answer.clone(), control.kept),
+        (Ok(()), false),
+        "premise: the release beside these listings succeeds: {:?}",
+        control.runs
+    );
     for failing in ROUTE_READ {
-        let seen = released_after("", |outputs| {
-            outputs.insert(OWN_ROUTES.into(), Some(format!("{PREFIX_ROUTE} \n")));
-            outputs.insert(HOST_ROUTES.into(), Some(OTHER_PREFIX.into()));
-            outputs.insert(failing.into(), None);
-        });
+        let seen = released(Some(failing));
+        let failed_run = (seen.answer.as_ref()).is_err_and(|error| error.contains("\"refused\""));
         assert!(
-            seen.failed_ahead_of_the_routes(),
+            seen.failed_ahead_of_the_routes() && failed_run,
             "{failing}: {:?} behind {:?}",
             seen.answer,
             seen.runs
