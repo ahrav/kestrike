@@ -12,7 +12,8 @@ use kestrike_tools::orderings::check::check_built;
 use kestrike_tools::orderings::sites::EXTERNAL;
 
 use super::check::listing;
-use super::{Scratch, scratch, tool};
+use super::{scratch, tool};
+use crate::paths::tests::Scratch;
 
 const SOURCES: &str = "crates/kestrike/src";
 const RECORD: &str = "built/debug/deps/kestrike-0123456789abcdef.d";

@@ -19,7 +19,7 @@ pub(crate) mod standins;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-pub(crate) use crate::paths::tests::Scratch;
+use crate::paths::tests::Scratch;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -31,6 +31,7 @@ pub fn top() -> PathBuf {
         .expect("the checkout resolves")
 }
 
+/// `scratch` makes a directory of the checked helper under the scratch root, named for `label`.
 pub(crate) fn scratch(label: &str) -> Scratch {
     Scratch::within(
         crate::scratch_support::scratch_root(),

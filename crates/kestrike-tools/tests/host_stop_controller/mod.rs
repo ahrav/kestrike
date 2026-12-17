@@ -48,9 +48,10 @@ use kestrike_tools::json::{Text, Value};
 use kestrike_tools::python::hexdigest;
 
 use crate::host_stop_support::{
-    START, Scratch, gd2_mut, json, met, object, operator, package, rewrite, scratch, snapshot,
-    tree, value, write,
+    START, gd2_mut, json, met, object, operator, package, rewrite, scratch, snapshot, tree, value,
+    write,
 };
+use crate::paths::tests::Scratch;
 pub(crate) use crate::restart::{expect_child, started_again, unclaimed};
 use plane::{ALARMS, Action, CHANGES, Logged, Plane, STATUS, STOP, Shared, State};
 use steps::{Held, Plant, Plants, Step, Steps};

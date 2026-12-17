@@ -12,9 +12,10 @@ use kestrike_tools::host_stop::{
 use kestrike_tools::json::Value;
 
 use crate::host_stop_support::{
-    START, Scratch, at_mut, bounded, bounds, items_mut, json, met, operator, package, rewrite,
-    scratch, set, snapshot, value, write,
+    START, at_mut, bounded, bounds, items_mut, json, met, operator, package, rewrite, scratch, set,
+    snapshot, value, write,
 };
+use crate::paths::tests::Scratch;
 
 /// The wall time of the read: the caller's call returns 0.2 s after the run's start.
 const NOW: f64 = START + 0.2;

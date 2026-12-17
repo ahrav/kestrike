@@ -28,9 +28,10 @@ use super::listing;
 use super::plane::calendar;
 use crate::case_id;
 use crate::host_stop_support::{
-    BLOCKS, Scratch, TARGET, gd2_mut, json, met, object, operator, package, rewrite, scratch, set,
-    snapshot, tree, value, write,
+    BLOCKS, TARGET, gd2_mut, json, met, object, operator, package, rewrite, scratch, set, snapshot,
+    tree, value, write,
 };
+use crate::paths::tests::Scratch;
 use crate::restart::{
     Start, bounded, role_needs_its_token, shell_token, started_again, started_by_shell,
     without_token,

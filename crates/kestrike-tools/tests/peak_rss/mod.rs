@@ -17,8 +17,9 @@ mod start;
 mod tool;
 
 use crate::{
+    paths::tests::Scratch,
     restart::{bounded, executable, shell_token, shell_word},
-    weaken_orderings::{Scratch, scratch},
+    weaken_orderings::scratch,
 };
 use kestrike_tools::json as crate_json;
 use std::os::unix::{ffi::OsStrExt, fs::symlink};

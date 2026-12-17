@@ -32,8 +32,8 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// average of 100.
 const HOST_LIMIT: Duration = Duration::from_secs(900);
 
-/// A case's directory under the scratch root. Dropping it opens each directory under it for its owner
-/// and removes it, on a case's pass and on its failure alike.
+/// A case's directory under the scratch root. Dropping it opens each directory under it for its
+/// owner, and the helper it holds then removes it, on a case's pass and on its failure alike.
 struct Tree(Scratch);
 
 impl Tree {
@@ -52,12 +52,15 @@ impl Tree {
         );
         Self(made)
     }
+
+    fn path(&self) -> &Path {
+        &self.0.0
+    }
 }
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        opened(&self.0.0);
-        let _ = fs::remove_dir_all(&self.0.0);
+        opened(self.path());
     }
 }
 
@@ -149,7 +152,7 @@ fn a_committed_bind_runbook_s_ring_scan_prints_the_unlinked_file_a_ring_holds_re
         "<none>",
     ];
     let scratch = Tree::new();
-    let listing = scratch.0.0.join("fdinfo");
+    let listing = scratch.path().join("fdinfo");
     let mut held = "UserFiles:\t8\n".to_owned();
     for (slot, name) in slots.iter().enumerate() {
         held.push_str(&format!("{slot:5}: {name}\n"));
@@ -187,7 +190,7 @@ fn a_committed_bind_runbook_s_read_prints_the_error_of_a_scan_that_could_not_rea
         .1;
     assert!(scans.contains("find /proc "), "{scans}");
     let scratch = Tree::new();
-    let root = scratch.0.0.to_str().expect("the scratch path is UTF-8");
+    let root = scratch.path().to_str().expect("the scratch path is UTF-8");
     let proc = format!("{root}/proc");
     let held = format!("{root}/held");
     fs::write(&held, "held\n").expect("the held file is written");
@@ -438,7 +441,7 @@ fn bind_read(
 
 /// A case's tree: `sys` and `proc` under the scratch directory, as text.
 fn roots(scratch: &Tree) -> (String, String) {
-    let root = scratch.0.0.to_str().expect("the scratch path is UTF-8");
+    let root = scratch.path().to_str().expect("the scratch path is UTF-8");
     (format!("{root}/sys"), format!("{root}/proc"))
 }
 
@@ -548,7 +551,7 @@ fn the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings() 
         let scratch = Tree::new();
         let (sys_root, proc) = roots(&scratch);
         let headings = sys(Path::new(&sys_root), &["nvme7n1"]);
-        let other = scratch.0.0.join("other");
+        let other = scratch.path().join("other");
         fs::write(&other, "other\n").expect("the other file is written");
         let idle = task(&proc, "100");
         let held = task(&proc, "200");
@@ -562,8 +565,8 @@ fn the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings() 
             "UserFiles:\t2\n    0: /dev/xnvme7n1\n    1: /dev/nvme7n10\n",
         )
         .expect("the ring's listing is written");
-        let expected = holder.place(&held, &scratch.0.0);
-        let ran = bind_read(&scratch.0.0, &sys_root, &proc, &["nvme7"], HOST);
+        let expected = holder.place(&held, scratch.path());
+        let ran = bind_read(scratch.path(), &sys_root, &proc, &["nvme7"], HOST);
         assert_eq!(ran.err, "", "{holder:?}");
         let printed: Vec<String> = headings.iter().chain(&expected).cloned().collect();
         assert_eq!(ran.lines(), printed, "{holder:?}");
@@ -637,7 +640,7 @@ fn the_bind_read_reads_nothing_for_a_name_that_is_no_controller_with_one_namespa
         let (sys_root, proc) = roots(&scratch);
         let headings = sys(Path::new(&sys_root), namespaces);
         fs::create_dir(&proc).expect("the process table is made");
-        let ran = bind_read(&scratch.0.0, &sys_root, &proc, arguments, HOST);
+        let ran = bind_read(scratch.path(), &sys_root, &proc, arguments, HOST);
         match reason {
             None => {
                 assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""), "{row}");
@@ -667,7 +670,7 @@ fn the_bind_read_reads_nothing_for_a_name_that_is_no_controller_with_one_namespa
         sys(Path::new(&sys_root), &["nvme7n1"]);
         fs::remove_file(format!("{sys_root}/{node}")).expect("the device number is removed");
         fs::create_dir(&proc).expect("the process table is made");
-        let ran = bind_read(&scratch.0.0, &sys_root, &proc, &["nvme7"], HOST);
+        let ran = bind_read(scratch.path(), &sys_root, &proc, &["nvme7"], HOST);
         assert_eq!((ran.code, ran.out.as_str()), (Some(2), ""), "{node}");
         assert!(ran.err.contains(reason), "{node}: {}", ran.err);
     }
@@ -804,7 +807,7 @@ fn the_bind_read_reads_nothing_as_another_user_than_root_or_in_another_pid_names
         let mappings = Path::new(&proc).join("200/map_files");
         fs::create_dir(&mappings).expect("the mappings are made");
         symlink("/dev/zero", mappings.join("ffff8000-ffff9000")).expect("the mapping is linked");
-        let ran = bind_read(&scratch.0.0, &sys_root, &proc, &["nvme7"], access);
+        let ran = bind_read(scratch.path(), &sys_root, &proc, &["nvme7"], access);
         match reason {
             None => {
                 let zero = device("/dev/zero").0;
@@ -833,7 +836,7 @@ fn the_bind_read_reads_nothing_as_another_user_than_root_or_in_another_pid_names
     sys(Path::new(&sys_root), &["nvme7n1"]);
     fs::create_dir(&proc).expect("the process table is made");
     let own = Access { own: true, ..HOST };
-    let ran = bind_read(&scratch.0.0, &sys_root, &proc, &["nvme7"], own);
+    let ran = bind_read(scratch.path(), &sys_root, &proc, &["nvme7"], own);
     assert_eq!((ran.code, ran.out.as_str()), (Some(2), ""));
     // SAFETY: `geteuid` takes no argument and cannot fail.
     let told = if unsafe { libc::geteuid() } == 0 {
@@ -890,7 +893,7 @@ fn the_bind_read_reads_nothing_where_the_mount_table_does_not_show_the_host_s_tw
         let held = task(&proc, "200");
         symlink("/dev/zero", held.join("fd/4")).expect("the descriptor is linked");
         let access = Access { table, ..HOST };
-        let ran = bind_read(&scratch.0.0, &sys_root, &proc, &["nvme7"], access);
+        let ran = bind_read(scratch.path(), &sys_root, &proc, &["nvme7"], access);
         let Some(refusal) = refusal else {
             let line = format!(
                 "character special file {} {}/fd/4",
@@ -939,7 +942,7 @@ fn the_bind_read_reads_nothing_where_a_node_it_looks_for_has_no_device_number_it
             }
             let held = task(&proc, "200");
             symlink("/dev/full", held.join("fd/4")).expect("the descriptor is linked");
-            let ran = bind_read(&scratch.0.0, &sys_root, &proc, &["nvme7"], HOST);
+            let ran = bind_read(scratch.path(), &sys_root, &proc, &["nvme7"], HOST);
             assert_eq!(
                 (ran.code, ran.out.as_str(), ran.err.as_str()),
                 (
@@ -1051,7 +1054,7 @@ static LIVE: LazyLock<Live> = LazyLock::new(|| {
     let (sys_root, _) = roots(&scratch);
     let headings = sys(Path::new(&sys_root), &["nvme7n1"]);
     // The kernel's `maps` line carries the mapped file's resolved path.
-    let named = fs::canonicalize(&scratch.0.0)
+    let named = fs::canonicalize(scratch.path())
         .expect("the scratch path resolves")
         .join("nvme7n1");
     fs::write(&named, [0u8; Mapped::LENGTH]).expect("the named file is written");
@@ -1075,7 +1078,7 @@ static LIVE: LazyLock<Live> = LazyLock::new(|| {
         let file = open();
         ring(&file)
     };
-    let ran = bind_read(&scratch.0.0, &sys_root, "/proc", &["nvme7"], HOST);
+    let ran = bind_read(scratch.path(), &sys_root, "/proc", &["nvme7"], HOST);
     drop(mapped);
     let pid = std::process::id();
     Live {

@@ -9,8 +9,6 @@ pub(crate) mod step_one;
 
 pub(crate) use lock::{free_lock, lock_within};
 
-pub(crate) use crate::paths::tests::Scratch;
-
 use std::cell::Cell;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -26,6 +24,7 @@ use std::time::Duration;
 use kestrike_tools::gameday::{FILE_LIMIT, FleetBounds, decode};
 use kestrike_tools::json::{Object, Text, Value, text};
 
+use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
 use crate::scratch_support::prepared;
 

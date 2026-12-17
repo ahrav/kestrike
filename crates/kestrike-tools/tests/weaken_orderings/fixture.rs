@@ -19,7 +19,8 @@ use kestrike_tools::orderings::sources::loom_site;
 use kestrike_tools::plants::{Creation, Staging, publish_staged};
 
 use super::standins::{recorded, suffixed, wrapper};
-use super::{BINARY, Scratch, scratch, top};
+use super::{BINARY, scratch, top};
+use crate::paths::tests::Scratch;
 use crate::restart::shell_word;
 
 pub const FILL_MODEL: &str = "storage::fill_model::";

@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
+use std::mem::ManuallyDrop;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use kestrike_tools::json::{self, Integer, Object, Value};
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const TOP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -14,12 +15,12 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORDED: &str = include_str!("../src/quint_check/tenure/writer_recorded.json");
 const TRACES: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
 
-/// A directory under the scratch root with the device and inode it had when made. This `Scratch`
-/// stays apart from the tools crate's checked helper: its drop removes the directory only while
-/// the name still holds the one it made, which a case asserts with a directory put in its place.
-struct Scratch(PathBuf, (u64, u64));
+/// A directory the checked helper made under the scratch root, with the device and inode it had
+/// when made. `Kept` takes the path out of the helper, whose drop never runs: its own drop removes
+/// the directory only while the name still holds the one it made.
+struct Kept(PathBuf, (u64, u64));
 
-impl Scratch {
+impl Kept {
     fn new() -> Self {
         let parent = scratch_root().canonicalize().unwrap();
         assert!(
@@ -27,13 +28,14 @@ impl Scratch {
                 .unwrap()
                 .is_empty()
         );
-        let path = make_temp_dir("tenure-writer-replay-", &parent).unwrap();
+        let mut made = ManuallyDrop::new(Scratch::within(&parent, "tenure-writer-replay"));
+        let path = std::mem::take(&mut made.0);
         let status = path.symlink_metadata().unwrap();
         Self(path, (status.dev(), status.ino()))
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Kept {
     fn drop(&mut self) {
         if self
             .0
@@ -304,7 +306,7 @@ fn check_exit(exits: &Object, key: &str, result: &Output) -> Result<(), String> 
 
 #[test]
 fn tenure_writer_replays_the_frozen_command_and_refusals() {
-    let scratch = Scratch::new();
+    let scratch = Kept::new();
     let data = read_corpus(RECORDED);
     replay(&data, &scratch.0.join("recorded"), true).unwrap();
     replay(&data, &scratch.0.join("committed"), false).unwrap();
@@ -326,7 +328,7 @@ fn tenure_writer_replays_the_frozen_command_and_refusals() {
 
 #[test]
 fn empty_path_refuses_a_bare_quint_even_when_the_lookup_directory_has_it() {
-    let scratch = Scratch::new();
+    let scratch = Kept::new();
     crate::restart::executable(
         &scratch.0.join("q"),
         "#!/bin/sh\necho ran-local-q >&2\nexit 7\n",
@@ -361,7 +363,7 @@ fn empty_path_refuses_a_bare_quint_even_when_the_lookup_directory_has_it() {
 #[cfg(target_os = "linux")]
 #[test]
 fn sealed_quint_receives_the_callers_environment() {
-    let scratch = Scratch::new();
+    let scratch = Kept::new();
     let quint = scratch.0.join("quint");
     crate::restart::executable(
         &quint,
@@ -385,7 +387,7 @@ fn sealed_quint_receives_the_callers_environment() {
 
 #[test]
 fn scratch_cleanup_preserves_a_replacement_directory() {
-    let scratch = Scratch::new();
+    let scratch = Kept::new();
     let moved = scratch.0.with_extension("moved");
     fs::rename(&scratch.0, &moved).unwrap();
     fs::create_dir(&scratch.0).unwrap();
