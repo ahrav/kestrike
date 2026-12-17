@@ -64,8 +64,9 @@ macro_rules! mark_words {
          cell that is given this state directory and binds the volume is refused in this boot, in the cell's words \
          on an unproven stop, though no driver was stopped; a command given another state directory, another host \
          the volume is attached to, and the cell's fill and check read no mark, so the operator keeps them off the \
-         volume by hand; a reboot of the host lifts the mark, or the operator's removal of the entry once fio-run \
-         and every fio process it started have exited and no process holds the node"
+         volume by hand, from ahead of the run until fio-run and every fio process it started have exited and no \
+         process holds the node; a reboot of the host lifts the mark, or the operator's removal of the entry once \
+         they have exited and no process holds the node"
     };
 }
 
@@ -180,7 +181,8 @@ host the volume is attached to, off the volume from ahead of the run until fio-r
 started have exited and no process holds the node, which can be later than this entry's return.
 RECORD's unstopped alone states the mark: that it stands behind the run; that it could not be written again
 when the record was printed, in which reading no command is refused by it until this entry's rewrite holds;
-or that it could not be removed at a proven end, in which the run ends with exit 1 and no line. fio_left
+or that its removal at a proven end did not complete, in which the entry may or may not stand and the run
+ends with exit 1 and no line. fio_left
 states the writer alone: that the runner ended its capture of fio-run in an error, so that fio-run or a fio
 it started can still write the volume. fio_left stays null behind an exit of fio-run other than 0, which is
 the tool's own end: fio-run ends so where it cannot read fio's exit, with its own words on its error stream
@@ -213,7 +215,8 @@ and each check this entry makes around their runs held; they stand in a run that
 judge or whose raw lines lack a row's counterpart. rates is null in a run that printed no line. measures is
 the count of the lines printed, cut states what ended a run early, limit that the run passed its limit,
 fio_left that the runner ended its capture of fio-run in an error, unstopped that the mark cell-unstopped
-stands behind the run, could not be written again when the record was printed, or could not be removed, and
+stands behind the run, could not be written again when the record was printed, or was under a removal that
+did not complete, and
 exit the run's status. The record is printed and not
 published in the state directory.
 Exit 0 with the eight lines and RECORD; exit 1 with RECORD and no MEASURE line for a run that a tool, a
@@ -530,7 +533,7 @@ impl From<String> for Stopped {
     }
 }
 
-/// What the run's end asks of the mark behind the two tool runs: `Ok(None)` for a mark that left, `Ok(Some(_))` for what `RECORD` states of a mark that stays, and `Err` for a mark that could not be removed at a proven end. The run under its mark answers with its own lift, and a case that hands the end a collection of its own with a mark that left, so no end removes a mark its caller did not install.
+/// What the run's end asks of the mark behind the two tool runs: `Ok(None)` for a mark that left, `Ok(Some(_))` for what `RECORD` states of a mark that stays, and `Err` for a removal at a proven end that did not complete, behind which the entry may or may not stand. The run under its mark answers with its own lift, and a case that hands the end a collection of its own with a mark that left, so no end removes a mark its caller did not install.
 pub(super) type Lift<'l> =
     &'l dyn Fn(&Result<Collected, Stopped>) -> Result<Option<String>, String>;
 
@@ -767,7 +770,7 @@ impl Raw<'_> {
         mark_written(&self.held(), || Some(boot.to_owned()), pause);
     }
 
-    /// The mark behind the two tool runs, still under the lock: it leaves where no writer of this run is left, which is where [`proven`] reads the runs' end as proven, and at every other end the cell writes it again. `Ok(None)` is a mark that left, `Ok(Some(_))` what `RECORD` states of the mark at an unproven end, and `Err` a mark that could not be removed at a proven end, which another writer's entry at the name gives. At an unproven end the mark either stands, which [`UNSTOPPED_NOTE`] states, or could not be written again, which the cell's words and [`UNWRITTEN_NOTE`] state: no mark is then known to stand, and the run's hold behind its record writes it.
+    /// The mark behind the two tool runs, still under the lock: it leaves where no writer of this run is left, which is where [`proven`] reads the runs' end as proven, and at every other end the cell writes it again. `Ok(None)` is a mark that left, `Ok(Some(_))` what `RECORD` states of the mark at an unproven end, and `Err` a removal at a proven end that did not complete, which another writer's entry at the name gives and an error behind the unlink as well, so that the entry may or may not stand. At an unproven end the mark either stands, which [`UNSTOPPED_NOTE`] states, or could not be written again, which the cell's words and [`UNWRITTEN_NOTE`] state: no mark is then known to stand, and the run's hold behind its record writes it.
     fn lifted(&self, collected: &Result<Collected, Stopped>) -> Result<Option<String>, String> {
         let stop = match proven(collected) {
             true => Custody::Clean,
@@ -812,8 +815,11 @@ impl Raw<'_> {
     ) -> Ended {
         let mut record = self.record(stated);
         let fio_left = (collected.as_ref()).is_err_and(|stopped| stopped.writer == Writer::Left);
-        let unremoved = (mark.as_ref().err())
-            .map(|kept| format!("{kept}: the run's mark was not removed at its proven end"));
+        let unremoved = (mark.as_ref().err()).map(|kept| {
+            format!(
+                "{kept}: the removal of the run's mark at its proven end did not complete, and the entry may or may not stand"
+            )
+        });
         // The lines are printed only where the mark left: a mark that stays beside two tool runs that held refuses them here, whatever the lift returns today.
         let stays = (mark.as_ref().ok()).and_then(Option::as_ref);
         let converted = match (&collected, late, &unremoved, stays) {

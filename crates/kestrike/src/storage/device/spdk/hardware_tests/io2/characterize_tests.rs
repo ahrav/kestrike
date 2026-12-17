@@ -1053,7 +1053,7 @@ fn a_runner_s_error_in_fio_run_states_that_fio_may_be_left_running() {
         cut, "cell-raw: unfinished at the limit",
         "the runner stopped a tool that still ran"
     );
-    let mark = "the entry cell-unstopped stands in the state directory, and under it every command of the kind and of the cell that is given this state directory and binds the volume is refused in this boot, in the cell's words on an unproven stop, though no driver was stopped; a command given another state directory, another host the volume is attached to, and the cell's fill and check read no mark, so the operator keeps them off the volume by hand; a reboot of the host lifts the mark, or the operator's removal of the entry once fio-run and every fio process it started have exited and no process holds the node";
+    let mark = "the entry cell-unstopped stands in the state directory, and under it every command of the kind and of the cell that is given this state directory and binds the volume is refused in this boot, in the cell's words on an unproven stop, though no driver was stopped; a command given another state directory, another host the volume is attached to, and the cell's fill and check read no mark, so the operator keeps them off the volume by hand, from ahead of the run until fio-run and every fio process it started have exited and no process holds the node; a reboot of the host lifts the mark, or the operator's removal of the entry once they have exited and no process holds the node";
     assert_eq!(record["fio_left"], json!(LEFT));
     assert!(!LEFT.contains("stands"), "the writer's note states no mark");
     let unstopped = format!("the end of fio-run is unproven: {mark}");
@@ -1527,7 +1527,7 @@ fn a_mark_of_this_boot_refuses_the_run_and_a_mark_of_another_boot_does_not() {
     assert_eq!((started, left), (2, None));
 }
 
-/// A mark that another writer replaces during the run is not this run's to remove: `fio-run` ends with exit 0, the entry at the mark's name stays as the other writer left it, and the run ends with exit 1 and no line, with the removal's refusal under `cut` and `unstopped`.
+/// A mark that another writer replaces during the run is not this run's to remove: `fio-run` ends with exit 0, the entry at the mark's name stays as the other writer left it, and the run ends with exit 1 and no line, with the removal's refusal under `cut` and `unstopped` alike, in words that say the removal did not complete and claim neither that the entry stands nor that it is gone.
 #[test]
 fn a_mark_replaced_during_the_run_is_not_removed_and_ends_the_run_with_exit_1() {
     let state = Dir::new();
@@ -1557,7 +1557,9 @@ fn a_mark_replaced_during_the_run_is_not_removed_and_ends_the_run_with_exit_1() 
         .expect("the removal's refusal");
     assert!(
         unremoved.starts_with("cell-unstopped: ")
-            && unremoved.ends_with(": the run's mark was not removed at its proven end"),
+            && unremoved.ends_with(
+                ": the removal of the run's mark at its proven end did not complete, and the entry may or may not stand"
+            ),
         "{unremoved}"
     );
     assert_eq!(ended.record["cut"], json!(unremoved));
