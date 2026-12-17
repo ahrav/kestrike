@@ -5,9 +5,9 @@
 //! recipes and seeded runs of the model's `step`, each naming the model's sha256 and its `steps`, and each
 //! state after the first names the action taken and its arguments. A trace with a mismatched model sha256 or
 //! a state count unequal to `steps + 1` fails before any state replays. The replay requires `init` at the first
-//! state and at no other, and of every other state a call that names its event's action; the batch of a `read` or a
-//! `crash` holds one page or more, and each page a call names is one of the model's pages 1 to 3. The simulated
-//! store holds a shard with three coverage pages, the model's pages 1 to 3 at version 1.
+//! state and at no other, and of every state a call that names its event's action, which the first state alone may
+//! lack; the batch of a `read` or a `crash` holds one page or more, and each page a call names is one of the model's
+//! pages 1 to 3. The simulated store holds a shard with three coverage pages, the model's pages 1 to 3 at version 1.
 //! The host records the empty watermark in a log file of its own directory, which only its owner can enter, and
 //! each client process opens a [`FileLog`] on that file.
 //!
@@ -153,13 +153,13 @@ fn modelled(state: &Value) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// The key of a page a call names, or `None` for a number outside the model's pages 1 to 3.
+/// The key of a page a call names, one of the model's pages 1 to 3, or `None` for any other value.
 fn page(named: &Value) -> Option<Key> {
     let page = named.as_u64().filter(|page| (1..=3).contains(page))?;
     Some(Key::Page(shard(), page as u16 - 1))
 }
 
-/// The pages of a call's argument as keys, in page order, or `None` where one lies outside the model's pages.
+/// The pages of a call's argument as keys, in page order, or `None` where a member is no page of the model's.
 fn pages(argument: &Value) -> Option<Vec<Key>> {
     let listed = argument.as_array().expect("a list of pages").iter();
     listed.map(page).collect()
@@ -205,6 +205,8 @@ fn open(store: &Shared, path: &Path) -> Client<Shared, FileLog> {
 fn replay(name: &str, trace: &Value, plant: Plant) -> Vec<String> {
     let states = trace["states"].as_array().expect("states");
     let scratch = Scratch::new();
+    let mode = std::fs::metadata(&scratch.0).unwrap().mode() & 0o777;
+    assert_eq!(mode, 0o700, "{name}: the scratch directory's mode");
     let path = scratch.0.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -228,7 +230,8 @@ fn replay(name: &str, trace: &Value, plant: Plant) -> Vec<String> {
         events.push(format!("{act} {how}"));
         let call = &state["call"];
         assert_eq!(act == "init", at == 0, "{name}: init at {at}");
-        assert!(at == 0 || call[0] == act, "{name}: call at {at}");
+        let uncalled = at == 0 && call.is_null();
+        assert!(uncalled || call[0] == act, "{name}: call at {at}");
         let outside = format!("{name}: a page outside the model's at {at}");
         match act {
             "init" => {}
@@ -336,8 +339,9 @@ fn committed_marklog_traces_replay() {
 }
 
 /// The message of the panic `run` ends in.
+#[track_caller]
 pub(super) fn failure(run: impl FnOnce() + std::panic::UnwindSafe) -> String {
-    let panic = std::panic::catch_unwind(run).expect_err("the replay accepted the run");
+    let panic = std::panic::catch_unwind(run).expect_err("the run ended without a panic");
     panic
         .downcast_ref::<String>()
         .cloned()
@@ -376,7 +380,7 @@ fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
         change(&mut trace["states"][at][member]);
         failure(move || drop(replay(name, &trace, Plant::None)))
     };
-    let cases: [Perturbation; 11] = [
+    let cases: [Perturbation; 13] = [
         (1, "ev", |ev| ev["how"] = "whole".into(), "record at 1"),
         (5, "file", |file| file[0]["ver"] = 2.into(), "file at 5"),
         (2, "file", |file| file[1]["key"] = 3.into(), "file at 2"),
@@ -387,8 +391,10 @@ fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
             |store| store["#map"][1][1] = 1.into(),
             "store at 4",
         ),
-        // State 1 records the call `read(Set(1))` under the event `read`.
+        // State 1 records the call `read(Set(1))` under the event `read`, and state 2 the call `read(Set(2))`.
         (1, "call", |call| call[0] = "crash".into(), "call at 1"),
+        (2, "call", |call| *call = Value::Null, "call at 2"),
+        (0, "call", |call| *call = vec!["write"].into(), "call at 0"),
         (0, "ev", |ev| ev["act"] = "restart".into(), "init at 0"),
         (2, "ev", |ev| ev["act"] = "init".into(), "init at 2"),
         (
@@ -432,16 +438,20 @@ fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
 }
 
 /// A page slot of another shard than the replay's fails the reading of a file's slots. The file is the watermark of
-/// a client that read one page, as the log writes it whole, with the shard of its one slot changed and no other byte.
+/// a client that read one page, as the log writes it whole, with one byte of its one slot's shard changed and no
+/// other byte; each of the shard's four bytes is changed in turn.
 #[test]
 fn a_slot_of_another_shard_fails_the_reading_of_the_file() {
     let mut reader = client(&seeded());
     reader.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
-    let mut file = reader.watermark().encode();
+    let file = reader.watermark().encode();
     assert_eq!(slots(&file)[..2], [(1, 1), (0, 0)]);
-    file[SLOT + 1..SLOT + 5].copy_from_slice(&(shard().get() + 1).to_be_bytes());
-    let message = failure(move || drop(slots(&file)));
-    assert!(message.contains("a slot of another shard"), "{message}");
+    for byte in SLOT + 1..SLOT + 5 {
+        let mut file = file.clone();
+        file[byte] ^= 0xFF;
+        let message = failure(move || drop(slots(&file)));
+        assert!(message.contains("a slot of another shard"), "{message}");
+    }
 }
 
 /// A trace that lost its last state, or every state, is refused before any state replays.

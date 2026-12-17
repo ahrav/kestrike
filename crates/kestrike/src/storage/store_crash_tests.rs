@@ -38,18 +38,18 @@ fn nothing_adopted(
     case: &str,
     writer: &Client<Shared, MemLog>,
     log: &MemLog,
-    read: Option<(Version, ShardRecord)>,
+    behind: Option<(Version, ShardRecord)>,
 ) {
-    let behind = read.map(|(version, held)| (version, (held.generation.get(), held.attempts)));
-    let held = log.held();
+    let mark = behind.map(|(version, read)| (version, (read.generation.get(), read.attempts)));
+    let logged = log.held();
     assert_eq!(
-        held.shard_mark(shard()),
-        behind,
+        logged.shard_mark(shard()),
+        mark,
         "{case}: nothing adopted: the shard mark of the writer's log and the mark behind its read"
     );
     assert_eq!(
         writer.watermark(),
-        &held,
+        &logged,
         "{case}: nothing adopted: the writer's watermark and its log's"
     );
 }
@@ -99,9 +99,9 @@ fn flip_unacknowledged_then_crash() {
         let log = MemLog::default();
         let mut reconciler = process(&store, &log);
         let read = reconciler.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let behind = Some(stored(&store));
         store.schedule(arm);
         assert_eq!(reconciler.flip(&read), Err(StoreError::Unknown), "{arm:?}");
-        let behind = Some((read.version(), *read.value()));
         nothing_adopted(&format!("{arm:?}"), &reconciler, &log, behind);
         drop(reconciler);
 
@@ -299,24 +299,37 @@ fn flip_ledger_counts_a_double_won_flip() {
 
 /// The control of the third condition. `nothing_adopted` is the comparison that `flip_unacknowledged_then_crash` and
 /// `shard_write_unknown_then_crash` make behind a write of unknown outcome and ahead of the writer's drop: the shard
-/// mark of the writer's log is the mark behind the writer's read, or absent where the store held no record, and the
-/// writer's own watermark is its log's. Here a flip times out in the arm that commits, and the comparison holds.
-/// The writer's log is then made to hold the mark of that write, as a writer that adopted from it would leave it:
-/// the watermark of another client that read the flipped record, written through the log's own `record`. The
-/// comparison then fails on the log's shard mark.
+/// mark of the writer's log is the mark of the record the store held at the writer's read, or absent where the store
+/// held none, and the writer's own watermark is its log's. Here a flip times out in the arm that commits, and the
+/// comparison holds. Two plants at the log then fail it, each by one comparison's text. A read of the flipped record
+/// whose log write fails leaves the writer's watermark above its log's, as a writer that adopted in memory alone
+/// would hold it, and the comparison fails on the writer's watermark. The writer's log is then made to hold the mark
+/// of the flip, as a writer that adopted from it and recorded would leave it: the watermark of another client that
+/// read the flipped record, written through the log's own `record`. The comparison then fails on the log's shard
+/// mark.
 #[test]
-fn a_log_holding_the_mark_of_an_unknown_write_fails_nothing_adopted() {
+fn an_adoption_in_memory_or_in_the_log_fails_nothing_adopted() {
+    let key = Key::Shard(shard());
     let store = seeded();
     let log = MemLog::default();
     let mut writer = process(&store, &log);
-    let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let read = writer.read::<ShardRecord>(key).unwrap();
+    let behind = Some(stored(&store));
     store.schedule(Arm::Timeout { commit: true });
     assert_eq!(writer.flip(&read), Err(StoreError::Unknown));
-    let behind = Some((read.version(), *read.value()));
     nothing_adopted("unplanted", &writer, &log, behind);
 
+    log.fail.set(true);
+    let unlogged = writer.read::<ShardRecord>(key).map(|_| ());
+    assert_eq!(unlogged, Err(StoreError::Log));
+    log.fail.set(false);
+    let ahead = AssertUnwindSafe(|| nothing_adopted("ahead", &writer, &log, behind));
+    let message = marklog_replay::failure(ahead);
+    let expected = "ahead: nothing adopted: the writer's watermark and its log's";
+    assert!(message.contains(expected), "{message}");
+
     let mut other = client(&store);
-    other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    other.read::<ShardRecord>(key).unwrap();
     log.clone().record(other.watermark()).unwrap();
     let planted = AssertUnwindSafe(|| nothing_adopted("planted", &writer, &log, behind));
     let message = marklog_replay::failure(planted);
