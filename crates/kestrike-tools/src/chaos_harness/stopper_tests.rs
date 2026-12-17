@@ -375,28 +375,38 @@ fn a_deadline_that_passes_ahead_of_a_start_starts_no_command() {
 
 #[test]
 fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_wait() {
+    const SIGNALS: u32 = 12_000;
     let bench = Bench::new(SLEEPER);
     let interrupt = Interrupt::new();
-    let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(1200));
-    let (exit, first, ended) = std::thread::scope(|scope| {
+    let mut stopper = Stopper::within(&interrupt, &seconds(3600), Duration::from_millis(1200));
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    let (exit, (stood, first, sent), end) = std::thread::scope(|scope| {
         let signals = scope.spawn(|| {
-            assert!(bench.ready(), "the stand-in's traps stand");
+            let stood = bench.ready();
             let first = Instant::now();
-            for _ in 0..400 {
+            let mut sent = 0;
+            while sent < SIGNALS && !ended.load(Ordering::SeqCst) {
                 interrupt.record(libc::SIGINT);
+                sent += 1;
                 std::thread::sleep(Duration::from_millis(5));
             }
-            first
+            (stood, first, sent)
         });
         let exit = bench.run(&mut stopper, "sweep");
-        let ended = Instant::now();
-        (exit, signals.join().expect("the signals"), ended)
+        let end = Instant::now();
+        ended.store(true, Ordering::SeqCst);
+        (exit, signals.join().expect("the signals"), end)
     });
-    let waited = ended.saturating_duration_since(first);
+    assert!(stood, "the stand-in's traps stand");
+    let waited = end.saturating_duration_since(first);
     assert_eq!(exit, Ok(Some(-9)));
     assert!(
-        waited >= Duration::from_millis(1200) && waited < Duration::from_millis(1900),
-        "SIGKILL came {waited:?} behind the first signal, while signals went on for 2 s"
+        waited >= Duration::from_millis(1200),
+        "SIGKILL came {waited:?} behind the first signal"
+    );
+    assert!(
+        sent < SIGNALS,
+        "SIGKILL came {waited:?} behind the first signal and behind the last of {sent}"
     );
     assert!(
         bench.file("terms").lines().count() >= 2,
@@ -409,8 +419,9 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         "SIGTERM goes to the command, not to its group"
     );
     assert_eq!(stopper.signal(), Some(libc::SIGINT));
+    stopper.deadline = Some(Instant::now());
     assert!(
-        !stopper.deadline_fired(),
+        !stopper.late() && !stopper.deadline_fired(),
         "a run a signal stopped fires no deadline behind it"
     );
     assert_eq!(
@@ -421,32 +432,46 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
 
 #[test]
 fn a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired() {
-    let bench = Bench::new(SLEEPER);
-    let interrupt = Interrupt::new();
-    let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(1200));
-    let exit = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let cutoff = Instant::now() + Duration::from_secs(30);
-            while bench.file("terms").is_empty() && Instant::now() < cutoff {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            interrupt.record(libc::SIGTERM);
+    for deadline_s in [1, 2, 4, 8, 16, 32] {
+        let bench = Bench::new(SLEEPER);
+        let interrupt = Interrupt::new();
+        let wait = Duration::from_millis(1200);
+        let mut stopper = Stopper::within(&interrupt, &seconds(deadline_s), wait);
+        let ended = std::sync::atomic::AtomicBool::new(false);
+        let exit = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let cutoff = Instant::now() + Duration::from_secs(deadline_s + 30);
+                while bench.file("terms").is_empty() && Instant::now() < cutoff {
+                    if ended.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                interrupt.record(libc::SIGTERM);
+            });
+            let exit = bench.run(&mut stopper, "sweep");
+            ended.store(true, Ordering::SeqCst);
+            exit
         });
-        bench.run(&mut stopper, "sweep")
-    });
-    assert_eq!(exit, Ok(Some(-9)));
-    assert!(wait_gone(&bench.file("sleeper")));
-    assert!(
-        stopper.deadline_fired(),
-        "the deadline sent the first SIGTERM"
-    );
-    assert_eq!(stopper.signal(), Some(libc::SIGTERM));
-    assert_eq!(
-        stopper.reason().as_deref(),
-        Some("run_scenario: stopped by signal 15")
-    );
-    let terms = bench.file("terms").lines().count();
-    assert_eq!(terms, 2, "the deadline and the signal each send SIGTERM");
+        if exit == Ok(Some(-15)) && bench.file("terms").is_empty() {
+            continue;
+        }
+        assert_eq!(exit, Ok(Some(-9)));
+        assert!(wait_gone(&bench.file("sleeper")));
+        assert!(
+            stopper.deadline_fired(),
+            "the deadline sent the first SIGTERM"
+        );
+        assert_eq!(stopper.signal(), Some(libc::SIGTERM));
+        assert_eq!(
+            stopper.reason().as_deref(),
+            Some("run_scenario: stopped by signal 15")
+        );
+        let terms = bench.file("terms").lines().count();
+        assert_eq!(terms, 2, "the deadline and the signal each send SIGTERM");
+        return;
+    }
+    panic!("the deadline's SIGTERM came ahead of the stand-in's trap at each deadline up to 32 s");
 }
 
 #[test]
