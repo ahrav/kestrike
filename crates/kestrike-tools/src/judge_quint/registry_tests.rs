@@ -486,8 +486,11 @@ fn sharded(name: &str, built: &super::RunnerCases<'_>, shard: &Value) {
 
 /// Each cited Quint control appears in exactly one source: the recorded controls or
 /// `added_cases.json`. For recorded controls, the registry outcome matches both the row's
-/// `control_text` and [`outcome`] for the case built from the row's `case` field. For added
-/// controls, the registry outcome matches both the row's `outcome` and [`outcome`] for the
+/// `control_text` and [`outcome`] for the case built from the row's `case` field. The
+/// rows that the recorded document's member `written` lists were written by hand: for each of
+/// them this test holds the row's `control_text` to [`outcome`] for the row's case and to the
+/// registry's entry, and the row's `shard` to the shard in which [`shard_cases`] selects the case.
+/// For added controls, the registry outcome matches both the row's `outcome` and [`outcome`] for the
 /// runner's case of that name.
 #[test]
 fn each_cited_control_entry_is_its_control_text() {

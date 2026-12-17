@@ -109,7 +109,7 @@ fn a_changed_text_list_a_dropped_row_or_the_bound_replay_without_its_traces_fail
     let witnessed = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     let mut models: Vec<&str> = witnessed.chain(["loss.qnt"]).collect();
     models.sort_unstable();
     models.dedup();
