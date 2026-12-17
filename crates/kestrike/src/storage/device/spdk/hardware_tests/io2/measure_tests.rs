@@ -1261,6 +1261,55 @@ fn the_targets_file_is_read_bounded_and_as_a_regular_file() {
     assert_eq!(reason.as_deref(), Some("the targets file: InvalidData"));
 }
 
+/// The run's preflight holds its targets file to the workload's kind, ahead of the gate and the bind. A targets file whose root states another kind is refused with both kinds named, with rows and with none, where the arm "none"'s judge would refuse its copy only behind the retirement, the bind and both arms; a file of the workload's kind passes, and so does a run with no targets file. The preflight touches no entry of the state directory: an earlier run's record, samples and capture samples stand as they stood. By the driver's source the preflight stands once, its refusal goes out under the targets' variable, and it stands ahead of the gate, the admission and the retirement.
+#[test]
+fn a_targets_file_of_another_kind_than_the_workload_s_is_refused_at_the_preflight() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    let (state, given) = (Dir::new(), Dir::new());
+    let candidate = Inputs {
+        targets: Some(given.path().join("targets.json")),
+        ..inputs(state.path(), true)
+    };
+    let targets = candidate.targets.clone().unwrap();
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
+    }
+    let before = entries(state.path());
+    let held = |inputs: &Inputs, kind: &str| {
+        let preflight = Judging::of(inputs).and_then(|judging| judging.of_kind(kind));
+        preflight.map(|_| ())
+    };
+    std::fs::write(&targets, TARGETS).unwrap();
+    assert_eq!(held(&candidate, "made"), Ok(()), "the workload's kind");
+    let refused = held(&candidate, "io2").expect_err("another kind");
+    assert_eq!(
+        refused,
+        "the targets file: its kind \"made\" is not the workload's kind \"io2\""
+    );
+    std::fs::write(&targets, r#"{"kind": "ebs", "targets": []}"#).unwrap();
+    assert!(held(&candidate, "io2").is_err(), "another kind with no row");
+    assert_eq!(held(&candidate, "ebs"), Ok(()), "its own kind with no row");
+    assert_eq!(entries(state.path()), before, "no entry is retired");
+    let plain = inputs(state.path(), false);
+    assert_eq!(held(&plain, "io2"), Ok(()), "no targets file");
+
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let preflight = "let preflight = Judging::of(&inputs).and_then(|judging| judging.of_kind(&workload.kind));\n    if let Err(reason) = preflight {\n        return usage(&format!(\"KESTRIKE_CELL_TARGETS: {reason}\"));\n    }";
+    assert_eq!(driver.matches(preflight).count(), 1, "the preflight");
+    assert_eq!(driver.matches("Judging::of(").count(), 1);
+    let at = |text: &str| driver.find(text).expect("a step of the driver");
+    let steps = [
+        at(preflight),
+        at("let binder = match gate("),
+        at("= entered("),
+        at("= retired_earlier("),
+        at("bind(&device, "),
+    ];
+    assert!(steps.is_sorted(), "{steps:?}");
+}
+
 /// [`resealed`], asked again for up to ten seconds while it takes no lock. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
 fn resealed_once_free(state: &Path, admitted: Option<(u64, u64)>) -> Option<OwnerLock> {
     resealed_free(state, admitted, true)

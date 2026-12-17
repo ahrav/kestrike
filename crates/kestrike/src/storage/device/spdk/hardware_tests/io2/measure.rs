@@ -65,7 +65,8 @@ that holds the rows its arm measures and no other: for the arm none the rows of 
 fill-latency-p99 and of fill-throughput as they stand, and for the arm capture the rows of those three with
 -capture behind them, with the suffix taken off. A copy above 1048576 bytes, the judge's bound of a targets
 file, is refused ahead of its seal: the arm none's copy refuses the run ahead of the bind, and the capture
-arm's copy keeps the capture lines back and no line of the arm none.
+arm's copy keeps the capture lines back and no line of the arm none. A targets file whose kind is not the
+workload's is refused ahead of the bind as well.
 RECORD's capture states the capture samples' digest, the tenure's open, and each span: length_us, from the
 span's opening reading to its end, with the microseconds the pass stood in flight and released; completed,
 the rows the span sampled, and of them hits, refused and failed, the gets answered with a hit, refused and
@@ -158,6 +159,8 @@ pub(crate) struct Judging {
     given: Inputs,
     /// The bytes of the targets file, which the capture arm's copy is made of where that arm's inputs are asked for; `None` in a run with no targets file.
     targets: Option<Vec<u8>>,
+    /// The kind the targets file states at its root, which each arm's copy carries as the file spelled it; `None` in a run with no targets file.
+    kind: Option<String>,
     _none: Option<Pinned>,
 }
 
@@ -190,12 +193,21 @@ impl Judging {
                 none: inputs.clone(),
                 given: inputs.clone(),
                 targets: None,
+                kind: None,
                 _none: None,
             });
         };
         let failed = |error: std::io::Error| format!("the targets file: {:?}", error.kind());
         let bytes = targets_read(targets).map_err(failed)?;
-        let none = sealed(&copy_of(&bytes, Copied::None)?, seal)?;
+        let copy = copy_of(&bytes, Copied::None)?;
+        // The copy opens with the file's own kind, written as a JSON text behind the root's first key.
+        let stated = copy.strip_prefix(br#"{"kind":"#.as_slice());
+        let kind = stated.and_then(|rest| {
+            let mut texts = serde_json::Deserializer::from_slice(rest).into_iter::<String>();
+            texts.next()?.ok()
+        });
+        let kind = kind.ok_or_else(|| "the targets file: a copy that states no kind".to_owned())?;
+        let none = sealed(&copy, seal)?;
         Ok(Self {
             none: Inputs {
                 targets: Some(none.path()),
@@ -203,8 +215,19 @@ impl Judging {
             },
             given: inputs.clone(),
             targets: Some(bytes),
+            kind: Some(kind),
             _none: Some(none),
         })
+    }
+
+    /// Holds the targets file to `kind`, the kind of the run's workload: a file whose root states another kind is refused, whatever rows it holds and with none. The judge reads a targets file against its workload's kind and refuses another, and each arm's copy carries the file's own kind, so without this hold such a file is refused only by the arm "none"'s judge, behind the retirement of an earlier run's files, the bind and both arms. A run calls it at its preflight, ahead of the gate and the bind. A run with no targets file passes.
+    pub(crate) fn of_kind(self, kind: &str) -> Result<Self, String> {
+        match &self.kind {
+            Some(stated) if stated != kind => Err(format!(
+                "the targets file: its kind {stated:?} is not the workload's kind {kind:?}"
+            )),
+            _ => Ok(self),
+        }
     }
 
     /// The capture arm's inputs, with that arm's copy made of the targets file's bytes and sealed by `seal`: the run's inputs as they were given where the run has no targets file, and the refusal of a copy above the bound or of a failed seal ([`sealed`]) otherwise, which refuses the capture judge alone.
@@ -1047,8 +1070,9 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
-    // A targets file that gives no copies is refused here, ahead of the bind, as the run's end would refuse it. The read stands behind the check of the PID namespace, where the sealed copy's path names this process's own descriptor.
-    if let Err(reason) = Judging::of(&inputs) {
+    // A targets file that gives no copies is refused here, ahead of the bind, as the run's end would refuse it, and so is one whose kind is not the workload's, which the judge would refuse behind both arms. The read stands behind the check of the PID namespace, where the sealed copy's path names this process's own descriptor.
+    let preflight = Judging::of(&inputs).and_then(|judging| judging.of_kind(&workload.kind));
+    if let Err(reason) = preflight {
         return usage(&format!("KESTRIKE_CELL_TARGETS: {reason}"));
     }
     let binder = match gate(var, host, &inputs.state, &workload.kind) {
