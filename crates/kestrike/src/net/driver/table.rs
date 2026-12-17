@@ -5,17 +5,17 @@
 //! - BOUNDED: the entries and their buffers are allocated at construction, and the free list, the inbox and the cancel list are threaded through the entries' own links, so no call allocates. A call that finds no free entry is refused `Busy` and changes nothing but the count of such refusals.
 //! - ONE BUFFER: an entry's buffer stands in exactly one place: in its entry, at home or with a queued request; with a [`Lent`]; with the polling side, from the start of its request to the terminal it publishes; in that unread terminal; or in a [`Done`] a take removed. It moves between them and no call copies a byte of it.
 //! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. A put that still waits in its entry when one of the last three writes its terminal ends `NotStarted`: no send call was offered a frame of it. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
-//! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So no ticket reads the terminal of another request than its own.
+//! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So, where the polling side pairs each key with its own request's terminal, as "What the table trusts" states, no ticket reads the terminal of another request than its own.
 //!
 //! The handle's side calls [`Table::lend`], [`Table::put`], [`Table::submit`], [`Table::take`], [`Table::cancel`], [`Table::unlend`] and [`Table::release`]; the polling side calls [`Table::next`], [`Table::admitted`], [`Table::publish`], [`Table::retired`] and [`Table::unstarted`]; a stop calls [`Table::close`] and then [`Table::stop`].
 //!
 //! # What the table trusts
 //!
-//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] at most one admission, and then either one publication with one retirement behind it, or the start unstarted. A report whose key names an earlier request of its entry, or an entry that owes none, is refused or ignored and changes nothing; the key does not catch a terminal swapped between two requests that are both with the polling side, which is taken as the named one's. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
+//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. A report whose key names an earlier request of its entry, or an entry that owes none, is refused or ignored and changes nothing. A report that brings a buffer back is held to the buffer its turn handed out, by the buffer's address and length: a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer the polling side freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address, so in a table whose caps are both zero a terminal or a start swapped between two requests that are both with the polling side is taken as the named one's. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
 //!
 //! # What the late count rests on
 //!
-//! [`Counters::late_results`] counts a dropped publication that reads `Failed` and none that reads `Expired` or `Cancelled`, so for a sent invalidate it tells the first ending from the other two. Which of the three the request driver publishes rests on CONFIRM UNCHALLENGED, the premise of the driver's invariants: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the engine takes one, the driver can miss an activation, and an invalidate sent before it then ends `Failed` one activation late, or `Expired`, or `Cancelled`, and this count moves with that. None of the three endings says whether the invalidate applied, and neither does the count.
+//! [`Counters::late_results`] counts a dropped publication of a sent invalidate that reads `Failed` and none that reads `Expired` or `Cancelled`, so it tells the first ending from the other two. Which of the three the request driver publishes rests on CONFIRM UNCHALLENGED, the premise of the driver's invariants: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the engine takes one, the driver can miss an activation, and an invalidate sent before it then ends `Failed` one activation late, or `Expired`, or `Cancelled`, and this count moves with that. None of the three endings says whether the invalidate applied, and neither does the count.
 
 use std::mem::replace;
 
@@ -121,7 +121,7 @@ pub struct Counters {
     pub entries_in_use: u32,
     /// Calls refused `Busy`.
     pub busy: u64,
-    /// Results the polling side published behind a terminal or a cancel, which were dropped. One that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is not counted: it is the same ending, or an ending the driver wrote with no send call that reported a frame of the request taken. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one under the premise the module states, and says of none whether the invalidate applied.
+    /// Results the polling side published behind a terminal or a cancel, which were dropped, where a reply of the owner decided them. Three kinds of dropped result are not counted. One that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is the same ending, or an ending the driver wrote with no send call that reported a frame of the request taken. An `Unknown` put ended with no reply that told its outcome. A `Failed` get whose terminal names no deciding endpoint ended in the engine, by its wait, a cancel, a session's end or its refusal of an object above the caps. Every other dropped result counts. A `Failed` sent invalidate is one of them, though its terminal names no endpoint: the activation of a later session decided it. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one under the premise the module states, and says of none whether the invalidate applied.
     pub late_results: u64,
 }
 
@@ -156,6 +156,8 @@ struct Entry {
     ticketed: bool,
     /// The buffer while it stands in the entry: at home, and with a queued request until the polling side starts it.
     buffer: Option<Box<[u8]>>,
+    /// The address and the length of the buffer a turn handed the polling side with the entry's request; a report that brings a buffer back is held to both of them.
+    out: (usize, usize),
     /// A [`Lent`] or a [`Done`] of this entry is out.
     held: bool,
     owed: Owed,
@@ -247,7 +249,7 @@ impl List {
 pub struct Table {
     limits: Limits,
     entries: Box<[Entry]>,
-    /// The free entries; a lend takes the first, which is the entry freed last.
+    /// The free entries in the order they were freed; a lend takes the first.
     free: List,
     /// The queued entries, in submit order.
     inbox: List,
@@ -274,6 +276,7 @@ impl Entry {
             generation,
             ticketed: false,
             buffer: Some(vec![0; room].into_boxed_slice()),
+            out: (0, 0),
             held: false,
             owed: Owed::Nothing,
             phase: Phase::Idle,
@@ -353,11 +356,11 @@ impl Table {
         })
     }
 
-    /// Returns a lent buffer unused; its entry is free again, and the next lend takes it.
+    /// Returns a lent buffer unused; its entry is free again, last among the free ones.
     ///
     /// # Panics
     ///
-    /// For a [`Lent`] that names no entry this table lent, as one of another table can; nothing changed.
+    /// For a [`Lent`] whose entry does not stand lent in this table, as one of another table can name. This table is unchanged; the refused `Lent` is dropped with the panic, so the table that issued it keeps its entry for its life.
     pub fn unlend(&mut self, lent: Lent) {
         let entry = self.lent(lent.entry);
         (entry.buffer, entry.held) = (Some(lent.buffer), false);
@@ -368,11 +371,11 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// `Stopped` once admission is closed, then `Invalid` as [`Limits::admits`] judges the request at `now_us`. A refusal returns the buffer to its entry, which is free again at the generation it had: no ticket names it.
+    /// `Stopped` once admission is closed, then `Invalid` as [`Limits::admits`] judges the request at `now_us`. A refusal returns the buffer to its entry, which is free again, last among the free ones, at the generation it had: no ticket names it.
     ///
     /// # Panics
     ///
-    /// For a [`Lent`] that names no entry this table lent, as one of another table can; nothing changed.
+    /// For a [`Lent`] whose entry does not stand lent in this table, as one of another table can name. This table is unchanged; the refused `Lent` is dropped with the panic, so the table that issued it keeps its entry for its life.
     pub fn put(
         &mut self,
         lent: Lent,
@@ -431,11 +434,19 @@ impl Table {
         now_us: u64,
     ) -> Result<Ticket, Refusal> {
         let lent = self.lend(now_us)?;
-        if matches!(request, Request::Put { .. }) {
+        let at = lent.entry;
+        let queued = if matches!(request, Request::Put { .. }) {
             self.unlend(lent);
-            return Err(Refusal::Invalid);
+            Err(Refusal::Invalid)
+        } else {
+            self.put(lent, key, request, intended_us, deadline_us, now_us)
+        };
+        if queued.is_err() {
+            // The refused loan was freed last among the free entries; it goes back first, where this call's lend found it.
+            self.free.unlink(&mut self.entries, at);
+            self.free.push_first(&mut self.entries, at);
         }
-        self.put(lent, key, request, intended_us, deadline_us, now_us)
+        queued
     }
 
     /// Reads and removes the terminal of `ticket`'s request at `now_us`. A request with no terminal at or after its deadline gets one here, stamped `now_us`, and that terminal is returned: `Expired`, or `NotStarted` for a put that still waits in its entry. A queued request never starts, and a driven one's later result is dropped.
@@ -472,11 +483,12 @@ impl Table {
     ///
     /// # Panics
     ///
-    /// For a [`Done`] that names no entry this table took a terminal from, as one of another table can; nothing changed.
+    /// For a [`Done`] whose entry does not stand taken in this table with a terminal that carried the buffer as this one does, as one of another table can name. This table is unchanged; the refused `Done` is dropped with the panic, so the table that issued it keeps its entry for its life.
     pub fn release(&mut self, done: Done) {
-        // ONE BUFFER: a taken terminal that carries the buffer left none in its entry.
+        // ONE BUFFER: a taken entry is held under the ticket of its request, and a taken terminal that carries the buffer left none in its entry.
         let entry = (self.entries.get_mut(done.entry as usize))
-            .filter(|entry| entry.held && entry.phase == Phase::Idle)
+            .filter(|entry| entry.held && entry.ticketed && entry.phase == Phase::Idle)
+            .filter(|entry| entry.carried == done.carried)
             .filter(|entry| !done.carried || entry.buffer.is_none())
             .expect("a Done returns to the table it was taken from");
         if done.carried {
@@ -545,6 +557,7 @@ impl Table {
         // ONE BUFFER: a queued request's buffer stands in its entry.
         let buffer = (entry.buffer.take()).expect("a queued entry holds its buffer");
         (entry.owed, entry.phase) = (Owed::Terminal, Phase::Driven);
+        entry.out = (buffer.as_ptr().addr(), buffer.len());
         let submit = Submit {
             key: entry.key,
             request: entry.request,
@@ -576,14 +589,15 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// `terminal` itself, whole, for a key that names no request its entry holds and for an entry that owes no terminal: nothing changed, nothing is counted, and the buffer the terminal holds stays with the polling side.
+    /// `terminal` itself, whole, for a key that names no request its entry holds, for an entry that owes no terminal, and for a terminal that carries another buffer than the one its request was started with: nothing changed, nothing is counted, and the buffer the terminal holds stays with the polling side.
     pub fn publish(
         &mut self,
         started: Started,
         terminal: Terminal,
         end_us: u64,
     ) -> Result<bool, Terminal> {
-        let owing = (self.started(started)).filter(|entry| entry.owed == Owed::Terminal);
+        let owing = (self.started(started))
+            .filter(|entry| entry.owed == Owed::Terminal && terminal.stands_at(entry.out));
         let Some(entry) = owing else {
             return Err(terminal);
         };
@@ -593,13 +607,18 @@ impl Table {
             entry.terminal = Some(terminal);
             return Ok(true);
         }
-        // The result is dropped. It counts as late unless its outcome is one of four: `Expired` or `Cancelled`, the same deadline or cancel, and `NotStarted` or `OwnerUnavailable`, an ending the driver wrote with no send call that reported a frame of the request taken.
-        let resultless = matches!(
-            terminal.outcome,
-            Outcome::Expired | Outcome::Cancelled | Outcome::NotStarted | Outcome::OwnerUnavailable
-        );
+        // The result is dropped, and it counts as late only where a reply of the owner decided it. `Expired` and `Cancelled` are the same deadline or cancel; `NotStarted` and `OwnerUnavailable` are endings the driver wrote with no send call that reported a frame of the request taken; an `Unknown` put ended with no reply that told its outcome; and a `Failed` get with no deciding endpoint ended in the engine. A `Failed` invalidate names no endpoint and counts: a later session's activation decided it.
+        let undecided = match terminal.outcome {
+            Outcome::Expired
+            | Outcome::Cancelled
+            | Outcome::NotStarted
+            | Outcome::OwnerUnavailable
+            | Outcome::Unknown => true,
+            Outcome::Failed => entry.request == Request::Get && terminal.endpoint.is_none(),
+            _ => false,
+        };
         entry.buffer = Some(terminal.into_buffer());
-        self.late_results += u64::from(!resultless);
+        self.late_results += u64::from(!undecided);
         Ok(false)
     }
 
@@ -619,13 +638,20 @@ impl Table {
         true
     }
 
-    /// Takes back the request [`next`](Self::next) handed out under `started`, which the polling side's driver did not take, with its buffer; the polling side owes nothing more for it. A request that is still pending waits in its entry again, ahead of every queued one, and the turn or the take that finds it there at its deadline ends it as a request that never started. One that a take at the deadline, a cancel or the stop ended meanwhile stays ended.
+    /// Takes back the request [`next`](Self::next) handed out under `started`, which the polling side's driver did not take, with its buffer; the polling side owes nothing more for it. A request that is still pending waits in its entry again, ahead of every queued one, also where it returns at or after its deadline, and the next terminal writer ends it as a request that never started: a take or a turn of the open table at or after its deadline writes `Expired`, the stop where it comes first `Stopped`, and each `NotStarted` for a put. One that a take at the deadline, a cancel or the stop ended meanwhile stays ended.
     ///
     /// # Errors
     ///
-    /// `submit` itself, whole, for a key that names no request its entry holds and for an entry whose start is not out: nothing changed.
+    /// `submit` itself, whole, with nothing changed: for a key that names no request its entry holds; for an entry whose start is not out; for a start whose admission was reported, which the driver took; and for a submit that is not the start's own by its key, its request, one of its three instants or its buffer.
     pub fn unstarted(&mut self, started: Started, submit: Submit) -> Result<(), Submit> {
-        let owing = (self.started(started)).filter(|entry| entry.owed == Owed::Terminal);
+        let owing = (self.started(started))
+            .filter(|entry| entry.owed == Owed::Terminal && entry.admitted_us.is_none())
+            .filter(|entry| (entry.key, entry.request) == (submit.key, submit.request))
+            .filter(|entry| {
+                (entry.intended_us, entry.attempted_us, entry.deadline_us)
+                    == (submit.intended_us, submit.attempted_us, submit.deadline_us)
+            })
+            .filter(|entry| entry.out == (submit.buffer.as_ptr().addr(), submit.buffer.len()));
         let Some(entry) = owing else {
             return Err(submit);
         };
@@ -633,7 +659,7 @@ impl Table {
         // ONE BUFFER: a start's buffer is its entry's own, and it comes home with the request.
         (entry.owed, entry.buffer) = (Owed::Nothing, Some(submit.buffer));
         if entry.phase == Phase::Driven {
-            (entry.phase, entry.admitted_us) = (Phase::Queued, None);
+            entry.phase = Phase::Queued;
             self.inbox.push_first(&mut self.entries, at);
             return Ok(());
         }
@@ -683,11 +709,11 @@ impl Table {
         }
     }
 
-    /// The entry a [`Lent`] of this table names: held, with no request, nothing owed and its buffer out.
+    /// The entry a [`Lent`] of this table names: held under no ticket, with no request, nothing owed and its buffer out.
     fn lent(&mut self, at: u32) -> &mut Entry {
-        // ONE BUFFER: a lent entry's buffer is with its `Lent`, so an entry in any other state was lent by another table or by none.
+        // ONE BUFFER: a lent entry's buffer is with its `Lent` and no ticket names the entry, so an entry in any other state, one held by its taken terminal among them, was lent by another table or by none.
         (self.entries.get_mut(at as usize))
-            .filter(|entry| entry.held && entry.phase == Phase::Idle)
+            .filter(|entry| entry.held && !entry.ticketed && entry.phase == Phase::Idle)
             .filter(|entry| entry.owed == Owed::Nothing && entry.buffer.is_none())
             .expect("a Lent returns to the table that lent it")
     }
@@ -732,7 +758,7 @@ impl Table {
         }
     }
 
-    /// Frees entry `at` once nothing of its last request stands: no request or unread terminal, no [`Lent`] or [`Done`] out, nothing owed by the polling side, and the buffer home. Each caller passes an entry that is in use.
+    /// Frees entry `at`, last among the free ones, once nothing of its last request stands: no request or unread terminal, no [`Lent`] or [`Done`] out, nothing owed by the polling side, and the buffer home. Each caller passes an entry that is in use.
     fn settle(&mut self, at: u32) {
         let entry = &mut self.entries[at as usize];
         let settled = entry.phase == Phase::Idle
@@ -750,7 +776,7 @@ impl Table {
             };
             entry.generation = next;
         }
-        self.free.push_first(&mut self.entries, at);
+        self.free.push(&mut self.entries, at);
     }
 }
 
