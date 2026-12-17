@@ -2256,3 +2256,312 @@ fn a_held_directory_s_lookup_reads_an_entry_by_type_and_holds_the_directory_it_f
         .expect("the directory read is removed by its name");
     assert!(!case.root.join("aside").exists());
 }
+
+fn linked(case: &Case) -> (super::HeldDir, PathBuf) {
+    let (dir, outside) = (case.root.join("dir"), case.root.join("outside"));
+    for made in [&dir, &outside, &outside.join("tree"), &dir.join("sub")] {
+        fs::create_dir(made).expect("a directory of the case");
+    }
+    fs::write(outside.join("file"), b"theirs\n").expect("a file outside");
+    fs::write(outside.join("tree/leaf"), b"leaf").expect("a file of the tree outside");
+    fs::write(dir.join("file"), b"ours").expect("a file of the held directory");
+    std::os::unix::fs::symlink(&outside, dir.join("link")).expect("a link to the directory");
+    std::os::unix::fs::symlink(outside.join("file"), dir.join("list")).expect("a link to the file");
+    let held = super::HeldDir::open(&dir).expect("the directory opens");
+    (held, outside)
+}
+
+#[test]
+fn a_held_directory_s_calls_act_on_a_link_at_a_name_and_leave_what_it_names() {
+    use std::ffi::OsStr;
+    let case = Case::new();
+    let (held, outside) = linked(&case);
+    let before = snapshot(&outside);
+    let code = |error: std::io::Error| error.raw_os_error();
+    assert_eq!(
+        held.subdirectory(OsStr::new("link"))
+            .map(drop)
+            .map_err(code),
+        Err(Some(libc::ENOTDIR)),
+        "the open of a link to a directory as a subdirectory"
+    );
+    assert_eq!(
+        held.regular(OsStr::new("list"))
+            .map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::InvalidData),
+        "the type of a link to a regular file"
+    );
+    assert!(
+        matches!(
+            held.opened(OsStr::new("list")),
+            Err(super::Unreadable::Symlink)
+        ),
+        "the open of a link to a regular file"
+    );
+    assert_eq!(
+        (
+            held.subdirectory(OsStr::new("file"))
+                .map(drop)
+                .map_err(code),
+            held.unlink(OsStr::new("sub")).map_err(code),
+            held.regular(OsStr::new("sub"))
+                .map_err(|error| error.kind()),
+        ),
+        (
+            Err(Some(libc::ENOTDIR)),
+            Err(Some(libc::EISDIR)),
+            Err(std::io::ErrorKind::InvalidData)
+        ),
+        "a regular file opened as a subdirectory, and a directory unlinked and read as a \
+         regular file"
+    );
+    let list = name("list");
+    assert_eq!(
+        (
+            trim_of(&held, &list).map_err(code),
+            append_to(&held, &list, b"ours\n").map_err(code)
+        ),
+        (Err(Some(libc::ELOOP)), Err(Some(libc::ELOOP))),
+        "the trim and the append of a list whose name holds a link"
+    );
+    let within = held
+        .subdirectory(OsStr::new("sub"))
+        .expect("the open of a directory")
+        .expect("the directory stands");
+    assert_eq!(
+        held.holds(OsStr::new("link"), &within).ok(),
+        Some(false),
+        "a link read as the directory `sub`"
+    );
+    assert_eq!(
+        held.make_dir(&name("link"))
+            .map(drop)
+            .map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::AlreadyExists),
+        "a directory made at a link's name"
+    );
+    assert_eq!(snapshot(&outside), before, "the directory the links name");
+    held.remove_tree(&name("link"))
+        .expect("the tree removal of a link");
+    held.unlink(OsStr::new("list"))
+        .expect("the unlink of a link");
+    let mut left = held.names().expect("the listing");
+    left.sort();
+    assert_eq!(left, ["file", "sub"], "the names behind both removals");
+    assert_eq!(snapshot(&outside), before, "the directory the links named");
+}
+
+#[test]
+fn a_held_directory_s_calls_take_one_entry_name_of_any_bytes() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let case = Case::new();
+    let (held, outside) = linked(&case);
+    let odd = OsString::from_vec(b"odd-\xff name".to_vec());
+    fs::write(case.root.join("dir").join(&odd), b"odd").expect("a file of no UTF-8 name");
+    let mut listed = held.names().expect("the listing");
+    listed.sort();
+    let expected = ["file", "link", "list"].map(OsString::from);
+    let expected = expected.into_iter().chain([odd.clone(), "sub".into()]);
+    assert_eq!(
+        listed,
+        expected.collect::<Vec<_>>(),
+        "every entry but `.` and `..`"
+    );
+    assert_eq!(held.regular(&odd).ok(), Some(true), "the odd name's type");
+    let opened = held.opened(&odd).expect("the odd name opens");
+    assert_eq!(opened.map(|opened| opened.len()), Some(3));
+    held.unlink(&odd).expect("the odd name is unlinked");
+    assert_eq!(held.regular(&odd).ok(), Some(false), "the name is vacant");
+    assert!(held.opened(&odd).expect("a vacant name").is_none());
+    held.unlink(&odd).expect("a vacant name counts as removed");
+    let absent = held.subdirectory(OsStr::new("absent"));
+    assert!(absent.expect("a vacant name").is_none());
+    let before = (snapshot(&case.root.join("dir")), snapshot(&outside));
+    let refused = Err(std::io::ErrorKind::InvalidInput);
+    for name in ["", ".", "..", "sub/..", "../outside", "/", "link/file"]
+        .map(OsStr::new)
+        .into_iter()
+        .chain([OsStr::from_bytes(b"fi\0le")])
+    {
+        let kind = |error: std::io::Error| error.kind();
+        let opened = match held.opened(name) {
+            Err(super::Unreadable::Io(error)) => Err(error.kind()),
+            other => Ok(other.is_ok()),
+        };
+        assert_eq!(
+            (
+                held.subdirectory(name).map(drop).map_err(kind),
+                held.regular(name).map(drop).map_err(kind),
+                opened.map(drop),
+                held.unlink(name).map_err(kind),
+                held.holds(name, &held).map(drop).map_err(kind),
+            ),
+            (refused, refused, refused, refused, refused),
+            "{name:?}"
+        );
+    }
+    let after = (snapshot(&case.root.join("dir")), snapshot(&outside));
+    assert_eq!(after, before, "the held directory and the one outside");
+}
+
+#[test]
+fn a_held_subdirectory_reaches_its_directory_whatever_takes_its_name() {
+    use std::ffi::OsStr;
+    let case = Case::new();
+    let (held, outside) = linked(&case);
+    let (sub, aside) = (case.root.join("dir/sub"), case.root.join("dir/aside"));
+    fs::write(sub.join("file"), b"ours").expect("a file of the subdirectory");
+    let within = held
+        .subdirectory(OsStr::new("sub"))
+        .expect("the open of a directory")
+        .expect("the directory stands");
+    assert_eq!(held.holds(OsStr::new("sub"), &within).ok(), Some(true));
+    fs::rename(&sub, &aside).expect("the subdirectory moves aside");
+    std::os::unix::fs::symlink(&outside, &sub).expect("a link takes its name");
+    let before = snapshot(&outside);
+    assert_eq!(
+        (
+            held.holds(OsStr::new("sub"), &within).ok(),
+            held.holds(OsStr::new("aside"), &within).ok(),
+            held.holds(OsStr::new("absent"), &within).ok(),
+        ),
+        (Some(false), Some(true), Some(false)),
+        "the name a link took, the name the directory moved to, and a vacant name"
+    );
+    assert_eq!(within.names().expect("its listing"), ["file"]);
+    let read = within.opened(OsStr::new("file")).expect("its file opens");
+    assert_eq!(read.map(|opened| opened.len()), Some(4));
+    within
+        .unlink(OsStr::new("file"))
+        .expect("its file is unlinked");
+    assert!(
+        !aside.join("file").exists(),
+        "the file of the held directory"
+    );
+    assert_eq!(snapshot(&outside), before, "the directory the link names");
+}
+
+fn trim_of(held: &super::HeldDir, list: &super::Name) -> std::io::Result<()> {
+    match held.listed(list)? {
+        Some(mut opened) => opened.trim(1 << 20),
+        None => Ok(()),
+    }
+}
+
+fn append_to(held: &super::HeldDir, list: &super::Name, bytes: &[u8]) -> std::io::Result<()> {
+    held.list(list)?.append(bytes)
+}
+
+#[test]
+fn a_held_list_is_trimmed_and_appended_beneath_its_directory() {
+    use std::io::Write;
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.state).expect("the directory opens");
+    let (list, path) = (name("list"), case.state.join("list"));
+    trim_of(&held, &list).expect("the trim of a vacant name");
+    assert!(!path.exists(), "a trim makes no file");
+    let (appended, created) = scripted([], || append_to(&held, &list, b"first\n"));
+    appended
+        .expect("the append returns")
+        .expect("the append that creates the list");
+    let mode = fs::metadata(&path)
+        .expect("the list's status")
+        .permissions();
+    assert_eq!(mode.mode() & 0o7777, 0o600, "the mode of a created list");
+    let mut cut = fs::OpenOptions::new().append(true).open(&path);
+    let written = cut.as_mut().map(|cut| cut.write_all(b"a cut rec"));
+    assert!(matches!(written, Ok(Ok(()))), "premise: a partial record");
+    trim_of(&held, &list).expect("the trim of a partial record");
+    assert_eq!(fs::read(&path).ok().as_deref(), Some(b"first\n".as_slice()));
+    let (appended, joined) = scripted([], || append_to(&held, &list, b"second\n"));
+    appended
+        .expect("the append returns")
+        .expect("the append to a list that holds a record");
+    let syncs = |reached: &[Step]| reached.iter().filter(|step| **step == Step::Sync).count();
+    assert_eq!(
+        (syncs(&created), syncs(&joined)),
+        (2, 1),
+        "the syncs of an append to an empty list, which syncs the held directory behind the \
+         file, and of an append to a list that holds a record"
+    );
+    let synced = joined.iter().position(|step| *step == Step::Sync);
+    let fault = (synced.expect("the file's sync"), Outcome::Errno(libc::EIO));
+    let (failed, _) = scripted([fault], || append_to(&held, &list, b"third\n"));
+    assert_eq!(
+        failed.map(|failed| failed.map_err(|error| error.raw_os_error())),
+        Some(Err(Some(libc::EIO))),
+        "an append whose sync fails"
+    );
+    assert_eq!(
+        fs::read(&path).ok().as_deref(),
+        Some(b"first\nsecond\n".as_slice()),
+        "the list behind two appends and an append that failed"
+    );
+}
+
+#[test]
+fn a_held_directory_makes_and_removes_a_tree_beneath_itself() {
+    use std::ffi::OsStr;
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.state).expect("the directory opens");
+    let tree = case.state.join("tree");
+    let made = held.make_dir(&name("tree")).expect("the directory is made");
+    let mode = fs::metadata(&tree).expect("its status").permissions();
+    assert_eq!(mode.mode() & 0o7777, 0o700, "the mode of a made directory");
+    assert_eq!(held.holds(OsStr::new("tree"), &made).ok(), Some(true));
+    made.replace(&name("leaf"), b"leaf")
+        .expect("a file is written through the returned handle");
+    made.make_dir(&name("deep"))
+        .expect("a directory is made through the returned handle");
+    assert_eq!(
+        fs::read(tree.join("leaf")).ok().as_deref(),
+        Some(&b"leaf"[..])
+    );
+    assert_eq!(
+        held.make_dir(&name("tree"))
+            .map(drop)
+            .map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::AlreadyExists),
+        "a directory made at a name that holds one"
+    );
+    assert!(
+        tree.join("deep").is_dir(),
+        "the standing directory's entries"
+    );
+    fs::write(case.state.join("plain"), b"plain").expect("a file beside the tree");
+    assert_eq!(
+        held.remove_tree(&name("plain"))
+            .map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENOTDIR)),
+        "the tree removal of a regular file"
+    );
+    held.remove_tree(&name("tree"))
+        .expect("the tree is removed");
+    held.remove_tree(&name("tree"))
+        .expect("a vacant name counts as removed");
+    let left = held.names().expect("the listing");
+    assert_eq!(left, ["plain"], "the entries behind the removals");
+}
+
+#[test]
+fn a_held_type_read_returns_the_error_of_its_status_query() {
+    use std::ffi::OsStr;
+    let case = Case::new();
+    let (held, _) = linked(&case);
+    let vacant = held.regular(OsStr::new("absent"));
+    assert_eq!(vacant.ok(), Some(false), "a vacant name");
+    let (read, reached) = scripted([], || held.regular(OsStr::new("file")));
+    assert_eq!(read.map(|read| read.ok()), Some(Some(true)));
+    let status = reached.iter().position(|step| *step == Step::Stat);
+    let fault = (
+        status.expect("the status query"),
+        Outcome::Errno(libc::ENOENT),
+    );
+    let (faulted, _) = scripted([fault], || held.regular(OsStr::new("file")));
+    assert_eq!(
+        faulted.map(|read| read.map_err(|error| error.raw_os_error())),
+        Some(Err(Some(libc::ENOENT))),
+        "the type of an entry whose status query reports no entry behind its open"
+    );
+}

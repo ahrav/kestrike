@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 //! Each `<family>_run_recorded.json` holds starts of `quint/check.py` on the cases of one of the
-//! families report, saturation, watermark and window, recorded at the commit [`RECORDED`]: one
+//! families report, saturation, watermark and window: one
 //! start for each case, one that names every case, and one for each probe that
 //! [`probes::Declared::probes`] selects for the family. A probe's report or signal makes its case
 //! fail. A test case starts `bash scripts/tool.sh quint-check` on the same words in a Git tree of
@@ -19,9 +19,11 @@ mod state;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::red_green::tree::blob_id;
 
 use state::State;
@@ -30,9 +32,18 @@ const TOOL: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const LIMIT: Duration = Duration::from_secs(120);
 /// `RUNNER` identifies the `quint/check.py` blob used to record every row.
 const RUNNER: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
-/// `RECORDED` is the commit whose `quint/check.py`, family modules and models the recorder ran.
 const RECORDED: &str = "57a616d90502a5e3190b1b9ce86f0e464dc7a792";
+const FROZEN: &str = "89124748728a9a149164b043544583082d89f2f3";
+const OVER: &str = "0bfaba22bc25f1423b80b7ae1a0d2228402707c0";
 const PYTHON: &str = "3.9.25";
+const RECORDER: &str = "e488fa5f19571f5b12a2fad06a333a9815b9264384c79fd831033272c932d99d";
+const OVER_RECORDER: &str = "4a4b8011480cdd1e2c6ab918199bbb0ba10beb7ac0e39204a6a7b4425964c3b5";
+/// [`overlay`] requires `over.step` to be `STEP`.
+const STEP: &str = "step 6 of command";
+/// [`overlay`] requires the recorder's text to hold `CLEAN`, its check of a clean checkout.
+const CLEAN: &str = r#"if git("status", "--porcelain"):"#;
+/// [`overlay`] requires a head's `over` to name the blobs of the sweep recording `SWEEP`.
+const SWEEP: &str = include_str!("../../src/quint_check/sweep_recorded.json");
 
 /// The `quint` stand-in logs its working directory, `PATH`, `TMPDIR`, `LC_ALL`, `PROBE`, `REPORT`,
 /// executable path and arguments, and writes `$report` to standard error on normal completion. It
@@ -67,6 +78,9 @@ struct Family {
     runs: &'static str,
     declared: &'static str,
     rows: usize,
+    recorded: &'static str,
+    over: Option<&'static str>,
+    recorder: &'static str,
 }
 
 const FAMILIES: [Family; 4] = [
@@ -75,24 +89,36 @@ const FAMILIES: [Family; 4] = [
         runs: include_str!("report_run_recorded.json"),
         declared: include_str!("../../src/quint_check/report_recorded.json"),
         rows: 89,
+        recorded: RECORDED,
+        over: None,
+        recorder: RECORDER,
     },
     Family {
         name: "saturation",
         runs: include_str!("saturation_run_recorded.json"),
         declared: include_str!("../../src/quint_check/saturation_recorded.json"),
         rows: 54,
+        recorded: RECORDED,
+        over: None,
+        recorder: RECORDER,
     },
     Family {
         name: "watermark",
         runs: include_str!("watermark_run_recorded.json"),
         declared: include_str!("../../src/quint_check/watermark_recorded.json"),
-        rows: 94,
+        rows: 178,
+        recorded: FROZEN,
+        over: Some(OVER),
+        recorder: OVER_RECORDER,
     },
     Family {
         name: "window",
         runs: include_str!("window_run_recorded.json"),
         declared: include_str!("../../src/quint_check/window_recorded.json"),
         rows: 96,
+        recorded: RECORDED,
+        over: None,
+        recorder: RECORDER,
     },
 ];
 
@@ -169,6 +195,8 @@ struct Row<'a> {
     stderr: &'a str,
     /// The class and the sentence of the script's refusal.
     refusal: Option<(&'a str, &'a str)>,
+    /// [`checked`] sets `native` to [`probes::Probe::native`] for each row of a probe.
+    native: Option<String>,
     files: BTreeMap<&'a str, Entry<'a>>,
 }
 
@@ -237,6 +265,7 @@ impl<'a> Row<'a> {
             stdout: text(row, "stdout")?,
             stderr: text(row, "stderr")?,
             refusal,
+            native: None,
             files,
         })
     }
@@ -299,9 +328,20 @@ struct Corpus<'a> {
 /// module's stand-ins.
 fn provenance(family: &Family, head: &Object, declared: &Value) -> Result<(), String> {
     let commit = text(head, "commit")?;
-    if commit != RECORDED {
+    if commit != family.recorded {
         return Err(format!(
-            "the rows were recorded at {commit}, where {RECORDED} stands"
+            "the rows were recorded at {commit}, where {} stands",
+            family.recorded
+        ));
+    }
+    let over = match head.get("over") {
+        Some(over) => Some(text(object(over)?, "commit")?),
+        None => None,
+    };
+    if over != family.over {
+        return Err(format!(
+            "the rows name the second commit {over:?}, where {:?} stands",
+            family.over
         ));
     }
     let named = object(member(object(declared)?, "recorded")?)?;
@@ -351,7 +391,133 @@ fn provenance(family: &Family, head: &Object, declared: &Value) -> Result<(), St
             "recorded.model is blob {held}, where the head names another"
         ));
     }
+    if family.over.is_some() {
+        overlay(family, head, swept()?)?;
+    }
+    if hexdigest(text(head, "recorder")?.as_bytes()) != family.recorder {
+        return Err("recorded.recorder is another text than the family's recorder".into());
+    }
     Ok(())
+}
+
+/// `invocation` returns the exact text [`overlay`] requires for a head's `command`.
+fn invocation(family: &str, base: &str, over: &str, blobs: &[(&str, &str)]) -> String {
+    let paths: Vec<&str> = blobs.iter().map(|(path, _)| *path).collect();
+    let pinned: Vec<String> = blobs
+        .iter()
+        .map(|(path, blob)| format!("{path} {blob}"))
+        .collect();
+    format!(
+        "1. A new checkout TREE at the base {base}. \
+         2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
+         over.changed, the text of its blob of over.blobs written at that path: the model's text \
+         is the head's model, and the check program's is the lines of \
+         crates/kestrike-tools/src/quint_check/{family}_check_recorded.json, each with a line \
+         feed behind it. \
+         3. In TREE, `git hash-object PATH` gives the blob over.blobs names for each path: \
+         {pinned}. \
+         4. In TREE, `git add -A` and `git commit` make the overlay tree's commit, at which \
+         `git status --porcelain` prints nothing: the recorder's check of a clean checkout \
+         passes on the tree its rows come from. \
+         5. `LC_ALL=C.UTF-8 python3 -I -B record.py TREE <new directory> {family}`, in an empty \
+         working directory outside every checkout, with record.py the text of recorder. \
+         6. The head the recorder prints names the overlay tree's commit under commit and holds \
+         no over: this step sets commit to the base, lays over behind it and sets command to \
+         this text.",
+        paths = paths.join(" "),
+        pinned = pinned.join(", "),
+    )
+}
+
+/// `overlay` validates the `over` and the `command` of `head` against the head's commit, blobs
+/// and recorder, and against `sweep`, the `over` of the sweep recording.
+fn overlay(family: &Family, head: &Object, sweep: &Object) -> Result<(), String> {
+    let over = object(member(head, "over")?)?;
+    let paths = array(over, "paths")?
+        .iter()
+        .map(string)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut blobs = Vec::new();
+    for (path, blob) in object(member(over, "blobs")?)?.iter() {
+        let path = path
+            .to_str()
+            .ok_or("over.blobs names a path that is no UTF-8")?;
+        blobs.push((path, string(blob)?));
+    }
+    if !blobs.iter().map(|(path, _)| path).eq(&paths) {
+        return Err("over.blobs names other paths than over.paths".into());
+    }
+    for path in array(over, "changed")? {
+        let path = string(path)?;
+        if !paths.contains(&path) {
+            return Err(format!(
+                "over.changed names {path}, which over.paths does not list"
+            ));
+        }
+    }
+    if over.len() != 5 {
+        return Err("recorded.over holds other members than its five".into());
+    }
+    for (path, own) in object(member(head, "blobs")?)?.iter() {
+        let own = string(own)?;
+        match blobs.iter().find(|(named, _)| *path == *named) {
+            Some((_, blob)) if *blob == own => (),
+            Some((_, blob)) => {
+                return Err(format!(
+                    "over.blobs names {path} as blob {blob}, where the head's blobs name {own}"
+                ));
+            }
+            None => return Err(format!("over.blobs names no blob of {path}")),
+        }
+    }
+    let step = text(over, "step")?;
+    if step != STEP {
+        return Err(format!(
+            "over.step reads {step:?}, where {STEP:?} writes the member"
+        ));
+    }
+    let recorder = text(head, "recorder")?;
+    if !recorder.contains(CLEAN) {
+        return Err("recorded.recorder holds no check of a clean checkout".into());
+    }
+    if recorder.contains("\"over\"") {
+        return Err("recorded.recorder writes a member over".into());
+    }
+    let stated = invocation(
+        family.name,
+        text(head, "commit")?,
+        text(over, "commit")?,
+        &blobs,
+    );
+    if text(head, "command")? != stated {
+        return Err(
+            "recorded.command is not the invocation that the head's commit and over give".into(),
+        );
+    }
+    for key in ["commit", "paths", "blobs", "changed"] {
+        if member(over, key)? != member(sweep, key)? {
+            return Err(format!("over.{key} is not the sweep recording's"));
+        }
+    }
+    Ok(())
+}
+
+fn over_of(recording: &str) -> Result<Object, String> {
+    let Ok(Value::Object(mut whole)) = json::parse_unique(recording) else {
+        return Err("the sweep recording is no JSON object".into());
+    };
+    let Some(Value::Object(mut head)) = whole.remove("recorded") else {
+        return Err("the sweep recording holds no head".into());
+    };
+    match head.remove("over") {
+        Some(Value::Object(over)) => Ok(over),
+        _ => Err("the sweep recording's head holds no over".into()),
+    }
+}
+
+pub(crate) fn swept() -> Result<&'static Object, String> {
+    static OVER: LazyLock<Result<Object, String>> = LazyLock::new(|| over_of(SWEEP));
+    OVER.as_ref().map_err(String::clone)
 }
 
 /// `checked` reads `document` as the family's corpus.
@@ -373,7 +539,7 @@ fn checked<'a>(family: &Family, document: &'a Value) -> Result<Corpus<'a>, Strin
     if entries.is_empty() {
         return Err(format!("{name}: the document holds no row"));
     }
-    let rows = entries
+    let mut rows = entries
         .iter()
         .map(Row::read)
         .collect::<Result<Vec<_>, _>>()?;
@@ -466,6 +632,10 @@ fn checked<'a>(family: &Family, document: &'a Value) -> Result<Corpus<'a>, Strin
         }
         row.recorded(name, rule == "stopped runner")?;
     }
+    let probed = rows.iter_mut().skip(passing.len() + 1);
+    for (row, probe) in probed.zip(&probes) {
+        row.native = Some(probe.native.clone());
+    }
     Ok(Corpus {
         family: name,
         model: text(head, "model")?,
@@ -525,6 +695,34 @@ fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_saturation_row() 
 #[test]
 fn the_tool_gives_the_script_s_exit_streams_and_files_on_every_watermark_row() {
     whole(&FAMILIES[2]);
+}
+
+#[test]
+fn the_tool_s_sentence_departs_from_the_script_s_on_the_two_trace_length_rows_of_a_watermark_twin()
+{
+    let mut departed = Vec::new();
+    for family in &FAMILIES {
+        let document = parsed(family);
+        let corpus = checked(family, &document).expect("the document is the family's corpus");
+        for row in &corpus.rows {
+            match (row.native.as_deref(), row.refusal) {
+                (Some(native), Some((_, sentence))) if native != sentence => {
+                    departed.push((row.label.to_owned(), native.to_owned(), sentence.to_owned()));
+                }
+                (None, Some(_)) => panic!("{}: a refusing row holds no native sentence", row.label),
+                _ => (),
+            }
+        }
+    }
+    let twin = "watermark-run-older-behind-the-clear-reached";
+    let wanted = [("late", 11), ("early", 9)].map(|(probe, states)| {
+        let native = format!(
+            "{twin}: the violation's trace holds {states} states, not states 1 to 10 in order"
+        );
+        let script = format!("{native}, which end at its recipe's last action");
+        (format!("{twin}/{probe}"), native, script)
+    });
+    assert_eq!(departed, wanted);
 }
 
 #[test]

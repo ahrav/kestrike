@@ -47,6 +47,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+mod batch;
 mod cell;
 mod gated;
 mod io2;
