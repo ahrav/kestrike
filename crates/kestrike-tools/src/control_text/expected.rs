@@ -23,7 +23,8 @@
 //! Rust source below `crates` holds such a byte. The case also fails where a `#[path]` attribute
 //! of such a source names another file than a `.rs` file below `crates` or spells its path with
 //! a backslash, which the compiler can decode and the reader takes as written, where a Rust
-//! source other than the root of a crate opens with an interpreter line, and where a link
+//! source other than the root of a crate opens with an interpreter line, where the interpreter
+//! line of a crate's root opens a comment or a literal that runs on below it, and where a link
 //! to a directory stands there, so a root or a module file that those sources name is a source
 //! the case reads. Two kinds of module file stay outside it: one that a `#[path]` attribute of
 //! an included sibling of another extension names, and one below an inline module whose own

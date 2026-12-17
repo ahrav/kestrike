@@ -662,7 +662,9 @@ fn stays_below(depth: usize, path: &str) -> bool {
 /// `#[path]` attribute that names no `.rs` file below `directory`, through which a source
 /// outside this scan would come under the reader; a source other than the root of a crate that
 /// opens with an interpreter line, which stands at no file's head where a root includes the
-/// source; and a link to a directory, which the scan
+/// source; the root of a crate whose interpreter line opens a comment or a literal that runs
+/// on below it, where the reader's mask of the root, which reads the line, parts from the
+/// compiler's; and a link to a directory, which the scan
 /// does not enter. Each line opens with the path below `directory`. A link to a file is read.
 fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
     let mut pending = vec![directory.to_owned()];
@@ -689,8 +691,15 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
                 let root = depth == 2
                     && below.parent().is_some_and(|source| source.ends_with("src"))
                     && (below.ends_with("lib.rs") || below.ends_with("main.rs"));
-                if !root && text[..shebang_end(&text)].contains('#') {
-                    held.push(format!("{shown}: an interpreter line"));
+                let line = shebang_end(&text);
+                if text[..line].contains('#') {
+                    if !root {
+                        held.push(format!("{shown}: an interpreter line"));
+                    } else if rust_text::code(&text)[line..] != rust_text::code(&text[line..]) {
+                        held.push(format!(
+                            "{shown}: an interpreter line that opens a comment or a literal"
+                        ));
+                    }
                 }
                 for named in path_overrides(&text) {
                     if !stays_below(depth, named) {
@@ -713,7 +722,10 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// that those sources name is such a source, since no `#[path]` attribute of theirs names
 /// another file and no link to a directory stands there. The read also takes the interpreter
 /// line of an included file for a line of its root, so the case holds that no Rust source there
-/// but the root of a crate opens with one. A module file that a `#[path]` attribute of an
+/// but the root of a crate opens with one. The reader masks a root with its interpreter line,
+/// which the compiler discards, so the case also holds that no root's interpreter line opens a
+/// comment or a literal that runs on below it: there the walk, the splice and the selection
+/// would read another text than the compiler. A module file that a `#[path]` attribute of an
 /// included sibling of another extension names, and one below an inline module whose own
 /// `#[path]` names a directory, stay outside the case.
 #[test]
@@ -733,7 +745,8 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// the directory is not, and neither is one spelled in a comment or in a string. A source that
 /// opens with an interpreter line is named where it is no root of a crate, also one that bears
 /// a root's name in a directory `src` deeper below the crate; an inner attribute at
-/// a file's head is no such line. A link to a
+/// a file's head is no such line. The root of a crate is named where its interpreter line opens
+/// a comment that runs on below it, and a root with a line that opens none is not. A link to a
 /// directory is named and not entered, and a link to a file is read as the file.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
@@ -762,9 +775,17 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     ] {
         fs::write(source.join(name), text).unwrap();
     }
+    let other = top.0.join("j/src");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(
+        other.join("main.rs"),
+        "#!/usr/bin/env tool /*\n*/ fn main() {}\n",
+    )
+    .unwrap();
     std::os::unix::fs::symlink(top.0.join("k"), top.0.join("linked")).unwrap();
     std::os::unix::fs::symlink(source.join("last.rs"), source.join("again.rs")).unwrap();
     let held = [
+        "j/src/main.rs: an interpreter line that opens a comment or a literal",
         "k/src/again.rs: byte 9",
         "k/src/last.rs: byte 9",
         "k/src/lib.rs: byte 9",
@@ -779,6 +800,6 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (9, held.map(str::to_owned).to_vec())
+        (10, held.map(str::to_owned).to_vec())
     );
 }
