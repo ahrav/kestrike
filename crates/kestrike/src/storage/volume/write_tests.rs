@@ -540,8 +540,8 @@ const REFILLED: &str = "behind the refill";
 /// placement windows of [`WINDOW`] slots, and a keyed reservation takes the lowest free slot of the window its
 /// key's fingerprint names. The keyed hash therefore decides whether fill A's slot is the one behind the
 /// neighbour's and whether a refill under another key takes fill A's slot again. Each pair fixes one layout. The
-/// scenario's premises on it are two: where fill A's slot lies against the neighbour's, and whether fill B takes
-/// fill A's slot again.
+/// scenario's premises on it are three: where fill A's slot lies against the neighbour's, whether fill B takes
+/// fill A's slot again, and that the neighbour's slot lies below fill B's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layout {
     /// The neighbour's key, fill A's key and the other key name one window: fill A's slot is the one behind the
@@ -1147,8 +1147,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     // Step 4.
     let before = ahead.unwrap_or_else(|| snapshot(&dev, AHEAD));
 
-    // Step 5. The byte the device is scripted to land the held command's bytes from: the extent's first, under the
-    // off-range control the first behind the command's range, and none in the failed arm.
+    // Step 5. The byte the device is scripted to land the held command's bytes from: the extent's first in the
+    // written arm, none in the failed arm, and the first behind the command's range under the off-range control.
     let scripted = match late {
         Late::Written => Some(extent.start),
         Late::Failed => {
