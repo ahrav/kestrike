@@ -6698,7 +6698,7 @@ const CASES: [Case; 26] = [
         row: "unit-data-content",
         mark: Mark::Planted(Walk {
             touched: Touched::Units(&[2]),
-            apply: |written, _| written.plant(2, |payload, _, _| payload[4] = 1),
+            apply: |written, _| written.plant(2, |payload, _, _| payload[6] = 1),
             shows: (OPEN, [43, 9, 43, 0], Form::Installs),
             class: |shown| shown.warm.first_damage == Some(UnitDamage::Content { unit: 2 }),
         }),
@@ -6722,7 +6722,7 @@ const CASES: [Case; 26] = [
         row: "unit-0-counts",
         mark: Mark::Planted(Walk {
             touched: Touched::Units(&[0]),
-            apply: |written, _| written.plant(0, |payload, _, _| payload[20] = 1),
+            apply: |written, _| written.plant(0, |payload, _, _| payload[20] = 2),
             shows: (STALE, [0, 0, 52, 52], Form::Drop),
             class: |shown| shown.warm.first_damage == Some(UnitDamage::Content { unit: 0 }),
         }),

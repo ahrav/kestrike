@@ -491,12 +491,13 @@ fn the_estimate_charges_the_guards_buffers_the_bound_every_routing_keeps() {
     for units in [1, 2, 2001] {
         for destinations in [1, 9, 69] {
             assert_eq!(
-                guard_buffers(units as u32, &limits, destinations),
+                guard_buffers((units as u32, units as u32), &limits, destinations),
                 guard_bound(units, &limits, destinations),
                 "{units} units over {destinations} destinations"
             );
             let estimate = |limits: &LoadLimits| {
-                SlotDecode::bytes(units as u32, limits, destinations, (0, 0)).unwrap() as u128
+                SlotDecode::bytes((units as u32, units as u32), limits, destinations, (0, 0))
+                    .unwrap() as u128
             };
             assert_eq!(
                 estimate(&limits) - estimate(&small),
@@ -530,7 +531,13 @@ fn a_full_slot_decode_holds_exact_chunks_within_the_charge() {
     ] {
         let (layout, ck, bytes) = slot_image(entries, false);
         let charge = |windows| {
-            SlotDecode::bytes(ck.units, &limits, 4, (windows, READ_LEN as usize)).unwrap()
+            SlotDecode::bytes(
+                (ck.units, layout.slot_units),
+                &limits,
+                4,
+                (windows, READ_LEN as usize),
+            )
+            .unwrap()
         };
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
@@ -601,7 +608,13 @@ fn a_decode_whose_extents_reach_every_destination_holds_its_cap_within_the_charg
         ..load_limits(count)
     };
     let (layout, ck, bytes) = slot_image(&entries, false);
-    let charge = SlotDecode::bytes(ck.units, &limits, 64, (WINDOWS, READ_LEN as usize)).unwrap();
+    let charge = SlotDecode::bytes(
+        (ck.units, layout.slot_units),
+        &limits,
+        64,
+        (WINDOWS, READ_LEN as usize),
+    )
+    .unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut reader = SlotReader::new(
@@ -1804,14 +1817,19 @@ fn the_reader_refuses_a_slot_outside_the_layout_or_past_the_budget() {
         "a layout whose bytes pass u64, before the budget"
     );
     let bytes = SlotDecode::bytes(
-        ck.units,
+        (ck.units, layout.slot_units),
         &load_limits(entries.len()),
         4,
         (WINDOWS, READ_LEN as usize),
     )
     .unwrap();
     let limits = load_limits(entries.len());
-    let past = SlotDecode::bytes(ck.units, &limits, 4, (usize::MAX, usize::MAX));
+    let past = SlotDecode::bytes(
+        (ck.units, layout.slot_units),
+        &limits,
+        4,
+        (usize::MAX, usize::MAX),
+    );
     assert_eq!(past, None, "an estimate past u128 is refused");
     assert_eq!(reader(&layout, ck, &EngineBudget::new(bytes)), Ok(()));
     assert_eq!(
@@ -4515,8 +4533,13 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
         let levels = dense_levels(kind, count, &limits);
         let (layout, ck, ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
         let blocks = ancestry[0].end;
-        let charge = SlotDecode::bytes(ck.units, &limits, shards, (WINDOWS, READ_LEN as usize))
-            .unwrap()
+        let charge = SlotDecode::bytes(
+            (ck.units, layout.slot_units),
+            &limits,
+            shards,
+            (WINDOWS, READ_LEN as usize),
+        )
+        .unwrap()
             + replay_bytes(blocks).unwrap();
         let reader = |budget: &EngineBudget| {
             SlotReader::new(
@@ -4542,8 +4565,13 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
         let end = first + u64::from(ck.units) * IO_UNIT as u64;
         let held = ((end - 1) / READ_LEN - first / READ_LEN + 1) as usize;
         assert!(held < WINDOWS, "the slot spans {held} windows");
-        let reached = SlotDecode::bytes(ck.units, &limits, shards, (held, READ_LEN as usize))
-            .unwrap()
+        let reached = SlotDecode::bytes(
+            (ck.units, layout.slot_units),
+            &limits,
+            shards,
+            (held, READ_LEN as usize),
+        )
+        .unwrap()
             + replay_bytes(blocks).unwrap();
         // In order, the replay lands before any slot window; at random, between them; with destination jobs held
         // until every read landed, after every slot window, which then reach their seals unclassified.

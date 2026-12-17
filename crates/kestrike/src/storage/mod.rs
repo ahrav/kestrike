@@ -1269,6 +1269,10 @@ pub(crate) use recovery::checkpoint::{
     SEAL_REFUSED as RECOVERY_SEAL_REFUSED, SKIP_UNCLASSIFIED as RECOVERY_SKIP_UNCLASSIFIED,
     WINDOW_PANIC as RECOVERY_WINDOW_PANIC,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::checkpoint::{
+    READ_FORM as CHECKPOINT_READ_FORM, WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
+};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

@@ -1364,10 +1364,15 @@ impl SlotReader {
             })
             .ok_or(ReaderRefusal::Slot)?;
         let windows = (WINDOWS, read_len as usize);
-        SlotDecode::bytes(named.units, limits, destinations, windows)
-            .zip(replay_bytes(blocks))
-            .and_then(|(slot, suffix)| slot.checked_add(suffix))
-            .ok_or(ReaderRefusal::Memory)
+        SlotDecode::bytes(
+            (named.units, layout.slot_units),
+            limits,
+            destinations,
+            windows,
+        )
+        .zip(replay_bytes(blocks))
+        .and_then(|(slot, suffix)| slot.checked_add(suffix))
+        .ok_or(ReaderRefusal::Memory)
     }
 
     /// A reader of `named`'s slot under `layout` and of the suffixes of `ancestry` from `cut`, the record's

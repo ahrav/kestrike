@@ -29,6 +29,7 @@ pub enum Family {
     RecordHeader,
     /// A recovery metadata block on a cache volume.
     RecoveryBlock,
+    CheckpointUnit,
     /// The store client's watermark log on the host.
     Watermark,
     /// The signed attachment assignment.
@@ -57,7 +58,7 @@ pub enum Family {
 }
 
 impl Family {
-    pub const COUNT: usize = 21;
+    pub const COUNT: usize = 22;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -70,6 +71,7 @@ impl Family {
         Self::Activation,
         Self::RecordHeader,
         Self::RecoveryBlock,
+        Self::CheckpointUnit,
         Self::Watermark,
         Self::Assignment,
         Self::Frame,
@@ -99,6 +101,7 @@ impl Family {
             activation,
             record_header,
             recovery_block,
+            checkpoint_unit,
             watermark,
             assignment,
             frame,
@@ -122,6 +125,7 @@ impl Family {
             Self::Activation => activation,
             Self::RecordHeader => record_header,
             Self::RecoveryBlock => recovery_block,
+            Self::CheckpointUnit => checkpoint_unit,
             Self::Watermark => watermark,
             Self::Assignment => assignment,
             Self::Frame => frame,
@@ -250,6 +254,16 @@ impl FormatSet {
                     writes: (atomic, atomic),
                 }
             }
+            Family::CheckpointUnit => Versions {
+                reads: (
+                    crate::storage::CHECKPOINT_WRITTEN_FORM,
+                    crate::storage::CHECKPOINT_READ_FORM,
+                ),
+                writes: (
+                    crate::storage::CHECKPOINT_WRITTEN_FORM,
+                    crate::storage::CHECKPOINT_WRITTEN_FORM,
+                ),
+            },
             Family::Watermark => Versions::one(version(crate::storage::store::WATERMARK_FORMAT)),
             Family::Assignment => Versions::one(assignment::VERSION),
             Family::Frame => Versions::one(version(crate::net::VERSION)),

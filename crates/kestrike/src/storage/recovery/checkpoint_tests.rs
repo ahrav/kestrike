@@ -208,7 +208,15 @@ impl Fed {
 
     pub(crate) fn of_sectored(units: usize, capture: u32) -> Self {
         let write = crate::storage::device::BlockWrite::Sealed;
-        Self::reading_under(write, units, limits(), 4, (SESSION, capture))
+        Self::reading_under(write, units, (limits(), 0), 4, (SESSION, capture))
+    }
+
+    pub(crate) fn in_slot(
+        write: crate::storage::device::BlockWrite,
+        (units, slot_units): (usize, u32),
+        (reader, capture): (u64, u32),
+    ) -> Self {
+        Self::reading_under(write, units, (limits(), slot_units), 4, (reader, capture))
     }
 
     fn reading(
@@ -218,16 +226,20 @@ impl Fed {
         reader: (u64, u32),
     ) -> Self {
         let write = crate::storage::device::BlockWrite::Atomic;
-        Self::reading_under(write, units, limits, destinations, reader)
+        Self::reading_under(write, units, (limits, 0), destinations, reader)
     }
 
     fn reading_under(
         write: crate::storage::device::BlockWrite,
         units: usize,
-        limits: super::LoadLimits,
+        (limits, slot_units): (super::LoadLimits, u32),
         destinations: usize,
         (reader, capture): (u64, u32),
     ) -> Self {
+        let prefix = crate::failover::records::Layout {
+            slot_units,
+            ..no_suffix()
+        };
         let decode = SlotDecode::new(
             (Crc32c::detect(), write),
             checkpoint(capture),
@@ -235,7 +247,7 @@ impl Fed {
             reader,
             limits,
             routing(destinations),
-            (no_suffix(), 0, &[]),
+            (prefix, 0, &[]),
         )
         .unwrap();
         Self {
@@ -731,7 +743,9 @@ fn a_full_slot_decoded_in_reverse_peaks_within_its_charged_bytes() {
         let units = encode(Crc32c::detect(), checkpoint(5), &full, u32::MAX).unwrap();
         assert_eq!(units.len(), data_units + 1, "every data unit is full");
         let held = (units.len(), UNIT_LEN);
-        let charged = SlotDecode::bytes(units.len() as u32, &limits(), 4, held).unwrap();
+        let charged =
+            SlotDecode::bytes((units.len() as u32, units.len() as u32), &limits(), 4, held)
+                .unwrap();
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
         let load = decode(&units, (0..units.len()).rev()).finish();
@@ -757,7 +771,7 @@ fn a_one_unit_slot_whose_unit_is_damaged_peaks_within_its_charged_bytes() {
     assert_eq!(units.len(), 1);
     let mut torn = units.clone();
     torn[0][UNIT_LEN - 1] ^= 1;
-    let charged = SlotDecode::bytes(1, &limits(), 4, (1, UNIT_LEN)).unwrap();
+    let charged = SlotDecode::bytes((1, 1), &limits(), 4, (1, UNIT_LEN)).unwrap();
     for unread in [false, true] {
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
@@ -808,7 +822,7 @@ fn a_unit_opening_two_long_entries_beside_an_unread_unit_0_peaks_within_its_char
         &mut units[1][..],
     )
     .unwrap();
-    let charged = SlotDecode::bytes(2, &limits(), 4, (2, UNIT_LEN)).unwrap();
+    let charged = SlotDecode::bytes((2, 2), &limits(), 4, (2, UNIT_LEN)).unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let slot = decode(&units, 1..2).finish();
@@ -884,7 +898,13 @@ fn a_decode_of_one_unit_windows_over_many_destinations_peaks_within_its_estimate
         ..limits()
     };
     let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
-    let estimate = SlotDecode::bytes(units.len() as u32, &limits, 64, (1, UNIT_LEN)).unwrap();
+    let estimate = SlotDecode::bytes(
+        (units.len() as u32, units.len() as u32),
+        &limits,
+        64,
+        (1, UNIT_LEN),
+    )
+    .unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = Fed::under(units.len(), limits, 64);
@@ -947,7 +967,13 @@ fn a_slot_of_paired_keys_is_refused_within_its_estimate() {
         ..limits()
     };
     let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
-    let estimate = SlotDecode::bytes(units.len() as u32, &limits, 1, (1, UNIT_LEN)).unwrap();
+    let estimate = SlotDecode::bytes(
+        (units.len() as u32, units.len() as u32),
+        &limits,
+        1,
+        (1, UNIT_LEN),
+    )
+    .unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = Fed::under(units.len(), limits, 1);
@@ -1285,7 +1311,7 @@ fn an_empty_slot_decode_holds_within_the_charge_of_no_window() {
     assert_eq!(units.len(), 1);
     for shards in [1, 4, 16] {
         let routing = routing(shards);
-        let charge = SlotDecode::bytes(1, &limits(), shards, (0, 0)).unwrap();
+        let charge = SlotDecode::bytes((1, 1), &limits(), shards, (0, 0)).unwrap();
         let live = crate::instrument::live_bytes();
         let mut decode = SlotDecode::new(
             (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
@@ -2779,11 +2805,12 @@ fn a_resealed_unit_with_an_intact_payload_adds_its_rows() {
     assert_eq!(loaded, canonical(two_full_units()));
 }
 
-/// Bytes `4..8` of a later unit's payload are zero. A unit with byte 4 set, resealed so that its identity and crc
-/// verify, fails its content check and adds no row.
 #[test]
 fn a_unit_with_a_nonzero_byte_at_4_of_its_payload_adds_no_row() {
-    assert_adds_no_row(&resealed(|payload| payload[4] = 1), "payload[4] = 1");
+    for form in 1..=u8::MAX {
+        let units = resealed(|payload| payload[4] = form);
+        assert_adds_no_row(&units, &format!("payload[4] = {form}"));
+    }
 }
 
 /// Each of the 32 bits of bytes `4..8`, set alone under a resealed header, fails the unit's content check, and the

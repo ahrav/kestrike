@@ -649,6 +649,119 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     assert_eq!(current.versions(unread).reads, (atomic, sealed));
 }
 
+fn with_checkpoint_unit(set: FormatSet, versions: Versions) -> FormatSet {
+    let mut rows = Family::ALL.map(|family| set.versions(family));
+    rows[Family::CheckpointUnit.position()] = versions;
+    FormatSet::new(rows).unwrap()
+}
+
+#[test]
+fn a_reader_of_both_checkpoint_forms_is_admitted_beside_form_0_builds_and_a_form_1_writer_is_not() {
+    let current = FormatSet::current();
+    let forms = Family::CheckpointUnit;
+    let versions = current.versions(forms);
+    assert_eq!((versions.reads, versions.writes), ((0, 1), (0, 0)));
+    let form_0 = with_checkpoint_unit(current, Versions::one(0));
+    let writer = with_checkpoint_unit(
+        current,
+        Versions {
+            reads: (0, 1),
+            writes: (1, 1),
+        },
+    );
+    for (what, present, target, expected) in [
+        ("this build over a build of form 0", form_0, current, Ok(())),
+        (
+            "this build rolled back to a build of form 0",
+            current,
+            form_0,
+            Ok(()),
+        ),
+        (
+            "a writer of form 1 over this build",
+            current,
+            writer,
+            Ok(()),
+        ),
+        (
+            "a writer of form 1 rolled back to this build",
+            writer,
+            current,
+            Ok(()),
+        ),
+        (
+            "a writer of form 1 over a build of form 0",
+            form_0,
+            writer,
+            Err(FormatRefusal::PresentReads(forms)),
+        ),
+        (
+            "a writer of form 1 rolled back to a build of form 0",
+            writer,
+            form_0,
+            Err(FormatRefusal::TargetReads(forms)),
+        ),
+    ] {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_rollout_onto_this_build_and_its_rollback_are_admitted_beside_a_form_0_build_and_a_form_1_writer_is_refused()
+ {
+    let current = FormatSet::current();
+    let form_0 = with_checkpoint_unit(current, Versions::one(0));
+    let writer = with_checkpoint_unit(
+        current,
+        Versions {
+            reads: (0, 1),
+            writes: (1, 1),
+        },
+    );
+    let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
+    for (what, back, present, target, expected) in [
+        ("onto this build", false, form_0, current, ok),
+        ("back from this build", true, current, form_0, ok),
+        (
+            "onto a writer of form 1 over a build of form 0",
+            false,
+            form_0,
+            writer,
+            no,
+        ),
+        (
+            "back from a writer of form 1 to a build of form 0",
+            true,
+            writer,
+            form_0,
+            no,
+        ),
+    ] {
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(2, NEW);
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let command = if !back {
+            start(A, release)
+        } else {
+            Command::Rollback {
+                authorization: Authorization {
+                    wave: Wave {
+                        zone: ZONE,
+                        color: A,
+                    },
+                    target: NEW,
+                    until_us: u64::MAX,
+                },
+                release,
+            }
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(outcome.decisions, [expected], "{what}");
+        assert_eq!(outcome.admitted.is_empty(), expected == no, "{what}");
+    }
+}
+
 #[test]
 fn each_row_of_the_format_table_holds_its_codec_s_version() {
     use crate::failover::{detect, planned, records, report};
@@ -691,6 +804,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             one(crate::storage::RECOVERY_BLOCK_VERSION.into()),
         ),
         (
+            Family::CheckpointUnit,
+            one(crate::storage::CHECKPOINT_WRITTEN_FORM),
+        ),
+        (
             Family::Watermark,
             one(crate::storage::store::WATERMARK_FORMAT.into()),
         ),
@@ -717,6 +834,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
+            Family::CheckpointUnit => (range.0, crate::storage::CHECKPOINT_READ_FORM),
             _ => range,
         };
         assert_eq!(
