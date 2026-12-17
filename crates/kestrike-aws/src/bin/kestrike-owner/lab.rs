@@ -1,0 +1,161 @@
+//! The lab build's subcommands `init` and `reset`, which the lab cfg alone compiles. Each is a thin caller: its
+//! file and store work is the lab door's (`kestrike::host::lab`), and it constructs no gate and opens no device
+//! or port.
+//!
+//! - `init --config FILE`, once a host: it loads the configuration, admits the places of the configuration
+//!   and of its key file, takes the state directory's owner lock, and writes, each only where absent, the
+//!   principal key file, the host key and the assignment the host signs for its own instance and the volume of
+//!   its mappings. It never writes the configuration.
+//! - `reset --config FILE`, at the start of a cycle: it loads the configuration, takes the owner lock, which
+//!   refuses while an owner holds it, and empties the store's records, its watermark and the volume's local
+//!   records. It keeps the host key, the assignment and the key file, and it seeds nothing.
+//!
+//! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
+//! stands in this module.
+//!
+//! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a refused configuration
+//! or a command line that is not one of the two forms above, and [`FAILED`] for every other end, a held owner
+//! lock among them. A refused configuration ends ahead of the owner lock: the loader's refusal and the
+//! provision's refusal of the two files' places both stand before it.
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+use kestrike::bind::{Host, OwnerLock};
+use kestrike::host::config::Config;
+use kestrike::host::lab::{lab_provision, lab_reset};
+
+/// The command ran to its end.
+pub(crate) const DONE: u8 = 0;
+/// The command ended short behind a configuration it accepted.
+pub(crate) const FAILED: u8 = 1;
+/// The configuration or the command line is refused; nothing was locked or written.
+pub(crate) const REFUSED: u8 = 2;
+
+/// The two command lines this module answers.
+pub(crate) const USAGE: &str =
+    "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE";
+
+/// What a subcommand reads and writes beside its files: the host, the source of the host's instance, and the
+/// two streams it prints to.
+pub(crate) struct Lab<'a> {
+    pub(crate) host: &'a Host,
+    pub(crate) instance: &'a dyn Fn() -> Option<String>,
+    pub(crate) out: &'a mut dyn Write,
+    pub(crate) err: &'a mut dyn Write,
+}
+
+/// The process's own invocation: the status of `init` or `reset`, or `None` for an invocation whose first word
+/// is neither, which the binary refuses.
+pub(crate) fn invoked() -> Option<ExitCode> {
+    let host = Host::system();
+    let instance = || host.instance_and_boot().map(|(instance, _)| instance);
+    let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
+    let mut lab = Lab {
+        host: &host,
+        instance: &instance,
+        out: &mut out,
+        err: &mut err,
+    };
+    lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+}
+
+impl Lab<'_> {
+    /// The status of the subcommand `words` name, or `None` where their first word is neither `init` nor
+    /// `reset`.
+    pub(crate) fn invoked(&mut self, words: impl Iterator<Item = OsString>) -> Option<u8> {
+        let words: Vec<OsString> = words.collect();
+        let (command, rest) = words.split_first()?;
+        let run: fn(&mut Self, &Path) -> u8 = match command.to_str()? {
+            "init" => Self::init,
+            "reset" => Self::reset,
+            _ => return None,
+        };
+        let status = match rest {
+            [flag, file] if flag == "--config" => run(self, Path::new(file)),
+            _ => self.ended(REFUSED, USAGE),
+        };
+        Some(status)
+    }
+
+    /// Prints `line` as the command's last word to its operator, on the error stream unless the command is
+    /// done, and returns `status`. A stream that refuses the line changes no status.
+    fn ended(&mut self, status: u8, line: impl std::fmt::Display) -> u8 {
+        let _ = match status {
+            DONE => writeln!(self.out, "{line}"),
+            _ => writeln!(self.err, "kestrike-owner: {line}"),
+        };
+        status
+    }
+
+    /// The configuration at `path`, or the status of its refusal.
+    fn configured(&mut self, command: &str, path: &Path) -> Result<Config, u8> {
+        Config::load(path).map_err(|refusal| {
+            let line = format!("{command}: the configuration is refused: {refusal:?}");
+            self.ended(REFUSED, line)
+        })
+    }
+
+    /// The owner lock of `config`'s state directory, or the status of its refusal.
+    fn locked(&mut self, command: &str, config: &Config) -> Result<OwnerLock, u8> {
+        OwnerLock::acquire(&config.state).map_err(|error| {
+            let line = match error.kind() {
+                io::ErrorKind::WouldBlock => {
+                    format!("{command}: refused: an owner holds the state directory's lock")
+                }
+                _ => format!("{command}: the state directory's lock: {error}"),
+            };
+            self.ended(FAILED, line)
+        })
+    }
+
+    fn init(&mut self, path: &Path) -> u8 {
+        let config = match self.configured("init", path) {
+            Ok(config) => config,
+            Err(status) => return status,
+        };
+        let provision = match lab_provision(path, &config, self.host) {
+            Ok(provision) => provision,
+            Err(refusal) => {
+                let line = format!("init: the configuration is refused: {refusal}");
+                return self.ended(REFUSED, line);
+            }
+        };
+        let Some(instance) = (self.instance)() else {
+            return self.ended(FAILED, "init: the host's instance cannot be read");
+        };
+        let lock = match self.locked("init", &config) {
+            Ok(lock) => lock,
+            Err(status) => return status,
+        };
+        match provision.write(&lock, &instance) {
+            Ok(wrote) => {
+                let files = ["the principal key file", "the host key", "the assignment"];
+                let each = |(file, wrote): (&str, bool)| match wrote {
+                    true => format!("{file} written"),
+                    false => format!("{file} kept"),
+                };
+                let line: Vec<String> = files.into_iter().zip(wrote).map(each).collect();
+                self.ended(DONE, format!("init: {}", line.join(", ")))
+            }
+            Err(ended) => self.ended(FAILED, format!("init: {ended}")),
+        }
+    }
+
+    fn reset(&mut self, path: &Path) -> u8 {
+        let config = match self.configured("reset", path) {
+            Ok(config) => config,
+            Err(status) => return status,
+        };
+        let mut lock = match self.locked("reset", &config) {
+            Ok(lock) => lock,
+            Err(status) => return status,
+        };
+        match lab_reset(&mut lock) {
+            Ok(removed) => self.ended(DONE, format!("reset: {removed} entries removed")),
+            Err(ended) => self.ended(FAILED, format!("reset: {ended}")),
+        }
+    }
+}
