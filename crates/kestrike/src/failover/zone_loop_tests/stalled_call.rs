@@ -1,0 +1,477 @@
+use crate::failover::attachments::{InstanceId, Mismatch};
+use crate::failover::poll::{Holder, Reads, owner_listing};
+use crate::failover::records::{EventKind, Host, VolumeId};
+use crate::failover::sim::host;
+use crate::failover::zone_loop::evidence::StatusCheck;
+use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::sources::Attacher;
+use crate::failover::zone_loop::status::ShardState;
+
+use super::actuate::{After, Cell, Faults, Hook, Loop};
+use super::config::config_of;
+use super::directory::instance;
+use super::observe::{S, volume};
+use super::world::{AttachFault, DetachFault, Event};
+
+struct Pair {
+    cell: Cell,
+    other: Loop,
+    other_faults: Faults,
+}
+
+impl Pair {
+    fn new(cell: Cell) -> Self {
+        let faults = Faults::default();
+        let hook = Hook::default();
+        let after = After::default();
+        let other = Cell::open(&cell.fixture, &faults, &hook, &after, &cell.bounds);
+        Self {
+            cell,
+            other,
+            other_faults: faults,
+        }
+    }
+
+    fn swap(&mut self) {
+        std::mem::swap(&mut self.cell.zone, &mut self.other);
+        std::mem::swap(&mut self.cell.faults, &mut self.other_faults);
+    }
+}
+
+fn kind_of(cell: &Cell, host: Host) -> Option<EventKind> {
+    cell.volume(1).latest(host).map(|(_, event)| event.kind)
+}
+
+fn shown(cell: &Cell, host: Host) -> bool {
+    let name = instance(host.get()).as_str().to_owned();
+    cell.listed(1).contains(&name)
+}
+
+fn attach_calls(cell: &Cell) -> usize {
+    cell.attach_calls().len()
+}
+
+fn detach_calls(cell: &Cell) -> Vec<(VolumeId, InstanceId)> {
+    let events = cell.fixture.world.events();
+    let calls = events.iter().filter_map(|event| match *event {
+        Event::Detach(volume, instance) => Some((volume, instance)),
+        _ => None,
+    });
+    calls.collect()
+}
+
+fn owner_check(cell: &Cell) -> Option<Result<(), Mismatch>> {
+    let shard = cell.shard(1);
+    let held = cell.volume(1);
+    let listed = cell.listed(1);
+    let holder = Holder {
+        volume: shard.active,
+        host: shard.owner,
+        instance: instance(shard.owner.get()),
+    };
+    let reads = Reads {
+        shard: Some(&shard),
+        volume: Some(&held),
+        listed: Some(&listed),
+        peers: &[],
+    };
+    owner_listing(&holder, &reads)
+}
+
+fn attaching(steps: &[Step]) -> Option<Host> {
+    steps.iter().find_map(|step| match *step {
+        Step::Attach { host, .. } => Some(host),
+        _ => None,
+    })
+}
+
+fn detaching(steps: &[Step]) -> Option<Host> {
+    steps.iter().find_map(|step| match *step {
+        Step::Detach { host, .. } => Some(host),
+        _ => None,
+    })
+}
+
+fn impair(cell: &mut Cell, n: u64) {
+    let mut found = cell.fixture.world.instances.iter_mut();
+    let listed = found.find(|listed| listed.instance == instance(n)).unwrap();
+    listed.system_check = StatusCheck::Impaired;
+    cell.silent.push(n);
+}
+
+fn recover(cell: &mut Cell, n: u64) {
+    let mut found = cell.fixture.world.instances.iter_mut();
+    let listed = found.find(|listed| listed.instance == instance(n)).unwrap();
+    listed.system_check = StatusCheck::Ok;
+    cell.silent.retain(|silent| *silent != n);
+}
+
+fn cell_of(hosts: u64, settle_us: u64) -> Cell {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    config.detach_settle_us = settle_us;
+    Cell::with(hosts, 1, true, config.validate().unwrap())
+}
+
+fn both(pair: &mut Pair) {
+    pair.swap();
+    let survey = pair.cell.survey();
+    pair.cell.actuate(&survey);
+    pair.swap();
+    let survey = pair.cell.survey();
+    pair.cell.actuate(&survey);
+    pair.cell.after_actuate();
+}
+
+fn until(cell: &mut Cell, ticks: usize, done: impl Fn(&Cell) -> bool) -> u64 {
+    for _ in 0..ticks {
+        let at = cell.now_us;
+        cell.tick();
+        if done(cell) {
+            return at;
+        }
+    }
+    panic!("no fixpoint within {ticks} ticks");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Peer {
+    Older,
+    Started,
+}
+
+struct Held {
+    host: Host,
+    call: (VolumeId, InstanceId),
+    at_us: u64,
+}
+
+fn hold_attach(pair: &mut Pair, rounds: usize) -> Held {
+    for _ in 0..rounds {
+        let at_us = pair.cell.now_us;
+        pair.swap();
+        let survey = pair.cell.survey();
+        let due = attaching(&survey.plan().steps);
+        let before = attach_calls(&pair.cell);
+        if due.is_some() {
+            let fault = AttachFault::Unknown { attached: false };
+            pair.cell.fixture.world.faults.attach.push_back(fault);
+        }
+        pair.cell.actuate(&survey);
+        let calls = pair.cell.attach_calls();
+        pair.swap();
+        if calls.len() > before {
+            return Held {
+                host: due.unwrap(),
+                call: calls[before],
+                at_us,
+            };
+        }
+        if due.is_some() {
+            pair.cell.fixture.world.faults.attach.pop_back();
+        }
+        let survey = pair.cell.survey();
+        if attaching(&survey.plan().steps).is_none() {
+            pair.cell.actuate(&survey);
+        }
+        pair.cell.after_actuate();
+    }
+    panic!("no attach request within {rounds} rounds");
+}
+
+fn hold_detach(pair: &mut Pair, rounds: usize) -> Held {
+    for _ in 0..rounds {
+        let at_us = pair.cell.now_us;
+        pair.swap();
+        let survey = pair.cell.survey();
+        let due = detaching(&survey.plan().steps);
+        let before = detach_calls(&pair.cell).len();
+        if due.is_some() {
+            let fault = DetachFault::Unknown { detached: false };
+            pair.cell.fixture.world.faults.detach.push_back(fault);
+        }
+        pair.cell.actuate(&survey);
+        let calls = detach_calls(&pair.cell);
+        pair.swap();
+        if calls.len() > before {
+            return Held {
+                host: due.unwrap(),
+                call: calls[before],
+                at_us,
+            };
+        }
+        if due.is_some() {
+            pair.cell.fixture.world.faults.detach.pop_back();
+        }
+        let survey = pair.cell.survey();
+        pair.cell.actuate(&survey);
+        pair.cell.after_actuate();
+    }
+    panic!("no detach request within {rounds} rounds");
+}
+
+fn land_attach(cell: &mut Cell, held: &Held) -> (usize, Option<Result<(), Mismatch>>) {
+    cell.fixture.world.faults.attach.clear();
+    let (on, bound) = held.call;
+    let before = cell.fixture.world.breaks.len();
+    let _ = Attacher::attach(&mut cell.fixture.world, on, bound);
+    let breaks = cell.fixture.world.breaks.len() - before;
+    (breaks, owner_check(cell))
+}
+
+fn unlisted_after(cell: &mut Cell, host: Host, ticks: usize) -> Option<usize> {
+    (1..=ticks).find(|_| {
+        cell.tick();
+        !shown(cell, host)
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Landing {
+    AtOnce,
+    Ended,
+    Gone,
+}
+
+fn stuck_row(settle_us: u64, peer: Peer, landing: Landing, lingers: bool) {
+    let mut pair = Pair::new(cell_of(6, settle_us));
+    let held = hold_attach(&mut pair, 40);
+    if peer == Peer::Started {
+        pair.cell.restart();
+    }
+    let refused = vec![AttachFault::Refuse; 8];
+    pair.cell.fixture.world.faults.attach.extend(refused);
+    let host = held.host;
+    let wanted = match landing {
+        Landing::AtOnce => {
+            let (breaks, owner) = land_attach(&mut pair.cell, &held);
+            assert_eq!((breaks, &owner), (0, &Some(Ok(()))));
+            println!(
+                "row: attach stuck settle {} s peer {peer:?} lands at {landing:?} stop 0 s breaks {breaks} \
+                 owner {owner:?}",
+                settle_us / S,
+            );
+            return;
+        }
+        Landing::Ended => EventKind::Ended,
+        Landing::Gone => EventKind::Gone,
+    };
+    let reached = until(&mut pair.cell, 400, |cell| {
+        kind_of(cell, host) == Some(wanted)
+    });
+    let (breaks, owner) = land_attach(&mut pair.cell, &held);
+    let name = instance(host.get()).as_str().to_owned();
+    let foreign = Some(Err(Mismatch::Foreign(name)));
+    match landing {
+        Landing::Gone => assert_eq!(owner, foreign),
+        _ => assert_eq!(owner, Some(Ok(()))),
+    }
+    assert_eq!(breaks, 1);
+    if lingers {
+        let fault = DetachFault::Lingers;
+        pair.cell.fixture.world.faults.detach.push_back(fault);
+    }
+    let repaired = unlisted_after(&mut pair.cell, host, 80);
+    println!(
+        "row: attach stuck settle {} s peer {peer:?} lands at {landing:?} stop {} s breaks {breaks} \
+         owner {owner:?} first detach lingers {lingers} unlisted after {repaired:?} ticks",
+        settle_us / S,
+        (reached - held.at_us) / S + 10,
+    );
+}
+
+#[test]
+fn a_held_attach_lands_behind_the_end_and_the_gone_mark_of_a_stuck_entry() {
+    for settle_us in [300 * S, 130 * S] {
+        for peer in [Peer::Older, Peer::Started] {
+            for landing in [Landing::AtOnce, Landing::Ended, Landing::Gone] {
+                stuck_row(settle_us, peer, landing, false);
+            }
+        }
+        stuck_row(settle_us, Peer::Older, Landing::Gone, true);
+    }
+}
+
+fn replaced_row(settle_us: u64) {
+    let mut pair = Pair::new(cell_of(6, settle_us));
+    let held = hold_attach(&mut pair, 40);
+    let host = held.host;
+    until(&mut pair.cell, 40, |cell| {
+        cell.shard(1).standby == Some(host)
+    });
+    assert!(shown(&pair.cell, host));
+    let impaired = pair.cell.now_us;
+    impair(&mut pair.cell, host.get());
+    let gone = until(&mut pair.cell, 400, |cell| {
+        kind_of(cell, host) == Some(EventKind::Gone)
+    });
+    assert!(!shown(&pair.cell, host));
+    recover(&mut pair.cell, host.get());
+    let (breaks, owner) = land_attach(&mut pair.cell, &held);
+    let name = instance(host.get()).as_str().to_owned();
+    assert_eq!(owner, Some(Err(Mismatch::Foreign(name))));
+    assert_eq!(breaks, 1);
+    let repaired = unlisted_after(&mut pair.cell, host, 80);
+    println!(
+        "row: attach replaced settle {} s stop {} s ({} s behind the impairment) breaks {breaks} \
+         owner {owner:?} unlisted after {repaired:?} ticks",
+        settle_us / S,
+        (gone - held.at_us) / S + 10,
+        (gone - impaired) / S + 10,
+    );
+}
+
+#[test]
+fn a_held_attach_lands_behind_the_gone_mark_of_a_replaced_standby() {
+    for settle_us in [300 * S, 130 * S] {
+        replaced_row(settle_us);
+    }
+}
+
+fn detach_row(hosts: u64, settle_us: u64, enrolls: bool) {
+    let mut pair = Pair::new(cell_of(hosts, settle_us));
+    for _ in 0..40 {
+        if pair.cell.shard(1).standby.is_some() {
+            break;
+        }
+        both(&mut pair);
+    }
+    let first = pair.cell.shard(1).standby.unwrap();
+    impair(&mut pair.cell, first.get());
+    let held = hold_detach(&mut pair, 120);
+    assert_eq!(held.host, first);
+    let survey = pair.cell.survey();
+    pair.cell.actuate(&survey);
+    pair.cell.after_actuate();
+    until(&mut pair.cell, 400, |cell| {
+        kind_of(cell, first) == Some(EventKind::Gone)
+    });
+    let second = pair.cell.shard(1).standby.unwrap();
+    recover(&mut pair.cell, first.get());
+    impair(&mut pair.cell, second.get());
+    let owner = pair.cell.shard(1).owner;
+    for number in 1..=hosts {
+        if ![owner, first, second].contains(&host(number)) {
+            pair.cell.drain(host(number));
+        }
+    }
+    if !enrolls {
+        pair.cell.unenrolled.push(first.get());
+    }
+    let reached = until(&mut pair.cell, 400, |cell| {
+        let named = cell.shard(1).standby == Some(first);
+        shown(cell, first) && (named || !enrolls)
+    });
+    let (on, bound) = held.call;
+    let before = pair.cell.fixture.world.breaks.len();
+    let _ = pair.cell.fixture.world.detached(on, bound);
+    let breaks = pair.cell.fixture.world.breaks.len() - before;
+    assert_eq!(breaks, 1);
+    assert!(!shown(&pair.cell, first));
+    let owner = owner_check(&pair.cell);
+    let mut relisted = None;
+    let mut protected = 0;
+    for tick in 1..=120 {
+        let (survey, _) = pair.cell.tick();
+        let state = survey.status().shards[0].state;
+        protected += usize::from(state == ShardState::Protected);
+        if relisted.is_none() && shown(&pair.cell, first) {
+            relisted = Some(tick);
+        }
+    }
+    let named = pair.cell.shard(1).standby == Some(first);
+    println!(
+        "row: detach hosts {hosts} settle {} s enrolls {enrolls} stop {} s breaks {breaks} owner {owner:?} \
+         listed again after {relisted:?} ticks, named standby at the horizon {named}, \
+         surveys reading Protected {protected} of 120",
+        settle_us / S,
+        (reached - held.at_us) / S + 10,
+    );
+    assert_eq!(on, volume(1));
+    if enrolls {
+        assert!(pair.cell.volume(1).enrolled(first).is_some());
+        let owner = pair.cell.shard(1).owner;
+        pair.cell.lose(owner.get());
+        let mut read = Vec::new();
+        let mut steps = 0;
+        for _ in 0..120 {
+            let (survey, _) = pair.cell.tick();
+            let row = &survey.status().shards[0];
+            let seen = format!("{:?} {:?}", row.state, row.blocker);
+            if read.last() != Some(&seen) {
+                read.push(seen);
+            }
+            steps += survey.plan().steps.len();
+        }
+        println!(
+            "row: detach hosts {hosts} settle {} s, then the owner lost for 120 ticks: states {read:?} steps \
+             planned {steps} \
+             listed {}",
+            settle_us / S,
+            shown(&pair.cell, first),
+        );
+    }
+}
+
+#[test]
+fn a_held_detach_lands_on_the_attachment_of_its_hosts_next_entry() {
+    for settle_us in [300 * S, 130 * S] {
+        for enrolls in [false, true] {
+            detach_row(3, settle_us, enrolls);
+        }
+        detach_row(6, settle_us, true);
+    }
+}
+
+fn relisted_row(settle_us: u64) {
+    let mut pair = Pair::new(cell_of(3, settle_us));
+    while pair.cell.shard(1).standby.is_none() {
+        both(&mut pair);
+    }
+    let first = pair.cell.shard(1).standby.unwrap();
+    impair(&mut pair.cell, first.get());
+    for _ in 0..400 {
+        if kind_of(&pair.cell, first) == Some(EventKind::Gone) {
+            break;
+        }
+        both(&mut pair);
+    }
+    assert_eq!(kind_of(&pair.cell, first), Some(EventKind::Gone));
+    let second = pair.cell.shard(1).standby.unwrap();
+    recover(&mut pair.cell, first.get());
+    impair(&mut pair.cell, second.get());
+    let bound = instance(first.get());
+    pair.cell.fixture.world.attach(volume(1), bound);
+    let held = hold_detach(&mut pair, 40);
+    assert_eq!(held.call, (volume(1), bound));
+    let survey = pair.cell.survey();
+    pair.cell.actuate(&survey);
+    pair.cell.after_actuate();
+    assert!(!shown(&pair.cell, first));
+    let reached = until(&mut pair.cell, 400, |cell| {
+        shown(cell, first) && cell.shard(1).standby == Some(first)
+    });
+    let before = pair.cell.fixture.world.breaks.len();
+    let _ = pair.cell.fixture.world.detached(volume(1), bound);
+    let breaks = pair.cell.fixture.world.breaks.len() - before;
+    assert_eq!(breaks, 1);
+    assert!(!shown(&pair.cell, first));
+    let relisted = (1..=120).find(|_| {
+        pair.cell.tick();
+        shown(&pair.cell, first)
+    });
+    let named = pair.cell.shard(1).standby == Some(first);
+    println!(
+        "row: detach relisted settle {} s stop {} s breaks {breaks} listed again after {relisted:?} ticks, \
+         named standby at the horizon {named}",
+        settle_us / S,
+        (reached - held.at_us) / S + 10,
+    );
+}
+
+#[test]
+fn a_held_detach_of_a_relisted_instance_lands_on_its_hosts_next_attachment() {
+    for settle_us in [300 * S, 130 * S] {
+        relisted_row(settle_us);
+    }
+}
