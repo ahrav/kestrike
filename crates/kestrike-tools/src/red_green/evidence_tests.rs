@@ -763,6 +763,17 @@ fn leasable() -> Option<(Scratch, PathBuf)> {
         eprintln!("the filesystem refuses a write lease, so the property is not exercised");
         return None;
     }
+    unleased(&file);
+    Some((scratch, path))
+}
+
+/// `unleased` removes the write lease that `file`'s open file description holds.
+///
+/// # Panics
+///
+/// `unleased` panics if `F_SETLEASE` fails.
+#[cfg(target_os = "linux")]
+fn unleased(file: &fs::File) {
     // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
     let removed = unsafe {
         libc::fcntl(
@@ -772,7 +783,6 @@ fn leasable() -> Option<(Scratch, PathBuf)> {
         )
     };
     assert_eq!(removed, 0, "F_SETLEASE: {}", io::Error::last_os_error());
-    Some((scratch, path))
 }
 
 #[cfg(target_os = "linux")]
@@ -901,6 +911,9 @@ fn a_lease_granted_with_no_refusal_ahead_of_it_is_a_panic_that_names_the_file() 
     }
 }
 
+/// `write_leased_within` retries a lease request refused before the bound even when the classifier
+/// returns after the bound. The classifier closes the competing file descriptions before returning
+/// so the retry can acquire the write lease.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_request_behind_a_classifier_that_outlasts_the_bound_is_granted() {
@@ -908,10 +921,19 @@ fn a_request_behind_a_classifier_that_outlasts_the_bound_is_granted() {
         return;
     };
     let other = Cell::new(Some(fs::File::open(&path).expect("the file opens")));
+    let stray = Cell::new(Some(fs::File::open(&path).expect("the file opens")));
     let file = fs::File::open(&path).expect("the file opens");
     let limit = Duration::from_millis(20);
-    let slow = |_: &fs::File| {
+    let slow = |file: &fs::File| {
         drop(other.take());
+        // `stray` stays open after `other` closes, as a forked child's inherited descriptor does
+        // after the parent closes its copy. A refusal after the classifier returns exceeds the
+        // bound.
+        assert!(
+            write_leased_acting(file, &path, &|| drop(stray.take())),
+            "the file's other descriptions close"
+        );
+        unleased(file);
         std::thread::sleep(2 * limit);
         false
     };
