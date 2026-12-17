@@ -145,10 +145,15 @@
 //!   events that happen before any join. Negative controls: the
 //!   certificate published `Relaxed`, acquired `Relaxed`, the gate word's
 //!   release or take `Relaxed`, and the service sighting `Relaxed`, each
-//!   one substitution; and the reader's right released `Relaxed` with the
+//!   one substitution; the reader's right released `Relaxed` with the
 //!   anchor-last reuse left to a later sighting, so the race lands on the
-//!   reader-last reuse. Loom reports each as a causality violation on the
-//!   report, the table or the payload.
+//!   reader-last reuse; and a service visit that releases the anchor last,
+//!   reports the slot's return and skips its reuse, so a later gate-held
+//!   visit in the failing execution reuses the slot and reports incarnation
+//!   one's return a second time. Loom reports each ordering control as a
+//!   causality violation on the report, the table or the payload; the last
+//!   control fails the assertion on the table cell's count,
+//!   `protection violated: the slot returned twice`.
 //!
 //! Bounds: loom `0.7.2`, preemption bound 3 for the grace kernel and its
 //! controls, 2 for the maintenance, terminal and handoff kernels above;
@@ -429,6 +434,11 @@ enum Fault {
     /// reclaimer's or the pass after the joins, performs the reuse an
     /// anchor-last exchange would.
     RelaxedRightReaderLast,
+    /// A service visit that releases the anchor last reports the slot's
+    /// return and skips the reuse, so the word stays at incarnation one
+    /// with no right and no anchor; a later visit reuses the slot and
+    /// reports the same incarnation's return a second time.
+    ReturnWithoutReuse,
 }
 
 /// A registration's claim of `record`: the claimed bound covers the record
@@ -535,17 +545,21 @@ fn release_once(slot: &Slot, sighted: u64, fault: Fault) -> (usize, bool) {
     (left, retried)
 }
 
-/// Which release left the count a reuse read at zero.
+/// Which release left the count a service visit read at zero.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Last {
     /// The anchor's exchange, with every right already released.
     Anchor,
-    /// The last right's release, after the anchor's exchange.
+    /// The last right's release, after the anchor's exchange. A visit names
+    /// it for any zero count its sighting read, also one an earlier visit's
+    /// exchange left where a control defers or skips the anchor-last reuse.
     Right,
 }
 
-/// How a service visit ended: the release that let it reuse the slot, if
-/// it did, and whether the anchor's exchange retried.
+/// How a service visit ended: the return it reports, by the release `Last`
+/// names, if it reports one, and whether the anchor's exchange retried. A
+/// visit that reports a return reuses the slot, except the anchor-last
+/// visit of the return-without-reuse control.
 #[derive(Default, Clone, Copy)]
 struct Reclaimed {
     reused: Option<Last>,
@@ -575,7 +589,10 @@ fn release_if_releasable(
 /// the count the anchor's exchange left or the one the sighting read. The
 /// word's count holds the anchor until its release and the next
 /// incarnation's anchor after a reuse, so a zero count is incarnation one's
-/// last release.
+/// last release. In the return-without-reuse control a visit that releases
+/// the anchor last reports the return and skips the reuse, so a later
+/// visit reads the same zero count at incarnation one, reuses the slot
+/// and reports the return again.
 fn service(slot: &Slot, certified: u64, fault: Fault) -> Reclaimed {
     let sighting = if fault == Fault::RelaxedSighting {
         Ordering::Relaxed
@@ -589,7 +606,7 @@ fn service(slot: &Slot, certified: u64, fault: Fault) -> Reclaimed {
     };
     let deferred = fault == Fault::RelaxedRightReaderLast && last == Last::Anchor;
     let reuse = left == 0 && word::incarnation(sighted) == 1 && !deferred;
-    if reuse {
+    if reuse && !(fault == Fault::ReturnWithoutReuse && last == Last::Anchor) {
         slot.record.reuse();
     }
     Reclaimed {
@@ -1036,7 +1053,7 @@ fn certifier<P: Strength>(handoff: &Handoff<impl GateWord>) {
 }
 
 /// What one reclaimer's gate attempt did: found the gate held, or held it
-/// and reused the slot through the release `Last` names, if it did.
+/// with the return its service visit reported, if it reported one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Attempt {
     Contended,
@@ -1046,8 +1063,8 @@ enum Attempt {
 /// A reclaimer: one attempt at the production pool gate. Holding it, the
 /// reclaimer acquires the certificate at `acquire`, reads the certifier's
 /// report, releases the anchor and reuses the slot as one service visit
-/// allows, and counts the return in the gate-held table every holder
-/// reads.
+/// allows, and counts the return that visit reports in the gate-held
+/// table every holder reads.
 fn reclaimer<W: GateWord>(handoff: &Handoff<W>, acquire: Ordering, fault: Fault) -> Attempt {
     let Ok(guard) = handoff.gate.try_lock() else {
         return Attempt::Contended;
@@ -1078,7 +1095,8 @@ fn reclaimer<W: GateWord>(handoff: &Handoff<W>, acquire: Ordering, fault: Fault)
 /// Executions of the handoff kernel, counted outside the model: a
 /// reclaimer found the gate held, both reclaimers held it in turn, and a
 /// reclaimer reused with the anchor last and with the last right's release
-/// last.
+/// last. The kernel asserts them with no fault alone, where each reported
+/// return is a reuse by the release `Last` names.
 #[derive(Default)]
 struct HandoffWitnesses {
     contended: StdUsize,
@@ -1236,6 +1254,12 @@ fn negative_control_a_relaxed_service_sighting_reuses_under_a_read() {
 #[should_panic(expected = "Causality violation")]
 fn negative_control_a_relaxed_right_release_races_the_reader_last_reuse() {
     model_handoff::<Fenced, _>(loom_gate, Ordering::Acquire, Fault::RelaxedRightReaderLast);
+}
+
+#[test]
+#[should_panic(expected = "protection violated: the slot returned twice")]
+fn negative_control_a_return_that_skips_the_reuse_returns_the_slot_twice() {
+    model_handoff::<Fenced, _>(loom_gate, Ordering::Acquire, Fault::ReturnWithoutReuse);
 }
 
 #[test]
