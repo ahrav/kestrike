@@ -356,6 +356,13 @@ labels! {
     ]
 }
 
+impl Withdrawal {
+    /// For matching labels, the decoder requires a clear `flip` bit and a serving state of `Withdrawn` or `Closed`.
+    pub(crate) const fn decodes_withdrawn_unflipped(self) -> bool {
+        matches!(self, Self::Unverified | Self::HolderVolume)
+    }
+}
+
 labels! {
     /// Why the authority's read gate refused when the producer built the entry, as a label: the authority's last
     /// recorded cause, or `Admission` with none recorded. An entry whose read gate admitted a read carries none.
@@ -2004,11 +2011,8 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
         serving,
         Some(serving::State::Withdrawn | serving::State::Closed)
     );
-    let no_flip = matches!(
-        withdrawal,
-        Some(Withdrawal::Unverified | Withdrawal::HolderVolume)
-    );
-    field(!no_flip | (withdrawn & (flags & 4 == 0)))?;
+    let no_flip = withdrawal.is_some_and(Withdrawal::decodes_withdrawn_unflipped);
+    field(!no_flip | (withdrawn & !out.flip))?;
     out.refusal = f.label(REFUSALS)?;
     out.enumeration = f.pick(ENUMERATIONS)?;
     out.watermark = f.pick(WATERMARKS)?;

@@ -463,6 +463,7 @@ fn held_through_a_stop_of_its_unit(by: By) {
                     (&mut clock, limit),
                     base.limit_s,
                 )
+                .0
             };
             unwound(
                 Ok(Unit::Own),

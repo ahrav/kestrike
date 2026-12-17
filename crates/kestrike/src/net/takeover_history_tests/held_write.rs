@@ -66,8 +66,9 @@ const VICTIM: u8 = 1;
 const HELD_ROUNDS: u64 = 8;
 /// The most blocks the journal history's fills are sealed in; the last block is the picked one.
 const BLOCKS: usize = 2;
-/// The roots the seeded test pins. Under the first, which the tests of one kind run, the journal history's picked
-/// block is the second of two, so a lost block leaves a served fill below it.
+/// The roots the seeded test pins, which the long-run worker case runs beside roots 1 to 16: each lies above 16,
+/// since a root list holds no root twice. Under the first, which the tests of one kind run, the journal history's
+/// picked block is the second of two, so a lost block leaves a served fill below it.
 const PINNED: [u64; 3] = [17, 20, 21];
 
 /// The kind of the picked write.
@@ -759,13 +760,30 @@ fn line(root: u64) -> String {
 /// A refused root list; a call on a thread whose write guard is armed, as a serving tenure's is, or holds a record
 /// that its caller has not taken; or, where a root's run panicked, one line for each root in the order of `roots`:
 /// a passing root's line as `Ok` returns it, and for a root whose run panicked the root, its ending, and the panic's
-/// location and text. The ending is `failed` with the write guard's record where the panicking tenure left a record
-/// that is not clean; otherwise `unsuccessful` where the panic's text holds `premise:`, the prefix of each premise
-/// this module states, and `failed` for any other panic. A refusal runs no root and leaves the thread's guard, its
-/// flag and its record, as the caller had it. Every root of an admitted list runs, whatever the roots before it
-/// did.
-pub(crate) fn on_roots(roots: &[u64]) -> Result<Vec<String>, String> {
+/// location and text. The ending is `failed` with the write guard's record where the record taken from the thread
+/// behind the panic is not clean; otherwise `unsuccessful` where `premise:`, the prefix of each premise this module
+/// states, stands anywhere in the panic's report, its location and its text, and `failed` for any other panic. A
+/// refusal runs no root and leaves the thread's guard, its flag and its record, as the caller had it. Every root of
+/// an admitted list runs, whatever the roots before it did.
+fn on_roots(roots: &[u64]) -> Result<Vec<String>, String> {
     each_root(roots, line)
+}
+
+/// The long-run worker case's run: [`on_roots`] under the pinned roots and under roots 1 to 16, with a closing line
+/// that counts the roots.
+///
+/// # Errors
+///
+/// As [`on_roots`].
+pub(crate) fn pinned_and_discovery_roots() -> Result<Vec<String>, String> {
+    let roots: Vec<u64> = PINNED.into_iter().chain(1..=16).collect();
+    let mut lines = on_roots(&roots)?;
+    lines.push(format!(
+        "held-write: {} pinned roots and roots 1 to 16, {} roots, each as declared",
+        PINNED.len(),
+        roots.len()
+    ));
+    Ok(lines)
 }
 
 /// [`on_roots`] with `line` as one root's run.
@@ -797,7 +815,8 @@ fn each_root(roots: &[u64], line: impl Fn(u64) -> String) -> Result<Vec<String>,
         match crate::sim::unwind::caught(|| line(root)) {
             Ok(line) => lines.push(line),
             Err(panic) => {
-                // A tenure that panicked inside its `serve` call left the write guard armed with its record. The
+                // A tenure that panics inside its `serve` call leaves its record on the thread, and at the unwind
+                // its `serve` restores the flag the tenure found, so the `arm` below finds the flag clear. The
                 // thread was unarmed with an empty record at entry, and a tenure that ends moves its record into
                 // its world, so the record is this root's.
                 write_guard::arm(false);
@@ -871,7 +890,8 @@ fn the_held_write_histories_pass_and_their_control_fails_on_the_pinned_roots() {
 }
 
 /// C takes the shard over, serves, publishes a fill whose payload write the armed guard checks, and panics with
-/// `text` inside its `serve` call, so the thread keeps the guard armed with the tenure's record. With `overlap` the
+/// `text` inside its `serve` call: at the unwind `serve` restores the flag the tenure found, and the tenure's
+/// record stays on the thread. With `overlap` the
 /// warm bootstrap's hold skips the restore of the cut's extents into the allocator, the allocator control's plant:
 /// the fill places over a restored payload unit and the record holds that W1 conflict.
 fn a_tenure_panics_behind_its_fill(overlap: bool, text: &str) {
@@ -892,7 +912,8 @@ fn a_tenure_panics_behind_its_fill(overlap: bool, text: &str) {
 
 /// A root whose run panics is reported with the panic's text between the lines of the roots that passed, in the
 /// order of a root list that is not ascending, and the roots behind it still run: the write guard that a tenure
-/// panicking inside its `serve` call leaves armed, with the record of the fill's write it checked, is cleared. Behind
+/// panicking inside its `serve` call armed is cleared (the tenure's `serve` restores the flag the tenure found, and
+/// `each_root` takes the record of the fill's write the tenure checked). Behind
 /// a clean record the root reads unsuccessful where a premise did not form and failed otherwise. A tenure whose
 /// guard recorded an overlap reads failed with that record, though its panic names a premise. The clearing runs at
 /// the unwind and not ahead of the next root: behind a list whose last root panics, the thread is disarmed and the
@@ -1028,8 +1049,8 @@ fn a_caller_whose_guard_record_is_not_taken_is_refused_and_keeps_its_record() {
             crate::sim::unwind::caught(|| a_tenure_panics_behind_its_fill(overlap, "planted"));
         assert!(panicked.is_err(), "the tenure panics inside its serve call");
         assert!(
-            write_guard::arm(false),
-            "the panicking tenure leaves the guard armed"
+            !write_guard::armed(),
+            "the panicking tenure's serve call restores the unarmed flag it found"
         );
         let left = write_guard::seen();
         let conflict = left.first.map(|conflict| conflict.rule);
@@ -1058,4 +1079,30 @@ fn a_caller_whose_guard_record_is_not_taken_is_refused_and_keeps_its_record() {
             "the record is intact at the caller's take"
         );
     }
+}
+
+/// The long-run worker case's run names its 19 roots in order, the pinned roots 17, 20 and 21 and then roots 1 to 16,
+/// one line each, which are the members of the case's row in the test inventory, and ends with the closing line that
+/// counts them.
+#[test]
+fn the_long_run_roots_each_print_their_line_and_the_closing_line_counts_them() {
+    let lines = pinned_and_discovery_roots().unwrap_or_else(|failed| panic!("{failed}"));
+    let (closing, roots) = lines.split_last().expect("a closing line");
+    let tail = ": Completed, Landed and Lost passed and the control failed by its rule";
+    assert_eq!(roots.len(), 19, "{roots:?}");
+    for (line, root) in roots.iter().zip([17, 20, 21].into_iter().chain(1..=16)) {
+        let head = format!("held-write: root {root}: ");
+        assert!(line.starts_with(&head) && line.ends_with(tail), "{line}");
+    }
+    // The inventory's row of the case holds each root's line, less its head and its tail, as a member: a pick that
+    // changes fails here, ahead of the lane.
+    let members = super::fleet::tests::inventory_members("long-run", "held-write-takeovers");
+    let picks: Vec<&str> = (roots.iter())
+        .filter_map(|line| line.strip_prefix("held-write: ")?.strip_suffix(tail))
+        .collect();
+    assert_eq!(picks, members, "the members of the inventory's row");
+    assert_eq!(
+        closing,
+        "held-write: 3 pinned roots and roots 1 to 16, 19 roots, each as declared"
+    );
 }

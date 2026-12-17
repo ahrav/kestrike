@@ -357,7 +357,8 @@ its checks admit every row, and asks for the retirement again on every other suc
 issuer only where a serving owner past its fencing boundary holds alone at `N_reg` or below, and no ruling or
 operator act stands in for one. On this tree no production binary issues it on any path: the owner's poll
 submits it (`Volume::owner_reclaim` in `storage/volume/authority.rs`) only with a `StandbyGate`, whose
-constructor is test-only ([RB-activation](RB-activation.md)). The takeover's Register
+constructors compile in test builds and, under the lab cfg `kestrike_lab`, in a lab build, which no shipped binary
+is ([RB-activation](RB-activation.md)). The takeover's Register
 has no room check (`failover/takeover.rs`, step 6): a takeover at a full table registers, leaves `N_reg + 1` until
 its preempt removes the holder's registration, and completes when its preempt follows. The Report buffer holds one
 row above `N_reg`, and a takeover that registered and then stopped before its preempt leaves its own registration,

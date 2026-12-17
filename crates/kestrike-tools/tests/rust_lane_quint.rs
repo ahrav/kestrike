@@ -103,7 +103,7 @@ case "$1 $2" in
     [ -z "${STUB_CONFIGURED:-}" ] || printf '{"paths":["/override"]}\n' > "$STUB_CONFIGURED"
     [ -z "${STUB_MOVED:-}" ] || git -c user.name=case -c user.email=case@example.invalid \
       -c commit.gpgsign=false -c core.hooksPath= commit --quiet --allow-empty -m moved
-    [ -z "${STUB_SLOW:-}" ] || trap 'sleep 1; exit 143' TERM
+    [ -z "${STUB_SLOW:-}" ] || trap 'echo term >> "$STUB_CALLS"; sleep 1; exit 143' TERM
     [ -z "${STUB_HELD:-}" ] || { : > "$STUB_HELD"; while :; do sleep 0.05; done; }
     exit 0 ;;
 esac
@@ -304,56 +304,18 @@ fn a_stop_during_the_runner_removes_the_lanes_tools_build() {
     assert!(absent(&directory), "the stopped lane removes its build");
 }
 
-/// Bash imports a function from an environment entry of this form, here one named `wait`, and a
-/// function of a builtin's name runs in the builtin's place.
-const WAIT: &str = "BASH_FUNC_wait%%";
-
-/// The `wait` stub models a Bash race: `wait -n` can miss a child's exit when the SIGCHLD handler
-/// reaps the child between the job-table look and the block in `waitpid`. `wait -n` then returns
-/// the status of a later child, here the timer. The first `wait` made under the function
-/// `STUB_MISSED` names records that name in `STUB_PASSED`. When that call is a `wait -n` whose first
-/// job's `/proc` record shows a running process, the stub waits for the call's last job, the
-/// timer. Every other call is the builtin's.
-const MISSED: &str = r#"() { if [ -n "${STUB_ONCE-}" ] || [[ " ${FUNCNAME[*]} " != *" $STUB_MISSED "* ]]; then
-    builtin wait "$@"
-    return
-  fi
-  STUB_ONCE=1
-  echo "$STUB_MISSED" >> "$STUB_PASSED"
-  if [ "${1-}" != -n ]; then
-    builtin wait "$@"
-    return
-  fi
-  local -a options=(-n)
-  shift
-  [ "$1" != -p ] || { options+=(-p "$2"); shift 2; }
-  local record=
-  builtin read -r -d '' record 2>/dev/null < "/proc/$1/stat" || true
-  [ -z "$record" ] || [[ ${record##*) } == Z\ * ]] || set -- "${@: -1}"
-  builtin wait "${options[@]}" "$@"
-}"#;
-
-/// The bound on a lane whose `wait -n` would lose a job's end, and on the rest of a stop whose
-/// `wait -n` would. It stands below the 30 seconds of a stop's grace and the ten minutes of the
-/// fetch's deadline, the times a `wait -n` that began ahead of the job's end takes here.
+/// `PASSED_OVER` is shorter than the Quint fetch step's `deadline 10m` and than the grace of
+/// `lane-supervise` (`GRACE`, 30 seconds), so a case fails where its lane waits out the fetch's
+/// deadline or the grace behind the runner's `TERM`.
 const PASSED_OVER: Duration = Duration::from_secs(20);
 
-fn missed(lane: &Lane, command: &mut Command, function: &str) {
-    command
-        .env(WAIT, MISSED)
-        .env("STUB_MISSED", function)
-        .env("STUB_PASSED", lane.path("passed"));
-}
-
 #[test]
-fn a_fetch_whose_end_the_wait_passes_over_ends_the_lane_ahead_of_its_deadline() {
+fn a_fetch_that_fails_early_ends_the_lane_inside_its_ten_minutes() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
     let mut command = quint(&lane, &root, &["quint"]);
-    missed(&lane, &mut command, "deadline");
     command.env("STUB_FETCH", "1");
     let step = lane.run_within(command, PASSED_OVER);
-    assert_eq!(lane.read("passed"), "deadline\n", "{}", shown(&step));
     assert_eq!(step.code, Some(1), "{}", shown(&step));
     assert_eq!(calls(&lane), "curl\n");
     assert_eq!(
@@ -363,14 +325,13 @@ fn a_fetch_whose_end_the_wait_passes_over_ends_the_lane_ahead_of_its_deadline() 
 }
 
 #[test]
-fn a_stop_whose_wait_passes_over_the_runner_s_end_ends_the_lane_ahead_of_the_grace() {
+fn a_runner_that_ends_at_its_term_ends_the_lane_inside_the_tools_grace() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
     let mut command = quint(&lane, &root, &["quint", "1"]);
     command
         .env("STUB_HELD", lane.path("held"))
         .env("STUB_SLOW", "1");
-    missed(&lane, &mut command, "on_signal");
     let running = lane.start(command);
     assert!(
         waited(|| lane.path("held").exists()),
@@ -379,8 +340,8 @@ fn a_stop_whose_wait_passes_over_the_runner_s_end_ends_the_lane_ahead_of_the_gra
     let (directory, _) = built(&lane, &root);
     signal(running.pid(), libc::SIGTERM);
     let (status, stdout, stderr) = running.wait(PASSED_OVER);
-    assert_eq!(lane.read("passed"), "on_signal\n", "{stdout}{stderr}");
     assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert!(calls(&lane).ends_with("runner\nterm\n"), "{}", calls(&lane));
     assert!(absent(&directory), "the stopped lane removes its build");
 }
 

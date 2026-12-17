@@ -30,7 +30,8 @@
 //! [`RETIRED`] lists the row names that [`replayed`] skips. Retire a row when `judge-quint`
 //! intentionally changes its expected result, and document why.
 //!
-//! [`DEPARTED`] lists the rows whose frozen evidence the tool refuses where the script credited it.
+//! [`DEPARTED`] lists the rows whose frozen evidence the tool refuses at a reach twin's four-state log,
+//! where the script credited that log.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1473,9 +1474,13 @@ fn differences(row: &Row, given: &Given) -> Vec<String> {
     found
 }
 
-/// The script credited the evidence of these rows, and the tool refuses it with [`SHORT_REACH`].
-const DEPARTED: [(&str, &str); 13] = [
+const DEPARTED: [(&str, &str); 19] = [
     ("judge", "complete_evidence_credits_every_case"),
+    ("judge", "a_connect_replay_of_fewer_traces_is_a_mismatch"),
+    (
+        "judge",
+        "an_average_that_is_not_finite_is_malformed_evidence",
+    ),
     ("judge", "a_join_under_a_github_run_credits_every_case"),
     ("judge", "a_join_under_a_host_run_credits_every_case"),
     (
@@ -1487,6 +1492,11 @@ const DEPARTED: [(&str, &str); 13] = [
         "pins",
         "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it",
     ),
+    ("pins", "a_connect_replay_of_fewer_traces_is_a_mismatch"),
+    (
+        "pins",
+        "an_average_that_is_not_finite_is_malformed_evidence",
+    ),
     ("pins", "a_join_under_a_github_run_credits_every_case"),
     ("pins", "a_join_under_a_host_run_credits_every_case"),
     (
@@ -1494,6 +1504,11 @@ const DEPARTED: [(&str, &str); 13] = [
         "a_refused_second_shard_leaves_the_first_in_the_manifest",
     ),
     ("derive", "complete_evidence_credits_every_case"),
+    ("derive", "a_connect_replay_of_fewer_traces_is_a_mismatch"),
+    (
+        "derive",
+        "an_average_that_is_not_finite_is_malformed_evidence",
+    ),
     ("derive", "a_join_under_a_github_run_credits_every_case"),
     ("derive", "a_join_under_a_host_run_credits_every_case"),
     (
@@ -1502,10 +1517,15 @@ const DEPARTED: [(&str, &str); 13] = [
     ),
 ];
 
-/// The refusal shared by the [`DEPARTED`] rows identifies a four-state trace for
-/// `suffix-run-chainABC-reached`.
-const SHORT_REACH: &str = "suffix-run-chainABC-reached: raw evidence refused: suffix-run-chainABC-reached: \
-                           the violation's trace holds 4 states, not states 1 to 10 in order";
+/// The refusals of the [`DEPARTED`] rows identify a four-state trace for the first reach twin the tool
+/// judges: the first by name of a single run's cases, then the first by name of a join's first shard.
+const SHORT_REACH: [&str; 2] = [
+    "allowance-run-mass-invalidation-reached: raw evidence refused: \
+     allowance-run-mass-invalidation-reached: the violation's trace holds 4 states, not states 1 to 11 \
+     in order",
+    "board-run-later-generation-reached: raw evidence refused: board-run-later-generation-reached: the \
+     violation's trace holds 4 states, not states 1 to 9 in order",
+];
 
 /// `MISMATCH` maps serialized tool-failure fields to their outcome-mismatch replacements.
 const MISMATCH: [(&str, &str); 3] = [
@@ -1521,18 +1541,21 @@ const MISMATCH: [(&str, &str); 3] = [
 ];
 
 fn refusal(row: &Row, rows: &[Row]) -> Row {
-    let refused = match row.name.as_str() {
+    let (refused, short_reach) = match row.name.as_str() {
         "complete_evidence_credits_every_case"
         | "a_count_other_than_its_pin_is_a_mismatch_and_pins_prints_it" => {
-            "a_log_the_runner_refuses_is_a_mismatch"
+            ("a_log_the_runner_refuses_is_a_mismatch", SHORT_REACH[0])
         }
+        own @ ("a_connect_replay_of_fewer_traces_is_a_mismatch"
+        | "an_average_that_is_not_finite_is_malformed_evidence") => (own, SHORT_REACH[0]),
         "a_join_under_a_github_run_credits_every_case"
         | "a_refused_second_shard_leaves_the_first_in_the_manifest" => {
-            "a_link_in_a_shard_s_case_is_a_tool_failure"
+            ("a_link_in_a_shard_s_case_is_a_tool_failure", SHORT_REACH[1])
         }
-        "a_join_under_a_host_run_credits_every_case" => {
-            "a_host_shard_started_outside_its_window_is_a_tool_failure"
-        }
+        "a_join_under_a_host_run_credits_every_case" => (
+            "a_host_shard_started_outside_its_window_is_a_tool_failure",
+            SHORT_REACH[1],
+        ),
         name => panic!("{name} is no departed row"),
     };
     let frozen = |word: &str| {
@@ -1556,7 +1579,7 @@ fn refusal(row: &Row, rows: &[Row]) -> Row {
         .iter()
         .find(|(name, _)| name == "GITHUB_JOB");
     let end = |held: &Held| {
-        let mut text = read(held).replace(sentence, SHORT_REACH);
+        let mut text = read(held).replace(sentence, short_reach);
         if failure {
             for (failed, mismatched) in MISMATCH {
                 text = text.replace(failed, mismatched);
@@ -2296,6 +2319,8 @@ fn a_departed_row_held_to_a_credited_receipt_fails_the_replay() {
 }
 
 fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usize)>) {
+    static HEADER: OnceLock<regex::Regex> = OnceLock::new();
+    let header = HEADER.get_or_init(|| regex::Regex::new(r"^State \d+: ").expect("a pattern"));
     let cases = DISPATCH
         .cases(&top().join("quint"))
         .expect("the runner lists its cases");
@@ -2305,9 +2330,6 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
     for case in &cases {
         let f = case.fields();
         let Some(trace) = &f.trace else { continue };
-        if f.family != "suffix" || !f.name.ends_with("-reached") {
-            continue;
-        }
         let declared: usize = trace.to_string().parse().expect("a trace length counts");
         let at = fixture
             .cases
@@ -2316,13 +2338,11 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
             .expect("the fixture holds the twin");
         let log = fixture.logs[fixture.cases[at].log].clone();
         let tail = fixture.tails[fixture.cases[at].tail].clone();
-        let held = log.lines().filter(|l| l.starts_with("State ")).count();
+        let held = log.lines().filter(|l| header.is_match(l)).count();
         if held == declared {
             continue;
         }
-        let head = log
-            .split_inclusive('\n')
-            .filter(|l| !l.starts_with("State "));
+        let head = log.split_inclusive('\n').filter(|l| !header.is_match(l));
         let states = (1..=declared).map(|at| format!("State {at}: fixture\n"));
         let count = format!("\"trace\": {held}");
         assert!(tail.contains(&count), "{}: {tail}", f.name);
@@ -2429,12 +2449,33 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
         || {
             let frozen = recorded();
             let (document, moved) = at_declared_length(&frozen);
-            assert_eq!(moved.len(), 26, "{moved:?}");
+            assert_eq!(moved.len(), 161, "{moved:?}");
             for (name, held, declared) in &moved {
-                assert!(*held == 4 && *declared > 4, "{name}: {held} and {declared}");
+                let twin = name.ends_with("-reached") && *held == 4;
+                assert!(twin, "{name}: {held} and {declared}");
             }
-            let chain = ("suffix-run-chainABC-reached".to_owned(), 4, 10);
-            assert!(moved.contains(&chain), "{moved:?}");
+            let mut shortened: Vec<_> = moved
+                .iter()
+                .filter(|(_, held, declared)| declared < held)
+                .map(|(name, _, declared)| (name.as_str(), *declared))
+                .collect();
+            shortened.sort_unstable();
+            assert_eq!(
+                shortened,
+                [
+                    ("settle-run-rowless-settle-reached", 3),
+                    ("window-run-startHoldingNothing-reached", 2),
+                ]
+            );
+            for (first, declared) in [
+                ("allowance-run-mass-invalidation-reached", 11),
+                ("board-run-later-generation-reached", 9),
+            ] {
+                assert!(
+                    moved.contains(&(first.to_owned(), 4, declared)),
+                    "{moved:?}"
+                );
+            }
             let rows: Vec<&Row> = DEPARTED
                 .iter()
                 .map(|(word, name)| {

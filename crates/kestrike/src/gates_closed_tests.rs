@@ -1,0 +1,2913 @@
+//! The closed-gates rule over the workspace's sources: no default build compiles a constructor of a gate type,
+//! and no file the rule reads sets the lab cfg. The rule is judged over a map of files, as the closed-clients
+//! guard is (`clients_closed_tests`), so a test can plant a constructor or a setter in a copy of the map.
+//!
+//! The gate types are `HostGate`, `StandbyGate` and `OperatorRelease`. Each has one private field, so only its
+//! own module constructs it: the unit, and for `HostGate` in a test build the value that records which of its two
+//! test constructors made the gate ([`FIELDS`]). The lab cfg is the build cfg under which `HostGate::lab` and
+//! `StandbyGate::lab`
+//! compile; each takes a `LabQualification`, which is built from an `AuthenticatedAssignment` alone, the value
+//! `failover::assignment::verify` returns. The rule reads those five names, its subjects.
+//!
+//! The rule's five clauses, each named in the findings it produces:
+//!
+//! 1. Every construction of a gate type stands in `host/gate.rs` or `failover/reconcile.rs`, in one of the six
+//!    gate constructors [`ADMITTED`] lists by the type that owns each, so a function of the same short name
+//!    outside that type's inherent `impl` is none of them, under that function's one `cfg` attribute,
+//!    `#[cfg(test)]` or the lab
+//!    cfg alone, with its listed parameters and no generic parameter, which could carry the name of the type
+//!    a parameter spells. Each gate type is declared once, in its file, with the field list [`FIELDS`] gives it
+//!    and no `Default` among its attributes.
+//! 2. `LabQualification` has one construction site, the function [`ADMITTED`] lists, whose one parameter is the
+//!    authenticated assignment, and `AuthenticatedAssignment` has one, in `verify`. Each is declared once, with a
+//!    field list that holds a field and no public one, since a type with no field is constructed wherever it is
+//!    named, and no `Default`; the qualification is declared under the lab cfg alone. The `impl` blocks of the
+//!    two types hold the functions [`METHODS`] lists and no other, none with `mut` in its signature, so no
+//!    method of either type changes a value behind its construction.
+//! 3. Among the Rust sources the rule reads, the lab cfg's name stands only in those [`LAB_SOURCES`] lists by
+//!    path: library files of `crates/kestrike`, and in `crates/kestrike-aws` sources of the owner binary alone. A
+//!    listed file that does not name the cfg, or that is neither, fails the clause. Each source that a manifest
+//!    of the two packages gives a target by a `path` key is a file the rule reads.
+//! 4. No file the rule reads sets the cfg. The two manifests [`DECLARING`] lists hold the name once each, in the
+//!    `check-cfg` list of their `[lints.rust]` table, which declares the name to the compiler and sets nothing. The
+//!    lane script ([`LANE`]) holds the name once, where it assigns the flags of its lab step. No
+//!    other manifest, no Cargo configuration file, workflow, hook, script, unit file or build script of the two
+//!    packages, and no
+//!    source or test of `crates/sim-host`, which builds simulation workers, holds the name. A manifest of
+//!    the two packages holds no line the rule's line-by-line readers cannot follow: an escaped key or header, a
+//!    string of several lines, or a value left open at its line's end. A build script
+//!    of the two packages, at `build.rs` or wherever its manifest names it, declares no module in a file of its
+//!    own and holds no `include!`, `include_str!` or `include_bytes!`, so the script's one
+//!    file is its whole source, and it spells the name of each cfg it emits: behind each `rustc-cfg=` of its
+//!    text stands an identifier, which the clause then reads by its letters. A Cargo configuration file holds
+//!    no `include` key, which names another
+//!    file to read.
+//! 5. No `unsafe` block, function or implementation names a subject, by its name or as `Self` inside an `impl`
+//!    of it. The scope of an `unsafe` keyword runs from the keyword to the close of its own body, the first
+//!    `{` outside parentheses, brackets and generic argument lists; an `unsafe` of an attribute, of a function
+//!    pointer type or of a declaration with no body opens none. An `unsafe` block can make a value whose type
+//!    it does not spell, a zeroed or transmuted one, so where no such scope of a source names a subject the
+//!    clause also finds: an `unsafe` keyword in a file that declares a subject; one in a binary source that
+//!    names a subject; and, in every other source, a function whose signature names a subject and whose body
+//!    holds `unsafe`.
+//!
+//! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
+//! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
+//! directories, the kernel crate's fuzz package, the Rust files under the tests of `crates/sim-host`, each file
+//! of a `.cargo` directory at the root, in `crates` or in
+//! a crate, each file under `.github`, under `.githooks` and under `scripts`, and each systemd unit file
+//! directly in a crate's directory. The list is
+//! closed on purpose: the rule is the tree's reading of its own files. It reads no unit file below a crate's
+//! directory and no drop-in of one, no Cargo configuration below the directories named, and nothing outside
+//! the tree, where a host's configuration or a build's environment can set the cfg; the rule holds none of
+//! those setters. The lane script
+//! sets the cfg in the flags of its lab step's two commands: the rule holds the script to one occurrence of
+//! the name, in the assignment of those flags, and a
+//! case of the tools crate holds the step's text, in which the two commands alone take the flags.
+//!
+//! The rule judges names in source text. A construction is a subject's name, or `Self` inside an `impl` of it,
+//! directly followed by `(` or `{`, outside an item header and a return type; a pattern of the same shape counts
+//! as one. In the file that declares the subject, where the name of a tuple struct is also its constructor
+//! function, the name counts as well where it stands as a bare value, alone or at the end of a path, between `(`,
+//! `,`, `=`, `{`, `;`, `=>`, `return` or `break` and `)`, `,`, `;` or `}`, and where `as` gives it another
+//! name; `Self` inside an
+//! `impl` of the subject counts there wherever it stands outside an item header, a return type, the place
+//! directly behind `:`, where a type annotation or a field's value stands, and a path. In every file the rule
+//! reads, a subject's name counts as well where the text can give the type another name, under which the
+//! declaring file could construct it: on the right side of a `type` alias or of an associated type, other than
+//! directly behind a reference or a pointer, and ahead of the `as` of an import. A file that declares a tuple-struct subject holds
+//! no brace form that names the field `0` under any other name, and an inherent `impl` of another name whose
+//! header names a subject is read as an `impl` of that subject, so `Self` in it counts. A function declared
+//! inside another function is none of the listed constructors, whatever its name. In a
+//! declaring file every
+//! module stands under `#[cfg(test)]`, so no module below it
+//! makes the type in a default build, and the file holds no `include!` and no `macro_rules!`.
+//!
+//! The reading errs toward a finding. In a declaring file `Self` in a parameter's type other than directly behind
+//! `:`, and a subject's name inside a parenthesized group of a return type, a tuple or a function pointer's
+//! parameter list among them, each count as a construction, so such code fails the rule
+//! until the rule names it. A value made without the text above passes: through a macro of another file that
+//! writes `Self` or assembles the name; through the constructor function named in another position of the
+//! declaring file, such as behind `&` or as a field's value, `Self` directly behind `:` among them; behind text
+//! that reads as an item
+//! header or a return type, such as a cast to a function pointer type directly ahead of the construction; under
+//! a subject's name that an import gives to another type, or that a generic parameter gives to one outside the
+//! listed constructors; under another name that a macro or a text the rule does not read as an alias gives a
+//! subject, where the declaring file makes the qualification, whose fields have names, or makes a gate through
+//! `Self` in an `impl` of that name; or in an `unsafe` block that
+//! names no subject, in a library file that declares none and in a function whose signature names none, such
+//! as a `transmute` behind a `let` whose type is inferred. A function of a declaring file that stands outside
+//! the `impl` blocks of the qualification and of the verified assignment and writes a field of one passes
+//! clause 2, which lists those blocks' functions alone. Clauses 3 and 4 read the cfg's name by
+//! its letters, so a file that spells it through an escape of its own format passes them, and so does a build
+//! script that assembles the text of a directive or prints one from a file it opens when it runs. A source that a target of the
+//! two packages takes from outside the files the rule reads, through a `#[path]` attribute, is not read
+//! either: it compiles its lab code only where the cfg is set and constructs no gate, whose field is private
+//! to its module. The `compile_fail` doctests on the gate
+//! types and in the three libraries' documentation hold the default build from outside the crate, and
+//! [`STANDING`] and [`LAB_BLOCKS`] hold those doctests to their text, and [`HOST_VALUE`] and [`HOST_LAB`] hold the
+//! host gate's value type and its lab constructor to theirs. The pinned stable toolchain's doc-test run
+//! shows that each block fails to compile; the error code a block states is checked by a nightly toolchain's run
+//! alone. A `cfg` attribute on an enclosing `impl` or module only narrows the builds that compile a function, so
+//! the rule reads the function's own.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use crate::clients_closed_tests::{
+    Files, binary_sources, edited, members, string_fields, workspace,
+};
+use crate::failover::assignment::Assignment;
+use crate::failover::assignment_tests::{HOST_KEY, sample};
+use crate::oracle::guard_tests::{is_identifier, sources, tokens};
+use crate::sim::chaos_guard_tests::{closing, enclosing, functions, implemented};
+
+/// The lab cfg's name.
+const LAB: &str = "kestrike_lab";
+const GATE: &str = "crates/kestrike/src/host/gate.rs";
+const RECONCILE: &str = "crates/kestrike/src/failover/reconcile.rs";
+const ASSIGNMENT: &str = "crates/kestrike/src/failover/assignment.rs";
+const OWNER: &str = "crates/kestrike-aws/src/bin/kestrike-owner/";
+const GATES: [&str; 3] = ["HostGate", "StandbyGate", "OperatorRelease"];
+const QUALIFICATION: &str = "LabQualification";
+const VERIFIED: &str = "AuthenticatedAssignment";
+/// The names whose constructions the rule reads: the gate types, the qualification and the verified assignment.
+const SUBJECTS: [&str; 5] = [
+    "HostGate",
+    "StandbyGate",
+    "OperatorRelease",
+    QUALIFICATION,
+    VERIFIED,
+];
+/// The packages whose manifests declare the lab cfg and whose tests and build scripts the rule reads: the owner
+/// binary's package and the kernel crate it calls.
+const PACKAGES: [&str; 2] = ["crates/kestrike", "crates/kestrike-aws"];
+
+/// A construction site the rule admits: its file, the type it constructs, the function that holds it, named
+/// with the type whose inherent `impl` holds it (`verify` is a function of its module), the
+/// predicates of that function's `cfg` attributes and the tokens of its parameter list, joined by single spaces.
+type Admitted = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static str,
+);
+
+/// The parameter list of a gate type's lab constructor and of the qualification's constructor, as tokens.
+const BY_QUALIFICATION: &str = "_qualification : & LabQualification";
+const BY_ASSIGNMENT: &str = "assignment : & AuthenticatedAssignment";
+
+/// The six constructors of the gate types and the one construction site of the qualification and of the verified
+/// assignment. A subject's first row names the file that declares it.
+const ADMITTED: [Admitted; 8] = [
+    (GATE, "HostGate", "HostGate::qualified", &["test"], ""),
+    (GATE, "HostGate", "HostGate::serving", &["test"], ""),
+    (GATE, "HostGate", "HostGate::lab", &[LAB], BY_QUALIFICATION),
+    (
+        RECONCILE,
+        "StandbyGate",
+        "StandbyGate::qualified",
+        &["test"],
+        "",
+    ),
+    (
+        RECONCILE,
+        "StandbyGate",
+        "StandbyGate::lab",
+        &[LAB],
+        BY_QUALIFICATION,
+    ),
+    (
+        RECONCILE,
+        "OperatorRelease",
+        "OperatorRelease::diagnosed",
+        &["test"],
+        "",
+    ),
+    (
+        GATE,
+        QUALIFICATION,
+        "LabQualification::new",
+        &[],
+        BY_ASSIGNMENT,
+    ),
+    (
+        ASSIGNMENT,
+        VERIFIED,
+        "verify",
+        &[],
+        "bytes : & [ u8 ] , key : & [ u8 ; 32 ]",
+    ),
+];
+
+/// The field list each gate type is declared with, as its text from the opening parenthesis to the `;`. The host
+/// gate holds the unit in a build without `test`, and in a test build the private value that records which of
+/// its two test constructors made it, which `HostGate::admit` reads; the other two hold the unit in every build.
+const FIELDS: [(&str, &str); 3] = [
+    ("HostGate", "(#[cfg(not(test))] (), #[cfg(test)] Held);"),
+    ("StandbyGate", "(());"),
+    ("OperatorRelease", "(());"),
+];
+
+/// The methods of the qualification and of the verified assignment: each type's file and the functions of its
+/// `impl` blocks, named as [`ADMITTED`] names a function. The fields of both types are private, so only a
+/// function of the declaring file changes a value behind its construction, and none of these takes `mut`.
+const METHODS: [(&str, &str, &[&str]); 2] = [
+    (
+        GATE,
+        QUALIFICATION,
+        &[
+            "LabQualification::new",
+            "LabQualification::instance",
+            "LabQualification::volume",
+        ],
+    ),
+    (ASSIGNMENT, VERIFIED, &["AuthenticatedAssignment::fields"]),
+];
+
+/// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
+/// binary. This file and the reach guard's cases hold the name as text.
+const LAB_SOURCES: [&str; 6] = [
+    "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
+    RECONCILE,
+    "crates/kestrike/src/gates_closed_tests.rs",
+    GATE,
+    "crates/kestrike/src/host/mod.rs",
+    "crates/kestrike/src/oracle/reach_guard_tests.rs",
+];
+
+/// The manifests that declare the lab cfg to the compiler's cfg check.
+const DECLARING: [&str; 2] = [
+    "crates/kestrike-aws/Cargo.toml",
+    "crates/kestrike/Cargo.toml",
+];
+
+/// The lane script, the one file of the tree that sets the lab cfg, and the text that opens the assignment of
+/// its lab step's flags, where the script holds the cfg's name.
+const LANE: &str = "scripts/rust-lane.sh";
+const LANE_FLAGS: &str = "\n  lab_flags=\"--cfg kestrike_lab ";
+
+/// The text that opens a build script's directive for a cfg, in either spelling of Cargo's prefix.
+const EMITS: &str = "rustc-cfg=";
+
+/// The owner binary's root file.
+const OWNER_MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
+
+/// What a build of the owner binary without the lab cfg compiles: two imports, the refusal's constant and a
+/// `main` that writes the refusal to standard error and returns status 2. The comparison is by tokens, in which
+/// every string literal reads as an empty one; the case of `owner_cli` holds the refusal's text.
+const REFUSING: &str = r#"
+use std::io::Write;
+use std::process::ExitCode;
+const REFUSAL: &str = "";
+fn main() -> ExitCode {
+    let _ = writeln!(std::io::stderr().lock(), "");
+    ExitCode::from(2)
+}
+"#;
+
+/// The file name extensions of systemd unit files.
+const UNITS: [&str; 11] = [
+    ".service",
+    ".socket",
+    ".device",
+    ".mount",
+    ".automount",
+    ".swap",
+    ".target",
+    ".path",
+    ".timer",
+    ".slice",
+    ".scope",
+];
+
+/// The longest file the rule reads, in bytes.
+const TEXT_MAX: u64 = 4 << 20;
+
+/// Linux's `O_NONBLOCK`, so an open of a FIFO that took a file's name returns at once.
+const NONBLOCK: i32 = 0o4000;
+
+/// Whether `dir` is a directory of the checkout. A path that does not exist, or that lies below a regular file,
+/// is none.
+///
+/// # Panics
+///
+/// If `dir` is a symbolic link, whose target could stand outside the checkout, or cannot be inspected for
+/// another reason than its absence, which would pass a directory the walk cannot read as one the checkout
+/// does not hold.
+fn directory(dir: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let seen = match fs::symlink_metadata(dir) {
+        Ok(seen) => seen,
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => return false,
+        Err(error) => panic!("{}: {error}", dir.display()),
+    };
+    assert!(
+        !seen.file_type().is_symlink(),
+        "{}: a symbolic link",
+        dir.display()
+    );
+    seen.is_dir()
+}
+
+/// Adds each regular file under `dir` whose path relative to `root` passes `keep`, as that path and its text,
+/// descending into subdirectories where `deep` is set. A `dir` that does not exist adds nothing. The walk
+/// follows no symbolic link, so every text it adds is a file of the checkout: a link that the walk neither
+/// keeps nor would descend into is passed over.
+///
+/// # Panics
+///
+/// If `dir` is a symbolic link, or an entry under it is one that `keep` passes or that a deep walk meets; if a
+/// kept entry is no regular file, is replaced between the read of its type and its open, or is longer than
+/// [`TEXT_MAX`] bytes; if a listing or a read fails; if an entry's name is no UTF-8 text, which the map's key
+/// could not tell from another entry's; or if a kept file's path lies outside `root`.
+fn texts(root: &Path, dir: &Path, deep: bool, keep: &dyn Fn(&str) -> bool, found: &mut Files) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    if !directory(dir) {
+        return;
+    }
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_str()
+            .unwrap_or_else(|| panic!("{}: a name that is no UTF-8 text", path.display()))
+            .to_owned();
+        let seen = fs::symlink_metadata(&path).unwrap();
+        let kind = seen.file_type();
+        if kind.is_dir() {
+            if deep {
+                texts(root, &path, deep, keep, found);
+            }
+            continue;
+        }
+        let kept = keep(&name);
+        assert!(
+            !kind.is_symlink() || !(deep || kept),
+            "{name}: a symbolic link"
+        );
+        if !kept || kind.is_symlink() {
+            continue;
+        }
+        assert!(kind.is_file(), "{name}: no regular file");
+        let mut opened = fs::OpenOptions::new();
+        let file = opened
+            .read(true)
+            .custom_flags(NONBLOCK)
+            .open(&path)
+            .unwrap();
+        let meta = file.metadata().unwrap();
+        assert!(
+            meta.is_file() && (meta.dev(), meta.ino()) == (seen.dev(), seen.ino()),
+            "{name}: replaced behind its type"
+        );
+        let mut bytes = Vec::new();
+        let read = file.take(TEXT_MAX + 1).read_to_end(&mut bytes).unwrap();
+        assert!(read as u64 <= TEXT_MAX, "{name}: above {TEXT_MAX} bytes");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(
+            found.insert(name.clone(), text).is_none(),
+            "{name}: read twice"
+        );
+    }
+}
+
+/// The files the rule reads, keyed as [`workspace`] keys them: its manifests and `src/` trees; each build script
+/// and each Rust file under `tests`, `examples` and `benches` of [`PACKAGES`]; the manifest, the Cargo
+/// configuration and the targets of the kernel crate's fuzz package; each Rust file under the tests of
+/// `crates/sim-host`; each file of a `.cargo` directory at the
+/// root, in `crates` or in a crate; each file under `.github`, under `.githooks` and under `scripts`; and each
+/// unit file directly in a crate's
+/// directory. The first call of a test process reads the files, and every call returns that one read.
+///
+/// # Panics
+///
+/// If a directory or file the rule reads cannot be read.
+fn tree() -> &'static Files {
+    static TREE: OnceLock<Files> = OnceLock::new();
+    TREE.get_or_init(read)
+}
+
+fn read() -> Files {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = workspace();
+    beside(&root, &mut files);
+    files
+}
+
+/// Adds to `files` each file of the checkout at `root` that the rule reads beside the closed-clients guard's
+/// manifests and `src/` trees, as [`tree`] lists them.
+///
+/// # Panics
+///
+/// If `root` holds no `crates` directory, or a directory or file the walk reads cannot be read.
+fn beside(root: &Path, files: &mut Files) {
+    let mut found = Vec::new();
+    let all = |_: &str| true;
+    for package in PACKAGES {
+        let dir = root.join(package);
+        let script = |name: &str| name.ends_with("/build.rs");
+        texts(root, &dir, false, &script, files);
+        for targets in ["tests", "examples", "benches", "fuzz/fuzz_targets"] {
+            if directory(&dir.join(targets)) {
+                sources(root, &dir.join(targets), &mut found);
+            }
+        }
+        let manifest = |name: &str| name.ends_with("/Cargo.toml");
+        texts(root, &dir.join("fuzz"), false, &manifest, files);
+        texts(root, &dir.join("fuzz/.cargo"), false, &all, files);
+    }
+    let hosted = root.join("crates/sim-host/tests");
+    if directory(&hosted) {
+        sources(root, &hosted, &mut found);
+    }
+    files.extend(found);
+    texts(root, &root.join(".cargo"), false, &all, files);
+    texts(root, &root.join("crates/.cargo"), false, &all, files);
+    texts(root, &root.join(".github"), true, &all, files);
+    texts(root, &root.join(".githooks"), true, &all, files);
+    texts(root, &root.join("scripts"), true, &all, files);
+    for entry in fs::read_dir(root.join("crates")).unwrap() {
+        let dir = entry.unwrap().path();
+        texts(root, &dir.join(".cargo"), false, &all, files);
+        let unit = |name: &str| UNITS.iter().any(|kind| name.ends_with(kind));
+        texts(root, &dir, false, &unit, files);
+    }
+}
+
+/// A function that holds a construction: its name behind the type whose inherent `impl` holds it, as
+/// `Function::qualified` writes it, with ` (nested)` behind it where the function has no such type and stands
+/// inside braces, as a function declared inside another, in a trait or in an `impl` whose owner the reader
+/// lost does,
+/// the predicate of each `cfg` attribute on it in source order, a
+/// `cfg_attr` standing as `cfg_attr(...)`, the tokens of its generic parameter list and the tokens of its
+/// parameter list, each joined by single spaces.
+#[derive(Debug, PartialEq, Eq)]
+struct Holder {
+    name: String,
+    cfgs: Vec<String>,
+    generics: String,
+    parameters: String,
+}
+
+/// One construction of `subject`, with the innermost function that holds it.
+#[derive(Debug, PartialEq, Eq)]
+struct Site {
+    subject: &'static str,
+    holder: Option<Holder>,
+}
+
+/// The index of the token that opens the group `tokens[close]` closes.
+fn open_of(tokens: &[&str], close: usize) -> Option<usize> {
+    let opener = match tokens[close] {
+        ")" => "(",
+        "]" => "[",
+        _ => "{",
+    };
+    let mut level = 0usize;
+    for at in (0..=close).rev() {
+        if tokens[at] == tokens[close] {
+            level += 1;
+        } else if tokens[at] == opener {
+            level -= 1;
+            if level == 0 {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// The attributes on the item whose keyword stands at `item`, nearest first: the tokens inside each attribute's
+/// brackets. The walk passes the item's visibility and qualifiers, which stand between its attributes and its
+/// keyword.
+fn attributes<'t, 's>(tokens: &'t [&'s str], item: usize) -> Vec<&'t [&'s str]> {
+    let mut at = item;
+    while at > 0 {
+        match tokens[at - 1] {
+            "pub" | "const" | "async" | "unsafe" | "default" | "extern" | "\"\"" => at -= 1,
+            ")" => match open_of(tokens, at - 1) {
+                Some(open) if open > 0 && tokens[open - 1] == "pub" => at = open - 1,
+                _ => break,
+            },
+            _ => break,
+        }
+    }
+    let mut found = Vec::new();
+    while at > 1 && tokens[at - 1] == "]" {
+        match open_of(tokens, at - 1) {
+            Some(open) if open > 0 && tokens[open - 1] == "#" => {
+                found.push(&tokens[open + 1..at - 1]);
+                at = open - 1;
+            }
+            _ => break,
+        }
+    }
+    found
+}
+
+/// The predicate of each `cfg` attribute among `attributes`, in source order and without blanks. A `cfg_attr`
+/// stands as `cfg_attr(...)`, since it can apply a `cfg`.
+fn predicates(attributes: &[&[&str]]) -> Vec<String> {
+    let predicate = |attribute: &&[&str]| match attribute.split_first() {
+        Some((&"cfg", rest)) if rest.len() >= 2 => Some(rest[1..rest.len() - 1].concat()),
+        Some((&"cfg_attr", rest)) => Some(format!("cfg_attr{}", rest.concat())),
+        _ => None,
+    };
+    attributes.iter().rev().filter_map(predicate).collect()
+}
+
+/// The place of the `(` that opens the parameter list of the function whose `fn` stands at `start`: the first
+/// `(` behind the function's name and its generic parameter list, where it has one. The `>` of `->` and of `=>`
+/// closes no list.
+fn listed(tokens: &[&str], start: usize) -> usize {
+    let mut open = start + 2;
+    let mut level = 0usize;
+    while tokens
+        .get(open)
+        .is_some_and(|token| *token != "(" || level > 0)
+    {
+        match tokens[open] {
+            "<" => level += 1,
+            ">" if !matches!(tokens[open - 1], "-" | "=") => level = level.saturating_sub(1),
+            _ => {}
+        }
+        open += 1;
+    }
+    open.min(tokens.len())
+}
+
+/// The tokens of the generic parameter list of the function whose `fn` stands at `start`, from its `<` to its
+/// `>` and joined by single spaces, or no text for a function that declares none. A generic parameter can carry
+/// the name of a type the parameter list spells.
+fn generics(tokens: &[&str], start: usize) -> String {
+    let open = listed(tokens, start);
+    tokens.get(start + 2..open).unwrap_or_default().join(" ")
+}
+
+/// The tokens of the parameter list of the function whose `fn` stands at `start`, joined by single spaces: the
+/// group behind the function's name and its generic parameter list, where it has one.
+fn parameters(tokens: &[&str], start: usize) -> String {
+    let open = listed(tokens, start);
+    let close = closing(tokens, open);
+    tokens.get(open + 1..close).unwrap_or_default().join(" ")
+}
+
+/// Whether the name at `at` stands in an item header or a return type, where a `(` or `{` behind it opens a field
+/// list or a body: walking back over the tokens of a path, a reference, a pointer, a lifetime, a generic list and
+/// a bound reaches `impl`, `struct`, `enum`, `union` or `->` before any other token.
+fn signature(tokens: &[&str], at: usize) -> bool {
+    for before in (0..at).rev() {
+        match tokens[before] {
+            "impl" | "struct" | "enum" | "union" => return true,
+            ">" if before > 0 && tokens[before - 1] == "-" => return true,
+            "&" | "*" | "::" | "'" | "<" | ">" | "," | "+" | "!" => {}
+            word if is_identifier(word) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The place of the `{` that opens the body behind an item header whose tokens start at `from`: the first `{`
+/// outside parentheses, brackets and generic argument lists. A parenthesized or bracketed group is passed
+/// whole, so a comparison inside one opens no list, and a braced const argument is passed with its list. A `;`
+/// outside every group ends a header that has no body.
+fn body_of(tokens: &[&str], from: usize) -> Option<usize> {
+    let mut level = 0usize;
+    let mut open = from;
+    while open < tokens.len() {
+        match tokens[open] {
+            "(" | "[" => open = closing(tokens, open),
+            "<" => level += 1,
+            ">" if !matches!(tokens[open - 1], "-" | "=") => level = level.saturating_sub(1),
+            "{" if level == 0 => return Some(open),
+            "{" => open = closing(tokens, open),
+            ";" if level == 0 => return None,
+            _ => {}
+        }
+        open += 1;
+    }
+    None
+}
+
+/// Each item-level `impl` block of `tokens`: the place of its `impl`, its body from the opening brace to the
+/// closing one, and the subject the block implements or implements a trait for. The body opens at the first `{`
+/// behind `impl` that stands outside parentheses, brackets and generic argument lists ([`body_of`]), so a braced
+/// const argument of the header is no body; the subject is read from the header without its braced groups. An
+/// `impl` of another name that names a subject, in an inherent `impl`'s header or in the type a trait is
+/// implemented for, as an alias with the subject as its argument does, is an `impl` of that subject.
+fn implementations(tokens: &[&str]) -> Vec<(usize, Range<usize>, Option<&'static str>)> {
+    let item = |at: usize| {
+        tokens[at] == "impl"
+            && (at == 0 || matches!(tokens[at - 1], "}" | ";" | "]" | "{" | "unsafe"))
+    };
+    let body = |at: usize| body_of(tokens, at + 1).map(|open| open..closing(tokens, open));
+    let subject = |at: usize, body: &Range<usize>| {
+        let mut header = Vec::new();
+        let mut next = at;
+        while next < body.start {
+            if tokens[next] == "{" {
+                next = closing(tokens, next);
+            } else {
+                header.push(tokens[next]);
+            }
+            next += 1;
+        }
+        let (owner, via_trait) = implemented(&header, 0);
+        let target = (0..header.len())
+            .find(|at| via_trait && header[*at] == "for" && header.get(at + 1) != Some(&"<"));
+        let implementer = match target {
+            Some(at) => {
+                let rest = &header[at + 1..];
+                let end = rest.iter().position(|token| *token == "where");
+                &rest[..end.unwrap_or(rest.len())]
+            }
+            None => &header[..],
+        };
+        let named = |subject: &&str| *subject == owner || implementer.contains(subject);
+        SUBJECTS.iter().copied().find(named)
+    };
+    (0..tokens.len())
+        .filter(|at| item(*at))
+        .filter_map(|at| {
+            let body = body(at)?;
+            let subject = subject(at, &body);
+            Some((at, body, subject))
+        })
+        .collect()
+}
+
+/// Whether the name at `at`, the end of a path that opens at `first`, stands on the right side of a `type`
+/// alias or of an associated type, which can give the type another name: walking back over the statement
+/// reaches `=` and then `type`. The walk passes a parenthesized or bracketed group and a braced generic
+/// argument whole, and ends at a `;`, at a `{` and at the `}` of an item's body. A name directly behind `&` or
+/// `*`, with a lifetime or `mut` between, is none: a reference or a pointer to the type is not the type.
+fn aliased(tokens: &[&str], first: usize, at: usize) -> bool {
+    let mut ahead = first;
+    if ahead > 0 && matches!(tokens[ahead - 1], "mut" | "const") {
+        ahead -= 1;
+    }
+    if ahead > 1 && tokens[ahead - 2] == "'" {
+        ahead -= 2;
+    }
+    if ahead > 0 && matches!(tokens[ahead - 1], "&" | "*") {
+        return false;
+    }
+    let mut assigned = false;
+    let mut before = at;
+    while before > 0 {
+        before -= 1;
+        match tokens[before] {
+            ")" | "]" | "}" => {
+                let Some(open) = open_of(tokens, before) else {
+                    return false;
+                };
+                let argument = open > 0 && matches!(tokens[open - 1], "<" | ",");
+                if tokens[before] == "}" && (assigned || !argument) {
+                    return false;
+                }
+                before = open;
+            }
+            ";" | "{" => return false,
+            "=" => assigned = true,
+            "type" => return assigned,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the subject's name, or `Self`, at `at` stands where the text makes a value of the type: directly ahead
+/// of `(` or `{`, with an empty generic argument list between or not, outside an item header and a return type
+/// ([`signature`]); or, in the file that declares the
+/// subject (`home`), where a tuple struct's name is its constructor function, as a bare value between `(`, `,`,
+/// `=`, `{`, `;`, `=>`, `return` or `break`, with a label or not, and `)`, `,`, `;` or `}`, or ahead of `as`, which gives the name
+/// another. The token
+/// ahead of a bare value is the one ahead of the path that ends in it. `Self` in that file counts wherever it
+/// stands outside an item header, a return type, the place directly behind `:`, where a type annotation or a
+/// field's value stands, and a path ahead of `::`. In every file the name counts where the text can give the
+/// type another name: on the right side of a `type` alias or an associated type, other than directly behind a
+/// reference or a pointer ([`aliased`]), and ahead of
+/// the `as` of an import, which a `;`, a `,` or a `}` closes behind the new name.
+fn constructs(tokens: &[&str], at: usize, home: bool) -> bool {
+    let mut first = at;
+    while first > 1 && tokens[first - 1] == "::" && is_identifier(tokens[first - 2]) {
+        first -= 2;
+    }
+    if first > 0 && tokens[first - 1] == "::" {
+        first -= 1;
+    }
+    let before = if first == 0 { "" } else { tokens[first - 1] };
+    if aliased(tokens, first, at) {
+        return true;
+    }
+    let mut next = at + 1;
+    if tokens.get(next..next + 3) == Some(&["::", "<", ">"][..]) {
+        next += 3;
+    }
+    match tokens.get(next).copied().unwrap_or("") {
+        "(" | "{" => !signature(tokens, at),
+        "::" => false,
+        _ if home && tokens[at] == "Self" => before != ":" && !signature(tokens, at),
+        ")" | "," | ";" | "}" => {
+            let arm = before == ">" && first > 1 && tokens[first - 2] == "=";
+            let labeled = first > 2 && tokens[first - 2] == "'" && tokens[first - 3] == "break";
+            let valued = matches!(before, "(" | "," | "=" | "{" | ";" | "return" | "break");
+            home && (arm || labeled || valued)
+        }
+        "as" => home || matches!(tokens.get(next + 2).copied(), Some(";" | "," | "}")),
+        _ => false,
+    }
+}
+
+/// The file that declares `subject`: the file of its first row of [`ADMITTED`].
+fn home(subject: &str) -> &'static str {
+    let row = ADMITTED.iter().find(|row| row.1 == subject);
+    row.expect("each subject has a row").0
+}
+
+/// Each construction of a subject in `source`, the text of the file `path`, in file order ([`constructs`]). `Self`
+/// stands for the subject of the innermost `impl` block that holds it, and a name in the header of an `impl`
+/// block, between its `impl` and its body and outside a braced group of that header, is no construction.
+fn constructions(path: &str, source: &str) -> Vec<Site> {
+    let tokens = tokens(source);
+    let functions = functions(source, &tokens);
+    let impls = implementations(&tokens);
+    let header = |at: usize| {
+        let heads = |(start, body, _): &(usize, Range<usize>, _)| {
+            let count = |brace: &str| {
+                let held = tokens[*start..at].iter();
+                held.filter(|token| **token == brace).count()
+            };
+            (*start..body.start).contains(&at) && count("{") == count("}")
+        };
+        impls.iter().any(heads)
+    };
+    let mut sites = Vec::new();
+    for (at, &token) in tokens.iter().enumerate() {
+        let subject = match token {
+            "Self" => implementer(&impls, at),
+            name => SUBJECTS.iter().copied().find(|subject| *subject == name),
+        };
+        let Some(subject) = subject else { continue };
+        if !header(at) && constructs(&tokens, at, home(subject) == path) {
+            let holder = enclosing(&functions, at).map(|function| {
+                let depth = |brace: &str| {
+                    let ahead = tokens[..function.start].iter();
+                    ahead.filter(|token| **token == brace).count()
+                };
+                let name = function.qualified();
+                let nested = !name.contains("::") && depth("{") > depth("}");
+                Holder {
+                    name: if nested {
+                        format!("{name} (nested)")
+                    } else {
+                        name
+                    },
+                    cfgs: predicates(&attributes(&tokens, function.start)),
+                    generics: generics(&tokens, function.start),
+                    parameters: parameters(&tokens, function.start),
+                }
+            });
+            sites.push(Site { subject, holder });
+        }
+    }
+    sites
+}
+
+/// The subject of the innermost `impl` block of `impls` whose body holds the token at `at`, which is the type
+/// `Self` names there.
+fn implementer(
+    impls: &[(usize, Range<usize>, Option<&'static str>)],
+    at: usize,
+) -> Option<&'static str> {
+    impls
+        .iter()
+        .filter(|(_, body, _)| body.contains(&at))
+        .max_by_key(|(_, body, _)| body.start)
+        .and_then(|(_, _, subject)| *subject)
+}
+
+/// The `{` that opens the body of the `unsafe` keyword at `at`: of its block, or of the function, `impl`, trait
+/// or `extern` block it qualifies, found as [`body_of`] finds an item's. An `unsafe` with no body of its own has
+/// none: the keyword of an attribute
+/// (`#[unsafe(no_mangle)]`), of a function pointer type (`unsafe fn()`), and of a declaration that a `;` ends
+/// ahead of any body.
+fn unsafe_body(tokens: &[&str], at: usize) -> Option<usize> {
+    let mut open = at + 1;
+    if tokens.get(open) == Some(&"(") {
+        return None;
+    }
+    while matches!(tokens.get(open), Some(&"extern") | Some(&"\"\"")) {
+        open += 1;
+    }
+    if tokens.get(open) == Some(&"fn") && tokens.get(open + 1) == Some(&"(") {
+        return None;
+    }
+    body_of(tokens, open)
+}
+
+/// Each subject that `source` names between an `unsafe` keyword and the close of that keyword's body
+/// ([`unsafe_body`]), once for each such keyword, by its name or, inside an `impl` of it, as `Self`.
+fn unsafe_subjects(source: &str) -> Vec<&'static str> {
+    let tokens = tokens(source);
+    let impls = implementations(&tokens);
+    let mut found = Vec::new();
+    for (at, _) in tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| **token == "unsafe")
+    {
+        let Some(open) = unsafe_body(&tokens, at) else {
+            continue;
+        };
+        let close = closing(&tokens, open).min(tokens.len() - 1);
+        let own: Vec<&str> = (at..=close)
+            .filter(|place| tokens[*place] == "Self")
+            .filter_map(|place| implementer(&impls, place))
+            .collect();
+        let named = |subject: &&str| tokens[at..=close].contains(subject) || own.contains(subject);
+        found.extend(SUBJECTS.iter().copied().filter(|subject| named(subject)));
+    }
+    found
+}
+
+/// How a finding names a function's `cfg` attributes.
+fn stated<S: AsRef<str>>(cfgs: &[S]) -> String {
+    match cfgs {
+        [] => "no cfg attribute".to_owned(),
+        cfgs => cfgs
+            .iter()
+            .map(|cfg| format!("cfg({})", cfg.as_ref()))
+            .collect::<Vec<_>>()
+            .join(" and "),
+    }
+}
+
+/// The clause that holds `subject`: 1 for a gate type, 2 for the qualification and the verified assignment.
+fn clause(subject: &str) -> u8 {
+    if GATES.contains(&subject) { 1 } else { 2 }
+}
+
+/// The Rust sources of `files` that hold `name`, in path order.
+fn holding<'f>(files: &'f Files, name: &'f str) -> impl Iterator<Item = (&'f String, &'f String)> {
+    files
+        .iter()
+        .filter(move |(path, text)| path.ends_with(".rs") && text.contains(name))
+}
+
+/// The findings of clauses 1 and 2 over the constructions in `files`: a site outside the functions [`ADMITTED`]
+/// lists, a listed function under other `cfg` attributes, with a generic parameter list or with other
+/// parameters, and a listed function that holds another count of sites than one.
+fn site_findings(files: &Files) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut counts = [0usize; ADMITTED.len()];
+    let sources = SUBJECTS.iter().flat_map(|subject| holding(files, subject));
+    let sources: BTreeMap<_, _> = sources.collect();
+    for (path, source) in sources {
+        for Site { subject, holder } in constructions(path, source) {
+            let clause = clause(subject);
+            let Some(holder) = holder else {
+                found.push(format!(
+                    "clause {clause}: {path} constructs {subject} outside a function"
+                ));
+                continue;
+            };
+            let name = &holder.name;
+            let listed = ADMITTED
+                .iter()
+                .position(|row| (row.0, row.1, row.2) == (path.as_str(), subject, name.as_str()));
+            let Some(row) = listed else {
+                found.push(format!(
+                    "clause {clause}: {path} constructs {subject} in {name}, which is no listed constructor"
+                ));
+                continue;
+            };
+            counts[row] += 1;
+            let (_, _, _, cfgs, parameters) = ADMITTED[row];
+            if holder.cfgs != cfgs {
+                found.push(format!(
+                    "clause {clause}: {path}: {name} stands under {}, where the rule lists {}",
+                    stated(&holder.cfgs),
+                    stated(cfgs)
+                ));
+            }
+            if !holder.generics.is_empty() {
+                found.push(format!(
+                    "clause {clause}: {path}: {name} declares the generic parameters {}, where the rule lists none",
+                    holder.generics
+                ));
+            }
+            if holder.parameters != parameters {
+                found.push(format!(
+                    "clause {clause}: {path}: {name} takes ({}), where the rule lists ({parameters})",
+                    holder.parameters
+                ));
+            }
+        }
+    }
+    for ((path, subject, function, _, _), count) in ADMITTED.iter().zip(counts) {
+        if count != 1 {
+            found.push(format!(
+                "clause {}: {path} holds {count} constructions of {subject} in {function}, where the rule lists one",
+                clause(subject)
+            ));
+        }
+    }
+    found
+}
+
+/// The findings of clauses 1 and 2 over the declarations in `files`: a subject declared elsewhere than in its
+/// file, or more or less than once; a declaration whose attributes name `Default`; a gate type whose field list
+/// is not the one [`FIELDS`] gives it; a qualification or a verified assignment with a public field, with no
+/// field list or
+/// with an empty one, or declared as another kind of type than a struct, whose variants would be public; a
+/// qualification declared under other `cfg` attributes than the lab cfg alone; and, in a declaring file, a module
+/// outside `#[cfg(test)]`, which could make the type in a default build, an `include!` or a `macro_rules!`,
+/// whose text the rule would not read as the compiler does, and a brace form that names the field `0`, behind
+/// an attribute or not, under another name than a subject's, which constructs a tuple struct through an alias;
+/// and a function of an `impl` block of the qualification or of the verified assignment that [`METHODS`] does
+/// not list or whose signature holds `mut`, other than a function that holds a construction, which the sites'
+/// findings name.
+fn declaration_findings(files: &Files) -> Vec<String> {
+    let mut found = Vec::new();
+    for subject in SUBJECTS {
+        let clause = clause(subject);
+        let mut declared = 0;
+        for (path, source) in holding(files, subject) {
+            let tokens = tokens(source);
+            let keyword = |at: &usize| {
+                matches!(tokens[*at], "struct" | "enum" | "union" | "type" | "trait")
+                    && tokens.get(at + 1) == Some(&subject)
+            };
+            for at in (0..tokens.len()).filter(keyword) {
+                declared += 1;
+                if path != home(subject) {
+                    found.push(format!(
+                        "clause {clause}: {path} declares {subject} outside its own file"
+                    ));
+                    continue;
+                }
+                let attributes = attributes(&tokens, at);
+                if attributes
+                    .iter()
+                    .any(|attribute| attribute.contains(&"Default"))
+                {
+                    found.push(format!(
+                        "clause {clause}: {path} derives Default for {subject}"
+                    ));
+                }
+                let fields = &tokens[at + 2..closing(&tokens, at + 2).min(tokens.len())];
+                let listed = FIELDS.iter().find(|(gate, _)| *gate == subject);
+                let listed = listed.map(|(_, text)| crate::oracle::guard_tests::tokens(text));
+                let ends = tokens[at + 2..].iter().position(|token| *token == ";");
+                let stands = ends.map(|ends| &tokens[at + 2..=at + 2 + ends]);
+                if clause == 1 && listed.as_deref() != stands {
+                    found.push(format!(
+                        "clause 1: {path} declares {subject} with another field list than the rule lists"
+                    ));
+                }
+                if clause == 2
+                    && (tokens[at] != "struct"
+                        || !matches!(fields.first(), Some(&"(") | Some(&"{"))
+                        || fields.len() < 2
+                        || fields.contains(&"pub"))
+                {
+                    found.push(format!(
+                        "clause 2: {path} declares {subject} with a public field or with no field list"
+                    ));
+                }
+                let cfgs = predicates(&attributes);
+                if subject == QUALIFICATION && cfgs != [LAB] {
+                    found.push(format!(
+                        "clause 2: {path} declares {subject} under {}, where the rule lists cfg({LAB})",
+                        stated(&cfgs)
+                    ));
+                }
+            }
+        }
+        if declared != 1 {
+            found.push(format!(
+                "clause {clause}: the sources hold {declared} declarations of {subject}, where the rule reads one"
+            ));
+        }
+    }
+    for (path, clause) in [(GATE, 1), (RECONCILE, 1), (ASSIGNMENT, 2)] {
+        let tokens = files
+            .get(path)
+            .map(|source| tokens(source))
+            .unwrap_or_default();
+        let impls = implementations(&tokens);
+        for (at, pair) in tokens.windows(2).enumerate() {
+            let module = pair[0] == "mod" && is_identifier(pair[1]);
+            if module && predicates(&attributes(&tokens, at)) != ["test"] {
+                found.push(format!(
+                    "clause {clause}: {path} declares the module {} outside #[cfg(test)]",
+                    pair[1]
+                ));
+            }
+            if pair == ["include", "!"] {
+                found.push(format!(
+                    "clause {clause}: {path} holds `include!`, whose text the rule does not read"
+                ));
+            }
+            if pair == ["macro_rules", "!"] {
+                found.push(format!(
+                    "clause {clause}: {path} holds `macro_rules!`, whose expansion the rule does not read"
+                ));
+            }
+            let field = pair == ["0", ":"] && at > 0 && matches!(tokens[at - 1], "{" | "," | "]");
+            if field {
+                let mut level = 0usize;
+                let opener = (0..at).rev().find(|place| match tokens[*place] {
+                    ")" | "]" | "}" => {
+                        level += 1;
+                        false
+                    }
+                    "(" | "[" | "{" if level > 0 => {
+                        level -= 1;
+                        false
+                    }
+                    "(" | "[" | "{" => true,
+                    _ => false,
+                });
+                let named = opener.is_some_and(|open| {
+                    let owner = if open == 0 { "" } else { tokens[open - 1] };
+                    let own = owner == "Self" && implementer(&impls, open - 1).is_some();
+                    tokens[open] == "{" && (own || SUBJECTS.contains(&owner))
+                });
+                if !named {
+                    found.push(format!(
+                        "clause {clause}: {path} names the field `0` in a brace form under a name the rule does not read"
+                    ));
+                }
+            }
+        }
+    }
+    for (path, subject, listed) in METHODS {
+        let source = files.get(path).map(String::as_str).unwrap_or_default();
+        let tokens = tokens(source);
+        let sites = constructions(path, source);
+        let constructs = |name: &str| {
+            let holds = |site: &Site| site.holder.as_ref().is_some_and(|held| held.name == name);
+            sites.iter().any(holds)
+        };
+        for function in functions(source, &tokens) {
+            let name = function.qualified();
+            if !name.starts_with(&format!("{subject}::")) || constructs(&name) {
+                continue;
+            }
+            let open = body_of(&tokens, function.start).unwrap_or(tokens.len());
+            let changes = tokens[function.start..open].contains(&"mut");
+            if changes || !listed.contains(&name.as_str()) {
+                found.push(format!(
+                    "clause 2: {path}: {name} is a method of {subject} the rule does not list, or one that takes `mut`"
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// Whether `path` names a file that can set a cfg for a build: a file that is no Rust source (a manifest, a Cargo
+/// configuration file, a workflow, a hook, a script or a unit file), a build script of [`PACKAGES`], or a source
+/// or a test of `crates/sim-host`.
+fn sets_cfgs(path: &str) -> bool {
+    let script = |package: &&str| path.strip_prefix(package) == Some("/build.rs");
+    !path.ends_with(".rs") || PACKAGES.iter().any(script) || path.starts_with("crates/sim-host/")
+}
+
+/// Whether `manifest` names the lab cfg in the `check-cfg` list of the `unexpected_cfgs` row of its
+/// `[lints.rust]` table.
+fn declares(manifest: &str) -> bool {
+    let mut inside = false;
+    let declaration = format!("\"cfg({LAB})\"");
+    manifest.lines().map(str::trim).any(|line| {
+        if line.starts_with('[') {
+            inside = line == "[lints.rust]";
+        }
+        let list = line.split_once("check-cfg").map(|(_, list)| list);
+        inside
+            && line.starts_with("unexpected_cfgs")
+            && list.is_some_and(|list| list.contains(&declaration))
+    })
+}
+
+/// The tables of a manifest that give a target a source by a `path` key.
+const TARGETS: [&str; 5] = ["[lib]", "[[bin]]", "[[test]]", "[[example]]", "[[bench]]"];
+
+/// The count of lines of `manifest` that give a target a source: a `path` key, bare or quoted, under a header
+/// of [`TARGETS`] in any spacing, and a line ahead of the first header whose key opens with a target table's
+/// name, the dotted `lib.path` and an inline `test = [...]` among them. The count is above the paths
+/// [`string_fields`] reads where a line spells the key, the header or the table in a form that reader passes
+/// over and this count reads: a quoted key, a spaced or quoted header, a single-quoted value, the dotted and
+/// the inline form. A spelling that neither reads, an escaped key or header or a line behind a string of
+/// several lines or an open value, is [`followed`]'s to refuse.
+fn targeted(manifest: &str) -> usize {
+    let (mut top, mut inside) = (true, false);
+    let spelled = |line: &&str| {
+        let bare = |text: &str| text.replace([' ', '\t', '"', '\''], "");
+        if line.starts_with('[') {
+            let header = bare(line.split('#').next().unwrap_or(""));
+            (top, inside) = (false, TARGETS.contains(&header.as_str()));
+            return false;
+        }
+        let Some((key, _)) = line.split_once('=') else {
+            return false;
+        };
+        let key = bare(key);
+        let table = key.split('.').next().unwrap_or("");
+        (inside && key == "path")
+            || (top && ["lib", "bin", "test", "example", "bench"].contains(&table))
+    };
+    manifest.lines().map(str::trim).filter(spelled).count()
+}
+
+/// The findings of clause 3 over `files`: a Rust source outside [`LAB_SOURCES`] that holds the lab cfg's name, and
+/// a listed source that does not hold it or that is neither a library file of `crates/kestrike` nor a source of
+/// the owner binary; a source that a manifest of [`PACKAGES`] gives a target by a `path` key outside the files
+/// the rule reads, and such a manifest that names a target's source in a form the rule does not read. A file
+/// [`sets_cfgs`] names is clause 4's.
+fn naming_findings(files: &Files) -> Vec<String> {
+    let reached = match members(files) {
+        Ok(members) => binary_sources(files, &members).0,
+        Err(finding) => return vec![format!("clause 3: {finding}")],
+    };
+    let mut found = Vec::new();
+    for package in PACKAGES {
+        let manifest = format!("{package}/Cargo.toml");
+        let paths = |table: &&str| string_fields(&files[&manifest], table, "path");
+        let paths: Vec<&str> = TARGETS.iter().flat_map(paths).collect();
+        if targeted(&files[&manifest]) != paths.len() {
+            found.push(format!(
+                "clause 3: {manifest} names a target's source in a form the rule does not read"
+            ));
+        }
+        for path in paths {
+            let path = format!("{package}/{}", path.trim_start_matches("./"));
+            if !files.contains_key(&path) || !path.ends_with(".rs") {
+                found.push(format!(
+                    "clause 3: {manifest}: target source {path}, which the rule does not read"
+                ));
+            }
+        }
+    }
+    for (path, _) in holding(files, LAB).filter(|(path, _)| !sets_cfgs(path)) {
+        if !LAB_SOURCES.contains(&path.as_str()) {
+            found.push(format!(
+                "clause 3: {path} names {LAB}, and LAB_SOURCES does not list the file"
+            ));
+        }
+    }
+    for path in LAB_SOURCES {
+        if !files.get(path).is_some_and(|text| text.contains(LAB)) {
+            found.push(format!(
+                "clause 3: LAB_SOURCES lists {path}, which does not name {LAB}"
+            ));
+        }
+        let binary = reached.contains(path);
+        let library = path.starts_with("crates/kestrike/src/") && !binary;
+        if !library && !(path.starts_with(OWNER) && binary) {
+            found.push(format!(
+                "clause 3: LAB_SOURCES lists {path}, which is neither a library file of crates/kestrike nor a source of the owner binary"
+            ));
+        }
+    }
+    found
+}
+
+/// The count of lines of `manifest` that give the package's `build` key a string: a `build` key, bare or quoted,
+/// under a `[package]` header of any spacing, or the dotted key `package.build`, with a value that opens with
+/// either quote. The count is above the paths [`string_fields`] reads where a line spells the key, the header
+/// or the string in a form that reader passes over and this count reads: a quoted key, a spaced or quoted
+/// header, a single-quoted value and the dotted key. A spelling that neither reads, an escaped key or header
+/// or a line behind a string of several lines or an open value, is [`followed`]'s to refuse.
+fn built(manifest: &str) -> usize {
+    let mut inside = false;
+    let spelled = |line: &&str| {
+        let bare = |text: &str| text.replace([' ', '\t', '"', '\''], "");
+        if line.starts_with('[') {
+            inside = bare(line.split('#').next().unwrap_or("")) == "[package]";
+            return false;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        let string = value.trim_start().starts_with(['"', '\'']);
+        let key = bare(key);
+        string && ((inside && key == "build") || key == "package.build")
+    };
+    manifest.lines().map(str::trim).filter(spelled).count()
+}
+
+/// Whether the readers of this file, which read a manifest line by line, can follow `manifest`: each line is
+/// blank, a comment, a table header or a whole `key = value`; no header and no key holds a backslash, which
+/// can spell a key the readers compare by its letters; no line holds a triple quote, which opens a string of
+/// several lines; and no value leaves a `[` or a `{` open at its line's end. Behind each of those a line can
+/// read as a header or as a key of another table than the one Cargo gives it.
+fn followed(manifest: &str) -> bool {
+    manifest.lines().map(str::trim).all(|line| {
+        if line.is_empty() || line.starts_with('#') {
+            return true;
+        }
+        if line.contains("\"\"\"") || line.contains("'''") {
+            return false;
+        }
+        if line.starts_with('[') {
+            return !line.contains('\\');
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        let open = |opener, closer| value.matches(opener).count() > value.matches(closer).count();
+        !key.contains('\\') && !open('[', ']') && !open('{', '}')
+    })
+}
+
+/// The findings of clause 4 over `files`: a file [`sets_cfgs`] names that holds the lab cfg's name, other than
+/// the one `check-cfg` declaration of each manifest [`DECLARING`] lists and the one assignment of the lab
+/// step's flags in the lane script ([`LANE`]); a build script of [`PACKAGES`], at
+/// `build.rs` or where its manifest names it, that holds the lab cfg's name, declares a module in a file of
+/// its own, holds `include!`, `include_str!` or `include_bytes!`, whose text the rule does not read as the
+/// script's, or emits a cfg under a name its text does not spell ([`EMITS`]); a manifest of
+/// [`PACKAGES`] that holds a line the manifest readers do not follow ([`followed`]) or that names a build
+/// script in a form the rule does not read; and a build
+/// script that a manifest of [`PACKAGES`] names outside the files the rule reads.
+fn setting_findings(files: &Files) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, text) in files.iter().filter(|(path, _)| sets_cfgs(path)) {
+        let held = text.matches(LAB).count();
+        if DECLARING.contains(&path.as_str()) {
+            if held != 1 || !declares(text) {
+                found.push(format!(
+                    "clause 4: {path} holds {LAB} outside its one check-cfg declaration"
+                ));
+            }
+        } else if path == LANE {
+            if held != 1 || !text.contains(LANE_FLAGS) {
+                found.push(format!(
+                    "clause 4: {path} holds {LAB} outside the flags of its lab step"
+                ));
+            }
+        } else if held > 0 {
+            found.push(format!(
+                "clause 4: {path} holds {LAB}, and the file can set a cfg"
+            ));
+        }
+        let configured = path.contains(".cargo/");
+        let includes = |line: &str| {
+            let key = line.split_once('=').map(|(key, _)| key.trim());
+            matches!(key, Some("include" | "\"include\"" | "'include'"))
+        };
+        if configured && text.lines().map(str::trim).any(includes) {
+            found.push(format!(
+                "clause 4: {path} includes another configuration file, which the rule does not read"
+            ));
+        }
+    }
+    for package in PACKAGES {
+        let manifest = format!("{package}/Cargo.toml");
+        if !followed(&files[&manifest]) {
+            found.push(format!(
+                "clause 4: {manifest} holds a line the rule's manifest readers do not follow"
+            ));
+        }
+        let named = string_fields(&files[&manifest], "[package]", "build");
+        if built(&files[&manifest]) != named.len() {
+            found.push(format!(
+                "clause 4: {manifest} names a build script in a form the rule does not read"
+            ));
+        }
+        let mut scripts = vec![format!("{package}/build.rs")];
+        for script in named {
+            let script = format!("{package}/{}", script.trim_start_matches("./"));
+            match files.get(&script) {
+                None => found.push(format!(
+                    "clause 4: {manifest}: build script {script}, which the rule does not read"
+                )),
+                Some(text) if text.contains(LAB) && !sets_cfgs(&script) => found.push(format!(
+                    "clause 4: {script} holds {LAB}, and the file can set a cfg"
+                )),
+                Some(_) => {}
+            }
+            if !scripts.contains(&script) {
+                scripts.push(script);
+            }
+        }
+        for script in scripts {
+            let text = files.get(&script).map(String::as_str).unwrap_or_default();
+            for (at, _) in text.match_indices(EMITS) {
+                let name = text[at + EMITS.len()..].split(['"', '=']).next();
+                if !name.is_some_and(is_identifier) {
+                    found.push(format!(
+                        "clause 4: {script} emits a cfg whose name its text does not spell"
+                    ));
+                }
+            }
+            let tokens = tokens(text);
+            for (at, pair) in tokens.windows(2).enumerate() {
+                let filed = tokens.get(at + 2) == Some(&";");
+                if pair[0] == "mod" && is_identifier(pair[1]) && filed {
+                    found.push(format!(
+                        "clause 4: {script} declares the module {}, whose file the rule does not read",
+                        pair[1]
+                    ));
+                }
+                if pair[1] == "!" && matches!(pair[0], "include" | "include_str" | "include_bytes")
+                {
+                    found.push(format!(
+                        "clause 4: {script} holds `{}!`, whose text the rule does not read",
+                        pair[0]
+                    ));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The findings of clause 5 over `files`: a Rust source that names a subject inside an `unsafe` block, function
+/// or implementation. Where no `unsafe` scope of a source names a subject, an `unsafe` can still make a value
+/// whose type its block does not spell, so the clause also finds an `unsafe` keyword in a file that declares a
+/// subject and in a binary source that names one, and elsewhere a function whose signature names a subject and
+/// whose body holds `unsafe`.
+fn unsafe_findings(files: &Files) -> Vec<String> {
+    let mut found = Vec::new();
+    let reached = members(files)
+        .map(|members| binary_sources(files, &members).0)
+        .unwrap_or_default();
+    for (path, source) in holding(files, "unsafe") {
+        if !SUBJECTS.iter().any(|subject| source.contains(subject)) {
+            continue;
+        }
+        let inside = unsafe_subjects(source);
+        for subject in &inside {
+            found.push(format!(
+                "clause 5: {path} names {subject} inside an unsafe block"
+            ));
+        }
+        let tokens = tokens(source);
+        if !inside.is_empty() || !tokens.contains(&"unsafe") {
+            continue;
+        }
+        if [GATE, RECONCILE, ASSIGNMENT].contains(&path.as_str()) {
+            found.push(format!(
+                "clause 5: {path} holds `unsafe`, in a file that declares a subject"
+            ));
+        } else if reached.contains(path) {
+            found.push(format!(
+                "clause 5: {path} holds `unsafe`, in a binary source that names a subject"
+            ));
+        } else {
+            found.extend(unsafe_signatures(path, source, &tokens));
+        }
+    }
+    found
+}
+
+/// A finding for each function of `source`, the text of the file `path`, whose signature names a subject, by
+/// its name or as `Self` inside an `impl` of it, and whose body holds an `unsafe` keyword: such a function can
+/// return or take a value that its `unsafe` block made without spelling the type.
+fn unsafe_signatures(path: &str, source: &str, tokens: &[&str]) -> Vec<String> {
+    let impls = implementations(tokens);
+    let mut found = Vec::new();
+    for function in functions(source, tokens) {
+        let Some(open) = body_of(tokens, function.start) else {
+            continue;
+        };
+        let close = closing(tokens, open).min(tokens.len() - 1);
+        if !tokens[open..=close].contains(&"unsafe") {
+            continue;
+        }
+        let signature = &tokens[function.start..open];
+        let own = signature
+            .contains(&"Self")
+            .then(|| implementer(&impls, function.start))
+            .flatten();
+        for subject in SUBJECTS {
+            if signature.contains(&subject) || own == Some(subject) {
+                found.push(format!(
+                    "clause 5: {path}: {} names {subject} in its signature and holds `unsafe`",
+                    function.qualified()
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// Whether the predicate of a `cfg` attribute, as tokens, holds only under the lab cfg: the cfg's name alone, or
+/// an `all(...)` with the name among its operands.
+fn lab_only(predicate: &[&str]) -> bool {
+    match predicate {
+        [name] => *name == LAB,
+        ["all", "(", operands @ .., ")"] => {
+            let mut level = 0usize;
+            let ends = |token: &&str| {
+                match *token {
+                    "(" => level += 1,
+                    ")" => level = level.saturating_sub(1),
+                    _ => {}
+                }
+                *token == "," && level == 0
+            };
+            operands.split(ends).any(|operand| operand == [LAB])
+        }
+        _ => false,
+    }
+}
+
+/// The tokens of `source` that a build without the lab cfg compiles: each item or statement under a `cfg`
+/// attribute that holds only under the lab cfg ([`lab_only`]) is left out, from its first attribute to the `;`
+/// that ends it outside every group, or to the close of its first braced group with a `;` directly behind
+/// it. An item or statement that goes on behind that braced group leaves its rest in the tokens.
+fn default_build(source: &str) -> Vec<&str> {
+    let tokens = tokens(source);
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        let mut next = at;
+        let mut lab = false;
+        while tokens.get(next..next + 2) == Some(&["#", "["][..]) {
+            let close = closing(&tokens, next + 1);
+            lab |= matches!(
+                tokens.get(next + 2..close),
+                Some(["cfg", "(", predicate @ .., ")"]) if lab_only(predicate)
+            );
+            next = close + 1;
+        }
+        if !lab {
+            kept.push(tokens[at]);
+            at += 1;
+            continue;
+        }
+        at = match body_of(&tokens, next) {
+            Some(open) => closing(&tokens, open) + 1,
+            None => {
+                let mut end = next;
+                while end < tokens.len() && tokens[end] != ";" {
+                    end = match tokens[end] {
+                        "(" | "[" | "{" => closing(&tokens, end) + 1,
+                        _ => end + 1,
+                    };
+                }
+                end
+            }
+        };
+        if tokens.get(at) == Some(&";") {
+            at += 1;
+        }
+    }
+    kept
+}
+
+/// Each finding of the rule over `files`, each opening with the clause it fails.
+fn findings(files: &Files) -> Vec<String> {
+    let mut found = site_findings(files);
+    found.extend(declaration_findings(files));
+    found.extend(naming_findings(files));
+    found.extend(setting_findings(files));
+    found.extend(unsafe_findings(files));
+    found
+}
+
+/// At the head the rule finds nothing, over a tree that holds a test and a fuzz target of the kernel crate
+/// beside the guard's manifests and `src/` trees. The planted case below fails where the tree lacks a build
+/// script, a Cargo configuration file, the fuzz package's manifest, a workflow, a hook, the lane script, a unit
+/// file or a test of the
+/// owner binary's package, since it plants in one of each; the walk's case holds the kinds of file the head
+/// has none of.
+#[test]
+fn no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg() {
+    let files = tree();
+    assert_eq!(findings(files), [""; 0]);
+    for held in [
+        "crates/kestrike/tests/soak_cli.rs",
+        "crates/kestrike/fuzz/fuzz_targets/frame.rs",
+    ] {
+        assert!(files.contains_key(held), "{held}");
+    }
+}
+
+/// The walk beside the guard's sources reads one file of each kind it names and no other: a root, `crates`,
+/// crate and fuzz-package Cargo configuration, a workflow, a hook, a unit file, a build script, a test, an
+/// example, a benchmark, the fuzz package's manifest, a fuzz target, a test of the simulation host, a script and
+/// a file below the scripts' directory, each with its
+/// text. A walk without one
+/// of its directories lacks that file here.
+#[test]
+fn the_walk_reads_each_kind_of_file_beside_the_guards_sources() {
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "gates-walk", 0o700);
+    let kinds = [
+        ".cargo/config.toml",
+        ".github/workflows/lane.yml",
+        ".githooks/pre-push",
+        "crates/.cargo/config.toml",
+        "crates/kestrike-aws/.cargo/config.toml",
+        "crates/kestrike-aws/build.rs",
+        "crates/kestrike-aws/owner.service",
+        "crates/kestrike/benches/timed.rs",
+        "crates/kestrike/examples/shown.rs",
+        "crates/kestrike/fuzz/.cargo/config.toml",
+        "crates/kestrike/fuzz/Cargo.toml",
+        "crates/kestrike/fuzz/fuzz_targets/frame.rs",
+        "crates/kestrike/tests/cli.rs",
+        "crates/sim-host/tests/host/main.rs",
+        "scripts/fixtures/held.json",
+        "scripts/lane.sh",
+    ];
+    let passed = [
+        "crates/kestrike-aws/notes.txt",
+        "crates/kestrike/fuzz/frame.dict",
+        "crates/kestrike/tests/recorded.json",
+    ];
+    for name in kinds.iter().chain(&passed) {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        placed(&path, name);
+    }
+    let mut files = Files::new();
+    beside(&root, &mut files);
+    let read: Files = kinds
+        .iter()
+        .map(|name| ((*name).to_owned(), (*name).to_owned()))
+        .collect();
+    assert_eq!(files, read);
+    let made: Vec<&str> = kinds.iter().chain(&passed).copied().collect();
+    cleared(&root, &made).unwrap();
+}
+
+/// Writes `text` into a file the call creates at `path`, and into none that stands there already.
+///
+/// # Panics
+///
+/// If an entry stands at `path`, or the file cannot be created or written.
+fn placed(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut created = fs::OpenOptions::new();
+    let mut file = created.write(true).create_new(true).open(path).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+/// Removes the fixture a case made under `root`, a directory of the case's own: each file of `files`, named by
+/// its path under `root`, then each directory that held one, the deepest first, and `root` last. The removal
+/// names what the case made and descends into nothing, so an entry the case did not make stays in place and the
+/// removal of the directory that holds it fails.
+fn cleared(root: &Path, files: &[&str]) -> std::io::Result<()> {
+    let mut held = std::collections::BTreeSet::new();
+    for file in files {
+        fs::remove_file(root.join(file))?;
+        let above = Path::new(file).ancestors().skip(1);
+        held.extend(above.filter(|dir| !dir.as_os_str().is_empty()));
+    }
+    for dir in held.into_iter().rev() {
+        fs::remove_dir(root.join(dir))?;
+    }
+    fs::remove_dir(root)
+}
+
+/// A fixture's removal takes the files the case names and no other entry: with a file the case did not name
+/// beside one it did, the removal takes the named file, fails at their directory and leaves the other file as it
+/// was. A removal of the whole tree by its path would take that file too.
+#[test]
+fn a_fixture_s_removal_takes_the_files_its_case_names_and_leaves_another_entry() {
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "gates-cleared", 0o700);
+    fs::create_dir(root.join("made")).unwrap();
+    placed(&root.join("made/named.yml"), "named");
+    placed(&root.join("made/other.yml"), "other");
+    assert!(cleared(&root, &["made/named.yml"]).is_err());
+    assert!(!root.join("made/named.yml").exists());
+    let kept = fs::read_to_string(root.join("made/other.yml")).unwrap();
+    assert_eq!(kept, "other");
+    cleared(&root, &["made/other.yml"]).unwrap();
+    assert!(!root.exists());
+}
+
+/// A function that takes a listed constructor's short name, cfg and parameters is not that constructor: with
+/// the construction of `HostGate::lab` moved into a function nested in it, the nested function's site is no
+/// listed one and the constructor holds none. The nested function has no owning type, and it is marked as
+/// nested, so one inside the module-level `verify` would not take that row either.
+#[test]
+fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_site() {
+    let nested = concat!(
+        "    pub fn lab(_qualification: &LabQualification) -> Self {\n",
+        "        #[cfg(kestrike_lab)]\n",
+        "        fn lab(_qualification: &LabQualification) -> HostGate {\n",
+        "            HostGate(())\n",
+        "        }\n",
+        "        lab(_qualification)\n",
+        "    }\n",
+    );
+    let moved = |text: &str| {
+        let listed = concat!(
+            "    pub fn lab(_qualification: &LabQualification) -> Self {\n",
+            "        Self(\n",
+            "            #[cfg(not(test))]\n",
+            "            (),\n",
+            "            #[cfg(test)]\n",
+            "            Held::Ebs,\n",
+            "        )\n",
+            "    }\n",
+        );
+        assert!(text.contains(listed), "{GATE}");
+        text.replacen(listed, nested, 1)
+    };
+    let files = edited(tree().clone(), GATE, moved);
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in lab (nested), which is no listed constructor",
+            "clause 1: crates/kestrike/src/host/gate.rs holds 0 constructions of HostGate in HostGate::lab, where the rule lists one",
+        ]
+    );
+}
+
+/// Each plant replaces one text of one file of the tree and fails the rule with one finding, its own clause's.
+/// The rows differ in their file, the text they replace, its replacement and the finding alone. A row with no
+/// text to replace puts its replacement at the file's start.
+#[test]
+fn each_planted_opening_fails_its_own_clause() {
+    const MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
+    const AWS: &str = "crates/kestrike-aws/Cargo.toml";
+    const ENTERS: &str = "fn main() -> ExitCode {";
+    const HOST: &str = "impl HostGate {\n";
+    const LAB_CONSTRUCTOR: &str = "    #[cfg(kestrike_lab)]\n    pub fn lab";
+    const DIAGNOSED: &str = "    pub fn diagnosed() -> Self {\n        Self(())\n    }\n";
+    const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
+    const DECLARATION: &str =
+        "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
+    let plants: [(&str, &str, &str, &str); 82] = [
+        (
+            GATE,
+            "    #[cfg(test)]\n    pub fn qualified",
+            "    pub fn qualified",
+            "clause 1: crates/kestrike/src/host/gate.rs: HostGate::qualified stands under no cfg attribute, where the rule lists cfg(test)",
+        ),
+        (
+            GATE,
+            "    #[cfg(test)]\n    pub fn serving",
+            "    pub fn serving",
+            "clause 1: crates/kestrike/src/host/gate.rs: HostGate::serving stands under no cfg attribute, where the rule lists cfg(test)",
+        ),
+        (
+            RECONCILE,
+            "    #[cfg(test)]\n    pub fn qualified",
+            "    pub fn qualified",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs: StandbyGate::qualified stands under no cfg attribute, where the rule lists cfg(test)",
+        ),
+        (
+            RECONCILE,
+            "    #[cfg(test)]\n    pub fn diagnosed",
+            "    pub fn diagnosed",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs: OperatorRelease::diagnosed stands under no cfg attribute, where the rule lists cfg(test)",
+        ),
+        (
+            GATE,
+            "    #[cfg(test)]\n    pub fn qualified",
+            "    #[cfg(any(test, kestrike_lab))]\n    pub fn qualified",
+            "clause 1: crates/kestrike/src/host/gate.rs: HostGate::qualified stands under cfg(any(test,kestrike_lab)), where the rule lists cfg(test)",
+        ),
+        (
+            GATE,
+            "    #[cfg(test)]\n    pub fn serving",
+            "    #[cfg(any(test, kestrike_lab))]\n    pub fn serving",
+            "clause 1: crates/kestrike/src/host/gate.rs: HostGate::serving stands under cfg(any(test,kestrike_lab)), where the rule lists cfg(test)",
+        ),
+        (
+            RECONCILE,
+            "    #[cfg(test)]\n    pub fn qualified",
+            "    #[cfg(any(test, kestrike_lab))]\n    pub fn qualified",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs: StandbyGate::qualified stands under cfg(any(test,kestrike_lab)), where the rule lists cfg(test)",
+        ),
+        (
+            RECONCILE,
+            "    #[cfg(test)]\n    pub fn diagnosed",
+            "    #[cfg(any(test, kestrike_lab))]\n    pub fn diagnosed",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs: OperatorRelease::diagnosed stands under cfg(any(test,kestrike_lab)), where the rule lists cfg(test)",
+        ),
+        (
+            GATE,
+            LAB_CONSTRUCTOR,
+            "    #[cfg(any(test, kestrike_lab))]\n    pub fn lab",
+            "clause 1: crates/kestrike/src/host/gate.rs: HostGate::lab stands under cfg(any(test,kestrike_lab)), where the rule lists cfg(kestrike_lab)",
+        ),
+        (
+            RECONCILE,
+            LAB_CONSTRUCTOR,
+            "    pub fn lab",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs: StandbyGate::lab stands under no cfg attribute, where the rule lists cfg(kestrike_lab)",
+        ),
+        (
+            GATE,
+            "pub fn lab(_qualification: &LabQualification) -> Self {",
+            "pub fn lab() -> Self {",
+            "clause 1: crates/kestrike/src/host/gate.rs: HostGate::lab takes (), where the rule lists (_qualification : & LabQualification)",
+        ),
+        (
+            GATE,
+            "pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);",
+            "pub struct HostGate(#[cfg(not(test))] pub (), #[cfg(test)] Held);",
+            "clause 1: crates/kestrike/src/host/gate.rs declares HostGate with another field list than the rule lists",
+        ),
+        (
+            GATE,
+            "pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);",
+            "pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held, #[cfg(kestrike_lab)] pub ());",
+            "clause 1: crates/kestrike/src/host/gate.rs declares HostGate with another field list than the rule lists",
+        ),
+        (
+            GATE,
+            "pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);",
+            "pub struct HostGate(#[cfg(not(test))] bool, #[cfg(test)] Held);",
+            "clause 1: crates/kestrike/src/host/gate.rs declares HostGate with another field list than the rule lists",
+        ),
+        (
+            GATE,
+            "    pub fn lab(_qualification: &LabQualification) -> Self {\n        Self(\n",
+            "    pub fn lab(_qualification: &LabQualification) -> Self {\n        let _ = Self(());\n        Self(\n",
+            "clause 1: crates/kestrike/src/host/gate.rs holds 2 constructions of HostGate in HostGate::lab, where the rule lists one",
+        ),
+        (
+            RECONCILE,
+            "#[derive(Debug)]\npub struct StandbyGate(());",
+            "#[derive(Debug, Default)]\npub struct StandbyGate(());",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs derives Default for StandbyGate",
+        ),
+        (
+            MAIN,
+            ENTERS,
+            "fn main() -> ExitCode {\n    let _gate = kestrike::host::HostGate(());",
+            "clause 1: crates/kestrike-aws/src/bin/kestrike-owner/main.rs constructs HostGate in main, which is no listed constructor",
+        ),
+        (
+            RECONCILE,
+            DIAGNOSED,
+            "    pub fn diagnosed() -> Self {\n        Self(())\n    }\n\n    #[cfg(kestrike_lab)]\n    pub fn lab(_qualification: &LabQualification) -> Self {\n        Self(())\n    }\n",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs constructs OperatorRelease in OperatorRelease::lab, which is no listed constructor",
+        ),
+        (
+            GATE,
+            HOST,
+            "impl HostGate {\n    pub fn admitted() -> Option<Self> {\n        Some(()).map(Self)\n    }\n",
+            "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in HostGate::admitted, which is no listed constructor",
+        ),
+        (
+            GATE,
+            HOST,
+            "impl HostGate {\n    pub const OPEN: Self = Self(());\n",
+            "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate outside a function",
+        ),
+        (
+            GATE,
+            "",
+            "include!(\"open.rs\");\n",
+            "clause 1: crates/kestrike/src/host/gate.rs holds `include!`, whose text the rule does not read",
+        ),
+        (
+            GATE,
+            "",
+            "macro_rules! open {\n    ($gate:ident) => {\n        $gate(())\n    };\n}\n",
+            "clause 1: crates/kestrike/src/host/gate.rs holds `macro_rules!`, whose expansion the rule does not read",
+        ),
+        (
+            GATE,
+            "    pub fn qualified() -> Self {\n        Self(Held::Fixture)\n",
+            "    pub fn qualified() -> Self {\n        let _ = Self(Held::Fixture);\n        Self(Held::Fixture)\n",
+            "clause 1: crates/kestrike/src/host/gate.rs holds 2 constructions of HostGate in HostGate::qualified, where the rule lists one",
+        ),
+        (
+            GATE,
+            "pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);",
+            "pub struct Gate(#[cfg(not(test))] (), #[cfg(test)] Held);",
+            "clause 1: the sources hold 0 declarations of HostGate, where the rule reads one",
+        ),
+        (
+            GATE,
+            "#[cfg(test)]\n#[path = \"gate_tests.rs\"]\nmod tests;",
+            "#[path = \"gate_tests.rs\"]\nmod tests;",
+            "clause 1: crates/kestrike/src/host/gate.rs declares the module tests outside #[cfg(test)]",
+        ),
+        (
+            RECONCILE,
+            DIAGNOSED,
+            "    pub fn diagnosed() -> Self {\n        Self(())\n    }\n\n    pub fn opened() -> Option<StandbyGate> {\n        Some(()).map(StandbyGate)\n    }\n",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs constructs StandbyGate in OperatorRelease::opened, which is no listed constructor",
+        ),
+        (
+            GATE,
+            "pub fn new(assignment: &AuthenticatedAssignment) -> Self {",
+            "pub fn new(assignment: &Assignment) -> Self {",
+            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::new takes (assignment : & Assignment), where the rule lists (assignment : & AuthenticatedAssignment)",
+        ),
+        (
+            GATE,
+            "    /// The instance the verified assignment names.\n",
+            "    pub fn named(instance: String, volume: String) -> Self {\n        Self { instance, volume }\n    }\n",
+            "clause 2: crates/kestrike/src/host/gate.rs constructs LabQualification in LabQualification::named, which is no listed constructor",
+        ),
+        (
+            GATE,
+            DECLARED,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    pub instance: String,",
+            "clause 2: crates/kestrike/src/host/gate.rs declares LabQualification with a public field or with no field list",
+        ),
+        (
+            GATE,
+            DECLARED,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Default, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,",
+            "clause 2: crates/kestrike/src/host/gate.rs derives Default for LabQualification",
+        ),
+        (
+            GATE,
+            DECLARED,
+            "#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,",
+            "clause 2: crates/kestrike/src/host/gate.rs declares LabQualification under no cfg attribute, where the rule lists cfg(kestrike_lab)",
+        ),
+        (
+            ASSIGNMENT,
+            "impl AuthenticatedAssignment {\n",
+            "impl AuthenticatedAssignment {\n    pub fn assumed(fields: Assignment) -> Self {\n        Self(fields)\n    }\n",
+            "clause 2: crates/kestrike/src/failover/assignment.rs constructs AuthenticatedAssignment in AuthenticatedAssignment::assumed, which is no listed constructor",
+        ),
+        (
+            "crates/kestrike-aws/src/lib.rs",
+            "",
+            "#[cfg(kestrike_lab)]\nmod lab;\n",
+            "clause 3: crates/kestrike-aws/src/lib.rs names kestrike_lab, and LAB_SOURCES does not list the file",
+        ),
+        (
+            "crates/kestrike-aws/tests/owner_cli.rs",
+            "",
+            "#[cfg(kestrike_lab)]\nuse kestrike::host::LabQualification;\n",
+            "clause 3: crates/kestrike-aws/tests/owner_cli.rs names kestrike_lab, and LAB_SOURCES does not list the file",
+        ),
+        (
+            "crates/kestrike/src/host/mod.rs",
+            "#[cfg(kestrike_lab)]\npub use gate::LabQualification;",
+            "pub use gate::LabQualification;",
+            "clause 3: LAB_SOURCES lists crates/kestrike/src/host/mod.rs, which does not name kestrike_lab",
+        ),
+        (
+            "crates/kestrike/Cargo.toml",
+            "",
+            "[[bin]]\nname = \"opened\"\npath = \"src/host/gate.rs\"\n\n",
+            "clause 3: LAB_SOURCES lists crates/kestrike/src/host/gate.rs, which is neither a library file of crates/kestrike nor a source of the owner binary",
+        ),
+        (
+            ".cargo/config.toml",
+            "",
+            "[build]\nrustflags = [\"--cfg\", \"kestrike_lab\"]\n",
+            "clause 4: .cargo/config.toml holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            "crates/kestrike/build.rs",
+            "",
+            "fn lab() {\n    println!(\"cargo::rustc-cfg=kestrike_lab\");\n}\n",
+            "clause 4: crates/kestrike/build.rs holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            "crates/kestrike/fuzz/Cargo.toml",
+            "",
+            "[profile.release]\nrustflags = [\"--cfg\", \"kestrike_lab\"]\n",
+            "clause 4: crates/kestrike/fuzz/Cargo.toml holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            ".github/workflows/agent-checks.yml",
+            "",
+            "env:\n  RUSTFLAGS: --cfg kestrike_lab\n",
+            "clause 4: .github/workflows/agent-checks.yml holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            "crates/kestrike-reconciler/kestrike-reconciler.service",
+            "",
+            "[Service]\nEnvironment=RUSTFLAGS=--cfg=kestrike_lab\n",
+            "clause 4: crates/kestrike-reconciler/kestrike-reconciler.service holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            "crates/sim-host/src/build.rs",
+            "",
+            "const FLAGS: &str = \"--cfg kestrike_lab\";\n",
+            "clause 4: crates/sim-host/src/build.rs holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            AWS,
+            "",
+            "[profile.dev]\nrustflags = [\"--cfg\", \"kestrike_lab\"]\n",
+            "clause 4: crates/kestrike-aws/Cargo.toml holds kestrike_lab outside its one check-cfg declaration",
+        ),
+        (
+            AWS,
+            DECLARATION,
+            "rustflags = [\"--cfg\", \"kestrike_lab\"]",
+            "clause 4: crates/kestrike-aws/Cargo.toml holds kestrike_lab outside its one check-cfg declaration",
+        ),
+        (
+            AWS,
+            "publish = false\n",
+            "publish = false\nbuild = \"lab.rs\"\n",
+            "clause 4: crates/kestrike-aws/Cargo.toml: build script crates/kestrike-aws/lab.rs, which the rule does not read",
+        ),
+        (
+            "crates/kestrike/build.rs",
+            "",
+            "mod flags;\n",
+            "clause 4: crates/kestrike/build.rs declares the module flags, whose file the rule does not read",
+        ),
+        (
+            AWS,
+            "publish = false\n",
+            "publish = false\nbuild = 'lab.rs'\n",
+            "clause 4: crates/kestrike-aws/Cargo.toml names a build script in a form the rule does not read",
+        ),
+        (
+            RECONCILE,
+            "#[cfg(test)]\n#[path = \"reconcile_supersession_tests.rs\"]\nmod supersession_tests;",
+            "#[path = \"reconcile_supersession_tests.rs\"]\nmod supersession_tests;",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs declares the module supersession_tests outside #[cfg(test)]",
+        ),
+        (
+            GATE,
+            DECLARED,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification;\n\n#[cfg(kestrike_lab)]\nstruct Fields {\n    instance: String,",
+            "clause 2: crates/kestrike/src/host/gate.rs declares LabQualification with a public field or with no field list",
+        ),
+        (
+            ASSIGNMENT,
+            "",
+            "mod assumed;\n",
+            "clause 2: crates/kestrike/src/failover/assignment.rs declares the module assumed outside #[cfg(test)]",
+        ),
+        (
+            "crates/kestrike/build.rs",
+            "",
+            "include!(\"flags.rs\");\n",
+            "clause 4: crates/kestrike/build.rs holds `include!`, whose text the rule does not read",
+        ),
+        (
+            GATE,
+            "pub fn lab(_qualification: &LabQualification)",
+            "pub fn lab<LabQualification>(_qualification: &LabQualification)",
+            "clause 1: crates/kestrike/src/host/gate.rs: HostGate::lab declares the generic parameters < LabQualification >, where the rule lists none",
+        ),
+        (
+            GATE,
+            HOST,
+            "impl HostGate\nwhere\n    core::array::IntoIter<u8, { 1 }>: Sized,\n{\n    pub fn opened() -> Self {\n        Self(())\n    }\n}\n\nimpl HostGate {\n",
+            "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in opened (nested), which is no listed constructor",
+        ),
+        (
+            GATE,
+            HOST,
+            "fn handed() -> fn(()) -> HostGate {\n    return HostGate;\n}\n\nimpl HostGate {\n",
+            "clause 1: crates/kestrike/src/host/gate.rs constructs HostGate in handed, which is no listed constructor",
+        ),
+        (
+            MAIN,
+            ENTERS,
+            "fn main() -> ExitCode {\n    let _gate = unsafe { std::mem::zeroed::<kestrike::host::HostGate>() };",
+            "clause 5: crates/kestrike-aws/src/bin/kestrike-owner/main.rs names HostGate inside an unsafe block",
+        ),
+        (
+            "crates/kestrike/src/host/mod.rs",
+            "pub use gate::HostGate;",
+            "pub use gate::HostGate;\npub type Opened = gate::HostGate;",
+            "clause 1: crates/kestrike/src/host/mod.rs constructs HostGate outside a function",
+        ),
+        (
+            "crates/kestrike/src/host/mod.rs",
+            "pub use gate::HostGate;",
+            "pub use gate::HostGate;\npub(crate) use gate::HostGate as Opened;",
+            "clause 1: crates/kestrike/src/host/mod.rs constructs HostGate outside a function",
+        ),
+        (
+            AWS,
+            "",
+            "[[test]]\nname = \"lab\"\npath = \"lab/main.rs\"\n\n",
+            "clause 3: crates/kestrike-aws/Cargo.toml: target source crates/kestrike-aws/lab/main.rs, which the rule does not read",
+        ),
+        (
+            AWS,
+            "",
+            "[[test]]\nname = \"lab\"\npath = 'lab/main.rs'\n\n",
+            "clause 3: crates/kestrike-aws/Cargo.toml names a target's source in a form the rule does not read",
+        ),
+        (
+            AWS,
+            "",
+            "test = [{ name = \"lab\", path = \"lab/main.rs\" }]\n",
+            "clause 3: crates/kestrike-aws/Cargo.toml names a target's source in a form the rule does not read",
+        ),
+        (
+            "crates/kestrike/Cargo.toml",
+            "publish = false\n",
+            "publish = false\nbuild = \"src/oracle/reach_guard_tests.rs\"\n",
+            "clause 4: crates/kestrike/src/oracle/reach_guard_tests.rs holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            GATE,
+            HOST,
+            "impl HostGate {\n    pub fn opened() -> Self {\n        super::Opened { 0: () }\n    }\n",
+            "clause 1: crates/kestrike/src/host/gate.rs names the field `0` in a brace form under a name the rule does not read",
+        ),
+        (
+            GATE,
+            HOST,
+            "impl HostGate {\n    pub fn opened() -> Self {\n        super::Opened {\n            #[allow(unused)]\n            0: (),\n        }\n    }\n",
+            "clause 1: crates/kestrike/src/host/gate.rs names the field `0` in a brace form under a name the rule does not read",
+        ),
+        (
+            "crates/sim-host/tests/host/main.rs",
+            "",
+            "const FLAGS: &str = \"--cfg kestrike_lab\";\n",
+            "clause 4: crates/sim-host/tests/host/main.rs holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            GATE,
+            HOST,
+            "impl super::Opened {\n    pub fn opened() -> Self {\n        Self { 0: () }\n    }\n}\n\nimpl HostGate {\n",
+            "clause 1: crates/kestrike/src/host/gate.rs names the field `0` in a brace form under a name the rule does not read",
+        ),
+        (
+            GATE,
+            DECLARED,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub enum LabQualification {\n    Named { instance: String, volume: String },\n}\n\n#[cfg(kestrike_lab)]\nstruct Fields {\n    instance: String,",
+            "clause 2: crates/kestrike/src/host/gate.rs declares LabQualification with a public field or with no field list",
+        ),
+        (
+            ".cargo/config.toml",
+            "",
+            "include = [\"lab.toml\"]\n",
+            "clause 4: .cargo/config.toml includes another configuration file, which the rule does not read",
+        ),
+        (
+            GATE,
+            DECLARED,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {}\n\n#[cfg(kestrike_lab)]\nstruct Fields {\n    instance: String,",
+            "clause 2: crates/kestrike/src/host/gate.rs declares LabQualification with a public field or with no field list",
+        ),
+        (
+            "crates/kestrike/build.rs",
+            "",
+            "const FLAGS: &str = include_str!(\"flags.txt\");\n",
+            "clause 4: crates/kestrike/build.rs holds `include_str!`, whose text the rule does not read",
+        ),
+        (
+            AWS,
+            "publish = false\n",
+            "publish = false\n\"b\\u0075ild\" = \"lab.rs\"\n",
+            "clause 4: crates/kestrike-aws/Cargo.toml holds a line the rule's manifest readers do not follow",
+        ),
+        (
+            AWS,
+            "publish = false\n",
+            "publish = false\ndescription = \"\"\"\n[lab]\n\"\"\"\nbuild = \"lab.rs\"\n",
+            "clause 4: crates/kestrike-aws/Cargo.toml holds a line the rule's manifest readers do not follow",
+        ),
+        (
+            AWS,
+            "publish = false\n",
+            "publish = false\nmetadata.note = [\n  [0],\n]\nbuild = \"lab.rs\"\n",
+            "clause 4: crates/kestrike-aws/Cargo.toml holds a line the rule's manifest readers do not follow",
+        ),
+        (
+            "scripts/tool.sh",
+            "",
+            "export RUSTFLAGS=\"--cfg kestrike_lab\"\n",
+            "clause 4: scripts/tool.sh holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            ".githooks/pre-push",
+            "",
+            "export RUSTFLAGS=\"--cfg kestrike_lab\"\n",
+            "clause 4: .githooks/pre-push holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            LANE,
+            "  step check deadline",
+            "  export RUSTFLAGS=\"--cfg kestrike_lab\"\n  step check deadline",
+            "clause 4: scripts/rust-lane.sh holds kestrike_lab outside the flags of its lab step",
+        ),
+        (
+            LANE,
+            "\n  lab_flags=\"--cfg kestrike_lab ",
+            "\n  export RUSTFLAGS=\"--cfg kestrike_lab ",
+            "clause 4: scripts/rust-lane.sh holds kestrike_lab outside the flags of its lab step",
+        ),
+        (
+            "crates/kestrike/build.rs",
+            "",
+            "fn lab() {\n    println!(\"cargo::rustc-cfg={}\", std::env::var(\"KESTRIKE_CFG\").unwrap_or_default());\n}\n",
+            "clause 4: crates/kestrike/build.rs emits a cfg whose name its text does not spell",
+        ),
+        (
+            GATE,
+            HOST,
+            "impl HostGate {\n    pub fn opened() -> Self {\n        unsafe { core::mem::zeroed() }\n    }\n",
+            "clause 5: crates/kestrike/src/host/gate.rs holds `unsafe`, in a file that declares a subject",
+        ),
+        (
+            MAIN,
+            ENTERS,
+            "fn main() -> ExitCode {\n    let _gate: kestrike::host::HostGate = unsafe { std::mem::zeroed() };",
+            "clause 5: crates/kestrike-aws/src/bin/kestrike-owner/main.rs holds `unsafe`, in a binary source that names a subject",
+        ),
+        (
+            "crates/kestrike/src/host/mod.rs",
+            "pub use gate::HostGate;",
+            "pub use gate::HostGate;\npub fn opened() -> HostGate {\n    unsafe { core::mem::zeroed() }\n}",
+            "clause 5: crates/kestrike/src/host/mod.rs: opened names HostGate in its signature and holds `unsafe`",
+        ),
+        (
+            GATE,
+            "    /// The instance the verified assignment names.\n",
+            "    pub fn renamed(mut self, instance: String) -> Self {\n        self.instance = instance;\n        self\n    }\n",
+            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::renamed is a method of LabQualification the rule does not list, or one that takes `mut`",
+        ),
+        (
+            ASSIGNMENT,
+            "    pub fn fields(&self) -> &Assignment {\n        &self.0\n",
+            "    pub fn fields(&mut self) -> &mut Assignment {\n        &mut self.0\n",
+            "clause 2: crates/kestrike/src/failover/assignment.rs: AuthenticatedAssignment::fields is a method of AuthenticatedAssignment the rule does not list, or one that takes `mut`",
+        ),
+    ];
+    let mut files = tree().clone();
+    for (path, from, to, finding) in plants {
+        let original = files[path].clone();
+        files = edited(files, path, |text| text.replacen(from, to, 1));
+        assert_eq!(findings(&files), [finding], "{path}: {to}");
+        files.insert(path.to_owned(), original);
+    }
+}
+
+const RECONCILER: &str = "crates/kestrike-reconciler/src/lib.rs";
+const DEPLOY: &str = "crates/kestrike/src/failover/zone_loop/deploy.rs";
+
+/// The four test-only constructors, each with its attribute and with its doc comment where it has one, and the
+/// ten `compile_fail` blocks that name a gate type's literal, test-only constructor or default value: the gate
+/// type, the file and the text as it stands there. The row of `HostGate::serving` starts at the close of
+/// `HostGate::qualified`, so no line stands between the two.
+const STANDING: [(&str, &str, &str); 14] = [
+    (
+        "HostGate",
+        GATE,
+        concat!(
+            "    /// Public visibility makes `#[cfg(test)]` the access boundary for the external `compile_fail` doctest on\n",
+            "    /// [`HostGate`].\n",
+            "    #[cfg(test)]\n",
+            "    pub fn qualified() -> Self {\n",
+            "        Self(Held::Fixture)\n",
+            "    }\n",
+        ),
+    ),
+    (
+        "HostGate",
+        GATE,
+        concat!(
+            "        Self(Held::Fixture)\n",
+            "    }\n",
+            "\n",
+            "    #[cfg(test)]\n",
+            "    pub fn serving() -> Self {\n",
+            "        Self(Held::Ebs)\n",
+            "    }\n",
+        ),
+    ),
+    (
+        "HostGate",
+        GATE,
+        concat!(
+            "/// ```compile_fail,E0423\n",
+            "/// # use kestrike::host::HostGate;\n",
+            "/// let forged = HostGate(());\n",
+            "/// ```\n",
+        ),
+    ),
+    (
+        "HostGate",
+        GATE,
+        concat!(
+            "/// ```compile_fail,E0599\n",
+            "/// # use kestrike::host::HostGate;\n",
+            "/// let qualified = HostGate::qualified();\n",
+            "/// ```\n",
+        ),
+    ),
+    (
+        "HostGate",
+        GATE,
+        concat!(
+            "/// ```compile_fail,E0599\n",
+            "/// # use kestrike::host::HostGate;\n",
+            "/// let serving = HostGate::serving();\n",
+            "/// ```\n",
+        ),
+    ),
+    (
+        "HostGate",
+        GATE,
+        concat!(
+            "/// ```compile_fail,E0277\n",
+            "/// # use kestrike::host::HostGate;\n",
+            "/// let defaulted: HostGate = Default::default();\n",
+            "/// ```\n",
+        ),
+    ),
+    (
+        "StandbyGate",
+        RECONCILE,
+        concat!(
+            "    /// Public visibility makes `#[cfg(test)]` the access boundary for the external `compile_fail` doctest on\n",
+            "    /// [`StandbyGate`]. Removing the attribute lets the constructor call compile, which fails the doctest.\n",
+            "    #[cfg(test)]\n",
+            "    pub fn qualified() -> Self {\n",
+            "        Self(())\n",
+            "    }\n",
+        ),
+    ),
+    (
+        "StandbyGate",
+        RECONCILE,
+        concat!(
+            "/// ```compile_fail,E0423\n",
+            "/// # use kestrike::failover::reconcile::StandbyGate;\n",
+            "/// let forged = StandbyGate(());\n",
+            "/// ```\n",
+        ),
+    ),
+    (
+        "StandbyGate",
+        RECONCILE,
+        concat!(
+            "/// ```compile_fail,E0599\n",
+            "/// # use kestrike::failover::reconcile::StandbyGate;\n",
+            "/// let qualified = StandbyGate::qualified();\n",
+            "/// ```\n",
+        ),
+    ),
+    (
+        "StandbyGate",
+        RECONCILER,
+        concat!(
+            "//! ```compile_fail,E0599\n",
+            "//! let _ = kestrike::failover::reconcile::StandbyGate::qualified();\n",
+            "//! ```\n",
+        ),
+    ),
+    (
+        "StandbyGate",
+        DEPLOY,
+        concat!(
+            "    /// ```compile_fail,E0599\n",
+            "    /// # use kestrike::failover::reconcile::StandbyGate;\n",
+            "    /// let gate = StandbyGate::qualified();\n",
+            "    /// ```\n",
+        ),
+    ),
+    (
+        "OperatorRelease",
+        RECONCILE,
+        concat!(
+            "    /// Public visibility makes `#[cfg(test)]` the access boundary for the external `compile_fail` doctest on\n",
+            "    /// [`OperatorRelease`]. Removing the attribute lets the constructor call compile, which fails the doctest.\n",
+            "    #[cfg(test)]\n",
+            "    pub fn diagnosed() -> Self {\n",
+            "        Self(())\n",
+            "    }\n",
+        ),
+    ),
+    (
+        "OperatorRelease",
+        RECONCILE,
+        concat!(
+            "/// ```compile_fail,E0423\n",
+            "/// # use kestrike::failover::reconcile::OperatorRelease;\n",
+            "/// let forged = OperatorRelease(());\n",
+            "/// ```\n",
+        ),
+    ),
+    (
+        "OperatorRelease",
+        RECONCILE,
+        concat!(
+            "/// ```compile_fail,E0599\n",
+            "/// # use kestrike::failover::reconcile::OperatorRelease;\n",
+            "/// let diagnosed = OperatorRelease::diagnosed();\n",
+            "/// ```\n",
+        ),
+    ),
+];
+
+const HOST_LAB_BLOCK: &str = concat!(
+    "//! ```compile_fail,E0599\n",
+    "//! let _ = kestrike::host::HostGate::lab;\n",
+    "//! ```\n",
+);
+const STANDBY_LAB_BLOCK: &str = concat!(
+    "//! ```compile_fail,E0599\n",
+    "//! let _ = kestrike::failover::reconcile::StandbyGate::lab;\n",
+    "//! ```\n",
+);
+
+/// The `compile_fail` blocks that name a lab constructor as a path, each in the module or library documentation
+/// of a file a default build compiles: the kernel crate's two gate files, and the library of the owner binary's
+/// package.
+const LAB_BLOCKS: [(&str, &str); 4] = [
+    (GATE, HOST_LAB_BLOCK),
+    (RECONCILE, STANDBY_LAB_BLOCK),
+    ("crates/kestrike-aws/src/lib.rs", HOST_LAB_BLOCK),
+    ("crates/kestrike-aws/src/lib.rs", STANDBY_LAB_BLOCK),
+];
+
+/// Holds each row of [`STANDING`] that names `gate` to the tree: the row's text stands once in its file. `rows`
+/// is the count of those rows.
+fn stands(gate: &str, rows: usize) {
+    let files = tree();
+    let named = STANDING.iter().filter(|(subject, _, _)| *subject == gate);
+    assert_eq!(named.clone().count(), rows, "{gate}");
+    for (_, path, text) in named {
+        assert_eq!(files[*path].matches(text).count(), 1, "{path}:\n{text}");
+    }
+}
+
+/// `HostGate::qualified` with its doc comment and attribute, `HostGate::serving` with its attribute, and the four
+/// `compile_fail` blocks on `HostGate`, stand byte for byte.
+#[test]
+fn the_host_gate_s_test_only_constructors_and_their_doctests_stand_byte_for_byte() {
+    stands("HostGate", 6);
+}
+
+/// The host gate's lab constructor with its doc comment and attribute, as it stands in the gate's file.
+const HOST_LAB: &str = concat!(
+    "    /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:\n",
+    "    /// the gate names no host and no volume. Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:\n",
+    "    /// the `compile_fail` doctest in the module documentation names this constructor and passes only while no\n",
+    "    /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one\n",
+    "    /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has\n",
+    "    /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of\n",
+    "    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to `AttachShape::EBS`.\n",
+    "    #[cfg(kestrike_lab)]\n",
+    "    pub fn lab(_qualification: &LabQualification) -> Self {\n",
+    "        Self(\n",
+    "            #[cfg(not(test))]\n",
+    "            (),\n",
+    "            #[cfg(test)]\n",
+    "            Held::Ebs,\n",
+    "        )\n",
+    "    }\n",
+);
+
+/// The host gate's private value type with its attribute and its two variants, as it stands in the gate's file
+/// between the gate's declaration and its `impl` block.
+const HOST_VALUE: &str = concat!(
+    "pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);\n",
+    "\n",
+    "#[cfg(test)]\n",
+    "enum Held {\n",
+    "    Ebs,\n",
+    "    Fixture,\n",
+    "}\n",
+    "\n",
+    "impl HostGate {\n",
+);
+
+/// The findings on the values a host gate holds in `files`: the value type stands another count of times than
+/// once as [`HOST_VALUE`] has it; the lab constructor with its doc comment and attribute stands another count of
+/// times than once as [`HOST_LAB`] has it; the gate's file constructs the fixture's value in another count of
+/// places than one, or names it in another count than two.
+fn value_findings(files: &Files) -> Vec<String> {
+    let gate = &files[GATE];
+    let mut found = Vec::new();
+    if gate.matches(HOST_VALUE).count() != 1 {
+        found.push(format!(
+            "{GATE}: the host gate's value type stands with another text than the rule holds"
+        ));
+    }
+    if gate.matches(HOST_LAB).count() != 1 {
+        found.push(format!(
+            "{GATE}: HostGate::lab stands with another text than the rule holds"
+        ));
+    }
+    let constructed = gate.matches("Self(Held::Fixture)").count();
+    if constructed != 1 {
+        found.push(format!(
+            "{GATE} constructs the fixture's value in {constructed} places, where the rule lists 1"
+        ));
+    }
+    let named = gate.matches("Held::Fixture").count();
+    if named != 2 {
+        found.push(format!(
+            "{GATE} names the fixture's value in {named} places, where the rule lists 2"
+        ));
+    }
+    found
+}
+
+/// A lab gate holds the value of `HostGate::serving` in a test build and the unit in a build without `test`,
+/// never the value of `HostGate::qualified`, the one value for which `HostGate::admit` returns ahead of
+/// `AttachShape::EBS`. The case holds the value type and the lab constructor to their texts, [`HOST_VALUE`] and
+/// [`HOST_LAB`], each standing once in the gate's file, and holds that file to two places that name the
+/// fixture's value: its one construction, in `HostGate::qualified`, which [`STANDING`] pins, and the comparison
+/// in `HostGate::admit`. The controls: the lab gate given the fixture's value, `HostGate::serving` given it, a
+/// third variant of the value
+/// type, and the value type outside `#[cfg(test)]`. The test-build arm of the lab constructor is compiled by no
+/// command of the tree and is held by this text pin and by review alone. What each value admits is held by
+/// `host::gate::tests::a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses`.
+#[test]
+fn the_host_gate_s_lab_constructor_makes_the_serving_gate_s_value_and_never_the_fixture_s() {
+    let files = tree();
+    assert_eq!(value_findings(files), [""; 0]);
+    let plants = [
+        (
+            "            #[cfg(test)]\n            Held::Ebs,\n",
+            "            #[cfg(test)]\n            Held::Fixture,\n",
+            &[
+                "crates/kestrike/src/host/gate.rs: HostGate::lab stands with another text than the rule holds",
+                "crates/kestrike/src/host/gate.rs names the fixture's value in 3 places, where the rule lists 2",
+            ][..],
+        ),
+        (
+            "        Self(Held::Ebs)\n",
+            "        Self(Held::Fixture)\n",
+            &[
+                "crates/kestrike/src/host/gate.rs constructs the fixture's value in 2 places, where the rule lists 1",
+                "crates/kestrike/src/host/gate.rs names the fixture's value in 3 places, where the rule lists 2",
+            ][..],
+        ),
+        (
+            "    Fixture,\n}\n",
+            "    Fixture,\n    Open,\n}\n",
+            &[
+                "crates/kestrike/src/host/gate.rs: the host gate's value type stands with another text than the rule holds",
+            ][..],
+        ),
+        (
+            "#[cfg(test)]\nenum Held {\n",
+            "enum Held {\n",
+            &[
+                "crates/kestrike/src/host/gate.rs: the host gate's value type stands with another text than the rule holds",
+            ][..],
+        ),
+    ];
+    for (stands, plant, findings) in plants {
+        let edit = |text: &str| text.replacen(stands, plant, 1);
+        let planted = edited(files.clone(), GATE, edit);
+        assert_eq!(value_findings(&planted), findings, "{stands}");
+    }
+}
+
+/// `StandbyGate::qualified` with its doc comment and attribute stands byte for byte, and so do the four
+/// `compile_fail` blocks that name the gate's literal or that constructor: two on the type, one in the reconciler
+/// service's library documentation and one on the zone loop's deploy phase.
+#[test]
+fn the_standby_gate_s_test_only_constructor_and_its_doctests_stand_byte_for_byte() {
+    stands("StandbyGate", 5);
+}
+
+/// `OperatorRelease::diagnosed` with its doc comment and attribute, and the two `compile_fail` blocks on
+/// `OperatorRelease`, stand byte for byte.
+#[test]
+fn the_operator_release_s_test_only_constructor_and_its_doctests_stand_byte_for_byte() {
+    stands("OperatorRelease", 3);
+}
+
+/// Each lab constructor is named as a path by one `compile_fail` block in its own module's documentation and by
+/// one in the documentation of the owner binary's library, so each of those default builds fails to compile the
+/// name. Each block stands once in its file. The owner binary's library opens with its target `cfg`, ahead of
+/// its documentation, so a target on which the package has no kernel crate collects none of its blocks, where
+/// each would fail on an unresolved path, and it holds the passing block that names both gate types by the
+/// paths of its two `compile_fail` blocks, so on its one target neither fails on an unresolved path.
+#[test]
+fn each_lab_constructor_s_doctest_stands_in_the_documentation_a_default_build_compiles() {
+    let files = tree();
+    for (path, block) in LAB_BLOCKS {
+        assert_eq!(files[path].matches(block).count(), 1, "{path}:\n{block}");
+    }
+    let library = &files["crates/kestrike-aws/src/lib.rs"];
+    let opening = "#![cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n//! ";
+    assert!(library.starts_with(opening), "{library}");
+    let resolved = concat!(
+        "//! ```\n",
+        "//! let _ = core::mem::size_of::<kestrike::host::HostGate>();\n",
+        "//! let _ = core::mem::size_of::<kestrike::failover::reconcile::StandbyGate>();\n",
+        "//! ```\n",
+    );
+    assert_eq!(library.matches(resolved).count(), 1, "{library}");
+}
+
+/// The owner binary's default build is its refusal alone. With each item and statement under the lab cfg left
+/// out, the tokens of the binary's root file are those of [`REFUSING`], so a build without the lab cfg compiles
+/// two imports, the refusal's constant and a `main` of two statements, the write of the refusal and the return
+/// of status 2: no module, and no call that opens a file, a device, a table or a store. The package's manifest
+/// holds no binary table, so that file is the binary's root. The controls: a `main` that opens a device ahead
+/// of the refusal, one that writes a file behind it, an early return, and a module outside the lab cfg, under
+/// its negation or under it and the test build as alternatives each change the tokens; an item and a statement
+/// that only a lab build compiles change none.
+#[test]
+fn the_owner_binary_s_default_build_is_its_refusal_alone() {
+    const ENTERS: &str = "fn main() -> ExitCode {\n";
+    const RETURNS: &str = "    ExitCode::from(2)\n";
+    let files = tree();
+    let main = &files[OWNER_MAIN];
+    let refusing = tokens(REFUSING);
+    assert_eq!(default_build(main), refusing, "{OWNER_MAIN}");
+    let manifest = &files["crates/kestrike-aws/Cargo.toml"];
+    let tabled = |line: &str| {
+        line.replace([' ', '\t', '"', '\''], "")
+            .starts_with("[[bin]]")
+    };
+    assert!(!manifest.lines().any(tabled), "{manifest}");
+    let plants = [
+        (
+            ENTERS,
+            "fn main() -> ExitCode {\n    let _device = std::fs::File::open(\"/dev/nvme0n1\");\n",
+            false,
+        ),
+        (
+            RETURNS,
+            "    let _ = std::fs::write(\"owner.pid\", b\"\");\n    ExitCode::from(2)\n",
+            false,
+        ),
+        (
+            ENTERS,
+            "fn main() -> ExitCode {\n    if std::env::args().len() == 1 {\n        return ExitCode::SUCCESS;\n    }\n",
+            false,
+        ),
+        (ENTERS, "mod serve;\n\nfn main() -> ExitCode {\n", false),
+        (
+            ENTERS,
+            "#[cfg(not(kestrike_lab))]\nmod serve;\n\nfn main() -> ExitCode {\n",
+            false,
+        ),
+        (
+            ENTERS,
+            "#[cfg(any(test, kestrike_lab))]\nmod serve;\n\nfn main() -> ExitCode {\n",
+            false,
+        ),
+        (
+            ENTERS,
+            "#[cfg(kestrike_lab)]\nmod serve;\n\nfn main() -> ExitCode {\n",
+            true,
+        ),
+        (
+            ENTERS,
+            "#[cfg(kestrike_lab)]\nconst STATE: [u8; 4] = [0; 4];\n\nfn main() -> ExitCode {\n",
+            true,
+        ),
+        (
+            ENTERS,
+            "fn main() -> ExitCode {\n    #[cfg(all(unix, kestrike_lab))]\n    {\n        return serve::run();\n    }\n",
+            true,
+        ),
+    ];
+    for (from, to, same) in plants {
+        assert!(main.contains(from), "{from}");
+        let planted = main.replacen(from, to, 1);
+        assert_eq!(default_build(&planted) == refusing, same, "{to}");
+    }
+}
+
+/// The owner binary's lab cases verify a stored assignment, since no signer compiles outside this test build. The
+/// stored bytes are the ones this build signs under the sample host key for the sample assignment with another
+/// owner than its instance, as lines of at most 64 lowercase hexadecimal digits; a format change fails here with the
+/// lines to store. The case reads the stored file through the text walk, which follows no link and reads no
+/// file above its bound, so a failure prints the text of that one file of the checkout.
+#[test]
+fn the_lab_cases_assignment_is_the_one_the_test_build_signs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let stored = format!("{OWNER}assignment.hex");
+    let mut found = Files::new();
+    let named = |name: &str| name == stored;
+    texts(&root, &root.join(OWNER), false, &named, &mut found);
+    let assignment = Assignment {
+        owner: "i-0fffffffffffffff0".into(),
+        ..sample()
+    };
+    let signed = assignment.sign(&HOST_KEY).unwrap();
+    let digits: String = signed.iter().map(|byte| format!("{byte:02x}")).collect();
+    let lines: String = digits
+        .as_bytes()
+        .chunks(64)
+        .flat_map(|line| [std::str::from_utf8(line).unwrap(), "\n"])
+        .collect();
+    assert_eq!(found.get(&stored), Some(&lines), "{stored}");
+}
+
+/// The text walk reads the regular files of a directory that its filter keeps, and it follows no symbolic link
+/// and reads no file above its bound: a linked root, a linked directory under a deep walk, a kept link and a
+/// kept file one byte above the bound each end the walk, and a link the walk neither keeps nor would descend
+/// into is passed over. A root that is absent or lies below a file adds nothing; one that cannot be inspected
+/// for another reason ends the walk, and so does an entry whose name is no UTF-8 text.
+#[test]
+fn the_text_walk_follows_no_symbolic_link_and_reads_no_file_above_its_bound() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "gates-closed", 0o700);
+    let (inside, outside) = (root.join("inside"), root.join("outside"));
+    fs::create_dir_all(inside.join("below")).unwrap();
+    fs::create_dir(&outside).unwrap();
+    placed(&inside.join("kept.yml"), "kept");
+    placed(&inside.join("below/deeper.yml"), "deeper");
+    placed(&outside.join("reached.yml"), "reached");
+    let workflow = |name: &str| name.ends_with(".yml");
+    let walked = |dir: &Path, deep: bool| {
+        let mut found = Files::new();
+        catch_unwind(AssertUnwindSafe(|| {
+            texts(&root, dir, deep, &workflow, &mut found)
+        }))
+        .map(|()| found)
+        .map_err(|_| ())
+    };
+    let text = |pairs: &[(&str, &str)]| -> Result<Files, ()> {
+        let owned = |(name, text): &(&str, &str)| ((*name).to_owned(), (*text).to_owned());
+        Ok(pairs.iter().map(owned).collect())
+    };
+    let shallow = [("inside/kept.yml", "kept")];
+    let whole = [
+        ("inside/below/deeper.yml", "deeper"),
+        ("inside/kept.yml", "kept"),
+    ];
+    assert_eq!(walked(&inside, false), text(&shallow));
+    assert_eq!(walked(&inside, true), text(&whole));
+    assert_eq!(walked(&root.join("absent"), true), text(&[]));
+    let below = inside.join("kept.yml/below");
+    assert_eq!(walked(&below, true), text(&[]), "a path below a file");
+    assert_eq!(
+        walked(&root.join("in\0side"), false),
+        Err(()),
+        "a root that cannot be inspected"
+    );
+
+    let unnamed = inside.join(std::ffi::OsStr::from_bytes(b"un\xffnamed.yml"));
+    placed(&unnamed, "unnamed");
+    assert_eq!(
+        walked(&inside, false),
+        Err(()),
+        "a name that is no UTF-8 text"
+    );
+    fs::remove_file(&unnamed).unwrap();
+
+    symlink(&outside, inside.join("aside")).unwrap();
+    assert_eq!(walked(&inside, false), text(&shallow), "a link passed over");
+    assert_eq!(walked(&inside, true), Err(()), "a linked directory");
+    fs::remove_file(inside.join("aside")).unwrap();
+
+    symlink(outside.join("reached.yml"), inside.join("linked.yml")).unwrap();
+    assert_eq!(walked(&inside, false), Err(()), "a kept link");
+    fs::remove_file(inside.join("linked.yml")).unwrap();
+
+    symlink(&outside, root.join("rooted")).unwrap();
+    assert_eq!(
+        walked(&root.join("rooted"), false),
+        Err(()),
+        "a linked root"
+    );
+    fs::remove_file(root.join("rooted")).unwrap();
+
+    let mut created = fs::OpenOptions::new();
+    let long = created
+        .write(true)
+        .create_new(true)
+        .open(inside.join("long.yml"))
+        .unwrap();
+    long.set_len(TEXT_MAX).unwrap();
+    let bounded = walked(&inside, false).expect("a file at the bound");
+    assert_eq!(bounded["inside/long.yml"].len() as u64, TEXT_MAX);
+    long.set_len(TEXT_MAX + 1).unwrap();
+    assert_eq!(walked(&inside, false), Err(()), "a file above the bound");
+    let made = [
+        "inside/below/deeper.yml",
+        "inside/kept.yml",
+        "inside/long.yml",
+        "outside/reached.yml",
+    ];
+    cleared(&root, &made).unwrap();
+}
+
+/// The scanner reads a construction in the tuple form, in the brace form and through `Self`, with the function
+/// that holds it, named behind the type whose inherent `impl` holds it (a trait's `impl` is marked, and a
+/// function behind a braced generic argument of its `impl` header stands under its short name, which no row
+/// lists), that function's `cfg` attributes behind its visibility and qualifiers, its generic parameters
+/// and its parameters; an `impl` block's body opens behind a brace of its `where` clause, whether the brace
+/// stands in brackets or in a generic argument list, and behind a braced argument of the trait it implements.
+/// In the file that declares the subject it also
+/// reads the name as a bare value (behind `=`, behind `return`, in an argument list, as a block's value, in a
+/// match arm and at the
+/// end of a path), ahead of `as` and in a type alias, and `Self` as a block's value and behind `&`; `Self` as a
+/// field's value directly behind `:` is none. In every other file it reads the name ahead of the `as` of an
+/// import and on the right side of a type alias or an associated type, alone, in parentheses, as an argument or
+/// beside a function pointer type, and neither a cast of a qualified path nor a name behind a reference or a
+/// pointer; `Self` in an
+/// inherent `impl` of another name whose header names the subject reads as the subject. A function declared
+/// inside another is marked as nested, so it takes no listed constructor's name. A
+/// declaration, an `impl` header with its generics, a return type, a pointer return type, a parameter type and a
+/// call of a constructor are no constructions, and `Self` in an `impl` of another type is none. An `unsafe`
+/// block, function and implementation each name the subjects they hold, `Self` inside an `impl` of a subject
+/// among the names; a braced const argument or bound of an `unsafe` item's header does not end its scope, nor
+/// does a comparison inside a bracketed or parenthesized group of an item's header hide its body, and
+/// an `unsafe` of a function pointer type, of an attribute and of a bodyless declaration has none.
+#[test]
+fn the_scanner_reads_each_construction_with_its_function_and_passes_headers_and_return_types() {
+    let source = r#"
+        pub struct HostGate(());
+        impl HostGate {
+            #[cfg(test)]
+            pub(crate) const fn qualified() -> Self { Self(()) }
+            #[cfg_attr(test, cfg(test))]
+            #[inline]
+            fn braced<T: Into<u8>>(_: T, flag: (u8, u8)) -> HostGate { HostGate { 0: () } }
+            fn mapped() -> Option<Self> { Some(()).map(Self) }
+            fn valued() -> fn(()) -> Self { Self }
+            fn borrowed() -> Self { (&Self)(()) }
+            fn fielded() -> Maker { Maker { make: Self } }
+            const OPEN: Self = Self(());
+        }
+        impl HostGate where [(); { 0 }]: Sized { fn bounded() -> Self { Self(()) } }
+        impl HostGate where Wrapped<{ 0 }>: Sized { fn angled() -> Self { Self(()) } }
+        impl Sized<{ 0 }> for HostGate { fn traited() -> Self { Self(()) } }
+        impl Default for StandbyGate { fn default() -> Self { Self(()) } }
+        impl<T: Copy> PartialEq<T> for HostGate { fn eq(&self, _: &T) -> bool { true } }
+        impl From<HostGate> for u8 { fn from(_: HostGate) -> Self { Self::MAX } }
+        fn reads(gate: &HostGate) -> Option<HostGate> { let _ = HostGate::qualified(); None }
+        fn pointed() -> *const HostGate { core::ptr::null() }
+        fn named() { let make = HostGate; let _ = (make)(()); }
+        fn tailed() -> fn(()) -> HostGate { HostGate }
+        fn armed(c: u8) -> fn(()) -> HostGate { match c { _ => HostGate } }
+        fn passed() { call(1, HostGate); }
+        fn stepped() -> fn(()) -> HostGate { step(); HostGate }
+        fn handed() -> fn(()) -> HostGate { return HostGate; }
+        fn pathed() { let make = self::HostGate; }
+        use self::HostGate as Gate;
+        type Alias = self::HostGate;
+        static FORGED: OperatorRelease = OperatorRelease(());
+    "#;
+    let held = |subject, name: &str, cfgs: &[&str], parameters: &str| Site {
+        subject,
+        holder: Some(Holder {
+            name: name.to_owned(),
+            cfgs: cfgs.iter().map(|cfg| (*cfg).to_owned()).collect(),
+            generics: String::new(),
+            parameters: parameters.to_owned(),
+        }),
+    };
+    let generic = |site: Site, generics: &str| Site {
+        holder: site.holder.map(|holder| Holder {
+            generics: generics.to_owned(),
+            ..holder
+        }),
+        ..site
+    };
+    let loose = |subject| Site {
+        subject,
+        holder: None,
+    };
+    let attributed = ["cfg_attr(test,cfg(test))"];
+    let declared = [
+        held("HostGate", "HostGate::qualified", &["test"], ""),
+        generic(
+            held(
+                "HostGate",
+                "HostGate::braced",
+                &attributed,
+                "_ : T , flag : ( u8 , u8 )",
+            ),
+            "< T : Into < u8 > >",
+        ),
+        held("HostGate", "HostGate::mapped", &[], ""),
+        held("HostGate", "HostGate::valued", &[], ""),
+        held("HostGate", "HostGate::borrowed", &[], ""),
+        loose("HostGate"),
+        held("HostGate", "HostGate::bounded", &[], ""),
+        held("HostGate", "angled (nested)", &[], ""),
+        held("HostGate", "traited (nested)", &[], ""),
+        held("StandbyGate", "StandbyGate::default (trait impl)", &[], ""),
+        held("HostGate", "named", &[], ""),
+        held("HostGate", "tailed", &[], ""),
+        held("HostGate", "armed", &[], "c : u8"),
+        held("HostGate", "passed", &[], ""),
+        held("HostGate", "stepped", &[], ""),
+        held("HostGate", "handed", &[], ""),
+        held("HostGate", "pathed", &[], ""),
+        loose("HostGate"),
+        loose("HostGate"),
+        loose("OperatorRelease"),
+    ];
+    assert_eq!(constructions(GATE, source), declared);
+    let elsewhere: Vec<&Site> = [0, 1, 5, 6, 7, 8, 9, 17, 18, 19]
+        .map(|at| &declared[at])
+        .into();
+    let found = constructions(RECONCILE, source);
+    assert_eq!(found.iter().collect::<Vec<_>>(), elsewhere);
+    let zeroed = "fn forged() { let _ = unsafe { core::mem::zeroed::<HostGate>() }; }";
+    assert_eq!(unsafe_subjects(zeroed), ["HostGate"]);
+    let function = "unsafe fn forged() -> StandbyGate { core::mem::zeroed() }";
+    assert_eq!(unsafe_subjects(function), ["StandbyGate"]);
+    let implementation = "unsafe impl Send for OperatorRelease {}";
+    assert_eq!(unsafe_subjects(implementation), ["OperatorRelease"]);
+    let inferred = "fn forged() { let _gate: HostGate = unsafe { core::mem::zeroed() }; }";
+    assert_eq!(unsafe_subjects(inferred), [""; 0]);
+    let method = "impl HostGate { unsafe fn forged() -> Self { core::mem::zeroed() } }";
+    assert_eq!(unsafe_subjects(method), ["HostGate"]);
+    let block =
+        "impl StandbyGate { fn forged() -> u8 { unsafe { core::mem::zeroed::<Self>() }; 0 } }";
+    assert_eq!(unsafe_subjects(block), ["StandbyGate"]);
+    let other = "impl From<HostGate> for u8 { fn from(_: HostGate) -> Self { unsafe { zeroed::<Self>() } } }";
+    assert_eq!(unsafe_subjects(other), [""; 0]);
+    let braced = "unsafe fn forged(_: [u8; { 4 }]) -> StandbyGate { core::mem::zeroed() }";
+    assert_eq!(unsafe_subjects(braced), ["StandbyGate"]);
+    let bounded = "unsafe fn forged() -> u8 where [(); { 1 }]: Sized, u8: Copy { let _: OperatorRelease = core::mem::zeroed(); 0 }";
+    assert_eq!(unsafe_subjects(bounded), ["OperatorRelease"]);
+    let argued =
+        "unsafe impl Marker<{ 1 }> for u8 { fn forged() -> HostGate { core::mem::zeroed() } }";
+    assert_eq!(unsafe_subjects(argued), ["HostGate"]);
+    let pointer = "type Callback = unsafe fn(); fn reads(_: &HostGate) {}";
+    assert_eq!(unsafe_subjects(pointer), [""; 0]);
+    let foreign = "type Callback = unsafe extern \"C\" fn(u8); fn reads(_: &HostGate) {}";
+    assert_eq!(unsafe_subjects(foreign), [""; 0]);
+    let attribute = "#[unsafe(no_mangle)] pub extern \"C\" fn reads(_: &HostGate) {}";
+    assert_eq!(unsafe_subjects(attribute), [""; 0]);
+    let bodyless = "trait Forges { unsafe fn forged(); } fn reads(_: &HostGate) {}";
+    assert_eq!(unsafe_subjects(bodyless), [""; 0]);
+    let associated = "impl Made for u8 { type Gate = (HostGate); }";
+    assert_eq!(constructions(RECONCILE, associated), [loose("HostGate")]);
+    let wrapped = "type Kept = Id<HostGate>;";
+    assert_eq!(constructions(RECONCILE, wrapped), [loose("HostGate")]);
+    let sibling = "type Pair = (fn(), [u8; 3], Kept<{ 1 }, HostGate>);";
+    assert_eq!(constructions(RECONCILE, sibling), [loose("HostGate")]);
+    let pointed =
+        "type Turn = for<'a> fn(&'a HostGate, &mut StandbyGate, *const OperatorRelease) -> u8;";
+    assert_eq!(constructions(RECONCILE, pointed), []);
+    let owned = "impl Id<HostGate> { fn opened() -> Self { Self(()) } }";
+    assert_eq!(
+        constructions(RECONCILE, owned),
+        [held("HostGate", "Id::opened", &[], "")]
+    );
+    let headed = "impl Marker<{ HostGate(()); 0 }> for u8 {}";
+    assert_eq!(constructions(RECONCILE, headed), [loose("HostGate")]);
+    let traited = "impl From<()> for Id<HostGate> { fn from(_: ()) -> Self { Self(()) } }";
+    assert_eq!(
+        constructions(RECONCILE, traited),
+        [held("HostGate", "Id::from (trait impl)", &[], "_ : ( )")]
+    );
+    let unsound = "impl Made for Id<HostGate> { unsafe fn made() -> Self { core::mem::zeroed() } }";
+    assert_eq!(unsafe_subjects(unsound), ["HostGate"]);
+    let fished = "fn fished() { let _ = HostGate::<>(()); }";
+    assert_eq!(
+        constructions(RECONCILE, fished),
+        [held("HostGate", "fished", &[], "")]
+    );
+    let labeled = "fn looped() -> fn(()) -> HostGate { 'made: loop { break 'made HostGate; } }";
+    assert_eq!(
+        constructions(GATE, labeled),
+        [held("HostGate", "looped", &[], "")]
+    );
+    assert_eq!(constructions(RECONCILE, labeled), []);
+    let compared =
+        "impl HostGate where [(); (0 < 1) as usize]: Sized { fn compared() -> Self { Self(()) } }";
+    assert_eq!(
+        constructions(RECONCILE, compared),
+        [held("HostGate", "HostGate::compared", &[], "")]
+    );
+    let measured =
+        "unsafe fn forged(_: [u8; (0 < 1) as usize]) -> StandbyGate { core::mem::zeroed() }";
+    assert_eq!(unsafe_subjects(measured), ["StandbyGate"]);
+    let inner = "fn verify(bytes: &[u8], key: &[u8; 32]) -> u8 { fn verify(bytes: &[u8], key: &[u8; 32]) -> AuthenticatedAssignment { AuthenticatedAssignment(bytes) } 0 }";
+    let listed = "bytes : & [ u8 ] , key : & [ u8 ; 32 ]";
+    assert_eq!(
+        constructions(ASSIGNMENT, inner),
+        [held(VERIFIED, "verify (nested)", &[], listed)]
+    );
+    let cast = "fn shown(gate: &HostGate) -> String { <HostGate as Shown>::shown(gate) }";
+    assert_eq!(constructions(RECONCILE, cast), []);
+    let signed = |source: &str| unsafe_signatures(RECONCILE, source, &tokens(source));
+    let returned = "fn forged() -> HostGate { unsafe { core::mem::zeroed() } }";
+    assert_eq!(unsafe_subjects(returned), [""; 0]);
+    assert_eq!(
+        signed(returned),
+        [
+            "clause 5: crates/kestrike/src/failover/reconcile.rs: forged names HostGate in its signature and holds `unsafe`"
+        ]
+    );
+    let own = "impl StandbyGate { fn forged() -> Self { unsafe { core::mem::zeroed() } } }";
+    assert_eq!(unsafe_subjects(own), [""; 0]);
+    assert_eq!(
+        signed(own),
+        [
+            "clause 5: crates/kestrike/src/failover/reconcile.rs: StandbyGate::forged names StandbyGate in its signature and holds `unsafe`"
+        ]
+    );
+    assert_eq!(signed(inferred), [""; 0]);
+    let apart =
+        "fn reads(_: &HostGate) -> u8 { 0 } fn timed() -> i32 { unsafe { libc::getpid() } }";
+    assert_eq!(signed(apart), [""; 0]);
+    let declared =
+        "trait Forges { fn forged() -> HostGate; } fn timed() -> i32 { unsafe { libc::getpid() } }";
+    assert_eq!(signed(declared), [""; 0]);
+}

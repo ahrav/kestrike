@@ -23,6 +23,8 @@ use super::{
     Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, discarded,
     handed, handoff_cleared, held_state, state_held,
 };
+#[cfg(test)]
+use super::{Handing, handing};
 use crate::bind::{
     self, BindError, BindRequest, DeviceKind, DeviceRequest, IdentityError, Kernel, Mappings,
     MappingsError, NvmeBinding, SerialRule, Started, SysfsKernel, VfioPosture, format_pci,
@@ -606,6 +608,8 @@ impl Local {
         if !fs::canonicalize(self.state_dir()).is_ok_and(|own| own == lock.0.state_dir()) {
             return Err("release: the owner lock is of another state directory".to_owned());
         }
+        #[cfg(test)]
+        handing(Handing::Checked);
         let (instance, boot) =
             (self.host().instance_and_boot()).ok_or("release: the host's identity")?;
         marked(&state, &boot).map_err(|blocked| format!("release: {blocked}"))?;

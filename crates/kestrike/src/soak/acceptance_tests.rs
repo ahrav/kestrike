@@ -2349,6 +2349,22 @@ fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_n
     );
 }
 
+fn refuses_each_sibling_of_mappings(state: &Path) {
+    for path in [
+        state.join("sibling"),
+        state.join("mappings/"),
+        state.join("mappings/."),
+    ] {
+        let refused = super::acceptance::device_acceptance(&path, false);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| text(error).starts_with("a mappings path")),
+            "{path:?}: {refused:?}"
+        );
+    }
+}
+
 #[test]
 fn a_sibling_of_a_valid_mappings_record_is_refused_ahead_of_the_owner_lock() {
     child(
@@ -2357,19 +2373,7 @@ fn a_sibling_of_a_valid_mappings_record_is_refused_ahead_of_the_owner_lock() {
             let setup = recorded_attach(0, Live::Recorded, "0000:5c:1f.2");
             let state = setup.lock.state_dir().to_path_buf();
             assert!(setup.lock.mappings().is_ok(), "the record is valid");
-            for path in [
-                state.join("sibling"),
-                state.join("mappings/"),
-                state.join("mappings/."),
-            ] {
-                let refused = super::acceptance::device_acceptance(&path, false);
-                assert!(
-                    refused
-                        .as_ref()
-                        .is_err_and(|error| text(error).starts_with("a mappings path")),
-                    "{path:?}: {refused:?}"
-                );
-            }
+            refuses_each_sibling_of_mappings(&state);
             let held = super::acceptance::device_acceptance(&state.join("mappings"), false);
             assert!(
                 held.as_ref()
@@ -2399,19 +2403,7 @@ fn only_a_path_whose_last_component_is_mappings_names_the_mappings_file() {
 fn the_acceptance_mode_refuses_a_sibling_of_mappings_before_it_takes_the_owner_lock() {
     let state = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-sibling", 0o700);
     std::fs::write(state.join("mappings"), "").unwrap();
-    for path in [
-        state.join("sibling"),
-        state.join("mappings/"),
-        state.join("mappings/."),
-    ] {
-        let refused = super::acceptance::device_acceptance(&path, false);
-        assert!(
-            refused
-                .as_ref()
-                .is_err_and(|error| text(error).starts_with("a mappings path")),
-            "{path:?}: {refused:?}"
-        );
-    }
+    refuses_each_sibling_of_mappings(&state);
     assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
     std::fs::remove_file(state.join("mappings")).unwrap();
     std::fs::remove_dir(&state).unwrap();

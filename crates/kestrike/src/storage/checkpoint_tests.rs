@@ -5986,6 +5986,141 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
     }
 }
 
+/// The tenure publishes at its reserved end after writing every reserved block, so the Publish drops its suffix from
+/// the record. A second opening on the same storage returns the published read with `false` and preserves the record
+/// and the log. The 16-block reservation places the cut at the log's bound: the tenure's store step returns the
+/// handoff signal and the unchanged chain, and an append returns `Exhausted`. After the four-block reservation the
+/// step records a four-block suffix from the cut, and an append returns a position in the cut's block. The
+/// successor's opening then returns `true` with its suffix recorded behind that chain.
+#[test]
+fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the_successor_opens() {
+    use crate::storage::recovery::suffix::SuffixRefusal;
+    let layout = *suffix_set(1).layout();
+    let region = crate::storage::recovery::delta::blocks(&layout);
+    assert_eq!(region, 16, "premise: the delta region holds 16 blocks");
+    let rows = [BlockWrite::Atomic, BlockWrite::Sealed].map(|write| [(write, region), (write, 4)]);
+    for (write, step) in rows.into_iter().flatten() {
+        let case = format!("{write:?}, a reservation of {step} blocks");
+        let bounds = SuffixBounds {
+            step,
+            ..open_bounds()
+        };
+        let attached = attached_as(write, Some((shard(), SESSION)));
+        let store = opened_record(shard(), 1);
+        let mut host = client(&store);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+        let current = (read(&mut host), own());
+        let first = open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds);
+        let (retained, opened) = first.expect("premise: the tenure opens its suffix");
+        let end = 40 + step;
+        assert!(opened, "premise: {case}: the log opens");
+        let reserved = (true, suffix(SESSION, 40, 40, end));
+        assert_eq!(log_state(&attached), reserved, "premise: {case}");
+        let cut = attached.with_suffix(|log| {
+            let mut unit = Box::new([0; crate::storage::recovery::delta::UNIT_LEN]);
+            for at in 0..step {
+                let insert = Record::Insert(entry(at as usize, 1, 8 * at));
+                log.append(0, &insert).expect("premise: a reserved block");
+                log.seal_cut();
+                let lsn = log.take(&mut unit).expect("premise: the sealed block");
+                log.written(lsn);
+            }
+            log.seal_cut()
+        });
+        assert_eq!(
+            cut,
+            Ok(end),
+            "premise: {case}: the head at the reserved end"
+        );
+        let mut proof = walked_at(1);
+        proof.cut_at(end);
+        let intact = proof.intact((shard(), SESSION), CaptureEpoch::default());
+        let mut stage = staged(&mut possible, named(1, 1));
+        let published = publish(
+            &mut host,
+            &mut possible,
+            &retained,
+            (own(), Some(prior())),
+            (&intact.unwrap(), CaptureEpoch::default()),
+            &mut stage,
+        )
+        .expect("premise: the tenure's Publish at its reserved end commits");
+        assert_eq!(
+            (published.value().cut, published.value().ancestry.as_slice()),
+            (end, &[][..]),
+            "premise: {case}: the Publish at the reserved end drops the tenure's suffix"
+        );
+        let before = (record_state(&store, shard()), log_state(&attached));
+        let again = open_suffix(
+            &mut host,
+            &mut possible,
+            (published.clone(), own()),
+            (&attached, &[]),
+            bounds,
+        );
+        let second = again.map(|(read, opened)| (*read.value(), opened));
+        let after = (record_state(&store, shard()), log_state(&attached));
+        let (stepped, due) = suffix_step(
+            &mut host,
+            &mut possible,
+            (published.clone(), own()),
+            &attached,
+            bounds,
+        );
+        let continued = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
+        let insert = Record::Insert(entry(99, 1, 800));
+        let wrote = attached.with_suffix(|log| log.append(0, &insert).map(|at| at >> 32));
+        let mut successor = client(&store);
+        let viewed = read(&mut successor);
+        let started = successor
+            .bump(&viewed)
+            .expect("premise: the successor's bump");
+        let started = started.committed().clone();
+        let later = attached_as(write, Some((shard(), LATER)));
+        let mut set = PossiblyNamed::new((shard(), LATER), layout, started.value().checkpoint);
+        let target = Target {
+            attempts: 2,
+            ..own()
+        };
+        let opening = open_suffix(
+            &mut successor,
+            &mut set,
+            (started, target),
+            (&later, &[]),
+            bounds,
+        );
+        let opening =
+            opening.map(|(read, opened)| (read.value().ancestry.as_slice().to_vec(), opened));
+        let (kept, handoff, admitted, mine) = if step == region {
+            // The 16-block reservation places the cut at the log's bound; the four-block reservation leaves 12
+            // blocks past the cut.
+            let exhausted = Err(SuffixRefusal::Exhausted);
+            (vec![], true, exhausted, suffix(LATER, end, end, end + step))
+        } else {
+            let continuation = suffix(SESSION, end, end, end + step);
+            let behind = suffix(LATER, end + step, end + step, end + 2 * step);
+            (vec![continuation], false, Ok(end), behind)
+        };
+        let signals = SuffixDue {
+            handoff,
+            publication: false,
+        };
+        let chain: Vec<_> = kept.iter().copied().chain([mine]).collect();
+        assert_eq!(
+            (second, after, opening),
+            (Ok((*published.value(), false)), before, Ok((chain, true))),
+            "{case}: the second opening's result, the record's version and requests with the log after it, and \
+             the successor's opening"
+        );
+        assert_eq!(
+            (continued, due, wrote),
+            (Ok(kept), Some(signals), Ok(admitted)),
+            "{case}: the chain the tenure's step leaves, its signals, and the live log's next append"
+        );
+        assert_eq!(log_state(&later), (true, mine), "{case}");
+    }
+}
+
 /// `open_suffix` reuses the tenure's recorded suffix only where it ends within the `J` blocks of the layout's delta
 /// region from its start, the length a replay reads. A suffix one block longer is refused `Manifest` before any
 /// request, a due certification included, and with the log unplaced. A suffix of `J` blocks is reused with no

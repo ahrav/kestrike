@@ -2557,15 +2557,20 @@ fn a_failed_standby_persist_refuses_and_its_retry_rewrites_the_landed_record() {
     }
 }
 
-fn mapped_as(kind: super::DeviceKind, pci: (u16, u16)) -> Setup {
-    mapped_at(kind, pci, 1)
+fn entry(kind: super::DeviceKind, pci: (u16, u16)) -> super::NvmeBinding {
+    super::NvmeBinding {
+        kind,
+        pci,
+        ..mappings_tests::sample(None).nvme.unwrap()
+    }
 }
 
-fn mapped_at(kind: super::DeviceKind, pci: (u16, u16), nsid: u32) -> Setup {
+fn mapped(nvme: super::NvmeBinding) -> Setup {
     let setup = Setup::new();
-    let mut written = mappings_tests::sample(None);
-    let nvme = written.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci, nvme.nsid) = (kind, pci, nsid);
+    let written = Mappings {
+        nvme: Some(nvme),
+        ..mappings_tests::sample(None)
+    };
     written.write(&setup.state.join("mappings")).unwrap();
     setup
 }
@@ -2586,7 +2591,7 @@ const ATTACHED: [(super::DeviceKind, (u16, u16)); 3] = [
 fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write_and_bump()
  {
     for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
-        let mut setup = mapped_as(kind, pci);
+        let mut setup = mapped(entry(kind, pci));
         let before = snapshot(&setup);
         let (result, order, steps) = setup.fresh(0);
         assert_eq!(
@@ -2599,7 +2604,7 @@ fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_befo
     }
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
-        let mut setup = mapped_as(kind, pci);
+        let mut setup = mapped(entry(kind, pci));
         let (result, order, _) = setup.fresh(0);
         assert_eq!(result, Ok(()), "{kind} on {pci:04x?}");
         assert_eq!(order, ["record", "cas"], "{kind} on {pci:04x?}");
@@ -2609,7 +2614,7 @@ fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_befo
 #[test]
 fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write() {
     for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let before = snapshot(&setup);
         let steps = reached(|| {
             assert_eq!(
@@ -2623,7 +2628,7 @@ fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_i
     }
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let mut persisted = None;
         let steps = reached(|| {
             persisted = Some((setup.lock).persist_standby(
@@ -2644,7 +2649,7 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::holder;
     for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let before = snapshot(&setup);
         let steps = reached(|| {
             assert_eq!(
@@ -2658,7 +2663,7 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     }
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let mut persisted = None;
         let steps = reached(|| {
             persisted = Some(fresh_records(&setup).persist(&holder(), 0, record().pair().key));
@@ -2670,23 +2675,20 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     }
 }
 
-fn mapped_with_serial(kind: super::DeviceKind, pci: (u16, u16), serial: &str) -> Setup {
-    let setup = Setup::new();
-    let mut written = mappings_tests::sample(None);
-    let nvme = written.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci, nvme.serial) = (kind, pci, serial.into());
-    written.write(&setup.state.join("mappings")).unwrap();
-    setup
-}
-
 #[test]
 fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bump() {
     const OTHER: &str = "vol0fedcba9876543210";
     const HDD: (super::DeviceKind, (u16, u16)) = (super::DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let with_serial = |kind, pci, serial: &str| {
+        mapped(super::NvmeBinding {
+            serial: serial.into(),
+            ..entry(kind, pci)
+        })
+    };
     for (kind, pci) in [EBS, HDD] {
         let _assumed =
             (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
-        let setup = mapped_with_serial(kind, pci, OTHER);
+        let setup = with_serial(kind, pci, OTHER);
         assert_eq!(
             crate::storage::device::recorded_identity(
                 setup.lock.mappings().unwrap().nvme.as_ref().unwrap()
@@ -2695,11 +2697,11 @@ fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bu
             "{kind} on {pci:04x?}: premise: the driver refuses the recorded serial"
         );
         assert_eq!(
-            writers_that_admit(|| mapped_with_serial(kind, pci, OTHER)),
+            writers_that_admit(|| with_serial(kind, pci, OTHER)),
             Vec::<String>::new(),
             "{kind} on {pci:04x?}"
         );
-        let mut control = mapped_with_serial(kind, pci, "vol0123456789abcdef0");
+        let mut control = with_serial(kind, pci, "vol0123456789abcdef0");
         let (result, order, _) = control.fresh(0);
         assert_eq!(
             (result, order),
@@ -2758,18 +2760,24 @@ const EBS: (super::DeviceKind, (u16, u16)) = (super::DeviceKind::Ebs, (0x1d0f, 0
 #[test]
 fn each_writer_refuses_a_mapping_of_namespace_zero_or_the_all_namespaces_id_before_its_write_and_bump()
  {
+    let at = |kind, pci, nsid| {
+        mapped(super::NvmeBinding {
+            nsid,
+            ..entry(kind, pci)
+        })
+    };
     for (kind, pci) in ATTACHED.into_iter().chain([EBS]) {
         let _assumed =
             (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
         for nsid in [0, u32::MAX] {
             assert_eq!(
-                writers_that_admit(|| mapped_at(kind, pci, nsid)),
+                writers_that_admit(|| at(kind, pci, nsid)),
                 Vec::<String>::new(),
                 "{kind} on {pci:04x?} at namespace ID {nsid:#x}"
             );
         }
         for nsid in [1, u32::MAX - 1] {
-            let mut control = mapped_at(kind, pci, nsid);
+            let mut control = at(kind, pci, nsid);
             let (result, order, _) = control.fresh(0);
             assert_eq!(
                 (result, order),
@@ -2778,20 +2786,6 @@ fn each_writer_refuses_a_mapping_of_namespace_zero_or_the_all_namespaces_id_befo
             );
         }
     }
-}
-
-fn mapped_with_geometry(
-    (kind, pci): (super::DeviceKind, (u16, u16)),
-    sector_size: u32,
-    capacity: u64,
-) -> Setup {
-    let setup = Setup::new();
-    let mut written = mappings_tests::sample(None);
-    let nvme = written.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci) = (kind, pci);
-    (nvme.sector_size, nvme.capacity) = (sector_size, capacity);
-    written.write(&setup.state.join("mappings")).unwrap();
-    setup
 }
 
 #[test]
@@ -2820,19 +2814,26 @@ fn each_writer_refuses_a_recorded_geometry_no_attach_accepts_before_its_write_an
         ),
     ];
     let written = [(512, 4096), (512, 4608), (4096, 4096), (4096, 64 << 30)];
+    let with_geometry = |(kind, pci), sector_size, capacity| {
+        mapped(super::NvmeBinding {
+            sector_size,
+            capacity,
+            ..entry(kind, pci)
+        })
+    };
     for row in [EBS, HDD] {
         let (kind, pci) = row;
         let _assumed =
             (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
         for (name, sector_size, capacity) in refused {
             assert_eq!(
-                writers_that_admit(|| mapped_with_geometry(row, sector_size, capacity)),
+                writers_that_admit(|| with_geometry(row, sector_size, capacity)),
                 Vec::<String>::new(),
                 "{kind} on {pci:04x?}: {name}: sector size {sector_size} with capacity {capacity}"
             );
         }
         for (sector_size, capacity) in written {
-            let mut control = mapped_with_geometry(row, sector_size, capacity);
+            let mut control = with_geometry(row, sector_size, capacity);
             let (result, order, _) = control.fresh(0);
             assert_eq!(
                 (result, order),
@@ -3431,8 +3432,7 @@ fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_t
 /// `ENOENT`. The probe behind the failed unlink finds no entry, so the release writes the hold back with its record
 /// and returns `DurableWrite`.
 #[test]
-fn a_release_whose_entry_another_actor_removes_ahead_of_its_unlink_writes_the_hold_back_and_fails()
-{
+fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_back() {
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let path = hold_path(&setup, &own);
@@ -3656,6 +3656,8 @@ fn a_restart_over_the_owner_lock_refuses_unreadable_where_the_hold_s_read_cannot
     }
 }
 
+/// If `DirectoryOpen`, `Unlink` or `DirectorySync` returns `EIO` or `ENOENT` during the release, the restart stops
+/// at `Release`.
 #[test]
 fn a_restart_whose_release_fails_at_the_directory_open_the_unlink_or_the_directory_sync_ends_release_with_the_hold_standing()
  {
@@ -5597,8 +5599,8 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_the_hold_s_acts_in_
             .map(|error| error.kind());
         stand_in.restore();
         assert!(
-            reached.contains(&(RecordStep::DirectorySync, Some(sync_of_the_stand_in))),
-            "{row}: the premise: a sync that fails on the stand-in was reached: {reached:?}"
+            reached.contains(&(RecordStep::DirectorySync, Some(Scripted::Pass))),
+            "{row}: the premise: a directory sync consumed the stand-in's failure and synced another directory: {reached:?}"
         );
         assert_eq!(released, Ok(()), "{row}");
         assert_eq!(
