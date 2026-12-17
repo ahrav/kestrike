@@ -26,7 +26,7 @@ use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
     Device, MEDIA, TestVolume, arena_with, attach_over, fenced, fenced_over, read_back,
 };
-use super::super::super::{MetadataOutcome, ReadStatus, ReserveError, Storage};
+use super::super::super::{MetadataOutcome, ReadStatus, Registration, ReserveError, Storage};
 use super::super::bootstrap_tests::submitted;
 use super::super::helpers::PARK;
 use super::super::journal_tests::storage_with;
@@ -460,6 +460,25 @@ pub(super) fn served<'s>(
     let delivered = read_back(volume, control, &lease);
     assert_eq!(delivered.status, ReadStatus::Complete, "key {n}");
     delivered.bytes
+}
+
+/// The bytes a read of `key` through `reader` delivers, or `None` where the key reads missing. Any other refusal of
+/// the lookup and a read that does not complete fail the test.
+pub(super) fn read_or_miss<'s, D: super::super::super::device::Disk>(
+    reader: &mut Registration<'s, TestPlatform>,
+    volume: &mut super::super::Volume<'s, '_, TestPlatform, D>,
+    control: &SimControl,
+    key: &[u8; 32],
+) -> Option<Vec<u8>> {
+    match lookup(reader, key, 4) {
+        Ok(lease) => {
+            let delivered = read_back(volume, control, &lease);
+            assert_eq!(delivered.status, ReadStatus::Complete);
+            Some(delivered.bytes)
+        }
+        Err(LookupError::Missing) => None,
+        Err(refused) => panic!("{refused:?}"),
+    }
 }
 
 /// Brings a loaded volume to `Live` through replay of its restored rows; a load that restored none is live at once.
@@ -3734,14 +3753,9 @@ fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
             live(storage, volume);
             let mut reader = storage.register().unwrap();
             let mut shown: Vec<Shown> = (entries.iter())
-                .map(|entry| match lookup(&mut reader, &entry.key, 4) {
-                    Ok(lease) => {
-                        let delivered = read_back(volume, control, &lease);
-                        assert_eq!(delivered.status, ReadStatus::Complete);
-                        (entry.key, Some(delivered.bytes))
-                    }
-                    Err(LookupError::Missing) => (entry.key, None),
-                    Err(refused) => panic!("{refused:?}"),
+                .map(|entry| {
+                    let read = read_or_miss(&mut reader, volume, control, &entry.key);
+                    (entry.key, read)
                 })
                 .collect();
             shown.sort();
