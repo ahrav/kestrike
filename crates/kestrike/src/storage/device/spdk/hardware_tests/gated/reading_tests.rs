@@ -6324,3 +6324,78 @@ fn an_unqualified_write_that_fails_over_a_piece_of_an_unresolved_qualified_write
     let part = "a write over part of a qualified write that is not resolved";
     assert!(why.contains(part), "{why}");
 }
+
+/// READ-FIRST, the cut: behind a failed publish the reading cuts what it opened at the report's name only
+/// where that is a regular file the name holds alone. A report that an operator kept by a hard link outside
+/// the state directory is one file under two names, and a cut through the report's name would empty the kept
+/// copy. The publish here fails at its file's sync, ahead of its rename, so the entry at the name is the
+/// earlier reading's report, which the kept name holds too: the kept copy keeps its bytes, the cut is told
+/// as not made, the name comes away and the check reads `check:reading`. Where the removal fails as well,
+/// the entry stays uncut at the name with no proof of a publish, and the reading's error states that an
+/// entry may stand, by which the start goes no further.
+#[test]
+fn a_failed_publish_cuts_no_report_that_another_name_holds_too() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    state_dir(&dir);
+    tenured(&dir, 1);
+    started(&dir, 2);
+    let bytes = piece(3);
+    let lines = [write(0, 0, &bytes), completed(0, true)];
+    std::fs::write(dir.join(WRITES), record(&lines)).unwrap();
+    let read = |settled: &[Judged]| observed(&mut Stored::of(&bytes), settled);
+    let failing = |outcomes: Vec<(RecordStep, Scripted)>| {
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let taken = taken(&dir, &start(2), Road::Kernel, read);
+        SCRIPT.take();
+        taken.expect_err("the publish failed")
+    };
+    let earlier = taken(&dir, &start(2), Road::Kernel, read).unwrap();
+    let kept = scratch.path().join("kept-reading");
+    std::fs::hard_link(dir.join(READING), &kept).unwrap();
+    let unsynced = failing(vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))]);
+    assert_eq!(
+        std::fs::read_to_string(&kept).unwrap(),
+        earlier.line(),
+        "the report kept by a hard link keeps its bytes: {unsynced:?}"
+    );
+    let cut = unsynced.voided.as_ref().map_err(io::Error::kind);
+    assert_eq!(cut, Err(io::ErrorKind::InvalidInput), "{unsynced:?}");
+    assert!(unsynced.removed.is_ok(), "{unsynced:?}");
+    assert!(!unsynced.stands(), "the name came away: {unsynced:?}");
+    assert_eq!(standing(&dir), Ok(None), "no report stands at the name");
+    let (result, tags) = checked(&dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD));
+    assert_eq!(tags, ["RESULT", "CLOCK"]);
+    // The kept report at the name again, and a removal that fails behind the publish: the entry stays as it
+    // stood, uncut, and the reading's error states that an entry may stand.
+    std::fs::hard_link(&kept, dir.join(READING)).unwrap();
+    let stuck = failing(vec![
+        (RecordStep::FileSync, Scripted::Errno(libc::EIO)),
+        (RecordStep::Unlink, Scripted::Errno(libc::EACCES)),
+    ]);
+    let (cut, removed) = (
+        stuck.voided.as_ref().map_err(io::Error::kind),
+        stuck.removed.as_ref().map_err(io::Error::kind),
+    );
+    assert_eq!(cut, Err(io::ErrorKind::InvalidInput), "{stuck:?}");
+    assert_eq!(removed, Err(io::ErrorKind::PermissionDenied), "{stuck:?}");
+    assert!(stuck.stands(), "an entry may stand: {stuck:?}");
+    for name in [kept.clone(), dir.join(READING)] {
+        let held = std::fs::read_to_string(&name).unwrap();
+        assert_eq!(held, earlier.line(), "{name:?} keeps its bytes");
+    }
+    // The control: the same failures over a report that the name holds alone cut it to no byte.
+    std::fs::remove_file(&kept).unwrap();
+    let alone = failing(vec![
+        (RecordStep::FileSync, Scripted::Errno(libc::EIO)),
+        (RecordStep::Unlink, Scripted::Errno(libc::EACCES)),
+    ]);
+    assert!(alone.voided.is_ok() && !alone.stands(), "{alone:?}");
+    let entry = std::fs::read(dir.join(READING)).expect("the entry whose removal failed");
+    assert_eq!(entry.len(), 0, "cut to no byte");
+}

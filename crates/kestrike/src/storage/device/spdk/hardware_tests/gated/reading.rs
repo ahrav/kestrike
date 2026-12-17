@@ -1625,21 +1625,41 @@ impl Unpublished {
 }
 
 /// `voided` makes the entry at the report's name in `dir` no report, in place: it opens the entry through
-/// its name, creating nothing and following no link, cuts the file to no byte and syncs it. A reader then
-/// finds no report's line there, whichever report the entry was: this reading's, renamed with its
-/// directory's sync not returned, or an earlier reading's. The cut is the file's own, and needs no sync of
-/// the directory to hold. No entry at the name needs nothing.
+/// its name, creating nothing and following no link, looks at what it opened, cuts the file to no byte and
+/// syncs it. A reader then finds no report's line there, whichever report the entry was: this reading's,
+/// renamed with its directory's sync not returned, or an earlier reading's. The cut is the file's own, and
+/// needs no sync of the directory to hold. No entry at the name needs nothing.
+///
+/// The cut is made only of a regular file that the name holds alone, by the opened descriptor's own kind
+/// and link count. A file that another name holds too is not this reading's alone to empty: a report that
+/// an operator kept by a hard link would lose its bytes under the kept name. Such an entry, and one of
+/// another kind, stays as it stands, and the reading rests on the removal of the name, as it does where
+/// the open fails.
 ///
 /// # Errors
 ///
-/// The error of the open, other than that no entry stands, of the cut or of the file's sync.
+/// The error of the open, other than that no entry stands, of the look at the opened file, of the cut or of
+/// the file's sync; and `InvalidInput`, with nothing cut, for an opened entry that is no regular file of
+/// exactly one link.
 fn voided(dir: &Path) -> io::Result<()> {
     let opened = std::fs::OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join(READING));
     match opened {
-        Ok(file) => file.set_len(0).and_then(|()| file.sync_all()),
+        Ok(file) => {
+            let held = file.metadata()?;
+            if !held.is_file() || held.nlink() != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{READING} is no regular file of one link, and is not cut: {} links",
+                        held.nlink()
+                    ),
+                ));
+            }
+            file.set_len(0).and_then(|()| file.sync_all())
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }

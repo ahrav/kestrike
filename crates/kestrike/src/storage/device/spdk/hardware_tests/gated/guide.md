@@ -497,7 +497,10 @@ passes only where it was synced ahead of the cache's open. A removal counts as d
 the directory: where that sync or the directory's open fails behind the unlink, with whatever error, the
 removal failed and the reading tells it as failed. The cut is the file's own and holds without the
 directory: an entry that the failed removal leaves, or that comes back where the removal's sync did not
-return, is an empty `cell-reading`, which is no report, and `check` reads `check:reading` over it. Where the
+return, is an empty `cell-reading`, which is no report, and `check` reads `check:reading` over it. The
+reading cuts only what the name holds alone: it looks at the entry it opened, and one that is no regular
+file, or a file that another name holds too, as a report kept by a hard link outside the state directory,
+stays uncut with its bytes and counts as a cut that failed. Where the
 cut fails and the removal fails too, an entry may stand that no publish proved, this reading's report, whose
 file was synced and whose directory's sync did not return, or an earlier reading's. The reading then tells the three failures and the start goes
 no further: on the first road the bind step refuses with the reading's reason and `start` ends as it does
