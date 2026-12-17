@@ -170,7 +170,8 @@ pub(crate) const DUMP_INTERRUPTED: &str = "Dump was interrupted and may be incon
 /// The words `ip` prints on its standard error where a listing's dump
 /// ended with an error ahead of its last reply. Most of its commands then
 /// fail; the link and address listings of iproute2 6.10.0 print the words,
-/// list what they held by then, and end with status 0.
+/// print no line of that listing and end with status 0, and a batch goes on
+/// to its next command.
 pub(crate) const DUMP_TERMINATED: &str = "Dump terminated";
 
 /// The bound a stopped tool passed.
