@@ -2361,6 +2361,122 @@ fn a_second_publication_that_fails_leaves_another_writer_s_entry_at_the_record_s
     assert_eq!(found, expected);
 }
 
+/// When standard output refuses a line, the command exits with status 1. The repair replaces a regular file at the record's name that holds invalid UTF-8 with the amended record, of exit 1 and `undelivered` `BrokenPipe`. If that publication fails, the repair unlinks the regular file. The repair preserves a symlink at the record's name.
+#[test]
+fn a_regular_file_at_the_record_s_name_that_cannot_be_read_is_amended_or_else_removed() {
+    use super::super::cell::record::RECORD;
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let name = run.state.path().join(RECORD);
+    let staging = run.state.path().join(format!("{RECORD}.tmp"));
+    let mut amended = ended.record.clone();
+    amended["exit"] = 1.into();
+    amended["measures"] = 0.into();
+    amended["verdict"] = Value::Null;
+    amended["undelivered"] = "BrokenPipe".into();
+    let unreadable = || {
+        let mut bytes = std::fs::read(&name).expect("premise: the published record");
+        bytes.push(0xff);
+        assert!(std::str::from_utf8(&bytes).is_err(), "premise");
+        std::fs::write(&name, bytes).unwrap();
+    };
+    let refused = |at_refusal: &dyn Fn()| {
+        let mut out = RefusingFrom {
+            lines: 0,
+            refused: 0,
+            at_refusal,
+        };
+        finished_sealed(&inputs, ended.clone(), true, &mut out, || ())
+    };
+
+    let exit = refused(&unreadable);
+    let text = std::fs::read_to_string(&name).expect("a record at the name");
+    let stands: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((exit, stands), (1, amended), "the unread file is amended");
+
+    let exit = refused(&|| {
+        unreadable();
+        std::fs::create_dir(&staging).unwrap();
+    });
+    let gone = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
+    let absent = Some(std::io::ErrorKind::NotFound);
+    assert_eq!(
+        (exit, gone.err()),
+        (1, absent),
+        "the unread file is unlinked"
+    );
+    assert!(staging.is_dir(), "the other writer's entry stays");
+    std::fs::remove_dir(&staging).unwrap();
+
+    let exit = refused(&|| {
+        std::fs::remove_file(&name).unwrap();
+        std::os::unix::fs::symlink("another-writer-s", &name).unwrap();
+    });
+    let kept = std::fs::read_link(&name).ok();
+    let link = Some(Path::new("another-writer-s"));
+    assert_eq!((exit, kept.as_deref()), (1, link), "a link stays");
+}
+
+/// When standard output refuses the first line, `unrepaired` creates directories at the record's staging name and at its aside name, which fail the second publication and the removal's rename. It returns the command's status.
+pub(super) fn unrepaired(inputs: &Inputs, ended: Ended) -> i32 {
+    use super::super::cell::record::RECORD;
+    let staging = inputs.state.join(format!("{RECORD}.tmp"));
+    let aside = (inputs.state).join(format!("{RECORD}.{}.aside", std::process::id()));
+    let mut out = RefusingFrom {
+        lines: 0,
+        refused: 0,
+        at_refusal: || {
+            std::fs::create_dir(&staging).unwrap();
+            std::fs::create_dir(&aside).unwrap();
+        },
+    };
+    finished_sealed(inputs, ended, true, &mut out, || ())
+}
+
+/// If the second publication and the removal both fail, the exit-0 record remains at `cell-record`. The command exits with status 1 and writes one line to its error stream that says `cell-record` can still state exit 0. The case uses a child process to capture that line.
+#[test]
+fn a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so() {
+    use std::process::{Command, Stdio};
+
+    use super::super::cell::binding::spawn_quiet;
+    use super::super::cell::record::RECORD;
+    const CHILD: &str = "KESTRIKE_CELL_CASE_UNREPAIRED";
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let mut published = ended.record.clone();
+    published["undelivered"] = Value::Null;
+    assert_eq!(published["exit"], 0, "premise");
+    let exit = unrepaired(&inputs, ended);
+    let name = run.state.path().join(RECORD);
+    let text = std::fs::read_to_string(name).expect("a record at the name");
+    let left: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((exit, left), (1, published), "the record of exit 0 stays");
+    if std::env::var_os(CHILD).is_some() {
+        return;
+    }
+    let module = module_path!().split_once("::").expect("a module").1;
+    let case =
+        format!("{module}::a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", &case, "--nocapture"]);
+    command.env(CHILD, "1").stdin(Stdio::null());
+    command.stdout(Stdio::null()).stderr(Stdio::piped());
+    let quiet = spawn_quiet();
+    let child = command.spawn();
+    drop(quiet);
+    let ran = child.unwrap().wait_with_output().unwrap();
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(ran.status.success(), "{said}");
+    let line = format!(
+        "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, AlreadyExists: a record of exit 0 can stand at that name\n"
+    );
+    assert_eq!(said.matches(&line).count(), 1, "{said}");
+}
+
 /// The final seal runs as locked only where the record's name is read as a regular file or as free. A name that cannot be read counts as standing, as in every other check of the run's names: where the state path leads to an entry that is no directory, so the lookup of the record's name fails with another error than a missing entry, the seal runs as one that holds no lock, and the printed record states the end as unsynced in that seal's word.
 #[test]
 fn the_final_seal_takes_a_record_name_it_cannot_read_as_standing() {

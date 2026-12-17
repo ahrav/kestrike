@@ -18,7 +18,7 @@ use super::characterize_tests::Refusing;
 use super::judged::{judged_as, resulted};
 use super::measure::finished_sealed;
 use super::measure_tests::{
-    CAPTURE_LINES, OWED_CAPTURE, OWED_NONE, Run, arm_stated, inputs, stand_in,
+    CAPTURE_LINES, OWED_CAPTURE, OWED_NONE, Run, arm_stated, inputs, stand_in, unrepaired,
 };
 use super::relay::{self, CAPTURED, SUFFIX};
 use super::tenure_tests::{Dir, FIRST_US};
@@ -1513,6 +1513,38 @@ fn the_checker_reads_the_record_that_stands_and_its_texts_state_the_caller_s_pre
     }
     let state = holding();
     let (status, result) = checked(state.path());
+    assert_eq!(status, 0);
+    assert_eq!(result.expect("the line")["ok"], true);
+}
+
+/// `ok` reflects the published record alone. If line delivery, record amendment, and record removal all fail, the measure exits with status 1, but the checker reports `ok: true` from the surviving `exit: 0` record.
+#[test]
+fn a_record_of_exit_0_left_by_a_failed_repair_reads_ok_and_the_texts_name_that_limit() {
+    let source = include_str!("judged.rs");
+    for text in [
+        "reads the published record alone: the measure publishes it ahead of its lines",
+        "neither a normal exit of the measure nor a delivery of its lines",
+        "ended between the record's publication and the last line's delivery",
+        "amendment of the record and its removal both failed",
+    ] {
+        assert_eq!(source.matches(text).count(), 3, "{text}");
+    }
+    assert_eq!(source.matches("were not delivered states").count(), 0);
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 10), "both arms");
+    let exit = unrepaired(&inputs, ended);
+    assert_eq!(exit, 1, "the measure's status");
+    let text = std::fs::read_to_string(run.state.path().join(RECORD)).unwrap();
+    let record: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        (&record["exit"], &record["undelivered"]),
+        (&json!(0), &Value::Null),
+        "the record left at the name"
+    );
+    let (status, result) = checked(run.state.path());
     assert_eq!(status, 0);
     assert_eq!(result.expect("the line")["ok"], true);
 }
