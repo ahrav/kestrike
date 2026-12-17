@@ -36,6 +36,7 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use super::super::cell::cap::Capped;
+use super::super::cell::commands::told;
 use super::super::cell::ledger;
 use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
@@ -60,6 +61,11 @@ pub(crate) const WRITES: &str = "cell-writes";
 pub(crate) const PIECE: usize = IO_UNIT;
 const FORM: u64 = 1;
 const HEADER_LIMIT: usize = 4096;
+/// The most bytes of one whole line of the writes record, its line feed apart. The wrapper appends no longer
+/// line and the record's reader holds each line to it ahead of the line's decode. It is far past the longest
+/// line of a write the exercise's drivers take, a write's with one digest for each piece: a line passes it
+/// only for one transfer of more than about sixty mebibytes.
+pub(crate) const LINE_LIMIT: usize = 1 << 20;
 
 /// The first line of the writes record: the record's name, the start that wrote it and the instant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,11 +221,13 @@ impl Journal for Filed {
 }
 
 /// The writes record of one tenure. A line is on stable storage before [`Writes::line`] returns `true` for it; a
-/// latched record may end in a line that did not sync, whole or in part.
+/// latched record may end in a line that did not sync, whole or in part. No line of the record passes `limit`
+/// bytes, the bound the record's reader holds a whole line to ([`LINE_LIMIT`]).
 pub(crate) struct Writes {
     journal: Box<dyn Journal>,
     next: u64,
     latched: bool,
+    limit: usize,
 }
 
 impl Writes {
@@ -257,6 +265,16 @@ impl Writes {
             journal,
             next: 0,
             latched: false,
+            limit: LINE_LIMIT,
+        }
+    }
+
+    /// `within` is the record with its lines held to `limit` bytes where that is below [`LINE_LIMIT`]: a case
+    /// reaches the bound with a write of a few pieces.
+    pub(crate) fn within(self, limit: usize) -> Self {
+        Self {
+            limit: limit.min(LINE_LIMIT),
+            ..self
         }
     }
 
@@ -266,7 +284,9 @@ impl Writes {
 
     /// `line` appends `value` as one line and syncs it. It returns `false`, and latches, where the record is
     /// latched or the append or the sync fails. The latch stands while the journal runs, so an append or a sync
-    /// that unwinds leaves the record latched.
+    /// that unwinds leaves the record latched. A line longer than the record's bound is not appended: the
+    /// record's reader refuses a record from such a line on, so the record latches with its reason told, ahead
+    /// of the command the line would state, and stays readable up to its last line.
     #[must_use = "a write or a write's completion passes on only behind its synced line"]
     fn line(&mut self, value: &Value) -> bool {
         if self.latched {
@@ -274,6 +294,13 @@ impl Writes {
         }
         self.latched = true;
         let line = format!("{value}\n");
+        if line.len() - 1 > self.limit {
+            let (len, limit) = (line.len() - 1, self.limit);
+            told(format_args!(
+                "{WRITES}: a line of {len} bytes passes the {limit} its reader takes; the record latches"
+            ));
+            return false;
+        }
         let synced = (self.journal.append(line.as_bytes())).and_then(|()| self.journal.sync());
         self.latched = synced.is_err();
         !self.latched

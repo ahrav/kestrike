@@ -684,6 +684,54 @@ fn an_attach_whose_line_does_not_sync_latches_ahead_of_every_write() {
     assert_eq!(kept.durable.get(), 0, "no line is durable");
 }
 
+/// LATCH at a line past the record's bound. The record's reader holds each whole line to one bound and refuses
+/// a record from a longer line on, and the wrapper appends no line past it: a write whose line would pass it
+/// latches the record ahead of the device, which takes no command of it, and the record stays readable up to
+/// its last line. The bound is the reader's; the case reaches it with a record held to a shorter one, under
+/// which the line of a write of one unit fits and the line of a write of two does not.
+#[test]
+fn a_write_whose_line_would_pass_the_reader_s_bound_latches_ahead_of_the_device() {
+    let (disk, control) = attached(config_for(29));
+    let kept = Rc::new(Kept::default());
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept)))).within(160);
+    let writes = Rc::new(RefCell::new(writes));
+    let mut held = HoldAt::new(disk, Rc::clone(&writes));
+    assert!(!writes.borrow().latched(), "the attach's line fits");
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let one = buffers[0].range(UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffers only on this thread inside driver and control calls, and
+    // the buffers outlive the case's last pick.
+    let passed = unsafe { held.submit_write(token(1), units(9, 1), one) };
+    assert_eq!(passed, Ok(()), "a line inside the bound");
+    let two = buffers[1].range(2 * UNIT as u32).unwrap();
+    // SAFETY: as above; a refusal ends the obligation at once.
+    let refused = unsafe { held.submit_write(token(2), units(10, 2), two) };
+    assert_eq!(refused, Err(GONE), "a line past the bound");
+    assert!(writes.borrow().latched() && held.lost());
+    assert_eq!(
+        control.accepted(Operation::Write),
+        1,
+        "the device took no command of the longer write"
+    );
+    let lines = kept.durable();
+    let longest = lines.iter().map(|line| line.to_string().len()).max();
+    assert!(longest <= Some(160), "no line past the bound: {lines:?}");
+    assert_eq!(stated(&lines, "write").len(), 1, "{lines:?}");
+    let mut record = header().line().into_bytes();
+    record.extend_from_slice(&kept.bytes.borrow());
+    let replayed = super::reading::replay(&record).map(|replay| replay.profiles.len());
+    assert_eq!(replayed, Ok(1), "the record reads to its last line");
+    control.tick(64);
+    let mut picked = Vec::with_capacity(4);
+    held.pick_completions(&mut CompletionSink::new(&mut picked, 4));
+    assert!(picked.is_empty(), "a latched record hands no completion on");
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+}
+
 /// LATCH behind a refusal's line that does not sync: the device's own refusal passes on unchanged, and the
 /// wrapper reports the device lost.
 #[test]

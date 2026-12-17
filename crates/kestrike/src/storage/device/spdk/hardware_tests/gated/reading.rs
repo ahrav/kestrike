@@ -65,7 +65,7 @@ use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
-use super::hold::{Header, PIECE, WRITES};
+use super::hold::{Header, LINE_LIMIT, PIECE, WRITES};
 use super::owner::Inside;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
@@ -85,10 +85,6 @@ pub(crate) const UNSTORED: &str = "check:completed-write";
 const FORM: u64 = 1;
 /// The most bytes of the writes record a reading replays.
 const RECORD_LIMIT: usize = 256 << 20;
-/// The most bytes of one whole line of the writes record, held ahead of the line's decode. It is far past the
-/// longest line the wrapper writes, a write's with one digest for each piece of the largest transfer a driver
-/// takes, and a write whose line would pass it does not replay.
-const LINE_LIMIT: usize = 1 << 20;
 
 /// One piece of a write as the record states it: `len` bytes at `start`, of the SHA-256 `sha256`, from the
 /// write numbered `write`.
