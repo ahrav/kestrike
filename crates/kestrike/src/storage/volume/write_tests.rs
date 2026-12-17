@@ -896,10 +896,10 @@ struct Run {
 ///    and [`Sibling::OnePollAfterService`] behind a first service pass and ahead of a second, where that first
 ///    pass returned nothing and held the slot; a first pass that reports anything else leaves the payload
 ///    commands held and is the one pass ahead of the reservations. A delivery behind which the slot's count or
-///    the volume's write sets differ from their reading ahead of it broke the hold at its terminal: the scenario
-///    releases no sibling behind it, so the hold's readings name that delivery and no later sibling's terminal
-///    is applied to a hold already broken. Service runs, and reservations are taken until the storage refuses
-///    one; the reservations are then cancelled, which returns their extents.
+///    the volume's write sets differ from their reading ahead of it broke the hold: it is the last delivery,
+///    the sibling behind it stays held, and the deliveries' readings end at it, which names it. Service runs,
+///    and reservations are taken until the storage refuses one; the reservations are then cancelled, which
+///    returns their extents.
 /// 4. Under [`Sibling::BeforeEnd`], a snapshot of what a recovery reads.
 /// 5. The late terminal: the hold ends and the command executes, or it is first given a failed status and moves no
 ///    byte, or under [`Late::OffRange`] it is first given a misdirection and lands off its range.
@@ -1167,8 +1167,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         ]
     };
     // Delivers those terminals and reads behind each delivery the slot's count, the volume's write sets and what a
-    // recovery reads. A delivery that changed the count or the write sets is the last: the hold broke at its
-    // terminal, the readings name it, and the sibling behind it stays held.
+    // recovery reads. A delivery that changed the count or the write sets is the last: it broke the hold, the
+    // readings of the deliveries end at it, and the sibling behind it stays held.
     let deliver_held = |dev: &mut Device<'_, '_>,
                         siblings: &mut Vec<Terminal>,
                         order: &mut Vec<Reading>| {
@@ -1443,9 +1443,9 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     // Fill B's member as a capture copies it. Both publications take the unbounded deadline, and the fixture's
     // clock gives one reading on every read, so the portable expiry is the neighbour's pair, which the premise
     // holds to be a present one: a nonzero deadline with a nonzero lifetime. The pair is read ahead of the first
-    // delivery behind the fill's end, so the premise holds the fixture's first publication and no reading behind
-    // a delivery: what a delivery or the service behind it did to the neighbour's entry is the recovery
-    // judgment's to report. The one extent word is the locator fill A's reservation held.
+    // delivery behind the fill's end, so the premise holds the fixture's first publication alone: what a delivery
+    // or the service behind it did to the neighbour's entry is the recovery judgment's to report. The one extent
+    // word is the locator fill A's reservation held.
     let [published] = &ended.before.entries[..] else {
         panic!("premise: ahead of the terminals the neighbour is the one member");
     };
