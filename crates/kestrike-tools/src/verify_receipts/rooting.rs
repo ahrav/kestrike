@@ -151,10 +151,12 @@ fn discovery(package: &DeTable<'_>, key: &str) -> Result<bool, String> {
 
 /// `featured` supplies the reason for [`Rooting::Unread`] when the `[[kind]]` table `name`
 /// holds a `required-features` member containing a nonempty array or a value of another type.
-fn featured(table: &DeTable<'_>, kind: &str, name: &str) -> Option<String> {
+/// When `counted` is false, the table contributes zero candidates, so `featured` returns
+/// `None` even for a nonempty `required-features` array.
+fn featured(table: &DeTable<'_>, kind: &str, name: &str, counted: bool) -> Option<String> {
     match member(table, "required-features") {
         None => None,
-        Some(DeValue::Array(features)) if features.is_empty() => None,
+        Some(DeValue::Array(features)) if features.is_empty() || !counted => None,
         Some(DeValue::Array(_)) => Some(format!(
             "gives the {kind} target {name} required features, which no reader evaluates"
         )),
@@ -206,14 +208,15 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
             let Some(DeValue::String(name)) = member(table, "name") else {
                 return Err(format!("a [[{kind}]] table holds no name that is a string"));
             };
-            if gated.is_none() && name.replace('-', "_") == target {
-                gated = featured(table, kind, name);
-            }
             let tested = match member(table, "test") {
                 None => Some(true),
                 Some(DeValue::Boolean(on)) => Some(*on),
                 Some(_) => None,
             };
+            if gated.is_none() && name.replace('-', "_") == target {
+                let counted = kind == "test" || tested != Some(false);
+                gated = featured(table, kind, name, counted);
+            }
             found.push(Table {
                 kind,
                 name: name.to_string(),
@@ -713,7 +716,8 @@ fn candidates(
 /// A `[[test]]` or `[[bin]]` table whose name, with `_` for each `-`, equals `target` and
 /// whose `required-features` member holds a nonempty array or a value of another type yields
 /// [`Rooting::Unread`] with a clause that names the table, ahead of the library's lookup and
-/// of discovery.
+/// of discovery. A `[[bin]]` table with `test = false` builds zero test executables, so a
+/// nonempty `required-features` array of such a table yields zero refusals.
 ///
 /// # Errors
 ///

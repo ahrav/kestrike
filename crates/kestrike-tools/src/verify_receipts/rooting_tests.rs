@@ -510,6 +510,42 @@ fn a_table_of_the_target_s_key_with_required_features_is_unread() {
     }
 }
 
+#[test]
+fn the_required_features_of_a_binary_whose_tests_are_off_refuse_no_target_of_its_key() {
+    let binary = |name: &str, members: &str| {
+        format!("{OPEN}\n[[bin]]\nname = \"{name}\"\nrequired-features = [\"net\"]\n{members}")
+    };
+    let required = |kind: &str, name: &str| {
+        unread(&format!(
+            "gives the {kind} target {name} required features, which no reader evaluates"
+        ))
+    };
+    let both: &[&str] = &["src/lib.rs", "src/main.rs"];
+    let beside: &[&str] = &["tests/probe.rs", "src/bin/probe.rs"];
+    let (at, off) = ("path = \"src/main.rs\"\n", "test = false\n");
+    for members in [off.to_owned(), format!("{at}{off}")] {
+        let manifest = binary("far", &members);
+        let found = sourced("far", &manifest, both);
+        assert_eq!(found, Ok(Rooting::First), "{manifest}");
+        let ungated = manifest.replace("required-features = [\"net\"]\n", "");
+        assert_ne!(ungated, manifest);
+        assert_eq!(sourced("far", &ungated, both), found, "{ungated}");
+    }
+    assert_eq!(rooted(&binary("probe", off), beside), Ok(Rooting::Tests));
+    for members in ["", "test = true\n", at] {
+        let manifest = binary("far", members);
+        let found = sourced("far", &manifest, both);
+        assert_eq!(found, Ok(required("bin", "far")), "{manifest}");
+    }
+    let enabled = rooted(&binary("probe", ""), beside);
+    assert_eq!(enabled, Ok(required("bin", "probe")));
+    let untyped = binary("far", off).replace("[\"net\"]", "5");
+    let clause = "gives the bin target far a required-features member that is no array";
+    assert_eq!(sourced("far", &untyped, both), Ok(unread(clause)));
+    let test = binary("probe", off).replace("[[bin]]", "[[test]]");
+    assert_eq!(rooted(&test, FLAT), Ok(required("test", "probe")));
+}
+
 /// `rooting` returns [`Rooting::Unread`] for automatic discovery beside a `[[test]]` table of
 /// another name whose path makes [`components`] return `None` or whose `path` member has
 /// another TOML type.
