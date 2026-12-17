@@ -39,6 +39,12 @@ pub(super) struct Inputs {
     pub(super) interval: u64,
 }
 
+/// The most bytes a trial's region holds: 268,435,456. The fencing side keeps the scan it reads and the scan
+/// before it in memory, two regions' bytes, and a host that cannot hold them ends that side by the kernel's
+/// kill, with its driver attached and no proven stop. Both sides read the same inputs, so each refuses a longer
+/// region ahead of its attach.
+pub(super) const REGION_MOST: u64 = 1 << 28;
+
 impl Inputs {
     /// The inputs `lookup` holds under the names of the module documentation, with its defaults.
     ///
@@ -47,7 +53,7 @@ impl Inputs {
     /// In words that name the variable: one that is missing and has no default; one that is set to other than a
     /// whole number, text that is no UTF-8 among it, whether or not it has a default; a count of milliseconds
     /// whose nanoseconds pass 63 bits; a region that is no positive count of whole units; an interval or a trial
-    /// count of zero; and trials whose regions end past 64 bits.
+    /// count of zero; trials whose regions end past 64 bits; and a region longer than [`REGION_MOST`].
     pub(super) fn read(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let number = |name: &str, default: Option<u64>| {
             let name = format!("KESTRIKE_FENCE_{name}");
@@ -93,6 +99,12 @@ impl Inputs {
         }
         if inputs.end_of(inputs.trials - 1).is_none() {
             return Err("the trials' regions of KESTRIKE_FENCE_REGION end past 64 bits".to_owned());
+        }
+        if inputs.region_bytes > REGION_MOST {
+            let held = "a scanning side keeps two scans of a region in memory";
+            return Err(format!(
+                "KESTRIKE_FENCE_REGION_BYTES is at most {REGION_MOST}: {held}"
+            ));
         }
         Ok(inputs)
     }

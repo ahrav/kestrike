@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use super::super::super::cell::tools::hex;
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
-use super::super::session::{Inputs, hold, holding, pair, take};
+use super::super::session::{Inputs, REGION_MOST, hold, holding, pair, take};
 use super::super::stamp::{BLOCK, Stamp, UNIT};
 use super::super::writer::Writer;
 use super::{MS, PLAN, Rig, status};
@@ -92,6 +92,19 @@ fn a_variable_set_to_other_than_a_whole_number_is_refused_by_its_name() {
     assert_eq!(inputs(&wrapping).err().as_deref(), Some(wrapped));
     let unset = "set KESTRIKE_FENCE_RECORD; see the module documentation";
     assert_eq!(Inputs::read(|_| None).err().as_deref(), Some(unset));
+}
+
+/// A region of 268,435,456 bytes is taken and a region one unit longer is refused by its variable's name, ahead
+/// of any attach: a scanning side keeps two scans of a region in memory, and the writer reads the same inputs.
+#[test]
+fn a_region_longer_than_its_bound_is_refused_by_its_name() {
+    let bytes = |bytes: u64| inputs(&[("REGION_BYTES", bytes.to_string().into())]);
+    let most = bytes(REGION_MOST).map(|inputs| inputs.region_bytes);
+    assert_eq!((most, REGION_MOST), (Ok(1 << 28), 1 << 28));
+    let refusal = "KESTRIKE_FENCE_REGION_BYTES is at most 268435456: a scanning side keeps two scans of a \
+                   region in memory";
+    let longer = bytes(REGION_MOST + u64::from(UNIT));
+    assert_eq!(longer.err().as_deref(), Some(refusal));
 }
 
 /// A run whose regions do not lie whole on the volume takes no step: eight trials that end on the volume's last

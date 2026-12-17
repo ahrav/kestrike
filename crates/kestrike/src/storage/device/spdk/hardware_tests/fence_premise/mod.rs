@@ -14,7 +14,8 @@
 //! hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record; `KESTRIKE_FENCE_REGION`, the first byte of
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
 //! that enters each side's nonce; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES` (1,048,576), the bytes of
-//! each trial's region; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS` (120,000), the time behind a
+//! each trial's region, at most 268,435,456, since a scanning side keeps two scans of a region in memory;
+//! `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS` (120,000), the time behind a
 //! fence through which the fencing side scans, which sets how long the holder waits for its fence, the window
 //! and a minute, and how soon its next trial starts, the window and five seconds behind the fence's meeting;
 //! and `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned scans. The region's first byte and its
