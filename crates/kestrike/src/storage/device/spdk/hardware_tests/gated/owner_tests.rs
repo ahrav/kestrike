@@ -57,7 +57,7 @@ pub(super) struct Doubled {
     issues: Cell<u32>,
     gate_refused: Option<Refused>,
     /// Runs in the second call of `issued`, which is the first connect's where the preflight made the first,
-    /// ahead of the connect's bar.
+    /// ahead of the connect's own checks and of the driver's start.
     at_connect: Option<Box<dyn Fn()>>,
 }
 
@@ -565,6 +565,57 @@ fn a_tenure_on_a_thread_whose_affinity_read_fails_opens_fresh_on_its_storage_s_r
     assert_eq!((opened, ended), (fresh, None));
     let placed = "Lane::start(&gate, threads, client, storage, storage.recovery.cpus)";
     assert_eq!(include_str!("owner.rs").matches(placed).count(), 1);
+}
+
+/// A stop request that a reading of the bring-up raises withdraws the bring-up at that reading's turn: the
+/// clock closure reads the clock first and its stop flags behind it. A first tenure with no request counts the
+/// bring-up's readings over its issued storage, the last of which is the reading of the turn that takes the owner
+/// `Live`. A second tenure raises the request inside that reading: the bring-up ends short there, no store lane
+/// starts, and the open is refused. With the flags read ahead of the clock that reading misses the request, and
+/// the tenure starts its lane.
+#[test]
+fn a_stop_request_raised_inside_the_bring_up_s_last_reading_starts_no_store_lane() {
+    use super::owner::{BRINGING, LANE_STARTS};
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let setup = owner_setup();
+    let (mut rig, _) = rig(&arena);
+    BRINGING.set(0);
+    LANE_STARTS.set(0);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    let last = BRINGING.get();
+    assert!(
+        last > 0 && LANE_STARTS.get() == 1 && tenured.open != Opened::Refused,
+        "premise: a tenure with no request reaches `Live` behind {last} readings: {tenured:?}"
+    );
+
+    let setup = owner_setup();
+    let (mut rig, drivers) = self::rig(&arena);
+    let requested = AtomicBool::new(false);
+    let ticks = || {
+        if BRINGING.get() == last {
+            requested.store(true, Ordering::Release);
+        }
+        boot_ticks()
+    };
+    let run = Run {
+        ticks_ns: &ticks,
+        requested: Some(&requested),
+        ..Run::of(1)
+    };
+    BRINGING.set(0);
+    LANE_STARTS.set(0);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        BRINGING.get(),
+        last,
+        "premise: the request was raised inside the bring-up's last reading: {tenured:?}"
+    );
+    assert_eq!(
+        (LANE_STARTS.get(), tenured.open),
+        (0, Opened::Refused),
+        "{tenured:?}"
+    );
+    assert_eq!((drivers.get(), rig.stops), (1, 1), "{tenured:?}");
 }
 
 #[test]
@@ -1523,10 +1574,15 @@ fn a_driver_start_that_failed_unproven_behind_the_bump_runs_no_park_and_publishe
     }
 }
 
-#[test]
-fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
+/// What an incarnation left of a park: the park's exit, and the status in the link's cell.
+type Parked = (Option<crate::host::Exit>, Option<crate::host::link::Status>);
+
+/// A tenure over `doubled` that serves and then ends through a request to retire: a publisher's client marks
+/// the bound volume's record as modified inside the open record's publication, and the duties take that as
+/// the request. Returns the tenure, what its incarnation left of a park, and the rig's counts of stops and
+/// contained disks.
+fn retired_while_serving(doubled: &mut Doubled) -> (Tenured, Parked, (u32, u32)) {
     use crate::failover::records::Modification;
-    use crate::failover::report::Phase;
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -1572,23 +1628,31 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
         stops_at_open: false,
         ..Run::of(1)
     };
-    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    let tenured = tenured_by(&mut rig, doubled, &setup, run);
     assert!(
         !held_out.load(Ordering::Acquire),
         "premise: the driver's stop released the open record's writer: {tenured:?}"
     );
     assert_eq!(
-        (tenured.open, tenured.code.as_str(), &tenured.stopped),
-        (Opened::Cold, "opened fresh", &Stopped::Clean),
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh"),
         "premise: the tenure served: {tenured:?}"
     );
     assert!(
         (tenured.ended.as_deref()).is_some_and(|ended| ended.starts_with("Exit::Retire(")),
         "the duties took the volume's recorded modification as a request to retire: {tenured:?}"
     );
-    let (left, last) = super::owner::PARKED
+    let parked = super::owner::PARKED
         .take()
         .expect("an incarnation that ended");
+    (tenured, parked, (rig.stops, rig.contained))
+}
+
+#[test]
+fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
+    use crate::failover::report::Phase;
+    let (tenured, (left, last), counts) = retired_while_serving(&mut Doubled::new());
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     assert_eq!(
         (left, last.as_ref().map(|status| status.phase)),
         (Some(crate::host::Exit::Stopped), Some(Phase::Parked)),
@@ -1600,7 +1664,32 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
         (true, true),
         "the gated duties hold no status link, so the parked status carries the exit's label and no entry"
     );
-    assert_eq!((rig.stops, rig.contained), (1, 0));
+    assert_eq!(counts, (1, 0));
+}
+
+/// The driver's stop returns clean and the rig records, from that stop on, a stop it could not prove. The
+/// tenure's result reads that record, and so does the stop the incarnation is answered with: the exit parks,
+/// and no park and no parked status follow a stop that is not proven.
+#[test]
+fn a_returned_driver_whose_stop_the_rig_could_not_prove_runs_no_park_and_publishes_no_parked_status()
+ {
+    use crate::failover::report::Phase;
+    let mut doubled = Doubled {
+        unstopped: Unstopped::AtStop,
+        ..Doubled::new()
+    };
+    let (tenured, (left, last), counts) = retired_while_serving(&mut doubled);
+    assert_eq!(
+        tenured.stopped,
+        Stopped::Unproven("rig-unstopped".to_owned()),
+        "{tenured:?}"
+    );
+    assert_eq!(
+        (left, last.map(|status| status.phase)),
+        (None, Some(Phase::Starting)),
+        "no park ran behind the stop the rig could not prove, and the link's cell holds no parked status"
+    );
+    assert_eq!(counts, (1, 0), "the driver was stopped once");
 }
 
 #[test]
@@ -4810,7 +4899,12 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
         (tenured.ended.as_deref()).is_some_and(|ended| ended.contains("first publish read")),
         "{tenured:?}"
     );
-    assert!(record(&setup, "cell-gated.1")["first_publish"].is_null());
+    let start = record(&setup, "cell-gated.1");
+    assert_eq!(
+        start.get("first_publish"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
 }
 
 /// An accepted tenure whose store lane's end unwound is no clean tenure, through the tenure's own result. The
@@ -4869,7 +4963,12 @@ fn a_tenure_served_to_its_stop_whose_store_lane_s_end_unwound_ends_naming_the_la
         "{tenured:?}"
     );
     assert!(shard_record(&setup).checkpoint.is_some());
-    assert!(record(&setup, "cell-gated.1")["first_publish"].is_null());
+    let start = record(&setup, "cell-gated.1");
+    assert_eq!(
+        start.get("first_publish"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
 }
 
 #[test]
@@ -5662,12 +5761,13 @@ fn a_retired_volume_the_shard_record_still_names_ends_retired_ahead_of_the_sizin
 
 /// A host the preparation sized no owner for runs no write of a fresh sequence. The preparation reads another
 /// host as the owner and sizes none; between the tenure's two reads the records name this host owner, over a
-/// page cap the sizing refuses for an owner. The fresh sequence the second read chose is answered no listing
-/// and ends ahead of its persist, its enrollment and its bump: the tenure is coded `role`, with no driver
-/// start, the store's records and the host-local record as the second read found them, and no attempt in the
-/// shard record.
+/// page cap the sizing refuses for an owner. The incarnation's vetting step refuses the fresh role the second
+/// read chose, ahead of its sequence, so nothing is persisted, enrolled or bumped: the tenure is coded `role`,
+/// with no driver start, the store's records and the host-local record as the second read found them, and no
+/// attempt in the shard record.
 #[test]
-fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_the_connect() {
+fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_refused_ahead_of_its_sequence()
+{
     let one_tenure = crate::storage::page_coverage::page_len(PATTERN.invalidations as usize);
     let cap = std::num::NonZeroU32::new(one_tenure as u32).unwrap();
     let twin = owner_setup();
@@ -5722,7 +5822,7 @@ fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_t
     assert_eq!(
         (record.owner, record.attempts),
         (host, 0),
-        "the fresh sequence ends at its listing, ahead of its bump"
+        "the fresh sequence is not run: no bump"
     );
     assert_eq!(
         store_records(&setup),
@@ -5736,16 +5836,17 @@ fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_t
     );
 }
 
-/// The bar holds the records to the ones the sizing read, at a fresh sequence's listing and at the connect. The
-/// preparation sizes this host as an owner over records its checks pass, and the role is unchanged, so the
-/// role's bar passes. Where the shard record changes between the tenure's two reads to a page cap the sizing
-/// refuses, or a coverage page saturates there, the fresh sequence is answered no listing: the tenure is coded
-/// `sizing`, or by the page check's own code, with no driver start, no attempt in the shard record, and the
-/// store's records and the host-local record as the second read found them. Where a coverage page saturates
-/// behind the listing, the connect is barred with no driver start, behind the sequence's persist and its bump,
-/// which is the bar's stated limit.
+/// The vetting step holds the records of the incarnation's role read to the ones the sizing read. The
+/// preparation sizes this host as an owner over records its checks pass, and the role is unchanged, so the role
+/// passes. Where the shard record changes between the tenure's two reads to a page cap the sizing refuses, or the
+/// volume record to another layout, or a
+/// coverage page saturates there, or the page is gone from the store there, the step refuses ahead of the fresh
+/// sequence: the tenure is coded `sizing`, by the page check's own code, or by the store's code for the page's
+/// read, with no driver start, no attempt in the shard record, and the store's records and the host-local
+/// record as the second read found them. A coverage page that saturates behind the incarnation's read, at the
+/// connect, is the sequence's own to judge: the gated owner reads it no further, and the tenure opens.
 #[test]
-fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect() {
+fn a_record_that_changes_under_an_unchanged_owner_role_is_refused_ahead_of_its_sequence() {
     let one_tenure = crate::storage::page_coverage::page_len(PATTERN.invalidations as usize);
     let cap = std::num::NonZeroU32::new(one_tenure as u32).unwrap();
     let twin = owner_setup();
@@ -5771,11 +5872,24 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
         client.replace(&read, page).unwrap();
     }
     let saturated = std::fs::read(store_file(&twin, "page-1-0")).unwrap();
+    let twin = owner_setup();
+    seeded_with(&twin, |_, volume| volume.layout.units += 1, (true, true));
+    let bound = crate::failover::fresh::tests::local_record()
+        .binding()
+        .volume
+        .clone();
+    let volume_file = format!("volume-{bound}");
+    let relaid = std::fs::read(store_file(&twin, &volume_file)).unwrap();
 
     let arena = shape().arena(TestPlatform::heap(4096));
+    // Each row puts the bytes it names into the store's file between the tenure's two reads, or removes the
+    // file where it names none. The store answers the read of a page it tracked and no longer holds as a
+    // regression.
     let rows = [
-        ("shard-1", &capped, "sizing"),
-        ("page-1-0", &saturated, "sizing-pages"),
+        ("shard-1", Some(&capped), "sizing"),
+        (volume_file.as_str(), Some(&relaid), "sizing"),
+        ("page-1-0", Some(&saturated), "sizing-pages"),
+        ("page-1-0", None, "StoreError::Regression"),
     ];
     for (name, bytes, code) in rows {
         let setup = owner_setup();
@@ -5791,13 +5905,17 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
             "premise: the sizing passes the first read's record"
         );
         let ours = store_file(&setup, name);
-        assert_ne!(&std::fs::read(&ours).unwrap(), bytes, "premise: {name}");
+        let held = std::fs::read(&ours).unwrap();
+        assert_ne!(Some(&held), bytes, "premise: {name}");
         let local = local_file(&setup);
         let found = Rc::new(std::cell::RefCell::new(None));
-        let (finds, state, written) = (Rc::clone(&found), setup.state.clone(), bytes.clone());
+        let (finds, state, written) = (Rc::clone(&found), setup.state.clone(), bytes.cloned());
         super::owner::PREPARED.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                std::fs::write(&ours, &written).unwrap();
+                match &written {
+                    Some(written) => std::fs::write(&ours, written).unwrap(),
+                    None => std::fs::remove_file(&ours).unwrap(),
+                }
                 let twice = finds.borrow_mut().replace(store_in(&state));
                 assert!(twice.is_none(), "the tenure prepares once");
             }));
@@ -5820,7 +5938,7 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
         assert_eq!(
             (record.owner, record.attempts),
             (host, 0),
-            "{name}: the fresh sequence ends at its listing, ahead of its bump"
+            "{name}: the fresh sequence is not run: no bump"
         );
         assert_eq!(
             store_records(&setup),
@@ -5834,12 +5952,11 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
         );
     }
 
-    // The bar's limit: the records stand as the sizing read them at the listing, and a coverage page saturates
-    // behind it, at the connect. The connect is barred with the page check's own code, behind the persist and
-    // the bump.
+    // A record that changes behind the incarnation's read: the records stand as the sizing read them there, and
+    // a coverage page saturates at the connect. No check of the gated owner reads it, and the tenure opens.
     let setup = owner_setup();
     seeded_for(&setup, |_| {}, true);
-    let (ours, local) = (store_file(&setup, "page-1-0"), local_file(&setup));
+    let ours = store_file(&setup, "page-1-0");
     let mut doubled = Doubled {
         at_connect: Some(Box::new(move || std::fs::write(&ours, &saturated).unwrap())),
         ..Doubled::new()
@@ -5847,25 +5964,156 @@ fn a_record_that_changes_under_an_unchanged_owner_role_is_barred_at_the_connect(
     let (mut rig, drivers) = rig(&arena);
     let tenured = tenure_of(&mut rig, &mut doubled, &setup, 1);
     assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Cold, "opened fresh", &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (1, 1, 0));
+}
+
+/// The vetting step reads the coverage page through the client its tenure's sequence goes on through, so the
+/// version that read returned is that client's floor for the page. Between the tenure's two reads the page stands
+/// one version on, inside its cap, and from the driver's start the store answers the earlier page again. The
+/// tenure's client answers the earlier page as a regression, where a client that never read the later one
+/// would take it.
+#[test]
+fn a_page_the_store_rolls_back_behind_the_vetting_step_s_read_is_a_regression_to_the_tenure_s_client()
+ {
+    use crate::failover::records::CoveragePage;
+    let page_file = |setup: &Setup| setup.state.join(crate::soak::STORE_DIR).join("page-1-0");
+    let twin = owner_setup();
+    seeded_for(&twin, |_| {}, true);
+    {
+        let (mut client, (shard, ..)) = crate::soak::gated_client(&twin.lock).unwrap();
+        let read = client.read::<CoveragePage>(Key::Page(shard, 0)).unwrap();
+        let same = read.value().clone();
+        client.replace(&read, same).unwrap();
+    }
+    let later = std::fs::read(page_file(&twin)).unwrap();
+    let setup = owner_setup();
+    seeded_for(&setup, |_| {}, true);
+    let ours = page_file(&setup);
+    let earlier = std::fs::read(&ours).unwrap();
+    assert_ne!(
+        earlier, later,
+        "premise: the twin's page stands one version on"
+    );
+    let raised = ours.clone();
+    super::owner::PREPARED.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || std::fs::write(&raised, &later).unwrap()));
+    });
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let drivers = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&drivers);
+    rig.watch = Some(Box::new(move |control| {
+        if control.is_some() {
+            counted.set(counted.get() + 1);
+            std::fs::write(&ours, &earlier).unwrap();
+        }
+    }));
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    super::owner::PREPARED.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(
         (drivers.get(), rig.stops, rig.contained),
-        (0, 0, 0),
-        "driver starts, stops and containments over a page the sizing never read: {tenured:?}"
+        (1, 1, 0),
+        "premise: the page went back at the driver's start: {tenured:?}"
+    );
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "Exit::Rerun"),
+        "{tenured:?}"
+    );
+    let reason = tenured.reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.contains("check: Fence") && reason.contains("store: Some(Regression)"),
+        "the sequence's fence read the earlier page as a regression: {tenured:?}"
+    );
+}
+
+/// The gated owner opens its store once, for the client its incarnation runs through, and no check of it opens
+/// the store again. Where the store's directory is gone from the connect on, the tenure makes none in its place.
+#[test]
+fn a_store_directory_that_is_gone_at_the_connect_is_not_made_again() {
+    let setup = owner_setup();
+    seeded_for(&setup, |_| {}, true);
+    let gone = setup.state.join(crate::soak::STORE_DIR);
+    let mut doubled = Doubled {
+        at_connect: Some(Box::new(move || std::fs::remove_dir_all(&gone).unwrap())),
+        ..Doubled::new()
+    };
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert!(
+        no_store(&setup),
+        "the tenure made no store in the place of the one that is gone: {tenured:?}"
+    );
+    assert_eq!(
+        (tenured.open, drivers.get(), rig.stops),
+        (Opened::Refused, 1, 1),
+        "the sequence ends on its own reads of a store that is gone, with its driver stopped: {tenured:?}"
+    );
+}
+
+/// The vetting step reads the store its tenure's client holds, and follows no directory that takes the store's
+/// name. Between the tenure's two reads the store's directory is moved aside, a copy of it takes its name, and
+/// the coverage page of the directory the client holds saturates. The step reads that page: the tenure is coded
+/// by the page check, with no driver start, where a check that opened the store by its name would read the copy
+/// and pass.
+#[test]
+fn a_store_directory_replaced_under_the_owner_is_not_the_one_the_vetting_step_reads() {
+    use crate::failover::records::CoveragePage;
+    use std::os::unix::fs::DirBuilderExt;
+    let twin = owner_setup();
+    seeded_for(&twin, |_| {}, true);
+    {
+        let (mut client, (shard, ..)) = crate::soak::gated_client(&twin.lock).unwrap();
+        let read = client.read::<CoveragePage>(Key::Page(shard, 0)).unwrap();
+        let page = CoveragePage {
+            saturated: true,
+            ..read.value().clone()
+        };
+        client.replace(&read, page).unwrap();
+    }
+    let saturated =
+        std::fs::read(twin.state.join(crate::soak::STORE_DIR).join("page-1-0")).unwrap();
+    let setup = owner_setup();
+    seeded_for(&setup, |_| {}, true);
+    let named = setup.state.join(crate::soak::STORE_DIR);
+    let aside = setup.state.join("store-aside");
+    let replaced = Rc::new(Cell::new(false));
+    let (done, held) = (Rc::clone(&replaced), aside.clone());
+    super::owner::PREPARED.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&named, &held).unwrap();
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&named)
+                .unwrap();
+            for entry in std::fs::read_dir(&held).unwrap() {
+                let name = entry.unwrap().file_name();
+                std::fs::copy(held.join(&name), named.join(&name)).unwrap();
+            }
+            std::fs::write(held.join("page-1-0"), &saturated).unwrap();
+            done.set(true);
+        }));
+    });
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    super::owner::PREPARED.with(|hook| drop(hook.borrow_mut().take()));
+    assert!(
+        replaced.get(),
+        "premise: the directory was replaced between the two reads"
     );
     assert_eq!(
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
         (Opened::Refused, "sizing-pages", &Stopped::Clean),
         "{tenured:?}"
     );
-    assert_eq!(
-        shard_record(&setup).attempts,
-        1,
-        "the connect stands behind the fresh sequence's bump"
-    );
-    assert_ne!(
-        local_file(&setup).0,
-        local.0,
-        "the connect stands behind the fresh sequence's persist, which installs the host-local record anew"
-    );
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+    std::fs::remove_dir_all(&aside).unwrap();
 }
 
 #[test]

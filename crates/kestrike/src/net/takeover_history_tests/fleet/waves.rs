@@ -592,6 +592,7 @@ impl<'c> Fleet<'c> {
                 run: self.run_or_start(member, at),
                 status_us: 0,
                 recovery: Some(self.cells[at].marked(host)),
+                ended: None,
             })
             .requesting(key, cap)
             .rolling(cap)
