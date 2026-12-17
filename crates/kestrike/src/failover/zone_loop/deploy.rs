@@ -246,9 +246,9 @@ impl Deploy {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// Opens the deploy phase with a fresh gate; admission waits for [`ZoneLoop::rebuild_deploy`] to take the
-    /// controller's action log and its standing moves outside the gate. A reopened phase carries no move of the
-    /// earlier gate: the controller's record is their one source ([`Gate::rebuild`]).
+    /// The gate admits only after [`ZoneLoop::rebuild_deploy`] takes the controller's action log and standing moves.
+    /// The controller's record is the one source of a reopened phase's moves ([`Gate::rebuild`]).
+    /// The gate of a reopened phase inherits the halt that the earlier gate latched ([`Gate::succeeding`]).
     ///
     /// ```compile_fail,E0599
     /// # use kestrike::failover::reconcile::StandbyGate;
@@ -260,9 +260,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `zone_loop::actuate`): that survey's plan read the earlier gate, so [`ZoneLoop::actuate`] refuses it
     /// `Superseded` and the new gate's phase runs on no survey taken ahead of the reopen. A first open replaces no
     /// gate and withdraws nothing, and neither does an open the loop refuses.
-    ///
-    /// Reopening a `Halted` gate with `open_deploy` replaces the gate and clears its latched halt.
-    /// To preserve a `Halted` gate during repair, the caller must defer `open_deploy` until the repair is complete.
     ///
     /// # Errors
     ///
@@ -303,9 +300,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if reopened.is_some() {
             self.survey.revoke();
         }
+        let gate = match &reopened {
+            Some(deploy) => Gate::succeeding(bounds, &deploy.gate),
+            None => Gate::new(bounds),
+        };
         let commands = reopened.map_or_else(Vec::new, |deploy| deploy.commands);
         self.deploy = Some(Deploy {
-            gate: Gate::new(bounds),
+            gate,
             started_s,
             counter: 0,
             deadline_us,
