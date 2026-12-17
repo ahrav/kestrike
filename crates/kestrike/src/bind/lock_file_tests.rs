@@ -2,7 +2,9 @@
 //!
 //! - LOCK-FILE: `OwnerLock::acquire` makes `bind.lock` with mode `0o600`, refuses on the descriptor it opened
 //!   a lock file whose owner is another user than the opened directory's, and sets the mode of a lock file it
-//!   holds to `0o600` where it reads another, so a lock file a wider mode was left on is taken and tightened.
+//!   opened to `0o600` where it reads another, ahead of the lock's attempt, so a lock file a wider mode was
+//!   left on is tightened by the acquisition that opens it, whether that acquisition takes the lock or its
+//!   holder refuses it.
 //! - A second `OwnerLock::acquire` of a directory whose lock is held ends with an error of the bare kind
 //!   `WouldBlock`, which `BindError::Lock` displays as `Lock(Kind(WouldBlock))`.
 //!
@@ -135,4 +137,31 @@ fn a_lock_file_left_at_a_wider_mode_is_taken_and_tightened() {
         assert_eq!(stood, wide, "the premise: the lock file stood at {wide:o}");
         assert_eq!(tightened.unwrap(), 0o600, "a lock file left at {wide:o}");
     }
+}
+
+/// A lock file left at mode `0o644` whose lock another open holds, here a read-only open as another user's
+/// would be, refuses an acquisition with `WouldBlock` and reads `0o600` behind the refused call: `acquire`
+/// sets the mode on the descriptor it opened, ahead of the lock's attempt. The holder keeps its lock, and the
+/// lock is free once it lets go.
+#[test]
+fn a_held_lock_file_left_at_a_wider_mode_is_tightened_by_the_acquisition_its_holder_refuses() {
+    let dir = scratch("held-wider");
+    let _live = Live::enter();
+    let entry = dir.join("bind.lock");
+    fs::write(&entry, b"").unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o644)).unwrap();
+    let holder = fs::File::open(&entry).unwrap();
+    let held = holder.try_lock();
+    let stood = mode(&dir);
+    let refused = OwnerLock::acquire(&dir).map(drop);
+    let tightened = mode(&dir);
+    drop(holder);
+    let free = OwnerLock::acquire(&dir).map(drop);
+    let _ = fs::remove_dir_all(&dir);
+    held.expect("the premise: a read-only open holds the lock");
+    assert_eq!(stood, 0o644, "the premise: the lock file stood at 644");
+    let kind = refused.as_ref().err().map(io::Error::kind);
+    assert_eq!(kind, Some(io::ErrorKind::WouldBlock), "{refused:?}");
+    assert_eq!(tightened, 0o600, "a held lock file left at 644");
+    free.expect("the lock is free once its holder let go");
 }

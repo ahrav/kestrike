@@ -18,10 +18,12 @@
 //!   directory's owner. `acquire` makes the file with that mode. On the
 //!   descriptor it opened it refuses, with [`LockOwnerRefusal`], a file
 //!   whose owner is another user than the opened directory's, whoever the
-//!   caller is, so root takes a lock the directory's owner made. Once it
-//!   holds the lock it sets a mode other than `0o600` to `0o600`: a lock
-//!   file of the directory's owner that an earlier acquisition left at a
-//!   wider mode is taken and tightened, and refuses no caller.
+//!   caller is, so root takes a lock the directory's owner made. Behind
+//!   that check and ahead of the lock's attempt it sets, on the same
+//!   descriptor, a mode other than `0o600` to `0o600`: a lock file of the
+//!   directory's owner that an earlier acquisition left at a wider mode
+//!   is tightened by the first acquisition that opens it, one the lock's
+//!   holder then refuses included, and refuses no caller for its mode.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
@@ -153,11 +155,10 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
-    ///   fails the open with `ENXIO`. Ahead of the lock's attempt, `PermissionDenied` that carries
-    ///   [`LockOwnerRefusal`] for a lock file whose owner is another user than the opened directory's, and
-    ///   the error of either metadata read.
-    /// - The error of the mode's change, where the held lock file's mode is not `0o600` and the caller may
-    ///   not change it.
+    ///   fails the open with `ENXIO`. Ahead of the lock's attempt: the error of either metadata read, then,
+    ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
+    ///   another user than the opened directory's, then the error of the mode's change where its mode is not
+    ///   `0o600` and the caller may not change it.
     /// - The error of `fs::canonicalize` on `state_dir`, then the lookup error of the canonical path or of
     ///   `state_dir`, each `NotFound` for a path that names no entry by then.
     /// - `Other` when the final entry of the canonical path or the directory resolved from `state_dir` differs
@@ -167,7 +168,8 @@ impl OwnerLock {
     ///   took, as after a replacement of the entry during the call.
     ///
     /// When a check that follows the lock fails, `acquire` calls the lock file's `unlock` and returns the
-    /// check's error; the mode's change counts among those checks. A successful unlock ends the lock for each process that inherited the open file.
+    /// check's error. The mode's change precedes the lock, so a call that the lock's holder refuses with
+    /// `WouldBlock` has made it. A successful unlock ends the lock for each process that inherited the open file.
     /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
     /// file closes. A `bind.lock` entry the call created stays in the opened directory.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
@@ -212,10 +214,12 @@ impl OwnerLock {
             };
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
         }
+        // LOCK-FILE: the mode is set on the opened descriptor ahead of the lock's attempt, so a lock file whose lock another open holds is tightened by the call that holder refuses.
+        if found.is_file() {
+            Self::tightened(&file, found.mode())?;
+        }
         let file = locked(file)?;
-        let canonical = match Self::tightened(&file, found.mode())
-            .and_then(|()| Self::checked(given, &directory, &file))
-        {
+        let canonical = match Self::checked(given, &directory, &file) {
             Ok(canonical) => canonical,
             Err(error) => {
                 // A successful `unlock` releases the lock for all descriptors that share the open file
@@ -233,8 +237,8 @@ impl OwnerLock {
         })
     }
 
-    /// LOCK-FILE: sets the mode of `file`, the lock file whose lock the caller holds and whose mode read
-    /// `mode` at its open, to `0o600` where it is another.
+    /// LOCK-FILE: sets the mode of `file`, a lock file of the expected owner that the caller opened and whose
+    /// mode read `mode` at that open, to `0o600` where it is another.
     fn tightened(file: &File, mode: u32) -> io::Result<()> {
         if mode & 0o7777 == LOCK_MODE {
             return Ok(());

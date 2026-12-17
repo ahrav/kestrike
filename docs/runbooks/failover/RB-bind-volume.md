@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -439,8 +439,9 @@ What the read does not see:
   refusal comes ahead of the checks of the devices and of every driver write. Escalate to `{escalation_owner}` with the output of
   `ls -lnd {bind_state_dir} {bind_state_dir}/bind.lock`.
   The tool makes `bind.lock` with mode `0600`. A lock file that an earlier build left at a wider mode, as
-  `-rw-r--r--`, refuses nothing: the first bind, release or client start that takes the lock sets it to
-  `-rw-------` and goes on. Any other refusal, or a failed driver
+  `-rw-r--r--`, refuses nothing: the first bind, release or client start that opens the lock file sets it to
+  `-rw-------`, ahead of its attempt at the lock, and goes on; one that finds the lock held has set the mode
+  too. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
   Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
   attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands:
