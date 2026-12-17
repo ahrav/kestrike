@@ -3968,6 +3968,21 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
         rule("streaming", two, &own[..3]).is_ok(),
         "a row behind the pattern's 2 acts is the stream's own where the start was armed with 2 rounds"
     );
+    // The ledger holds the pattern's 2 acts under two sessions, so the later session wrote one of them: a fill
+    // streams only behind a pattern under its own session, and its 2 rows behind the pattern are no stream's.
+    let split = [
+        (Op::Fill, 9, 1, SESSION - 1),
+        (Op::Fill, 8, 1, SESSION),
+        (Op::Fill, 9, 1, SESSION),
+        (Op::Fill, 8, 1, SESSION),
+    ];
+    let later = rule("streaming", two, &split).err().unwrap_or_default();
+    assert!(
+        later.contains("holds 3 rows of the session of start 1")
+            && later.contains("a later command's rows stand behind its fill's"),
+        "a session that wrote one of the pattern's 2 acts has no stream of 2 rounds to place 2 rows behind \
+         the pattern in, though the ledger holds the pattern whole: {later}"
+    );
     let cut = Stream {
         acts: 4,
         refilled: 1,
@@ -3999,6 +4014,18 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
              place for the absent row: {lacking}"
         );
     }
+    // Two rounds over 2 refilled keys would hold 4 rows, more than the session's 3: the refusal is the one of
+    // a session that wrote no act of the pattern, whatever the stream's rounds would allow.
+    let wide = Stream {
+        acts: 2,
+        refilled: 2,
+        written: 2,
+    };
+    let lacking = rule("streaming", wide, &earlier).err().unwrap_or_default();
+    assert!(
+        lacking.contains("wrote no act of the pattern"),
+        "a session of refills alone gets no row of a stream whose rounds would hold its rows: {lacking}"
+    );
     let under = |standing: &str| {
         let mut record = held_record("asked", (1, 1), &[]);
         record.ask = Some(1);

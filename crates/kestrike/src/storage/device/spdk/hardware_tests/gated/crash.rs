@@ -1562,9 +1562,10 @@ fn stood(result: &Value) -> Option<&'static str> {
 /// other. Rows above the acknowledged acts are placed behind an answer to an ask, whose owner served on and
 /// acknowledged more, and are placed nowhere behind a hold's record: a parked owner acknowledges no further
 /// act in its tenure, so a row above its count is no row of an act it acknowledged. The fill's rows of a
-/// session are the pattern's acts that the ledger holds as its first rows and, behind a pattern the ledger
-/// holds whole, at most the armed rounds of the fill's own stream. A row of the session behind those is a later
-/// command's, and the absent row then has no known place. The stream's rounds are allowed only to a session
+/// session are the pattern's acts that the ledger holds as its first rows and, behind a pattern that this
+/// session wrote whole, at most the armed rounds of the fill's own stream: a pattern that the ledger holds
+/// whole under two sessions gives neither of them the stream's rounds. A row of the session behind those is a
+/// later command's, and the absent row then has no known place. The stream's rounds are allowed only to a session
 /// that wrote an act of the pattern: a session that wrote no such act ran no fill, each of its rows is a later
 /// command's, such as a refill of `reuse`, and where it holds a row and lacks one the absent row has no known
 /// place either. A session with no row that lacks one lacks its one acknowledgment's, and rows two or more
@@ -1620,9 +1621,10 @@ pub(super) fn ruled(
         });
         let rounds = (start.armed.as_ref()).and_then(|armed| armed.rounds);
         // The fill owns the session's rows among the pattern's acts that the ledger holds, followed, behind a
-        // pattern it wrote whole, by at most `streamed` refills of the fill's stream. A row of the session past
-        // those belongs to a later command.
-        let whole = stream.written == stream.acts;
+        // pattern that this session wrote whole, by at most `streamed` refills of the fill's stream: a fill
+        // streams only behind a ledger whose every pattern row stands under its own session. A row of the
+        // session past those belongs to a later command.
+        let whole = acts == stream.acts;
         let streamed = match whole {
             true => rounds.unwrap_or(0).saturating_mul(stream.refilled),
             false => 0,
