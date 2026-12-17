@@ -2042,9 +2042,9 @@ impl Host {
     /// where no record away from `/` names that parent; the runtime's
     /// other read-only binds and masks below `proc` and `sys` cover the
     /// entries below them; and a mount on top at `sys` passes only as the
-    /// whole `sysfs`, while a lookup that reaches no mount at or below
-    /// `sys` is judged by no record there, so whether `sys` stands there
-    /// as the whole `sysfs` stays unread.
+    /// whole `sysfs`, while a lookup with no record at or below `sys` in
+    /// the table has none there to be judged by, so whether `sys` stands
+    /// there as the whole `sysfs` stays unread.
     fn procfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.proc, "proc", entry)
     }
