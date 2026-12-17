@@ -33,6 +33,9 @@ const ECHILD: Found = Found::Failed(Some(libc::ECHILD));
 const BY_DESCRIPTOR: Act = Act::Signal(By::Descriptor);
 const BY_PID: Act = Act::Signal(By::Pid);
 
+/// A run with an instant, in one of the kernel's two forms of it.
+type Run<'r> = &'r dyn Fn(Instant) -> std::io::Result<String>;
+
 const fn polled(by: By, found: Found) -> Act {
     Act::Wait {
         by,
@@ -752,7 +755,7 @@ fn a_wait_and_a_run_with_an_instant_take_no_sleep_call_the_host_can_refuse() {
             ];
             let listing = |at: Instant| kernel.list_at("sh", &stamp, "neigh show\n", at);
             let plain = |at: Instant| kernel.run_at("sh", &stamp, "neigh show\n", at);
-            let forms: [(&str, &dyn Fn(Instant) -> std::io::Result<String>); 2] =
+            let forms: [(&str, Run<'_>); 2] =
                 [("a listing run", &listing), ("a plain run", &plain)];
             for (form, run) in forms {
                 // The wall-clock sample precedes the monotonic baseline even if the thread pauses
@@ -798,7 +801,7 @@ fn a_wait_whose_poll_fails_ends_ahead_of_its_interval_and_fails_a_run_with_an_in
             let echo = ["-c", "cat; echo fed"];
             let listing = |at: Instant| kernel.list_at("sh", &echo, "neigh flush\n", at);
             let plain = |at: Instant| kernel.run_at("sh", &echo, "neigh flush\n", at);
-            let forms: [(&str, &dyn Fn(Instant) -> std::io::Result<String>); 2] =
+            let forms: [(&str, Run<'_>); 2] =
                 [("a listing run", &listing), ("a plain run", &plain)];
             for (form, run) in forms {
                 let started = Instant::now();
@@ -832,7 +835,7 @@ fn a_run_whose_instant_lies_its_tool_s_deadline_ahead_is_refused_ahead_of_its_wa
             let echo = ["-c", "cat; echo fed"];
             let listing = |at: Instant| kernel.list_at("sh", &echo, "neigh flush\n", at);
             let plain = |at: Instant| kernel.run_at("sh", &echo, "neigh flush\n", at);
-            let forms: [(&str, &dyn Fn(Instant) -> std::io::Result<String>); 2] =
+            let forms: [(&str, Run<'_>); 2] =
                 [("a listing run", &listing), ("a plain run", &plain)];
             for (form, run) in forms {
                 let started = Instant::now();
@@ -1693,39 +1696,6 @@ fn is_child(pid: u32) -> bool {
         "waitid {pid}: {error}"
     );
     false
-}
-
-fn ended(pid: u32) -> (libc::c_int, libc::c_int) {
-    let id = libc::id_t::from(pid);
-    let started = Instant::now();
-    loop {
-        // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and
-        // `waitid` writes only to `info`.
-        let (waited, info) = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            let waited = libc::waitid(
-                libc::P_PID,
-                id,
-                &raw mut info,
-                libc::WEXITED | libc::WNOHANG,
-            );
-            (waited, info)
-        };
-        assert_eq!(
-            waited,
-            0,
-            "waitid {pid}: {}",
-            std::io::Error::last_os_error()
-        );
-        // SAFETY: a `waitid` that returned 0 wrote the child fields of `info`
-        // or left them zeroed.
-        let (ended, status) = unsafe { (info.si_pid() != 0, info.si_status()) };
-        if ended {
-            return (info.si_code, status);
-        }
-        assert!(started.elapsed() < RELEASE, "{pid} still runs");
-        thread::sleep(Duration::from_millis(5));
-    }
 }
 
 fn await_state(pid: u32, name: Option<&str>, state: char) {
