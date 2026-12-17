@@ -31,7 +31,7 @@ use super::checkpoint;
 use super::count::recount;
 use super::eni::{
     ENA_DRIVER, ENA_PCI, Eni, EniError, HostRoutes, IP_SHOW, IpShows, NetState, Sighting, held_as,
-    link_index, replay_order,
+    link_index, parse_mac, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
@@ -1263,6 +1263,17 @@ impl<K: Kernel> Binder<K> {
     /// route shows to be of every table ([`HostRoutes::of_every_table`])
     /// fails the step ahead of every route command, unless the record
     /// holds no route.
+    ///
+    /// The index names the ENI while the ENI stays registered in its
+    /// network namespace, and the kernel gives a freed index to another
+    /// device. The first listing and the route read's link lines each show
+    /// the device at `index` with its hardware address: a line of `index`
+    /// that names another address than the recorded MAC
+    /// ([`index_holds_mac`]) fails the step as `NotFound`, before any
+    /// command at the first listing and ahead of every route command at the
+    /// route read. A rename keeps the index and the address and fails
+    /// neither. A device that takes the index behind the route read, or
+    /// one that was given the recorded MAC, takes the commands that follow.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",
@@ -1277,6 +1288,17 @@ impl<K: Kernel> Binder<K> {
             .map_err(failed)?;
         if held_elsewhere(&listing, netdev, index) {
             return Err(failed(io::ErrorKind::NotFound.into()));
+        }
+        // The index names the ENI only while the ENI stays registered. The lookup found the ENI at this
+        // index by its MAC and function; a device that took the index behind the ENI's leave shows another
+        // MAC on the index's link line.
+        let another = || {
+            let text =
+                "the link line of the interface index holds another MAC than the recorded one";
+            failed(io::Error::new(io::ErrorKind::NotFound, text))
+        };
+        if !index_holds_mac(&listing, index, binding.eni.mac) {
+            return Err(another());
         }
         let NetState {
             mtu,
@@ -1329,7 +1351,13 @@ impl<K: Kernel> Binder<K> {
             .list_within("ip", &IP_SHOW, &shows, HostRoutes::STDOUT)
             .map_err(failed)?;
         let host = HostRoutes::read(&shown, index).map_err(failed)?;
-        // A record with no route runs no route command and asks nothing of the listings.
+        // The read's link lines show the device at the index again, behind the addresses: it is held to
+        // the recorded MAC as the first listing's was, ahead of every route command.
+        if !index_holds_mac(&shown, index, binding.eni.mac) {
+            return Err(another());
+        }
+        // A record with no route runs no route command, so the judgment of the tables is not asked of
+        // its listings. Its release still runs the route read, and fails where the read fails.
         if !ordered.is_empty() {
             host.of_every_table().map_err(failed)?;
         }
@@ -1614,4 +1642,24 @@ pub(super) fn held_elsewhere(listing: &str, word: &str, index: u32) -> bool {
             }
         });
     held || own != 1
+}
+
+/// Whether a line of `listing`, the output of `ip -o link show` or of a
+/// run that printed it beside route lines, that the interface index
+/// `index` leads names `mac` as its device's hardware address, behind the
+/// word `link/ether`: `3: d1: <BROADCAST> ...\    link/ether
+/// 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff`. The kernel gives an index to
+/// another device only once the device that held it has left the network
+/// namespace, so the line of a device that took the ENI's index names
+/// another address, unless that device was given the ENI's.
+pub(super) fn index_holds_mac(listing: &str, index: u32, mac: [u8; 6]) -> bool {
+    listing.lines().any(|line| {
+        let mut words = line.split_ascii_whitespace();
+        words.next().and_then(link_index) == Some(index)
+            && words
+                .skip_while(|word| *word != "link/ether")
+                .nth(1)
+                .and_then(parse_mac)
+                == Some(mac)
+    })
 }

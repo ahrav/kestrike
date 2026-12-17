@@ -1643,6 +1643,66 @@ fn a_route_read_out_of_its_three_sections_or_with_two_link_lines_of_the_eni_is_r
     }
 }
 
+/// A release names the ENI by its interface index, which is the ENI's only
+/// while the ENI stays registered in its network namespace: the kernel
+/// gives a freed index to another device. Each link listing of a release
+/// shows the device at the index with its hardware address, and the
+/// release holds that line to the recorded MAC. Where the listing ahead
+/// of its first command shows another address at the index, the release
+/// fails at its `network` step as `NotFound` before any command; where
+/// the route read's link lines do, it fails there behind the addresses
+/// and ahead of every route command. The record stays in both. A rename
+/// keeps the index and the address: the control lists the ENI under
+/// another name in both listings, and the release replaces the recorded
+/// route and removes the record.
+#[test]
+fn a_release_holds_the_link_line_of_its_index_to_the_recorded_mac() {
+    let mac = "link/ether 0a:11:22:33:44:55";
+    let swapped = LINK_LINES.replace(mac, "link/ether 0a:99:99:99:99:99");
+    let renamed = LINK_LINES.replace("6: ens6:", "6: eth9:");
+    assert!(swapped != LINK_LINES && renamed != LINK_LINES, "premise");
+    let released = |first: &str, read: &str| {
+        let seen = released_after("", |outputs| {
+            outputs.insert(
+                OWN_ROUTES.into(),
+                Some(format!("{PREFIX_ROUTE} \n{OWN_LOCAL}")),
+            );
+            outputs.insert(HOST_ROUTES.into(), Some(OTHER_LOCAL.into()));
+            outputs.insert("ip -o link show".into(), Some(first.into()));
+            outputs.insert(LINKS.into(), Some(read.into()));
+        });
+        let another = (seen.answer.as_ref()).is_err_and(|error| {
+            error.contains("step: \"network\"")
+                && error.contains("NotFound")
+                && error.contains("another MAC than the recorded one")
+        });
+        let wrote = (seen.runs.iter()).any(|run| !lists(run));
+        (
+            another && seen.kept && seen.intact && !wrote,
+            another && seen.failed_ahead_of_the_routes(),
+            seen.answer.is_ok() && !seen.kept,
+            seen.route_commands().len(),
+        )
+    };
+    assert_eq!(
+        [
+            released(&swapped, LINK_LINES),
+            released(LINK_LINES, &swapped),
+            released(LINK_LINES, LINK_LINES),
+            released(&renamed, &renamed),
+        ],
+        [
+            (true, false, false, 0),
+            (false, true, false, 0),
+            (false, false, true, 1),
+            (false, false, true, 1),
+        ],
+        "(failed before any command for the MAC, failed ahead of the routes for the MAC, ended Ok with \
+         the record removed, the route commands) with another MAC at the index in the first listing, \
+         in the route read's link lines, in neither, and with the ENI renamed in both"
+    );
+}
+
 /// A failed bind's rollback restores the ENI's network state through the
 /// function a release restores it through. The bind's write of the ENI to
 /// `vfio-pci` fails behind the ENI's unbind from `ena`, and the host's
