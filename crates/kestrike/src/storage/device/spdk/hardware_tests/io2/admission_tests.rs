@@ -87,7 +87,12 @@ fn the_kind_s_steps_answer_as_the_binder_s_own() {
     }
     let none = || Duration::ZERO;
     let unreleased = released_once_free(|| Steps::release(&binder, serial, None, &none));
-    assert!(unreleased.is_err(), "premise: no record holds the volume");
+    // Matching owner-lock refusals would otherwise satisfy the comparison of the two releases.
+    assert_eq!(
+        unreleased,
+        Err("release: the mappings file: mappings".to_owned()),
+        "premise: the owner lock is free and no record holds the volume"
+    );
     let kind_s = released_once_free(|| Steps::release(&steps, serial, None, &none));
     assert_eq!(kind_s, unreleased);
 }
