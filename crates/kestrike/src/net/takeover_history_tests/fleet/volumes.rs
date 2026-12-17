@@ -481,7 +481,7 @@ impl Fleet<'_> {
         let sources = (&mut local, &mut plane, &mut refusals);
         let of = self.topology.members[member];
         let cell = (&self.cells[at], of, pair);
-        let started = (self.round, self.start_run(member, at));
+        let started = self.start(member, at);
         let (ended, role, _) =
             super::owners::incarnate_read(cell, started, ground.0, &mut client, sources);
         self.note_ended(member, at, &ended);
@@ -994,7 +994,7 @@ impl Fleet<'_> {
         let mut refusals = Refusals::default();
         let sources = (&mut local, &mut plane, &mut refusals);
         let cell = (&self.cells[at], of, pair);
-        let started = (self.round, self.start_run(member, at));
+        let started = self.start(member, at);
         let (incarnation, role, named) =
             super::owners::incarnate_read(cell, started, ground.0, &mut client, sources);
         drop(client);
@@ -1432,7 +1432,7 @@ impl Fleet<'_> {
         // the drain above takes a slot, so the take finds that slot whether or not a park of the owner ended in the
         // drain. The loop frees an ended park's slot at its next pass (`Fleet::free_unparked`).
         let ground = slots.take(member);
-        let started = (self.round, self.start_run(member, at));
+        let started = self.start(member, at);
         let (incarnation, role, _) = {
             let double = (self.zones.iter_mut()).find(|double| double.zone == zone);
             let double = double.expect("a repairing fleet's zone double");

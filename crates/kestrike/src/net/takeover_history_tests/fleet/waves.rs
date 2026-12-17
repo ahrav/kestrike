@@ -586,13 +586,14 @@ impl<'c> Fleet<'c> {
         self.waves.links.borrow_mut().insert(at, link);
         let key = RequestKey::derive(&super::hosts::host_key(host));
         let cap = super::roll_cap();
+        let run = self.run_or_start(member, at);
         duties
             .linked(crate::host::duties::Linked {
                 link,
-                run: self.run_or_start(member, at),
+                run,
                 status_us: 0,
                 recovery: Some(self.cells[at].marked(host)),
-                ended: None,
+                ended: self.behind(member, at, run.1),
             })
             .requesting(key, cap)
             .rolling(cap)

@@ -191,6 +191,11 @@ fn device(cell: &Cell, pair: Pair) -> (Reserving, SimControl) {
     )
 }
 
+/// What an incarnation is started with: the fleet's round, the run its supervisor's core gave it, and the exit
+/// label of the run ahead of it as the fleet carries it ([`Fleet::behind`](super::Fleet::behind)), which its
+/// `Starting` status and each ordinary status of the run carry.
+pub(super) type Started = (u64, Run, Option<crate::failover::report::Ended>);
+
 /// The incarnation of the owner process of `of`, issuing as `pair`, for `cell` at fleet round `round`, publishing as
 /// `run`: [`host::incarnation::begin`] over the fleet's doubles, whose role read goes through `client` and whose
 /// sequence runs through a fencer over the host's device double, on the arena and clock of `grounds`, under the
@@ -201,7 +206,7 @@ fn device(cell: &Cell, pair: Pair) -> (Reserving, SimControl) {
 /// The incarnation panics when `begin` ends `Rerun(Unwound)` for a restart or a fresh activation.
 pub(super) fn incarnate<'w, S, L, R, K>(
     cell: (&Cell, Member, Pair),
-    started: (u64, Run),
+    started: Started,
     grounds: &'w Grounds,
     client: &mut Client<S, L>,
     sources: (&mut R, &mut K, &mut Refusals),
@@ -260,14 +265,16 @@ fn unread<S: Store, L: WatermarkLog>(
 ///
 /// The incarnation publishes its `Starting` status to a link of its own and waits one reading of its turn clock
 /// for the take. That reading takes the status as the link side would, and the cell's supervision log
-/// ([`Supervised::Starting`]) keeps the run and the phase it carried with the store requests and the reservation
+/// ([`Supervised::Starting`]) keeps the run, the phase and the exit label it carried with the store requests and
+/// the reservation
 /// commands the volume counted between the incarnation's start and the take, which the Starting-order oracle
 /// reads. The store requests are the reads and writes of the shard's record and of the volume's record, the two
 /// records the role read reads, and the log keeps the same two counts at the return of the role read and the
-/// sequence ([`Supervised::Recovered`]). Every reading of the turn clock is the round's time.
+/// sequence ([`Supervised::Recovered`]). Every reading of the turn clock is the round's time. The `Starting`
+/// status carries `ended`, the label the run was started with.
 pub(super) fn incarnate_read<'w, S, L, R, K>(
     (cell, of, pair): (&Cell, Member, Pair),
-    (round, run): (u64, Run),
+    (round, run, ended): Started,
     grounds: &'w Grounds,
     client: &mut Client<S, L>,
     (local, plane, refusals): (&mut R, &mut K, &mut Refusals),
@@ -298,6 +305,7 @@ where
     let announce = host::incarnation::Announce {
         link: &link,
         run,
+        ended,
         tries: HAND_OVER_TRIES,
         taken_us: 1,
     };
@@ -329,6 +337,7 @@ where
                 host: of.host,
                 run: status.run(),
                 phase: status.phase,
+                ended: status.ended,
                 requests: requests - from.0,
                 commands: commands - from.1,
             });
@@ -337,11 +346,13 @@ where
     };
     let mut recovery = cell.marked(of.host);
     let execution = crate::failover::single_reach::execution(b"fleet");
+    // The fleet's owners vet nothing beside the role read: the vetting step passes every record.
+    let vet = |_: &mut Client<S, L>, _: Role, _: &VolumeRecord, _: &ShardRecord| Ok(());
     let (begun, kept) = keeping(cell, || {
         host::incarnation::begin(
             &gate,
             &announce,
-            (&inputs, &fleet_instance, execution),
+            (&inputs, &fleet_instance, execution, vet),
             sources,
             device,
             Box::new(clock),

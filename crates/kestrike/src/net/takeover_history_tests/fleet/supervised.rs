@@ -101,13 +101,14 @@ pub(crate) enum Supervised {
         ended: Option<Ended>,
     },
     /// An incarnation of `host`'s process published its `Starting` status to its link's cell, and the link side
-    /// took it: the run and the phase the status carried, and the store requests for the shard's record and the
-    /// volume's, reads and writes alike, and the reservation commands the volume counted between the
-    /// incarnation's start and that take.
+    /// took it: the run, the phase and the exit label the status carried, and the store requests for the shard's
+    /// record and the volume's, reads and writes alike, and the reservation commands the volume counted between
+    /// the incarnation's start and that take.
     Starting {
         host: Host,
         run: Run,
         phase: Phase,
+        ended: Option<Ended>,
         requests: u64,
         commands: usize,
     },
@@ -240,6 +241,14 @@ impl Fleet<'_> {
     pub(super) fn start_run(&self, member: usize, at: usize) -> Run {
         self.end_child(member, at, None);
         (Self::pid(member, at), self.start_child(member, at))
+    }
+
+    /// What the next incarnation of `member`'s process for cell `at` is started with, which the fleet's queue
+    /// runs now: the fleet's round, the run its supervisor's core gives ([`Fleet::start_run`]) and the exit label
+    /// that run's statuses carry ([`Fleet::behind`]).
+    pub(super) fn start(&self, member: usize, at: usize) -> super::owners::Started {
+        let run = self.start_run(member, at);
+        (self.round, run, self.behind(member, at, run.1))
     }
 
     /// Asks the core of `member`'s supervisor for cell `at` for a start with a tick at the supervisor's clock,
