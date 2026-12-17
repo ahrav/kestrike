@@ -41,8 +41,12 @@ open and format_version are the word and the format version of the record's seco
 follows the run's clean stop: warm, cold or refused. Where the record holds no second open both are null, and
 so is reason_code where ok is true.
 first_hit_ms is the record's first_recovered_hit in whole milliseconds, and refill_s its refill_time in seconds,
-each null where the record states null, as it does for a run with a targets file. No figure is compared with a
-target.
+each null where the record states null, as it does for a run with a targets file. first_recovered_hit reads the
+restart span where no hit was recovered inside it. A hit that ends at the span's end reads the span as well, so
+a value equal to the span does not by itself show a recovered hit. refill_time is the refill phase's time from
+its cold-start command to its last acknowledged fill: it ends at an acknowledgment and stands beside any word
+of open. Neither figure is the event that the cell's check prints under the same name. No figure is compared
+with a target.
 Exit 0 where the line was printed, whether ok reads true or false. Exit 1 with no RESULT line where the state
 directory holds no cell-record, where the record cannot be read or lacks a member this case reads, where it is
 of another form, run, cycle or kind, or where its text is not, byte for byte, the text the measure case writes
@@ -114,7 +118,7 @@ fn restart(record: &Value) -> Result<Option<(&str, &str, u16)>, String> {
     }
 }
 
-/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, that one line or more of it was relayed. It does not say that an arm relayed a line of every row it owes, which the record does not state. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code. For a record with no second open, `open` and `format_version` are null, and so is `reason_code` where `ok` is true. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
+/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, that one line or more of it was relayed. It does not say that an arm relayed a line of every row it owes, which the record does not state. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code. For a record with no second open, `open` and `format_version` are null, and so is `reason_code` where `ok` is true. `first_hit_ms` restates the record's `first_recovered_hit`, which reads the restart span where no hit was recovered inside it, and `refill_s` its `refill_time`, the refill phase's time from its cold-start command to its last acknowledged fill: a value equal to the span does not by itself show a recovered hit, and neither figure is the event that the cell's `check` prints under the same name. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
 pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
