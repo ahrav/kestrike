@@ -12,7 +12,8 @@
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
-//!   reads the reuse record of every start of the cycle up to it and, where the listing of those records and
+//!   reads the reuse record of every start of the cycle up to it whose open was accepted and, where the listing
+//!   of those records and
 //!   each of them reads and none of them names a hit with other bytes, passes the standing check's lines through
 //!   and reads no standing report; a listing that fails is a refusal of the judgment there as it is behind an
 //!   interruption, and so is a record of them that cannot be read, or that is no record of its kind, where no
@@ -1564,7 +1565,10 @@ fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
 }
 
 /// `changed` reads whether the reuse record of a start of the cycle names a hit with other bytes: of a start up to
-/// `last` whose reuse record stands and is that start's own. Behind an interrupted start the record is the
+/// `last` whose open was accepted, as [`accepted_opens`] lists them, and whose reuse record stands and is that
+/// start's own. `reuse` publishes its record behind an accepted open alone, so a reuse record at a start whose
+/// open was refused, and one at an ordinal that holds no open record, is no record of a `reuse` of the cycle: it
+/// is passed over ahead of its read, whatever it names. Behind an interrupted start the record is the
 /// start's own as [`admitted`] reads it against the start that [`Interrupted::read`] finds behind it. Where the
 /// start stands behind no interrupted start, in the pattern's own tenure and behind a clean stop, the record is
 /// its own where it is the one that [`reusing`] writes there: it names no earlier start and no range, and its
@@ -1584,7 +1588,8 @@ fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
 ///
 /// # Errors
 ///
-/// `changed` returns the failure of the listing of the reuse records and, where no record proves a hit, the
+/// `changed` returns the failure of the listing of the reuse records; where a reuse record is listed up to
+/// `last`, the error of [`accepted_opens`]; and, where no record proves a hit, the
 /// error of the first record whose evidence was not read: a record that may name a hit is then not passed over
 /// as one that names none.
 fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
@@ -1593,6 +1598,12 @@ fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
     recoveries.retain(|recovery| *recovery <= last);
     recoveries.sort_unstable();
     recoveries.dedup();
+    if recoveries.is_empty() {
+        return Ok(false);
+    }
+    // Only a start whose open was accepted holds a reuse record of the cycle.
+    let opens = accepted_opens(dir, base, last)?;
+    recoveries.retain(|recovery| opens.iter().any(|(ordinal, _)| ordinal == recovery));
     // `Ok(true)` is a proven hit and `Ok(false)` no hit; an `Err` is evidence that was not read.
     let met = |recovery: u64| -> Result<bool, String> {
         let reused: Option<Reused> = recorded(dir, "reuse", recovery, base)?;

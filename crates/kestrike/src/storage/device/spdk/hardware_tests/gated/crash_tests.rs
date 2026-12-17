@@ -3375,6 +3375,75 @@ fn a_reuse_record_whose_evidence_is_not_read_is_no_result_unless_another_record_
     refused(&unfound, "cell-instant.1: InvalidData");
 }
 
+/// A reuse record counts only at a start whose open was accepted. Start 2 fills and is killed, and start 5 opens
+/// warm behind it. The open of start 1, ahead of the first accepted start, and of start 3, between the two
+/// accepted starts, was refused, and ordinal 4 holds no open record. A well-formed reuse record at each of the
+/// three that names a key with other bytes, with the earlier start and the counts that a `reuse` at that place
+/// would write, leaves the check of start 5 with the verdict it has without the record.
+#[test]
+fn a_reuse_record_at_a_refused_start_or_at_an_ordinal_with_no_open_record_changes_no_verdict() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        (first.open, sent),
+        (Opened::Cold, (0, String::new())),
+        "the fill of start 2, behind which the kill lands: {first:?}"
+    );
+    let (key, session) = (first_filled(exercise), second_session(dir));
+    for refused in [1, 3] {
+        opening_from(exercise, 2, (refused, session), false);
+        refuse(dir, refused);
+    }
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (last, (whole, planted), _) = tenure(&cycle, (&mut rig, &mut doubled), (5, &given), |_| {
+        let whole = check_with(exercise, None, 5);
+        let places: [(u64, Option<u64>); 3] = [(1, None), (3, Some(2)), (4, Some(2))];
+        let planted = places.map(|(ordinal, earlier)| {
+            let record = json!({
+                "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": ordinal,
+                "earlier": earlier, "read": 1, "exact": 0, "other": [key], "missed": [],
+                "ranges": 0, "covered": 0,
+            });
+            let record: Reused = serde_json::from_value(record).unwrap();
+            let name = record_name("reuse", ordinal);
+            state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+            let checked = check_with(exercise, None, 5);
+            std::fs::remove_file(dir.join(&name)).unwrap();
+            (ordinal, checked)
+        });
+        (whole, planted)
+    });
+    assert_eq!(last.open, Opened::Warm, "{last:?}");
+    let verdict = |(exit, result, report): &(i32, Value, Value)| {
+        let stated = ["ok", "reason_code"].map(|member| result[member].clone());
+        (*exit, stated, report["interrupted"].clone())
+    };
+    assert_eq!(
+        verdict(&whole),
+        (0, [json!(true), json!("opened warm")], json!(2)),
+        "the cycle with no reuse record: every key is served behind the kill of start 2: {}",
+        whole.2
+    );
+    for (ordinal, checked) in &planted {
+        assert_eq!(
+            verdict(checked),
+            verdict(&whole),
+            "a reuse record at ordinal {ordinal}, which is no accepted start of the cycle: {}",
+            checked.2
+        );
+    }
+}
+
 /// `reuse_meeting` runs `reuse` over a connection that answers the read of `other`, where one is named, with
 /// other bytes than the owner's, and returns its exit.
 fn reuse_meeting(exercise: &Exercise, other: Option<u64>) -> i32 {
