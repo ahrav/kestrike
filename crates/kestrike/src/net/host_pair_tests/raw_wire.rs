@@ -55,9 +55,12 @@
 //!   arrives while its end has still to send a datagram the awaited one answers. The
 //!   responder holds one exchange a slot and takes a request only where it is newer than the last one its slot
 //!   took: of a later sequence of the same pinger, or of another pinger, which a request names by a word of
-//!   eight bytes its pinger drew from the system's randomness at its start. So a second copy of a request and a
-//!   request the path delivers behind a later one of its slot move nothing, a newer request replaces the slot's
-//!   exchange, and a second pinger started against one responder is served. A slot keeps, beside its exchange,
+//!   eight bytes its pinger drew from the system's randomness at its start. A request of another pinger is
+//!   newer where the slot keeps no request of that pinger at its sequence or a later one and, for a pinger the
+//!   slot does not know, has a free entry, as the sentences on a slot's kept pingers state. So a second copy
+//!   of a request and a request the path delivers behind a later one of its slot move nothing, a newer request
+//!   replaces the slot's exchange, and a second pinger started against one responder is served, up to the
+//!   fourth pinger of a slot. A slot keeps, beside its exchange,
 //!   the word and the highest sequence of each other pinger it took a request of, three at the most: of each
 //!   exchange that a request of another pinger replaced. A request of a pinger the slot keeps so is newer only
 //!   above that sequence: a copy of a replaced request, or an earlier request of its pinger, moves nothing
@@ -1704,7 +1707,9 @@ fn the_owner_answers_prepared_datagrams() {
 /// error ahead of the teardown and fails the case behind it, as a recovery of the port inside the run does, and
 /// the case writes its last line, `observe: raw-wire samples written`, only where none of them did, as
 /// [`verdict`] decides. Behind that verdict, as its last act, the case gives the file its final name, as
-/// [`concluded`] does: a pinger that failed leaves no entry at the samples path. The allowance
+/// [`concluded`] does: the file appears at the samples path only behind a verdict that passed, and a pinger that
+/// failed ahead of that act leaves no entry there. The pinger's exit status is still the verdict: a pinger that
+/// fails or is stopped while it settles the name can leave the file at the path. The allowance
 /// counters are read behind the last turn while the port still runs. A transport that fails a send or a receive
 /// panics inside the turn, ahead of the ordered teardown, and the port's drop stops the port on the unwind.
 #[test]

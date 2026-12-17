@@ -1378,7 +1378,9 @@ fn loaded(name: &str, path: &Path) -> Result<String, String> {
 /// refuses a volume without durable completions and a plan the driver cannot run, and behind the last of these
 /// refusals it creates the samples file under its second name, ahead of the prefill. The file takes its final
 /// name as the case's last act, behind the stop, the teardown and the case's last line, as [`concluded`] gives
-/// it: a run that failed leaves no entry at the samples path. A panic while a command may be outstanding aborts
+/// it: the file appears at the samples path only behind a verdict that passed, and a run that failed ahead of
+/// that act leaves no entry there. The case's exit status is still the verdict: a case that fails or is stopped
+/// while it settles the name can leave the file at the path. A panic while a command may be outstanding aborts
 /// the process, so no code of the case hands a buffer to its next taker or releases the arena while the device
 /// may still read or write it. The abort is no proof that the controller stopped: on a host that runs the driver
 /// without an IOMMU the device may still write into memory the ended process gave back, and what follows an
