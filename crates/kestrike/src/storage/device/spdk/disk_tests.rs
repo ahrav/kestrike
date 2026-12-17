@@ -442,6 +442,12 @@ impl Scripted {
     pub(crate) fn on_connect(hook: Box<dyn FnOnce()>) {
         SCRIPT.with_borrow_mut(|script| script.connecting = Some(hook));
     }
+
+    /// `hook` runs inside this thread's next scripted admin poll, after the poll's own completions and before the
+    /// poll answers. A hook that never returns models a poll that stays inside the native layer.
+    pub(crate) fn on_admin_poll(hook: Box<dyn FnOnce()>) {
+        SCRIPT.with_borrow_mut(|script| script.polling = Some(hook));
+    }
 }
 
 // SAFETY: accepted submits queue their callback; completion polls, admin
@@ -1453,44 +1459,67 @@ fn a_refused_detach_keeps_the_driver_stopped_and_its_address_reserved() {
     let address = "scripted:detach";
     let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
     let freed = super::disk::FREED.get();
+    let start = calls().len();
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert!(
+        !calls()[start..].contains(&Call::Detach),
+        "the two quiesces make no native detach"
+    );
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+    let before = calls().len();
     let disk = disk.detach(&Unregistered::scripted()).unwrap_err();
-    assert!(attached().contains(address));
+    assert_eq!(
+        (calls()[before..].to_vec(), attached().contains(address)),
+        (vec![Call::Detach], true),
+        "the refused detach makes one native detach and keeps the address"
+    );
+    let before = calls().len();
     assert!(disk.detach(&Unregistered::scripted()).is_ok());
-    assert!(!attached().contains(address));
+    assert_eq!(
+        (calls()[before..].to_vec(), attached().contains(address)),
+        (vec![Call::Detach], false),
+        "the accepted detach makes one native detach and frees the address"
+    );
     assert_eq!(
         super::disk::FREED.get(),
         freed + 1,
         "the accepted detach frees the driver's staging"
     );
-    assert_eq!(count(Call::Detach), 2);
 }
 
-/// Given a matching proof, `detach` returns a running, gone, or stopping driver and preserves both its address reservation and the native detach count.
+/// Given a matching proof, `detach` returns a running, gone, or stopping driver and preserves both its address reservation and the native call log.
 /// Once its quiesce returns `Stopped`, the same driver detaches.
 #[test]
 fn detach_refuses_a_driver_short_of_its_proven_stop_with_no_native_call() {
     let address = "scripted:early-detach";
     let disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
-    let before = calls();
+    let before = calls().len();
     let mut disk = disk
         .detach(&Unregistered::scripted())
         .expect_err("a running driver comes back");
-    assert_eq!((calls(), attached().contains(address)), (before, true));
+    assert_eq!(
+        (calls()[before..].to_vec(), attached().contains(address)),
+        (vec![], true),
+        "the refused detach of a running driver makes no native call"
+    );
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
-    let before = calls();
+    let before = calls().len();
     let mut disk = disk
         .detach(&Unregistered::scripted())
         .expect_err("a stopping driver comes back");
-    assert_eq!((calls(), attached().contains(address)), (before, true));
+    assert_eq!(
+        (calls()[before..].to_vec(), attached().contains(address)),
+        (vec![], true),
+        "the refused detach of a stopping driver makes no native call"
+    );
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
-    let detached = count(Call::Detach);
+    let before = calls().len();
     assert!(disk.detach(&Unregistered::scripted()).is_ok());
     assert_eq!(
-        (count(Call::Detach), attached().contains(address)),
-        (detached + 1, false)
+        (calls()[before..].to_vec(), attached().contains(address)),
+        (vec![Call::Detach], false),
+        "the stopped driver's detach makes one native detach"
     );
 
     let address = "scripted:gone-detach";
@@ -1505,33 +1534,38 @@ fn detach_refuses_a_driver_short_of_its_proven_stop_with_no_native_call() {
         Some(Err(StatisticsFailure::DeviceGone(Some(libc::ENXIO)))),
         "premise: the failed admin poll turned the driver gone"
     );
-    let before = calls();
+    let before = calls().len();
     let mut disk = disk
         .detach(&Unregistered::scripted())
         .expect_err("a gone driver comes back");
-    assert_eq!((calls(), attached().contains(address)), (before, true));
+    assert_eq!(
+        (calls()[before..].to_vec(), attached().contains(address)),
+        (vec![], true),
+        "the refused detach of a gone driver makes no native call"
+    );
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
-    let detached = count(Call::Detach);
+    let before = calls().len();
     assert!(disk.detach(&Unregistered::scripted()).is_ok());
     assert_eq!(
-        (count(Call::Detach), attached().contains(address)),
-        (detached + 1, false)
+        (calls()[before..].to_vec(), attached().contains(address)),
+        (vec![Call::Detach], false),
+        "the stopped driver's detach makes one native detach"
     );
 
     let address = "scripted:stopping-drop";
     let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
-    let (before, freed) = (calls(), super::disk::FREED.get());
+    let (before, freed) = (calls().len(), super::disk::FREED.get());
     drop(disk);
     assert_eq!(
         (
-            calls(),
+            calls()[before..].to_vec(),
             attached().contains(address),
             super::disk::FREED.get()
         ),
-        (before, true, freed),
-        "a dropped stopping driver keeps its address and the staging the controller still holds"
+        (vec![], true, freed),
+        "a dropped stopping driver makes no native call and keeps its address and the staging the controller still holds"
     );
 }
 
@@ -1621,13 +1655,23 @@ fn detach_requires_the_proof_of_the_leasing_registration() {
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     a.device_stopped(disk.stop_proof().unwrap()).unwrap();
     let other = registration_tests::undone(b);
-    let before = calls();
+    let before = calls().len();
     let disk = disk
         .detach(&other)
         .expect_err("another registration's proof does not detach");
-    assert_eq!(calls(), before, "a foreign proof reaches no native call");
+    assert_eq!(
+        calls()[before..].to_vec(),
+        Vec::<Call>::new(),
+        "a foreign proof reaches no native call"
+    );
     assert!(attached().contains("scripted:proof"));
+    let before = calls().len();
     assert!(disk.detach(&registration_tests::undone(a)).is_ok());
+    assert_eq!(
+        calls()[before..].to_vec(),
+        [Call::Detach],
+        "the leasing registration's proof makes one native detach"
+    );
     assert!(!attached().contains("scripted:proof"));
 }
 
