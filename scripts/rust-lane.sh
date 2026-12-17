@@ -150,6 +150,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte
   lab_tests::a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock
   lab_tests::init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock
+  lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock)
 # With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
 # `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the

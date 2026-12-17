@@ -2389,3 +2389,47 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
     drop(lock);
     remove(&state);
 }
+
+/// A reset removes each shard record first, every other record behind it and the watermark last. The state
+/// behind its first removal, a watermark that holds the mark of an absent shard record, is refused by the
+/// store's open with the watermark's bytes kept, until a reset completes; the next run is then a first run.
+#[test]
+fn a_reset_cut_behind_its_first_removal_is_refused_by_the_open_until_a_reset_completes() {
+    let listed = [
+        "watermark",
+        "page-1-0",
+        "volume-vol-0a",
+        "shard-1",
+        "page-2-0",
+        "shard-2",
+    ];
+    let mut order: Vec<String> = listed.map(str::to_owned).into();
+    reset_order(&mut order);
+    assert_eq!(
+        order,
+        [
+            "shard-1",
+            "shard-2",
+            "page-1-0",
+            "volume-vol-0a",
+            "page-2-0",
+            "watermark"
+        ]
+    );
+    let state = state("reset-cut");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let store = state.join(STORE_DIR);
+    fs::remove_file(store.join("shard-1")).unwrap();
+    let watermark = fs::read(store.join("watermark")).unwrap();
+    let error = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert!(error.contains("holds its mark"), "{error}");
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), watermark);
+    assert_eq!(names(&store), ["page-1-0", "watermark"]);
+    assert_eq!(emptied(&mut lock), Ok(2), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
+    drop(lock);
+    remove(&state);
+}

@@ -869,19 +869,31 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
         || retained(UNCONFIRMED_PREFIX)
 }
 
+/// The order a reset removes the store directory's entries in: each shard record first, then every other
+/// record, and the watermark last. A shard's record goes ahead of everything else, so a reset that stopped
+/// behind its first removal leaves a watermark that holds a mark for an absent shard record, which [`held`]
+/// refuses until a reset completes; one that stopped ahead of it removed nothing.
+#[cfg(any(test, kestrike_lab))]
+fn reset_order(names: &mut [String]) {
+    names.sort_by_key(|name| match name.as_str() {
+        "watermark" => 2,
+        name if name.starts_with("shard-") => 0,
+        _ => 1,
+    });
+}
+
 /// Empties the volume's records under the locked state directory, for the start of a lab cycle: every record
-/// of the store directory and then its watermark, and then the volume's local records in the state directory
-/// itself ([`local_record`]). It keeps the host key, the assignment, the mappings and every other entry, and it
-/// seeds nothing: the store directory stands empty behind it, created where it was absent as every open of the
-/// store creates it. The records go ahead of the watermark, so a reset that stops between them leaves a
-/// watermark that holds a mark for an absent shard record, which [`held`] refuses until a reset completes.
-/// Returns the count of entries removed.
+/// of the store directory and then its watermark ([`reset_order`]), and then the volume's local records in the
+/// state directory itself ([`local_record`]). It keeps the host key, the assignment, the mappings and every
+/// other entry, and it seeds nothing: the store directory stands empty behind it, created where it was absent
+/// as every open of the store creates it. Returns the count of entries removed.
 ///
 /// # Errors
 ///
 /// As text for the caller's operator: the failures of [`store_dir`]; with nothing removed, the listing's error
 /// and an entry of the store directory that is no regular file; then the first error of a removal or of a
-/// directory's sync, with the entries behind it in place.
+/// directory's sync, with the entry's name and with the entries behind it in place, which a further reset
+/// removes.
 #[cfg(any(test, kestrike_lab))]
 fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
     let failed = |error: io::Error| format!("soak store: {error}");
@@ -895,14 +907,19 @@ fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
             ));
         }
     }
-    names.sort_by_key(|name| name.starts_with("watermark"));
+    reset_order(&mut names);
     for name in &names {
-        std::fs::remove_file(dir.at(name)).map_err(failed)?;
+        std::fs::remove_file(dir.at(name)).map_err(|error| {
+            format!("soak store: the entry {name:?} is not removed, and a further reset removes the rest: {error}")
+        })?;
     }
+    // The sync of the store directory, named through an entry of it.
     Mappings::sync_directory_of(&dir.at("watermark")).map_err(failed)?;
     let mut removed = names.len();
     let state = lock.directory();
-    let listed = state.names().map_err(failed)?;
+    let listed = state
+        .names()
+        .map_err(|error| format!("local records: {error}"))?;
     for name in listed.iter().filter(|name| local_record(name)) {
         Mappings::remove_in(state, name).map_err(|error| format!("local records: {error}"))?;
         removed += 1;

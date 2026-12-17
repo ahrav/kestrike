@@ -440,20 +440,41 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
     let kept = "init: the principal key file kept, the host key kept, the assignment kept\n";
     assert_eq!(second, (Some(DONE), kept.to_owned(), String::new()));
     assert_eq!(snapshot([&files, &state]), before);
+    // A run that finds the host key standing and no assignment signs under the kept key, and its line names
+    // each file with its own word.
+    std::fs::remove_file(state.join("assignment")).expect("the assignment's removal");
+    let third = invoked(&words, Some(INSTANCE));
+    let signed = "init: the principal key file kept, the host key kept, the assignment written\n";
+    assert_eq!(third, (Some(DONE), signed.to_owned(), String::new()));
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    lock.verified_assignment()
+        .expect("the assignment verifies under the kept host key");
+    drop(lock);
+    assert_eq!(snapshot([&files, &state]), before);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
 }
 
 /// A bad configuration exits 2 before the owner lock is taken, for `init` and for `reset`: a configuration
-/// file that is absent, and for `init` one whose key file is named as a record's staging name or as an entry
-/// of the state directory. A command line of one of the two words in another form than the usage's exits 2
+/// file that is absent, and one whose key file is named as a record's staging name, as an entry of the state
+/// directory or as a file of the store directory, which a reset empties. A command line of one of the two
+/// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is neither word, `run` among them, is left to the binary's refusal and prints nothing.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let staged: &dyn Fn(&Path) -> PathBuf = &|state| state.join("host.key.tmp");
     let entry: &dyn Fn(&Path) -> PathBuf = &|state| state.join("assignment");
+    let stored: &dyn Fn(&Path) -> PathBuf = &|state| {
+        let store = state.join(kestrike::soak::STORE_DIR);
+        let mut private = std::fs::DirBuilder::new();
+        private
+            .mode(0o700)
+            .create(&store)
+            .expect("the store directory");
+        store.join("principals.1")
+    };
     let rows = [
         ("staged", Some(staged), "staging name"),
         (
@@ -461,19 +482,26 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
             Some(entry),
             "an entry of the owner's state directory",
         ),
+        ("stored", Some(stored), "at or below the store directory"),
     ];
     for (row, keys, refusal) in rows {
         let (files, state, config) = lab_host(row, keys);
         let before = snapshot([&files, &state]);
         let config = config.to_str().expect("a path of text");
-        let (status, out, err) = invoked(&["init", "--config", config], Some(INSTANCE));
-        assert_eq!((status, out.as_str()), (Some(REFUSED), ""), "{row}: {err}");
-        let opening = "kestrike-owner: init: the configuration is refused: ";
-        assert!(
-            err.starts_with(opening) && err.contains(refusal),
-            "{row}: {err}"
-        );
-        assert_eq!(snapshot([&files, &state]), before, "{row}");
+        for command in ["init", "reset"] {
+            let (status, out, err) = invoked(&[command, "--config", config], Some(INSTANCE));
+            assert_eq!(
+                (status, out.as_str()),
+                (Some(REFUSED), ""),
+                "{row}, {command}: {err}"
+            );
+            let opening = format!("kestrike-owner: {command}: the configuration is refused: ");
+            assert!(
+                err.starts_with(&opening) && err.contains(refusal),
+                "{row}, {command}: {err}"
+            );
+            assert_eq!(snapshot([&files, &state]), before, "{row}, {command}");
+        }
         for dir in [files, state] {
             std::fs::remove_dir_all(dir).expect("the directory's removal");
         }
@@ -547,10 +575,47 @@ fn init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock() 
     }
 }
 
+/// `init` on a host whose instance is another than the one its mappings were written on fails with status 1
+/// under the lock, with a line that says why and that none of the three files stands. `init` while an owner
+/// holds the state directory's lock fails with status 1 and writes nothing, the key file outside the locked
+/// directory among what it leaves unwritten.
+#[test]
+fn init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing() {
+    let (files, state, config) = lab_host("short", None);
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    let carried = "kestrike-owner: init: the mappings are of another instance than this host; none of the \
+                   three files stands\n";
+    assert_eq!(
+        invoked(&words, Some("i-0fffffffffffffff0")),
+        (Some(FAILED), String::new(), carried.to_owned())
+    );
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let locked = snapshot([&files, &state]);
+    let written = [
+        files.join("principals.1"),
+        state.join("host.key"),
+        state.join("assignment"),
+    ];
+    for path in &written {
+        assert!(!path.exists(), "{} is not written", path.display());
+    }
+    let held = "kestrike-owner: init: refused: an owner holds the state directory's lock\n";
+    assert_eq!(
+        invoked(&words, Some(INSTANCE)),
+        (Some(FAILED), String::new(), held.to_owned())
+    );
+    assert_eq!(snapshot([&files, &state]), locked);
+    drop(lock);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 /// `reset` refuses with status 1 while an owner holds the state directory's lock and removes nothing. With the
 /// lock free it empties the store's watermark and the volume's local record, keeps the key file, the host key,
 /// the assignment and the mappings byte for byte, and seeds nothing: the store directory stands empty. The
-/// assignment still verifies behind it, and a second `reset` removes nothing.
+/// assignment still verifies behind it, and a second `reset` removes nothing. A `reset` that the store
+/// directory refuses, for an entry that is no regular file, ends with status 1 and names the entry.
 #[test]
 fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock() {
     let (files, state, config) = lab_host("reset", None);
@@ -611,6 +676,12 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
             String::new()
         )
     );
+    // A reset that ends short behind a configuration it accepted ends with status 1 and its reason.
+    std::fs::create_dir(store.join("below")).expect("a directory in the store directory");
+    let (status, out, err) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let opening = "kestrike-owner: reset: soak store: the entry \"below\" of the store directory";
+    assert!(err.starts_with(opening), "{err}");
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }

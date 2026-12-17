@@ -6,9 +6,10 @@
 //!   and of its key file, takes the state directory's owner lock, and writes, each only where absent, the
 //!   principal key file, the host key and the assignment the host signs for its own instance and the volume of
 //!   its mappings. It never writes the configuration.
-//! - `reset --config FILE`, at the start of a cycle: it loads the configuration, takes the owner lock, which
-//!   refuses while an owner holds it, and empties the store's records, its watermark and the volume's local
-//!   records. It keeps the host key, the assignment and the key file, and it seeds nothing.
+//! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
+//!   configuration and of its key file as `init` does, takes the owner lock, which refuses while an owner
+//!   holds it, and empties the store's records, its watermark and the volume's local records. It keeps the
+//!   host key, the assignment and the key file, and it seeds nothing.
 //!
 //! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
 //! stands in this module.
@@ -16,7 +17,7 @@
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a refused configuration
 //! or a command line that is not one of the two forms above, and [`FAILED`] for every other end, a held owner
 //! lock among them. A refused configuration ends ahead of the owner lock: the loader's refusal and the
-//! provision's refusal of the two files' places both stand before it.
+//! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -131,15 +132,7 @@ impl Lab<'_> {
             Err(status) => return status,
         };
         match provision.write(&lock, &instance) {
-            Ok(wrote) => {
-                let files = ["the principal key file", "the host key", "the assignment"];
-                let each = |(file, wrote): (&str, bool)| match wrote {
-                    true => format!("{file} written"),
-                    false => format!("{file} kept"),
-                };
-                let line: Vec<String> = files.into_iter().zip(wrote).map(each).collect();
-                self.ended(DONE, format!("init: {}", line.join(", ")))
-            }
+            Ok(files) => self.ended(DONE, format!("init: {files}")),
             Err(ended) => self.ended(FAILED, format!("init: {ended}")),
         }
     }
@@ -149,6 +142,12 @@ impl Lab<'_> {
             Ok(config) => config,
             Err(status) => return status,
         };
+        // The places `init` admits: a reset removes every regular file of the store directory, and neither the
+        // configuration nor its key file stands there.
+        if let Err(refusal) = lab_provision(path, &config, self.host) {
+            let line = format!("reset: the configuration is refused: {refusal}");
+            return self.ended(REFUSED, line);
+        }
         let mut lock = match self.locked("reset", &config) {
             Ok(lock) => lock,
             Err(status) => return status,

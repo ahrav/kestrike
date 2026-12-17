@@ -1,19 +1,20 @@
 //! The provision's cases: the places it refuses ahead of the lock, the three files it writes each only where
 //! absent, and what it reports of a write that failed.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::{File, Place, Provision, Unplaced, Unprovisioned, lab_key, standing};
+use super::{File, Place, Provision, Unplaced, Unprovisioned, lab_key, line, standing};
 use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{Host, Mappings, OwnerLock};
 use crate::entropy::EntropyError;
+use crate::failover::admission::AdmissionError;
 use crate::failover::assignment::AssignmentError;
 use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
@@ -169,6 +170,54 @@ fn a_provision_writes_three_files_the_loaders_accept_and_a_second_run_changes_no
     let (again, _) = rig.provision();
     assert_eq!(again.written(&lock, INSTANCE, no_draw), Ok([false; 3]));
     assert_eq!(rig.entries(), before, "a second run changes no byte");
+    // A run that finds the host key standing and no assignment draws nothing, signs under the key it reads
+    // and writes the assignment alone, which the owner lock verifies under that key.
+    fs::remove_file(rig.state.path("assignment")).unwrap();
+    let wrote = again.written(&lock, INSTANCE, no_draw);
+    assert_eq!(wrote, Ok([false, false, true]));
+    lock.verified_assignment()
+        .expect("the kept host key verifies the assignment");
+    assert_eq!(rig.entries(), before, "the host key stands as drawn");
+    let unread = || panic!("a provision that ran to its end reads no file's name behind it");
+    assert_eq!(
+        line(wrote, unread),
+        Ok("the principal key file kept, the host key kept, the assignment written".to_owned())
+    );
+    assert_eq!(
+        line(Ok([true, false, true]), unread),
+        Ok("the principal key file written, the host key kept, the assignment written".to_owned())
+    );
+}
+
+/// ONLY-WHEN-ABSENT: a key file that stands is kept whatever it holds. A file of other bytes under the key
+/// file's name stays byte for byte, and the two files behind it are written.
+#[test]
+fn a_key_file_that_stands_is_kept_whatever_it_holds() {
+    let rig = Rig::new();
+    let (provision, config) = rig.provision();
+    let other = b"another key file\n";
+    drop(rig.files.file("principals.1", other, 0o600));
+    let lock = rig.lock();
+    assert_eq!(
+        provision.written(&lock, INSTANCE, draws()),
+        Ok([false, true, true])
+    );
+    assert_eq!(fs::read(&config.keys).unwrap(), other);
+}
+
+/// ONLY-WHEN-ABSENT under the lock of the admitted state directory alone: under another directory's owner
+/// lock the provision ends ahead of its first write, and both hosts' directories stand as they stood.
+#[test]
+fn a_provision_under_another_directory_s_lock_writes_nothing() {
+    let (rig, other) = (Rig::new(), Rig::new());
+    let (provision, _) = rig.provision();
+    let lock = other.lock();
+    let before = [rig.entries(), other.entries()];
+    assert_eq!(
+        provision.written(&lock, INSTANCE, draws()),
+        Err(Unprovisioned::Lock)
+    );
+    assert_eq!([rig.entries(), other.entries()], before);
 }
 
 /// ONE-WRITER: each file is staged under its name with the staging suffix, a regular file closed to group and
@@ -205,11 +254,14 @@ fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_fir
     assert_eq!(fs::read(&kept).unwrap(), b"another file");
 }
 
-/// WHAT-STANDS: a staging file that cannot be created leaves the key file's name linking nothing and is
-/// reported as not written. A directory sync that fails behind the key file's rename leaves the file standing
-/// and is reported as unconfirmed, with nothing written behind it; the next run keeps the file, syncs its
-/// directory first and writes the two files behind it. A failed sync of the state directory behind the host
-/// key's rename stops the provision with the key file and the host key standing.
+/// WHAT-STANDS: a staging file that cannot be created, a file sync that fails and a rename that fails each
+/// leave the key file's name linking nothing and are reported as not written. A directory sync that fails
+/// behind the key file's rename leaves the file standing and is reported as unconfirmed, with nothing written
+/// behind it; a run whose sync of the kept file's directory fails reports the same; the next run keeps the
+/// file, syncs its directory first and writes the two files behind it. On a second host, a failure at the
+/// host key and at the assignment, of its staging file and of the sync behind its rename, stops the provision
+/// with the files ahead of it standing, and the run behind the last of them writes nothing and leaves an
+/// assignment the host key verifies. Each line says why the provision ended and which files stand.
 #[test]
 fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provision() {
     let rig = Rig::new();
@@ -222,14 +274,41 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
             || provision.written(&lock, INSTANCE, draws()),
         )
     };
-    let eio = io::Error::from_raw_os_error(libc::EIO).kind();
+    let text = |errno| io::Error::from_raw_os_error(errno).to_string();
+    let (eio, denied) = (text(libc::EIO), text(libc::EACCES));
     let (ended, _) = run(&[(RecordStep::Create, Scripted::Errno(libc::EACCES))]);
-    let denied = io::ErrorKind::PermissionDenied;
-    assert_eq!(ended, Err(Unprovisioned::Unwritten(File::Keys, denied)));
-    assert_eq!(provision.stand(&lock), [false; 3]);
-    let (ended, _) = run(&[(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))]);
-    assert_eq!(ended, Err(Unprovisioned::Unconfirmed(File::Keys, eio)));
-    assert_eq!(provision.stand(&lock), [true, false, false]);
+    let unwritten = Unprovisioned::Unwritten(File::Keys, denied.clone());
+    assert_eq!(ended, Err(unwritten));
+    assert_eq!(provision.stand(&lock), [Some(false); 3]);
+    assert_eq!(
+        line(ended, || provision.stand(&lock)),
+        Err(format!(
+            "the principal key file is not written: {denied}; none of the three files stands"
+        ))
+    );
+    for step in [RecordStep::FileSync, RecordStep::Rename] {
+        let (ended, _) = run(&[(step, Scripted::Errno(libc::EIO))]);
+        let unwritten = Unprovisioned::Unwritten(File::Keys, eio.clone());
+        assert_eq!(ended, Err(unwritten), "{step:?}");
+        assert_eq!(provision.stand(&lock), [Some(false); 3], "{step:?}");
+    }
+    let unconfirmed = Unprovisioned::Unconfirmed(File::Keys, eio.clone());
+    let stands = [Some(true), Some(false), Some(false)];
+    // The sync behind the rename fails, and then the sync of the kept file's directory.
+    for publication in ["written", "kept"] {
+        let (ended, _) = run(&[(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))]);
+        assert_eq!(ended, Err(unconfirmed.clone()), "{publication}");
+        assert_eq!(provision.stand(&lock), stands, "{publication}");
+        assert_eq!(
+            line(ended, || provision.stand(&lock)),
+            Err(format!(
+                "the principal key file stands in its place and its publication is unconfirmed: {eio}; it \
+                 is not reported as absent, and the next run syncs its directory; of the three files these \
+                 stand: the principal key file"
+            )),
+            "{publication}"
+        );
+    }
     let (wrote, reached) = run(&[]);
     assert_eq!(wrote, Ok([false, true, true]));
     let first = |step| reached.iter().position(|(at, _)| *at == step);
@@ -252,25 +331,123 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         device: state.dev(),
         inode: state.ino(),
     };
-    let outcomes = [
-        (RecordStep::DirectorySync, Scripted::Pass),
-        (RecordStep::DirectorySync, on_state),
+    let run = |outcomes: &[(RecordStep, Scripted)]| {
+        let written = || provision.written(&lock, INSTANCE, draws());
+        let (ended, _) = scripted_run(outcomes, |_| {}, written);
+        (ended, provision.stand(&lock))
+    };
+    let (pass, refuse) = (Scripted::Pass, Scripted::Errno(libc::EACCES));
+    let (create, sync) = (RecordStep::Create, RecordStep::DirectorySync);
+    let two = [Some(true), Some(true), Some(false)];
+    let rows: [(&[(RecordStep, Scripted)], Unprovisioned, [Option<bool>; 3]); 4] = [
+        (
+            &[(create, pass), (create, refuse)],
+            Unprovisioned::Unwritten(File::HostKey, denied.clone()),
+            stands,
+        ),
+        (
+            &[(sync, pass), (sync, on_state)],
+            Unprovisioned::Unconfirmed(File::HostKey, eio.clone()),
+            two,
+        ),
+        (
+            &[(create, refuse)],
+            Unprovisioned::Unwritten(File::Assignment, denied),
+            two,
+        ),
+        (
+            &[(sync, pass), (sync, pass), (sync, on_state)],
+            Unprovisioned::Unconfirmed(File::Assignment, eio.clone()),
+            [Some(true); 3],
+        ),
     ];
-    let (ended, _) = scripted_run(
-        &outcomes,
-        |_| {},
-        || provision.written(&lock, INSTANCE, draws()),
-    );
-    assert_eq!(ended, Err(Unprovisioned::Unconfirmed(File::HostKey, eio)));
-    assert_eq!(provision.stand(&lock), [true, true, false]);
+    for (outcomes, ended, stand) in rows {
+        assert_eq!(run(outcomes), (Err(ended.clone()), stand), "{ended:?}");
+    }
     assert_eq!(
-        standing([true, true, false]),
+        line(
+            Err(Unprovisioned::Unconfirmed(File::HostKey, eio.clone())),
+            || two
+        ),
+        Err(format!(
+            "the host key stands in its place and its publication is unconfirmed: {eio}; it is not \
+             reported as absent, and the next run syncs its directory; of the three files these stand: the \
+             principal key file, the host key"
+        ))
+    );
+    assert_eq!(provision.written(&lock, INSTANCE, no_draw), Ok([false; 3]));
+    lock.verified_assignment()
+        .expect("the host key verifies the assignment signed behind the failures");
+    assert_eq!(
+        standing([Some(true), Some(true), Some(false)]),
         "of the three files these stand: the principal key file, the host key"
     );
-    assert_eq!(standing([false; 3]), "none of the three files stands");
+    assert_eq!(standing([Some(false); 3]), "none of the three files stands");
+    assert_eq!(
+        standing([None, Some(true), Some(false)]),
+        "of the three files these stand: the host key; the names of these cannot be read: the principal \
+         key file"
+    );
 }
 
-/// A provision that ends ahead of its first write leaves both directories as they stood: mappings that are
+/// WHAT-STANDS for a name that cannot be read. A key file whose look fails otherwise than by finding nothing
+/// ends the provision ahead of its first write. A key file whose write fails and whose look behind the
+/// failure fails too is reported as unread, and neither as written nor as absent.
+#[test]
+fn a_key_file_whose_name_cannot_be_read_is_reported_as_unread_and_never_as_absent() {
+    let below = |rig: &Rig| {
+        let below = rig.files.path("keys.d");
+        fs::DirBuilder::new().mode(0o700).create(&below).unwrap();
+        let keys = below.join("principals.1");
+        let (path, config) = rig.configured("owner.conf", &keys, &[]);
+        let provision = Provision::admitted(&path, &config, &Host::system());
+        (below, provision.expect("the rig's places"))
+    };
+    // A regular file in the place of the directory that held the key file's name: a look below it fails.
+    let replaced = |below: &Path| {
+        fs::remove_dir(below).unwrap();
+        fs::write(below, b"").unwrap();
+    };
+    let rig = Rig::new();
+    let (dir, provision) = below(&rig);
+    replaced(&dir);
+    let lock = rig.lock();
+    let before = rig.entries();
+    assert_eq!(
+        provision.written(&lock, INSTANCE, draws()),
+        Err(Unprovisioned::Look(File::Keys))
+    );
+    assert_eq!(rig.entries(), before);
+
+    let rig = Rig::new();
+    let (dir, provision) = below(&rig);
+    let lock = rig.lock();
+    let once = Cell::new(false);
+    let observe = move |at| {
+        if at == RecordStep::Create && !once.replace(true) {
+            replaced(&dir);
+        }
+    };
+    let outcomes = [(RecordStep::Create, Scripted::Errno(libc::EACCES))];
+    let written = || provision.written(&lock, INSTANCE, draws());
+    let (ended, _) = scripted_run(&outcomes, observe, written);
+    let denied = io::Error::from_raw_os_error(libc::EACCES).to_string();
+    assert_eq!(
+        ended,
+        Err(Unprovisioned::Unread(File::Keys, denied.clone()))
+    );
+    assert_eq!(
+        line(ended, || provision.stand(&lock)),
+        Err(format!(
+            "the write of the principal key file failed and its name cannot be read behind it, so whether \
+             it stands is unknown: {denied}; it is not reported as absent; none of the three files is read \
+             as standing; the names of these cannot be read: the principal key file"
+        ))
+    );
+}
+
+/// A provision that ends ahead of its first write leaves both directories as they stood: a state directory
+/// whose mode the owner lock's check refuses, mappings that are
 /// absent or of another instance, an assignment with no host key, a host key that is no 32 bytes, entropy that
 /// refuses, and an instance the signer refuses.
 #[test]
@@ -297,6 +474,14 @@ fn a_provision_refused_ahead_of_its_first_write_writes_nothing() {
     assert_eq!(
         refused(unmapped, INSTANCE, drawn),
         Err(Unprovisioned::Mappings)
+    );
+    let grouped = |rig: &Rig| {
+        let group = fs::Permissions::from_mode(0o750);
+        fs::set_permissions(rig.state.path(""), group).unwrap();
+    };
+    assert_eq!(
+        refused(grouped, INSTANCE, drawn),
+        Err(Unprovisioned::Directory(AdmissionError::StateDirectory))
     );
     let other = "i-0fffffffffffffff0";
     assert_eq!(refused(none, other, drawn), Err(Unprovisioned::Instance));
@@ -334,11 +519,13 @@ fn a_provision_refused_ahead_of_its_first_write_writes_nothing() {
     );
 }
 
-/// PLACES-BEFORE-LOCK: a key file named as an entry the owner uses in its state directory, in any ASCII case,
+/// PLACES-BEFORE-LOCK: a key file named as an entry the owner uses in its state directory, in any ASCII case
+/// and under any spelling of that directory, as a file of the store directory,
 /// or as a staging name anywhere, a record's own staging name among them, is refused, and so is a
-/// configuration at such a place or at a relative path. Another name in the state directory is admitted. A
-/// key file reached through a process's own view, by its path or through a link into it, is refused at the
-/// path below the `proc` file system. A state directory that is absent and clients whose keys the ring refuses
+/// configuration at such a place or at a relative path. Another name in the state directory is admitted, and
+/// so is an entry's name in another directory. A
+/// key file reached through a directory another user can write, or through a process's own view, by its path
+/// or through a link into it, is refused at that directory or at the path below the `proc` file system. A state directory that is absent and clients whose keys the ring refuses
 /// are refused. No refusal writes a byte or takes the owner lock.
 #[test]
 fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_lock() {
@@ -379,7 +566,39 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         assert_eq!(refused, Some(Unplaced::Staging(Place::Keys)), "{staged:?}");
     }
     assert_eq!(with_keys(state.join("principals.1")), None);
+    // The state directory reached under another spelling is the state directory still.
+    let alias = rig.files.path("alias");
+    symlink(&state, &alias).unwrap();
+    assert_eq!(
+        with_keys(alias.join("host.key")),
+        Some(Unplaced::Entry(Place::Keys))
+    );
+    fs::remove_file(&alias).unwrap();
+    assert_eq!(with_keys(rig.files.path("mappings")), None);
+    // A file at or below the store directory, which a reset empties.
+    let store = state.join("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    assert_eq!(
+        with_keys(store.join("principals.1")),
+        Some(Unplaced::Store(Place::Keys))
+    );
+    // A directory another user can write.
+    let open = rig.files.path("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = with_keys(open.join("principals.1"));
+    let at_open = matches!(
+        &refused,
+        Some(Unplaced::Above(Place::Keys, at)) if at.ends_with("open")
+    );
+    assert!(at_open, "{refused:?}");
+    fs::remove_dir(&open).unwrap();
     let at = |path: &Path| Provision::admitted(path, &config, &host).err();
+    assert_eq!(
+        at(&store.join("owner.conf")),
+        Some(Unplaced::Store(Place::Configuration))
+    );
+    fs::remove_dir(&store).unwrap();
     assert_eq!(
         at(&state.join("mappings")),
         Some(Unplaced::Entry(Place::Configuration))

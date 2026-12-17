@@ -57,8 +57,10 @@ configuration at the path it is given and never writes it. It writes the princip
 configuration's `keys` line names, then the host key, then the assignment, each only where absent, each created
 exclusively and closed to group and others ahead of its first byte, synced, and published by one rename whose
 directory is synced. It refuses a configuration whose own path or whose `keys` line names an entry of the
-owner's state directory or a staging name, or reaches its file through a process's own view. Where a sync
-fails behind a rename, `init` stops and reports the file as standing with its publication unconfirmed; it
+owner's state directory or a staging name, stands at or below the store directory, whose files `reset`
+removes, or reaches its file through a process's own view; `reset` refuses the same places ahead of the owner
+lock. Where a write or a sync fails and the file's name links a file, `init` stops and reports the file as
+standing with its publication unconfirmed; where the name cannot be read behind the failure it says so; it
 reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. A later change
 of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,
 syncs that file and its directory, and then replaces the configuration, whose `keys` line names the new file,

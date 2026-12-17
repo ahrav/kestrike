@@ -7,18 +7,21 @@
 //!
 //! - PLACES-BEFORE-LOCK: [`Provision::admitted`] writes nothing and takes no lock. It refuses a configuration
 //!   whose own path or whose `keys` path names a staging name of the record writer or an entry of the owner's
-//!   state directory ([`entry`]), and one that reaches either file through a directory another user can write
+//!   state directory ([`entry`]), one that stands at or below the store directory, whose every regular file a
+//!   reset removes, and one that reaches either file through a directory another user can write
 //!   or through a path at or below a `proc` file system, where a link names a process's own view: the two
-//!   paths then name one file each for the writer and for every start.
+//!   paths then name one file each for the writer and for every start, and a reset removes neither.
 //! - ONLY-WHEN-ABSENT: [`Provision::written`] writes a file only where its name links nothing, the two files of
 //!   the state directory under the owner lock, and replaces no file, so a second run changes no byte. It
-//!   creates no directory.
+//!   creates no directory. The lock it writes under is the lock of the state directory whose places were
+//!   admitted; under another directory's lock it writes nothing.
 //! - ONE-WRITER: each file goes through the bind module's record writer: a staging file beside its place,
 //!   created exclusively and closed to group and others ahead of its first byte, synced, renamed into place,
 //!   and the directory synced behind the rename. The principal key file is written first.
 //! - WHAT-STANDS: a write that failed is reported by what its name links behind it. A name that links nothing is
-//!   a file not written. A name that links a file is a publication whose rename ran and whose sync failed: the
-//!   file stands and is unconfirmed, and is not reported as absent. A run that keeps a file syncs that file's
+//!   a file not written. A name that links a file is a publication that is unconfirmed: the file stands and is
+//!   not reported as absent. A name whose look fails otherwise than by finding nothing is reported as unread,
+//!   and not as absent either. A run that keeps a file syncs that file's
 //!   directory, so a later run confirms a publication an earlier one left unconfirmed.
 //! - PROVISION-LOADS: the key file's bytes are ones the key source's rules accepted for the configuration's
 //!   clients and its PUT grant, ahead of the lock; the assignment's bytes are the signer's, which verifies what
@@ -108,6 +111,8 @@ enum Unplaced {
     Above(Place, PathBuf),
     /// The file stands in the state directory under a name the owner uses there.
     Entry(Place),
+    /// The file stands at or below the store directory, whose every regular file a reset removes.
+    Store(Place),
     /// The key source refused the keys of the configuration's clients under its PUT grant.
     Keys(KeysError),
 }
@@ -131,6 +136,12 @@ impl fmt::Display for Unplaced {
                 write!(
                     f,
                     "the name of {place} is an entry of the owner's state directory"
+                )
+            }
+            Self::Store(place) => {
+                write!(
+                    f,
+                    "{place} stands at or below the store directory, whose files a reset removes"
                 )
             }
             Self::Keys(refusal) => write!(f, "the clients' keys are refused: {refusal:?}"),
@@ -179,16 +190,22 @@ fn placed(
     if above == state && entry(name) {
         return Err(Unplaced::Entry(place));
     }
+    if above.starts_with(state.join(STORE_DIR)) {
+        return Err(Unplaced::Store(place));
+    }
     Ok(())
 }
 
-/// One of the three files the provision writes, in the order it writes them.
+/// One of the three files the provision writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum File {
     Keys,
     HostKey,
     Assignment,
 }
+
+/// The three files in the order the provision writes them, which is the order of each array of them.
+const FILES: [File; 3] = [File::Keys, File::HostKey, File::Assignment];
 
 impl fmt::Display for File {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -200,10 +217,12 @@ impl fmt::Display for File {
     }
 }
 
-/// Why a provision under the owner lock ended short. Every variant but the last two stands ahead of the first
-/// write.
+/// Why a provision under the owner lock ended short. Every variant but the last three stands ahead of the
+/// first write; each of the last three carries the text of the error its write or its sync returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unprovisioned {
+    /// The lock is of another directory than the state directory whose places were admitted.
+    Lock,
     /// The owner lock's check of its state directory refused.
     Directory(AdmissionError),
     /// The mappings cannot be read or record no NVMe volume.
@@ -221,14 +240,20 @@ enum Unprovisioned {
     /// The signer refused the assignment's fields.
     Assignment(AssignmentError),
     /// WHAT-STANDS: the write failed and the file's name links nothing.
-    Unwritten(File, io::ErrorKind),
-    /// WHAT-STANDS: a sync failed and the file's name links a file, whose publication is unconfirmed.
-    Unconfirmed(File, io::ErrorKind),
+    Unwritten(File, String),
+    /// WHAT-STANDS: the write or the sync failed and the file's name links a file, whose publication is
+    /// unconfirmed.
+    Unconfirmed(File, String),
+    /// WHAT-STANDS: the write or the sync failed, and so did the look at the file's name behind it.
+    Unread(File, String),
 }
 
 impl fmt::Display for Unprovisioned {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Lock => f.write_str(
+                "the owner lock is of another directory than the configuration's state directory",
+            ),
             Self::Directory(refusal) => write!(f, "the state directory is refused: {refusal:?}"),
             Self::Mappings => f.write_str("the mappings cannot be read or record no volume"),
             Self::Instance => f.write_str("the mappings are of another instance than this host"),
@@ -239,36 +264,56 @@ impl fmt::Display for Unprovisioned {
             Self::HostKey => f.write_str("the host key is no private file of 32 bytes"),
             Self::Entropy(refusal) => write!(f, "the host key's entropy failed: {refusal:?}"),
             Self::Assignment(refusal) => write!(f, "the assignment is not signed: {refusal:?}"),
-            Self::Unwritten(file, kind) => write!(f, "{file} is not written: {kind}"),
-            Self::Unconfirmed(file, kind) => write!(
+            Self::Unwritten(file, error) => write!(f, "{file} is not written: {error}"),
+            Self::Unconfirmed(file, error) => write!(
                 f,
-                "{file} stands in its place and its publication is unconfirmed, since a sync failed ({kind}); it is not kept as absent, and the next run syncs its directory"
+                "{file} stands in its place and its publication is unconfirmed: {error}; it is not reported as absent, and the next run syncs its directory"
+            ),
+            Self::Unread(file, error) => write!(
+                f,
+                "the write of {file} failed and its name cannot be read behind it, so whether it stands is unknown: {error}; it is not reported as absent"
             ),
         }
     }
 }
 
+/// What a look at a name found: `Some(true)` an entry, `Some(false)` nothing, and `None` a look that failed
+/// otherwise than by finding nothing, which says nothing of whether an entry stands.
+fn linked(look: io::Result<std::fs::Metadata>) -> Option<bool> {
+    match look {
+        Ok(_) => Some(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 /// ONE-WRITER and WHAT-STANDS for one file: `write` where the file is `absent`, and otherwise `sync`, the sync
-/// of the kept file's directory. An error is reported by what `stands` finds behind it. Returns whether the
-/// file was written.
+/// of the kept file's directory. An error is reported by what `look`, the look at the file's name, finds
+/// behind it. Returns whether the file was written.
 fn settled(
     file: File,
     absent: bool,
     write: impl FnOnce() -> io::Result<()>,
     sync: impl FnOnce() -> io::Result<()>,
-    stands: impl FnOnce() -> bool,
+    look: impl FnOnce() -> io::Result<std::fs::Metadata>,
 ) -> Result<bool, Unprovisioned> {
     let done = if absent { write() } else { sync() };
-    match done {
-        Ok(()) => Ok(absent),
-        Err(error) if stands() => Err(Unprovisioned::Unconfirmed(file, error.kind())),
-        Err(error) => Err(Unprovisioned::Unwritten(file, error.kind())),
-    }
+    let Err(error) = done else {
+        return Ok(absent);
+    };
+    let error = error.to_string();
+    Err(match linked(look()) {
+        Some(true) => Unprovisioned::Unconfirmed(file, error),
+        Some(false) => Unprovisioned::Unwritten(file, error),
+        None => Unprovisioned::Unread(file, error),
+    })
 }
 
-/// A provision whose places [`Provision::admitted`] accepted: the key file's path and its bytes.
+/// A provision whose places [`Provision::admitted`] accepted: the canonical form of the state directory they
+/// were admitted for, the key file's path and its bytes.
 #[derive(Debug)]
 struct Provision {
+    state: PathBuf,
     keys: PathBuf,
     text: Vec<u8>,
 }
@@ -300,8 +345,8 @@ impl Provision {
     ///
     /// # Errors
     ///
-    /// In order: `Host`; `State`; for the configuration and then for the key file, `Path`, `Staging`, `Above`
-    /// and `Entry`; then `Keys`.
+    /// In order: `Host`; `State`; for the configuration and then for the key file, `Path`, `Staging`, `Above`,
+    /// `Entry` and `Store`; then `Keys`.
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
@@ -321,27 +366,45 @@ impl Provision {
         }
         PrincipalKeys::parsed(&text, &principals, &config.put).map_err(Unplaced::Keys)?;
         Ok(Self {
+            state,
             keys: config.keys.clone(),
             text,
         })
     }
 
+    /// The look at `file`'s name: the key file's by its path, and the two files of the state directory through
+    /// the descriptor `lock` holds of it.
+    fn look(&self, lock: &OwnerLock, file: File) -> io::Result<std::fs::Metadata> {
+        let in_state = |name: &str| lock.directory().link_metadata(OsStr::new(name));
+        match file {
+            File::Keys => std::fs::symlink_metadata(&self.keys),
+            File::HostKey => in_state(HOST_KEY_NAME),
+            File::Assignment => in_state(ASSIGNMENT_NAME),
+        }
+    }
+
     /// ONLY-WHEN-ABSENT, ONE-WRITER and WHAT-STANDS under `lock`, the owner lock of the configuration's state
     /// directory, with `entropy` as the source of a new host key's 32 bytes, two draws of 16. Returns whether
-    /// it wrote the principal key file, the host key and the assignment, in that order, the order it writes
-    /// them in. The assignment names `instance`, the host's own, and the volume of the mappings under `lock`.
+    /// it wrote each of [`FILES`], in their order. The assignment names `instance`, the host's own, and the
+    /// volume of the mappings under `lock`.
     ///
     /// # Errors
     ///
-    /// Ahead of the first write, in order: `Directory`; `Mappings`; `Instance`; `Look` for the key file, the
-    /// host key and the assignment; `Orphaned`; `Entropy` for a host key to draw, or `HostKey` for one to
-    /// read; `Assignment`. Then, for each file in the order written, `Unwritten` or `Unconfirmed`.
+    /// Ahead of the first write, in order: `Lock`; `Directory`; `Mappings`; `Instance`; `Look` for the key
+    /// file, the host key and the assignment; `Orphaned`; `Entropy` for a host key to draw, or `HostKey` for
+    /// one to read; `Assignment`. Then, for each file in the order written, `Unwritten`, `Unconfirmed` or
+    /// `Unread`.
     fn written(
         &self,
         lock: &OwnerLock,
         instance: &str,
         mut entropy: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<[bool; 3], Unprovisioned> {
+        let admitted = std::fs::symlink_metadata(&self.state);
+        let locked = admitted.and_then(|state| lock.directory().is(&state));
+        if !matches!(locked, Ok(true)) {
+            return Err(Unprovisioned::Lock);
+        }
         let owner = lock
             .check_authority_directory()
             .map_err(Unprovisioned::Directory)?;
@@ -354,20 +417,18 @@ impl Provision {
         }
         let directory = lock.directory();
         let (host_key, assignment) = (OsStr::new(HOST_KEY_NAME), OsStr::new(ASSIGNMENT_NAME));
-        let absent = |file, look: io::Result<std::fs::Metadata>| match look {
-            Ok(_) => Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-            Err(_) => Err(Unprovisioned::Look(file)),
+        let absent = |file| {
+            let links = linked(self.look(lock, file)).ok_or(Unprovisioned::Look(file))?;
+            Ok(!links)
         };
-        let no_keys = absent(File::Keys, std::fs::symlink_metadata(&self.keys))?;
-        let no_key = absent(File::HostKey, directory.link_metadata(host_key))?;
-        let unassigned = absent(File::Assignment, directory.link_metadata(assignment))?;
-        if no_key && !unassigned {
+        let [keys_absent, key_absent, unassigned] =
+            [absent(FILES[0])?, absent(FILES[1])?, absent(FILES[2])?];
+        if key_absent && !unassigned {
             return Err(Unprovisioned::Orphaned);
         }
         // Every byte the writes need is made ahead of the first write, so a refusal leaves no file written.
         let mut key = [0; 32];
-        if no_key {
+        if key_absent {
             for half in key.as_chunks_mut::<16>().0 {
                 entropy(half).map_err(Unprovisioned::Entropy)?;
             }
@@ -384,55 +445,77 @@ impl Provision {
             false => Ok(Vec::new()),
         }
         .map_err(Unprovisioned::Assignment)?;
-        let in_state = |name| move || directory.link_metadata(name).is_ok();
+        let look = |file| move || self.look(lock, file);
         let kept = || Mappings::sync_in(directory);
         Ok([
             settled(
                 File::Keys,
-                no_keys,
+                keys_absent,
                 || Mappings::write_bytes(&self.keys, &self.text),
                 || Mappings::sync_directory_of(&self.keys),
-                || std::fs::symlink_metadata(&self.keys).is_ok(),
+                look(File::Keys),
             )?,
             settled(
                 File::HostKey,
-                no_key,
+                key_absent,
                 || Mappings::write_bytes_in(directory, host_key, &key),
                 kept,
-                in_state(host_key),
+                look(File::HostKey),
             )?,
             settled(
                 File::Assignment,
                 unassigned,
                 || Mappings::write_bytes_in(directory, assignment, &signed),
                 kept,
-                in_state(assignment),
+                look(File::Assignment),
             )?,
         ])
     }
 
-    /// Whether each of the three files' names links an entry now, in the order the files are written: what a
-    /// provision that ended short left standing.
-    fn stand(&self, lock: &OwnerLock) -> [bool; 3] {
-        let in_state = |name: &str| lock.directory().link_metadata(OsStr::new(name)).is_ok();
-        [
-            std::fs::symlink_metadata(&self.keys).is_ok(),
-            in_state(HOST_KEY_NAME),
-            in_state(ASSIGNMENT_NAME),
-        ]
+    /// What the look at each of [`FILES`] finds now, in their order, by [`linked`]: what a provision that
+    /// ended short left standing.
+    fn stand(&self, lock: &OwnerLock) -> [Option<bool>; 3] {
+        FILES.map(|file| linked(self.look(lock, file)))
     }
 }
 
-/// The words on which of the three files stand, by [`Provision::stand`], for a provision that ended short.
-fn standing(stand: [bool; 3]) -> String {
-    let files = [File::Keys, File::HostKey, File::Assignment];
-    let standing: Vec<String> = (files.iter().zip(stand))
-        .filter(|(_, stands)| *stands)
-        .map(|(file, _)| file.to_string())
-        .collect();
-    match standing.is_empty() {
-        true => "none of the three files stands".to_owned(),
-        false => format!("of the three files these stand: {}", standing.join(", ")),
+/// The words on which of the three files stand, by [`Provision::stand`], for a provision that ended short. A
+/// file whose look failed is named apart and is counted neither as standing nor as absent.
+fn standing(stand: [Option<bool>; 3]) -> String {
+    let found = |look: Option<bool>| -> Vec<String> {
+        let files = FILES.iter().zip(stand);
+        let found = files.filter(|(_, stands)| *stands == look);
+        found.map(|(file, _)| file.to_string()).collect()
+    };
+    let (stands, unread) = (found(Some(true)), found(None));
+    let mut words = match (stands.is_empty(), unread.is_empty()) {
+        (true, true) => "none of the three files stands".to_owned(),
+        (true, false) => "none of the three files is read as standing".to_owned(),
+        (false, _) => format!("of the three files these stand: {}", stands.join(", ")),
+    };
+    if !unread.is_empty() {
+        words += &format!("; the names of these cannot be read: {}", unread.join(", "));
+    }
+    words
+}
+
+/// The line of a provision's end for its operator. For one that ran to its end: each of [`FILES`], in their
+/// order, with whether it was written or kept. For one that ended short: why, and behind it which of the three
+/// files stand by `stand`, which is read only then (WHAT-STANDS).
+fn line(
+    ended: Result<[bool; 3], Unprovisioned>,
+    stand: impl FnOnce() -> [Option<bool>; 3],
+) -> Result<String, String> {
+    match ended {
+        Ok(wrote) => {
+            let each = |(file, wrote): (&File, bool)| match wrote {
+                true => format!("{file} written"),
+                false => format!("{file} kept"),
+            };
+            let files: Vec<String> = FILES.iter().zip(wrote).map(each).collect();
+            Ok(files.join(", "))
+        }
+        Err(ended) => Err(format!("{ended}; {}", standing(stand()))),
     }
 }
 
@@ -458,18 +541,21 @@ pub fn lab_provision(path: &Path, config: &Config, host: &Host) -> Result<LabPro
 #[cfg(kestrike_lab)]
 impl LabProvision {
     /// Writes, each only where absent, the principal key file, the host key from the system's entropy and the
-    /// assignment signed under that key for `instance`, the host's own, which the caller reads from the host's
-    /// identity, under `lock`, the owner lock of the configuration's state directory (ONLY-WHEN-ABSENT,
-    /// ONE-WRITER). Returns whether it wrote each, in that order.
+    /// assignment signed under that key for `instance`, the host's own, under `lock`, the owner lock of the
+    /// configuration's state directory (ONLY-WHEN-ABSENT, ONE-WRITER). Returns the line for the caller's
+    /// operator: each of the three files, in the order written, with whether it was written or kept.
+    ///
+    /// The caller reads `instance` from the host's identity. The provision takes it as given and holds it to
+    /// the instance the mappings under `lock` were written on, and to nothing else: a caller that passed the
+    /// mappings' own instance would sign for a state directory carried from another host.
     ///
     /// # Errors
     ///
     /// Why the provision ended short, as the text its caller prints to its operator, with what stands on disk
     /// for a write that failed (WHAT-STANDS) and, behind it, which of the three files stand.
-    pub fn write(self, lock: &OwnerLock, instance: &str) -> Result<[bool; 3], String> {
-        self.0
-            .written(lock, instance, crate::entropy::os_entropy)
-            .map_err(|ended| format!("{ended}; {}", standing(self.0.stand(lock))))
+    pub fn write(self, lock: &OwnerLock, instance: &str) -> Result<String, String> {
+        let ended = self.0.written(lock, instance, crate::entropy::os_entropy);
+        line(ended, || self.0.stand(lock))
     }
 }
 

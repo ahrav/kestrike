@@ -62,7 +62,8 @@
 //!    [`FIXTURE`] and one provider, the lab clock's: the lab clock is the one provider of that module a lab
 //!    build has, and a default build has none. The assignment's signer ([`SIGNER`]), which the provision
 //!    calls, is left out of what a build with neither `test` nor the lab cfg compiles of its file, so no
-//!    default build signs an assignment.
+//!    default build signs an assignment, and it is declared `pub fn` nowhere in that file, so a lab build's
+//!    binary signs through the provision alone.
 //!
 //! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
 //! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
@@ -1556,7 +1557,7 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
 /// [`FIXTURE`] in what a build without `test` compiles of the fixture's file, the first such name; and an
 /// implementation of the clock trait there, by any path or bound, for another type than the lab clock's
 /// provider; and the assignment's signer in what a build with neither `test` nor the lab cfg compiles of its
-/// file.
+/// file, or declared `pub fn` anywhere in it.
 fn item_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
     let mut compiled = Vec::new();
@@ -1638,6 +1639,15 @@ fn item_findings(files: &Files) -> Vec<String> {
     if unsigned.windows(2).any(|window| window == ["fn", "sign"]) {
         found.push(format!(
             "clause 6: {ASSIGNMENT}: a build with neither test nor {LAB} compiles the assignment's signer"
+        ));
+    }
+    let signer = tokens(&files[ASSIGNMENT]);
+    if signer
+        .windows(3)
+        .any(|window| window == ["pub", "fn", "sign"])
+    {
+        found.push(format!(
+            "clause 6: {ASSIGNMENT}: the assignment's signer is public, beyond the kernel crate"
         ));
     }
     found
@@ -1826,7 +1836,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    let plants: [(&str, &str, &str, &str); 104] = [
+    let plants: [(&str, &str, &str, &str); 105] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_reset(",
@@ -1862,6 +1872,12 @@ fn each_planted_opening_fails_its_own_clause() {
             SIGNER,
             "#[cfg(any(test, kestrike_lab))]\nconst _: () = ();\nimpl Assignment {\n",
             "clause 6: crates/kestrike/src/failover/assignment.rs: a build with neither test nor kestrike_lab compiles the assignment's signer",
+        ),
+        (
+            ASSIGNMENT,
+            "pub(crate) fn sign(",
+            "pub fn sign(",
+            "clause 6: crates/kestrike/src/failover/assignment.rs: the assignment's signer is public, beyond the kernel crate",
         ),
         (
             STORE,
