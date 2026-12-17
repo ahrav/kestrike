@@ -7223,6 +7223,37 @@ fn a_conditional_module_ties_with_a_glob_module_of_its_name() {
 }
 
 #[test]
+fn a_conditional_module_ties_with_a_named_import_of_its_name() {
+    let actual = "mod alternatives { pub mod chosen { pub const RULE_TEXT: &str = \"actual\"; } }";
+    let decoy = "#[cfg(not(unix))] pub mod chosen { pub const RULE_TEXT: &str = \"decoy\"; }";
+    let import = "#[cfg(unix)] pub use super::alternatives::chosen;";
+    for read in [
+        "use m::chosen::RULE_TEXT;\npub fn run() -> Failure { Failure::Violation(0, RULE_TEXT) }",
+        "pub fn run() -> Failure { Failure::Violation(0, m::chosen::RULE_TEXT) }",
+    ] {
+        let source = format!("{actual}\nmod m {{ {import} {decoy} }}\n{read}");
+        for prune in [false, true] {
+            assert_ast_refusal(
+                &ast_fixture(&[("lib.rs", source.as_str())], prune).scan(),
+                "ambiguous rule constant RULE_TEXT",
+            );
+        }
+        let alone = format!("{actual}\nmod m {{ {decoy} }}\n{read}");
+        assert_ast_rules(
+            ast_fixture(&[("lib.rs", alone.as_str())], false).scan(),
+            &["decoy"],
+        );
+    }
+    let helper = format!(
+        "mod alternatives {{ pub mod chosen {{ fn send(rule: &'static str) {{ Failure::Violation(0, rule); }} pub fn run() {{ crate::m::chosen::send(\"uncataloged\"); }} }} }}\nmod m {{ {import} #[cfg(not(unix))] pub mod chosen {{ pub fn send(_: &'static str) {{}} }} }}"
+    );
+    assert_ast_refusal(
+        &ast_fixture(&[("lib.rs", helper.as_str())], false).scan(),
+        "cannot resolve helper path crate::m::chosen::send",
+    );
+}
+
+#[test]
 fn a_constant_another_file_of_the_module_declares_ties_every_other_reading() {
     let fragment = ("frag.rs", "const RULE_TEXT: &str = \"fragment\";");
     for (root, failure) in [

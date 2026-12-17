@@ -362,10 +362,11 @@ impl Corpus {
             .any(|module| group.starts_with(module.as_str()))
     }
 
-    /// `conditional_glob` returns true if a module-scope glob in the parent
-    /// of a conditional module on `target`'s path can supply a same-named
-    /// module. An unresolved glob source can supply any module name.
-    fn conditional_glob(&self, file: usize, target: &str) -> bool {
+    /// `conditional_supply` returns true if a module-scope import in the
+    /// parent of a conditional module on `target`'s path can supply a
+    /// same-named module: a named import of that name, or a glob. An
+    /// unresolved glob source can supply any module name.
+    fn conditional_supply(&self, file: usize, target: &str) -> bool {
         self.conditional_modules
             .iter()
             .filter(|module| target.starts_with(module.as_str()))
@@ -381,14 +382,15 @@ impl Corpus {
                         source,
                         block: None,
                         ..
-                    } if imported == "*"
+                    } if (imported == "*" || imported == name)
                         && self.same_root(file, other)
                         && self.group(other, &at.inline) == parent =>
                     {
-                        self.qualify(other, at, source).is_none_or(|glob| {
-                            self.module_names.contains(&format!("{glob}{name}/"))
-                                || self.reexports(&glob, name)
-                        })
+                        imported == name
+                            || self.qualify(other, at, source).is_none_or(|glob| {
+                                self.module_names.contains(&format!("{glob}{name}/"))
+                                    || self.reexports(&glob, name)
+                            })
                     }
                     _ => false,
                 })
@@ -396,12 +398,12 @@ impl Corpus {
     }
 
     /// `conditional_tie` returns true if `target` passes a conditional
-    /// module whose name a glob can supply: a module-scope glob in that
-    /// module's parent, or a glob in scope at `site` for the first segment
-    /// of a relative `prefix`.
+    /// module whose name an import can supply: a module-scope import in
+    /// that module's parent, or a glob in scope at `site` for the first
+    /// segment of a relative `prefix`.
     fn conditional_tie(&self, file: usize, site: &Site, prefix: &[String], target: &str) -> bool {
         self.conditional_module(target)
-            && (self.conditional_glob(file, target)
+            && (self.conditional_supply(file, target)
                 || prefix.first().is_some_and(|first| {
                     !matches!(first.as_str(), "crate" | "self" | "super")
                         && self
