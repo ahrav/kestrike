@@ -12,6 +12,7 @@
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
+//!   reads the reuse record of every recovery of the cycle and, where none of them names a hit with other bytes,
 //!   passes the standing check's lines through and reads no standing report. A cycle is no result, whatever the
 //!   standing verdict reads, where the start that the standing check judged is unknown, where the cycle's last
 //!   start is another one, and, wherever `check` judges, where the standing report is not the judged start's
@@ -1479,26 +1480,30 @@ fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
 /// and the session of its first reply.
 ///
 /// It returns `None` where the cycle's last start stands behind no interruption (no earlier accepted open, or
-/// one whose tenure ended in a clean stop) and was given no instant. Else it reads the records of every
-/// interrupted start of the cycle, the reuse record of every recovery of the cycle, the ledger and the standing
-/// check's report, rewrites the report `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT`
-/// object and the `CLOCK` text to print.
+/// one whose tenure ended in a clean stop), was given no instant, and no reuse record of the cycle names a hit
+/// with other bytes. Else it reads the records of every interrupted start of the cycle, the reuse record of
+/// every recovery of the cycle, the ledger and the standing check's report, rewrites the report
+/// `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text to
+/// print.
 ///
 /// A hit with other bytes in the reuse record of any recovery of the cycle, as [`changed`] reads those records,
 /// fails the cycle with `check:1`: `judged` takes the standing verdict as a failure of rule 1 then, whatever
 /// that verdict reads, so the hit stands wherever a standing `check:1` stands, ahead of every rule of [`ruled`]
 /// that withholds a result and of each refusal below. A listing of the reuse records that fails is a refusal
-/// of the judgment.
+/// of the judgment. `judged` reads those records ahead of its `None` too: a last start that stands behind no
+/// interruption and was given no instant has no interrupted start for [`ruled`] to judge, so beside such a hit
+/// that absence is the refusal the failure stands ahead of. A listing that fails names no hit there, and the
+/// start keeps its `None`.
 ///
 /// A standing failure of rule 1 or of rule 2 of the judged start, as [`stood`] reads the printed `RESULT`,
 /// stands ahead of each refusal of the judgment behind the start's attribution: the refusal of an interrupted
-/// start's record or of an open record of the history, a last start that was given an instant and stands
-/// behind no interrupted start, the refusal of the reuse record, and a ledger that cannot be reopened. Both
-/// rules read the standing check's own reads against the ledger as that check held it, so the failure needs
-/// none of the refused records. `judged` then leaves the report its `result`, states the refusal in the
-/// report's member `refused`, tells it, and returns the standing `RESULT` and `CLOCK`. No other path writes that
-/// member, so a reader of the report takes it as optional; a report kept so holds the standing check's members
-/// and none of the counts that [`ruled`] writes. The start is attributed where it is the cycle's
+/// start's record or of an open record of the history, a last start that stands behind no interrupted start
+/// and was given an instant or stands beside such a hit, the refusal of the reuse record, and a ledger that
+/// cannot be reopened. Both rules read the standing check's own reads against the ledger as that check held it,
+/// so the failure needs none of the refused records. `judged` then leaves the report its `result`, states the
+/// refusal in the report's member `refused`, tells it, and returns the standing `RESULT` and `CLOCK`. No other
+/// path writes that member, so a reader of the report takes it as optional; a report kept so holds the standing
+/// check's members and none of the counts that [`ruled`] writes. The start is attributed where it is the cycle's
 /// last start under its open's session, the standing check printed both lines, and the standing report is the
 /// start's own, as [`reported`] reads it; a refusal of one of these, and of the workload or the last open,
 /// stands whatever the standing verdict reads.
@@ -1536,9 +1541,15 @@ fn judged(
             "start {last} is another start than start {read}, which the standing check read"
         ));
     }
-    let history = match Interrupted::all(dir, base, (last, &opening)) {
+    let interruptions = Interrupted::all(dir, base, (last, &opening));
+    let met = changed(dir, base, last);
+    let history = match interruptions {
         Ok(interrupted) if interrupted.is_empty() => match Armed::read(dir, base, last) {
-            Ok(None) => return Ok(None),
+            Ok(None) if met != Ok(true) => return Ok(None),
+            Ok(None) => Err(format!(
+                "start {last} stands behind no interrupted start, and the reuse record of a recovery of \
+                 the cycle names a hit with other bytes"
+            )),
             Ok(Some(armed)) => Err(format!(
                 "start {last} was given {} and stands behind no interrupted start",
                 armed.instant.word()
@@ -1548,7 +1559,6 @@ fn judged(
         history => history,
     };
     let name = record_name("check", last);
-    let met = changed(dir, base, last);
     // The standing verdict of the attributed start: the printed `RESULT` and `CLOCK`, and the start's own report.
     // Beside a hit with other bytes in a reuse record of the cycle the verdict is taken as a failure of rule 1.
     let standing = || -> Result<(Value, String, Value), String> {

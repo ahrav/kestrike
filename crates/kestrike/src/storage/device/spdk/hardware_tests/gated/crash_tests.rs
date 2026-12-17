@@ -2671,6 +2671,108 @@ fn a_last_start_behind_a_clean_stop_and_an_entered_start_with_no_open_stands_beh
     );
 }
 
+/// A hit with other bytes that an earlier recovery's `reuse` recorded fails the check of a later start that
+/// stands behind a clean stop and was given no instant: `check` reads the reuse records of the cycle ahead of
+/// its pass-through of the standing check's lines. The same history under a reuse record that names no key
+/// passes those lines through.
+#[test]
+fn a_hit_with_other_bytes_in_an_earlier_recovery_s_reuse_record_fails_the_check_of_a_start_behind_a_clean_stop()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        sent,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    let (key, _) = filled(&cycle.ledger())[0];
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (exact, whole, met), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+            let changing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Changing {
+                    call,
+                    miss: None,
+                    other: Some(key),
+                    sent: None,
+                })
+            };
+            let exact = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+            let whole: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+            let met = reusing(exercise, own_euid(), changing, &mut clock_us);
+            (exact, whole, met)
+        });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        ((exact, whole.other.is_empty()), (met, &tally.other)),
+        ((0, true), (0, &vec![key])),
+        "the recovery's first reuse met the pattern's bytes at every key it read, and its second met other \
+         bytes at one: {whole:?} {tally:?}"
+    );
+    cycle.ended(2);
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let (third, (failed, plain, tapped), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+            let failed = check_with(exercise, None, 3);
+            let name = record_name("reuse", 2);
+            state::publish(dir, &name, line(&whole).as_bytes()).unwrap();
+            (failed, standing_check(exercise), check(exercise))
+        });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    let (exit, result, report) = failed;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:1")),
+        "start 3 stands behind the clean stop of start 2, whose reuse record names a hit with other bytes: \
+         {report}"
+    );
+    assert_eq!(
+        (result_of(&report), report.get("interrupted")),
+        (&result, None),
+        "the report holds the printed result and no member of the crash's rules: {report}"
+    );
+    let refused = report["refused"].as_str().unwrap_or_default();
+    assert!(
+        refused.contains("start 3 stands behind no interrupted start"),
+        "{report}"
+    );
+    assert_eq!(plain.0, 0, "{}", plain.1);
+    let standing = tagged(&plain.1, "RESULT").expect("the standing RESULT");
+    assert_eq!(standing["ok"].as_bool(), Some(true), "{}", plain.1);
+    assert_eq!(
+        tapped, plain,
+        "the same history under a reuse record that names no key: the standing check's exit and its lines, \
+         byte for byte"
+    );
+    let report = cycle.report(3);
+    assert_eq!(
+        (
+            report.get("interrupted"),
+            report.get("no_result"),
+            report.get("refused")
+        ),
+        (None, None, None),
+        "the report of the start that passed through holds no member of the crash: {report}"
+    );
+}
+
 /// A start is interrupted where the start it stands behind left no clean stop, and an end record of status 0
 /// alone reads as one. An end record of a failure, which an owner's command writes behind a tenure that ended
 /// in error, and no end record, which a killed command leaves, both leave the start behind them interrupted:
