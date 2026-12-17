@@ -17,7 +17,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use super::json::{self, Object, Value};
-use super::runner::{Seam, document, git, plant, snapshot};
+use super::runner::{Seam, document, git, manifests, plant, snapshot};
 use super::{ADMIT, CommandLine};
 use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Write};
 
@@ -103,8 +103,11 @@ fn fixture(top: &Path) {
 /// `built` writes the good checkout over the recorded `checkout`. It reads each file it planted
 /// through [`beneath`], so a link that a recorded checkout holds leads no read of the fixture
 /// out of the scratch checkout; the checkout's own sources under [`REAL`] are read as they are.
+/// The recorded checkout's crate gets its manifest, by which the verifier roots the library
+/// that a record of a lane that runs one crate's library is read from.
 fn built(top: &Path, checkout: &Object) {
     plant(top, checkout).expect("the recorded checkout is written");
+    manifests(top).expect("the checkout's crate gets its manifest");
     for entry in fs::read_dir(Path::new(REAL).join("quint")).expect("the models list") {
         let name = entry.expect("the models list").file_name();
         let name = name.to_str().expect("a model's name is UTF-8");
