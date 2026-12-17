@@ -1,6 +1,6 @@
 //! The capture tenure over the cell's simulated rig.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +19,7 @@ use super::cell_form;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
     Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, UNHELD,
-    captured, held_form, held_form_with, thread_cpu_us,
+    captured, held_form, held_form_with, identity, thread_cpu_us,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
@@ -1804,6 +1804,50 @@ fn a_stand_with_no_lock_at_the_admission_that_states_one_later_is_cut_ahead_of_i
     assert!(ran.open.is_none() && ran.spans.is_empty());
     assert!(entries(elsewhere.path()) == before, "the other directory");
     assert!(before.len() >= 3, "premise: a furnished directory");
+}
+
+/// The count of this process's descriptors that stand open on the directory of the device and inode numbers `held`.
+fn descriptors_on(held: (u64, u64)) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let open = std::fs::read_dir("/proc/self/fd").expect("the process's descriptors");
+    open.filter_map(|entry| std::fs::metadata(entry.ok()?.path()).ok())
+        .filter(|meta| (meta.dev(), meta.ino()) == held)
+        .count()
+}
+
+/// The tenure holds a descriptor of its own on the directory it admitted through its stand's lock, from the admission until it returns. The stand here, on its return from the zeroing, releases its lock, removes the admitted directory and takes the lock of a directory made behind that removal: at that point one descriptor still stands open on the removed directory, the tenure's, so the file system hands that directory's inode to no new one. The tenure is cut ahead of the draw by the words of a lock that does not hold the admitted directory, and the new directory keeps every entry.
+#[test]
+fn the_tenure_keeps_a_descriptor_of_its_own_on_the_directory_it_admitted_through_a_lock() {
+    let plan = plan();
+    let dir = Dir::new();
+    let lock = OwnerLock::acquire(dir.path()).ok();
+    let admitted = lock.as_ref().and_then(identity);
+    let admitted = admitted.expect("premise: the lock's directory");
+    let (made, pinned) = (RefCell::new(None), Cell::new(None));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Turned {
+        sim: Sim::shaped(&arena, &plan.shape),
+        lock,
+        zeroed: |held: &mut Option<OwnerLock>| {
+            drop(held.take());
+            std::fs::remove_dir_all(dir.path()).unwrap();
+            pinned.set(Some(descriptors_on(admitted)));
+            let fresh = Dir::new();
+            furnished(fresh.path(), "another cell");
+            *held = OwnerLock::acquire(fresh.path()).ok();
+            let before = entries(fresh.path());
+            made.replace(Some((fresh, before)));
+        },
+        calls: Vec::new(),
+    };
+    let ran = clocked(&mut stand, &plan, dir.path(), &Cell::new(FIRST_US));
+    assert_eq!(ran.cut, Some(Cut::new(UNHELD)));
+    assert_eq!(stand.calls, ["zero"]);
+    assert_eq!(pinned.get(), Some(1), "the tenure's own descriptor");
+    assert!(stand.lock.is_some(), "premise: the new directory's lock");
+    let (fresh, before) = made.take().expect("premise: the zeroing returned");
+    assert!(entries(fresh.path()) == before, "the new directory");
+    assert!(ran.open.is_none() && ran.spans.is_empty());
 }
 
 /// A case's state directory stands in a root of the case's own, of mode 0700, under the base the cases' directories are given, which the check of such a base takes, so a case that moves the directory away vacates a name that no other user can take. The drop removes that root by its name: with the state directory moved into another case's root, the first root goes and the moved directory stays where it was put.
