@@ -752,6 +752,29 @@ fn a_read_from_one_root_refuses_a_function_whose_body_opens_with_an_inner_attrib
     assert!(declared && text.contains("let y = x;"), "{text}");
 }
 
+const SPACED_SCOPES: &str = concat!(
+    "mod off {\n    # ! [cfg(any())]\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "mod noted {\n    #/* gate */![cfg(false)]\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "mod on {\n    # ! [cfg(all())]\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
+    "mod packed {\n    #![cfg(any())]\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n",
+);
+
+/// A scope's inner attributes are read token by token on its masked code: blanks or a
+/// comment may stand between `#`, `!` and the bracket, as the build reads them. A scope that
+/// such a gate takes out of every build gives no test and no text, as one whose gate is
+/// written with no blank does, and a scope whose spaced gate every build satisfies keeps its
+/// test.
+#[test]
+fn a_read_from_one_root_weighs_a_scope_s_inner_gate_written_with_blanks_between_its_tokens() {
+    let top = placed_sources("reader-spaced-scopes", SPACED_SCOPES);
+    for id in ["off::t", "noted::t", "packed::t"] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    let (declared, text) = placed_read(&top.0, "on::t");
+    assert!(declared && text.contains("live()"), "{text}");
+}
+
 const ROUTES: &str = concat!(
     "#[cfg(left)]\nmod side {\n    #[cfg(right)]\n    #[test]\n    fn crossed() {\n",
     "        body()\n    }\n    #[test]\n    fn plain() {\n        body()\n    }\n}\n\n",

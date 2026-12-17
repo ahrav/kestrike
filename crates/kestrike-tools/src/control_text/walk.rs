@@ -433,9 +433,11 @@ impl Declared {
 
     /// The inner attributes at the head of the scope text `body`, as the source writes them,
     /// which a walk's gate weighs for the scope itself: empty for a text that opens with none.
-    /// Every inner attribute holds the text `#!`, so a text without it is not scanned for one.
+    /// The head is read on the text's masked code, token by token: blanks and comments may
+    /// stand between `#`, `!` and the bracket, so no search of the text for `#!` stands in
+    /// for it. A text with no `#` holds no attribute and is not scanned.
     fn inner(&mut self, body: &str) -> String {
-        if !body.contains("#!") {
+        if !body.contains('#') {
             return String::new();
         }
         self.scanned(body).scan.inner(body).to_owned()
