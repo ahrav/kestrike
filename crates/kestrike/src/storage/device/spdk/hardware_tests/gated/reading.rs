@@ -53,7 +53,9 @@
 //!   buffer makes a unit. Under such a write, which the profile does not qualify, the piece passes as it stood
 //!   and as that write's, and bytes that are neither are no failure: the cache's landing rule lets such a
 //!   write leave arbitrary bytes in its range until a successful completion, so the reading counts the piece
-//!   as unjudged. No piece under one such write passes unread; a piece under two or more of them is no trial
+//!   as unjudged. No settled piece under one such write passes unread; a piece under one such write that no
+//!   completed write stands under has no image to be held to, is read only as a piece of a qualified write's
+//!   unit, and is counted as unjudged otherwise. A piece under two or more of them is no trial
 //!   of anything, is not read and is counted apart, unless each of them states the image the piece stood as:
 //!   that piece is read and held to the one image. A record in which a later write took a piece out from
 //!   under an unresolved qualified write, with another piece of that write still unresolved at its end, does
@@ -1121,11 +1123,17 @@ pub(crate) fn compared(judged: &[Judged]) -> (Vec<u64>, Vec<u64>) {
 }
 
 /// `alike` lists, of the unresolved writes that the pieces of `judged` are compared whole with, those whose
-/// image is the one their pieces stood as: under each piece of the write a completed write's piece of the
-/// same length and digest stands. The capture of a checkpoint writes a unit again with the bytes it holds
+/// image is the one their pieces stood as: under each piece of the write among `judged`, the pieces a
+/// reading reads for it, a completed write's piece of the same length and digest stands. The capture of a
+/// checkpoint writes a unit again with the bytes it holds
 /// where a read-back gave others, so a record can end in such a write. The two images the comparison holds
 /// the device to are then one: it checks that the unit's bytes stand, and tells a write that landed from
 /// one that did not by nothing, so it is no trial of the write unit.
+///
+/// The list is computed from the record, over those pieces alone, and is no full list of the writes that
+/// are no trial. A write with a piece that no completed write stands under is not listed, whatever its
+/// other pieces state: where those state the bytes that stood, the reading passes any bytes at the piece
+/// with none under it, and tells that write's old image from its new one by nothing either.
 pub(crate) fn alike(judged: &[Judged]) -> Vec<u64> {
     let mut units: BTreeMap<u64, bool> = BTreeMap::new();
     for piece in judged.iter().filter(|piece| piece.whole) {
@@ -1447,8 +1455,9 @@ fn told_of(taken: &Result<Report, Unpublished>) {
             voided: Err(cut),
         }) => told(format_args!(
             "{READING} did not publish: {publish}; the entry at its name could not be cut to no byte: \
-             {:?}; and the removal of the name failed too: {:?}; an entry may stand there, this reading's \
-             with its directory unsynced or an earlier reading's, with no proof of a published report: \
+             {:?}; and the removal of the name failed too: {:?}; an entry may stand there, this reading's, \
+             whose file was synced and whose directory's sync did not return, or an earlier reading's, \
+             with no proof of a published report: \
              the start goes no further. Remove {READING} from the state directory ahead of the next start",
             cut.kind(),
             removal.kind()
@@ -1895,8 +1904,10 @@ impl<'d, D: Disk> Driven<'d, D> {
 
 impl<D: Disk> Medium for Driven<'_, D> {
     /// A read returns once the driver refused it or its completion is picked, so no command of the reading is
-    /// outstanding when the driver passes on. A driver that never reports the completion holds the call; the
-    /// start's limit then ends the owner's unit. A call that unwinds with the read outstanding leaves the
+    /// outstanding when the driver passes on. A driver that never reports the completion holds the call, and
+    /// nothing in the owner ends it: the start that launched the owner stops the owner's unit once its wait
+    /// for the open record has ended, and that stop ends the call. A call that unwinds with the read
+    /// outstanding leaves the
     /// read's buffer out of its pool.
     ///
     /// # Panics
