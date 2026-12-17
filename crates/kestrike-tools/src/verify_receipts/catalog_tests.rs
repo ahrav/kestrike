@@ -3390,6 +3390,61 @@ fn a_custom_harness_table_whose_name_holds_a_hyphen_is_its_target_s_by_the_execu
     assert_eq!(harnessed(&["held::absent"], &[]), expected);
 }
 
+const HARNESSED_HOLDER: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"probe": {"catalog": "workspace", "tests": ["held::runs", "m::t"]}},
+        "ignored": {}}}}"#;
+
+const HARNESSED_HOLDER_ROOT: &str = concat!(
+    "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
+    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
+    "mod m {\n    #[test]\n    fn t() {\n        assert!(wide())\n    }\n}\nfn main() {}\n",
+);
+
+fn held_by_a_harness(harness: &str, tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
+    let table = "[[test]]\nname = \"probe\"\npath = \"tests/probe.rs\"\n";
+    let manifest = format!("[package]\nname = \"k\"\n\n{table}{harness}");
+    let sources = [
+        ("crates/k/Cargo.toml", manifest.as_str()),
+        ("crates/k/tests/probe.rs", HARNESSED_HOLDER_ROOT),
+    ];
+    let inventory = json::parse(HARNESSED_HOLDER).unwrap();
+    let records = [cites("a", tests, controls)];
+    of_record(&judged_in(&sources, &inventory, &records), "a")
+}
+
+#[test]
+fn a_holder_that_runs_its_own_harness_is_asked_of_its_table_of_cases() {
+    let custom = "harness = false\n";
+    assert_eq!(held_by_a_harness(custom, &["held::runs"], &[]), []);
+    let absent = "m::t is listed for the target probe of crate k, and the table of cases in \
+                  its root holds no such case";
+    let absent = ("nonexistent-test".to_owned(), absent.to_owned());
+    let function = held_by_a_harness(custom, &["m::t"], &[]);
+    assert_eq!(function, std::slice::from_ref(&absent));
+    let unbound = |test: &str| {
+        let reason = format!(
+            "control {test} is on a case of a target that runs its own harness, and no reader \
+             binds a case to the function that runs it"
+        );
+        ("missing-violation".to_owned(), reason)
+    };
+    let wide = [control("m::t", "assert!(wide())")];
+    let expected = [absent.clone(), unbound("m::t")];
+    assert_eq!(held_by_a_harness(custom, &[], &wide), expected);
+    let own = [control("held::runs", "assert!(probe())")];
+    let expected = [unbound("held::runs")];
+    assert_eq!(held_by_a_harness(custom, &[], &own), expected);
+    for libtest in ["", "harness = true\n"] {
+        let found = held_by_a_harness(libtest, &["m::t"], &wide);
+        assert_eq!(found, [], "{libtest:?}");
+        let place = "held::runs is no #[test] fn under its module path in the target probe of \
+                     the k sources";
+        let expected = [("nonexistent-test".to_owned(), place.to_owned())];
+        let found = held_by_a_harness(libtest, &[], &own);
+        assert_eq!(found, expected, "{libtest:?}");
+    }
+}
+
 /// The inventory of the case on a table of cases behind a gate: the holder's crate `k` lists
 /// one case for each of four targets that run their own harness.
 const TABLES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {

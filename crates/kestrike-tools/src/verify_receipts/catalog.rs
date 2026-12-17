@@ -754,9 +754,9 @@ impl<'a> Catalog<'a> {
     /// that is no holder gives a test, of another crate or of the holder's own, and for the
     /// place that the entry of a lane names. That root is
     /// the crate's library file, its binary root, `tests/<target>.rs` where the manifest builds
-    /// the target there, or the file directly in `src` that the target's table names. A target
-    /// that is no holder and that the manifest declares with `harness = false` holds no test
-    /// function under a cited id: its cited ids are case strings, and its root is asked for its
+    /// the target there, or the file directly in `src` that the target's table names. For any
+    /// target the manifest declares with `harness = false`, including a holder, cited ids
+    /// identify case strings, and `origin` asks the target's root for its
     /// table of cases ([`Read::Cases`]). Every other place is refused with
     /// [`Rooting::cited_refusal`]'s message.
     /// A holder's place at its crate's library is rooted as every other place is: by the
@@ -770,7 +770,7 @@ impl<'a> Catalog<'a> {
     /// `origin` propagates [`rooting`] faults when a manifest read fails, when the manifest is
     /// no TOML package declaration, or when a crate or target names no directory entry, and
     /// the selector's refusal or fault for a manifest whose test tables it cannot read.
-    fn origin(&mut self, place: Place<'_>, holder: bool) -> Result<Read, Fault> {
+    fn origin(&mut self, place: Place<'_>) -> Result<Read, Fault> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
             return Ok(Read::Nothing);
         };
@@ -785,7 +785,7 @@ impl<'a> Catalog<'a> {
         };
         // A target that runs its own harness lists cases by strings of its own and holds no
         // test function under a cited id, so its root is asked for its table of cases.
-        let custom = !holder && self.custom(krate, target)?;
+        let custom = self.custom(krate, target)?;
         let read = |origin| {
             if custom {
                 Read::Cases(origin)
@@ -1033,7 +1033,7 @@ impl Catalog<'_> {
                           names an arch the reader does not know";
             return Ok(Some(text!(*test, unread)));
         }
-        let (place, holder) = match resolved {
+        let place = match resolved {
             Resolved::Unplaced => {
                 let unplaced = " is placed by no required target and by no entry of the lane \
                                 that cites it, so no source answers for it";
@@ -1055,8 +1055,7 @@ impl Catalog<'_> {
                     (!declared).then(|| text!(head(), "library of the ", *krate, " sources"))
                 );
             }
-            Resolved::Holder(place) => (place, true),
-            Resolved::Target(place) | Resolved::Lane(place) => (place, false),
+            Resolved::Holder(place) | Resolved::Target(place) | Resolved::Lane(place) => place,
             Resolved::Shared(first, second) => {
                 let targets = text!(first.shown(), " and ", second.shown());
                 let listed = text!(*test, " is listed by the required targets ", targets);
@@ -1076,7 +1075,7 @@ impl Catalog<'_> {
             }
         };
         let listed = || text!(*test, " is listed for the target ", place.target);
-        let origin = match self.origin(place, holder)? {
+        let origin = match self.origin(place)? {
             Read::From(origin) => Some(origin),
             Read::Nothing => None,
             Read::Cases(origin) => {
@@ -1154,7 +1153,7 @@ impl Catalog<'_> {
         if let Some(outcome) = self.runner_text(test, job)? {
             return Ok(Some(outcome));
         }
-        let (place, holder) = match resolved {
+        let place = match resolved {
             Resolved::Unplaced => return Ok(None),
             Resolved::Case => {
                 let package = if job == KANI {
@@ -1181,13 +1180,12 @@ impl Catalog<'_> {
                     .item_text(test, krate, Origin::Library, builds)
                     .map(Some);
             }
-            Resolved::Holder(place) => (place, true),
-            Resolved::Target(place) | Resolved::Lane(place) => (place, false),
             Resolved::Shared(..) | Resolved::Foreign(_) | Resolved::NoLibrary(_) => {
                 return Ok(None);
             }
+            Resolved::Holder(place) | Resolved::Target(place) | Resolved::Lane(place) => place,
         };
-        Ok(match self.origin(place, holder)? {
+        Ok(match self.origin(place)? {
             Read::From(origin) => Some(self.item_text(test, place.krate, origin, builds)?),
             Read::Nothing | Read::Cases(_) => Some(Text::default()),
             Read::Refused(_) => None,
@@ -1201,12 +1199,11 @@ impl Catalog<'_> {
     ///
     /// The faults of [`Self::origin`] for the place.
     fn runs_cases(&mut self, resolved: &Resolved<'_>) -> Result<bool, Fault> {
-        let (place, holder) = match resolved {
-            Resolved::Holder(place) => (*place, true),
-            Resolved::Target(place) | Resolved::Lane(place) => (*place, false),
+        let place = match resolved {
+            Resolved::Holder(place) | Resolved::Target(place) | Resolved::Lane(place) => *place,
             _ => return Ok(false),
         };
-        Ok(matches!(self.origin(place, holder)?, Read::Cases(_)))
+        Ok(matches!(self.origin(place)?, Read::Cases(_)))
     }
 
     fn record(
