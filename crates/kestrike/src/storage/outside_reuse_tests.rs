@@ -152,12 +152,12 @@ fn a_miniature_keeps_a_hit_member_past_newer_ones_where_the_recency_count_drops_
     let (mut small, mut sketch) = (Small::new(1.0, 0, &[3]), Sketch::new(1.0, 0, &[3]));
     small.count();
     sketch.count();
-    for key in [1, 2, 3, 1, 4, 2, 5, 1] {
+    for key in [1, 2, 3, 1, 4, 2, 5, 1, 2] {
         small.record(key, 1);
         sketch.record(key, 1);
     }
-    assert_eq!((small.read()[0].1 * 8.0).round() as u64, 2);
-    assert_eq!(fits(&sketch, 8), [1]);
+    assert_eq!((small.read()[0].1 * 9.0).round() as u64, 3);
+    assert_eq!(fits(&sketch, 9), [2]);
 }
 
 #[test]
