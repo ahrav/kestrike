@@ -529,10 +529,13 @@ stream's output whole in the table's order, the first stream's as it is
 written, and runs the judge over the joined listings, the streams' output as
 it printed it, in
 the table's order, and the suite's status. A listing holds the targets of
-`kestrike-tools` first, so where a run holds more than one cause of a refusal
-the judge can name another of them first than it would for one command;
-where the judge credits the run, its report is one command's, and the closing
-line is where the two listings' statuses are too.
+`kestrike-tools` first. Where every stream passes and the judge credits the
+run, its report is one command's, and the closing line is where the two
+listings' statuses are too. A run that the judge refuses is refused under
+either order of its listings. Its report holds the targets that the judge had
+reached in the joined order, so it can differ from one command's; and where
+the run holds more than one cause of a refusal, the judge can name another of
+them first, with that cause's code, than it would for one command.
 
 Each call of a stream that starts test programs through Cargo, which is each
 but the two `--doc` calls, carries a Cargo runner word that names the tools

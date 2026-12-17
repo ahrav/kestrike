@@ -51,10 +51,13 @@
 //!    its standard input. Once the judgment returns, the tool writes the judge's report to
 //!    standard output as one line, and the judge's diagnostic lines to standard error. A listing holds
 //!    the targets of `kestrike-tools` ahead of every other package's, which is not the order of one
-//!    `cargo test --workspace`: where a run holds more than one cause of a refusal, the judge can name
-//!    another of them first than it would for one command. Where the judge credits the run, its report
+//!    `cargo test --workspace`. Where every stream passes and the judge credits the run, its report
 //!    equals one command's over the same listings and outcomes, and the closing line equals one
-//!    command's where the two listings' statuses do too.
+//!    command's where the two listings' statuses do too. A run that the judge refuses is refused
+//!    under either order of its listings. Its report holds the targets that the judge had reached in
+//!    the joined order, so it can differ from one command's; and where the run holds more than one
+//!    cause of a refusal, the judge can name another of them first, with that cause's code, than it
+//!    would for one command.
 //!
 //! The two calls of the build step, of a row and of a listing form a chain: the second call runs whatever
 //! the first ended with, and the chain's status is the first of the two that is above 0.

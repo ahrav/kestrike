@@ -1929,6 +1929,58 @@ fn a_joined_listing_that_lacks_a_declared_target_is_refused_by_the_judge() {
     );
 }
 
+/// A run that holds two causes of a refusal is refused for the one the judge reaches first in the joined
+/// listing, which holds the targets of `kestrike-tools` ahead of every other package's. Every Cargo
+/// call ends 0 here. The listing of the tools package's doc tests names one test twice, with a count
+/// that agrees with its lines, and the listing of the library target `kestrike`, an ordinary target of
+/// another package, lacks its count line. The judge reads the doc tests of `kestrike-tools` first and
+/// refuses the run for the repeated name, an inventory mismatch, its code 1: the run is not credited,
+/// and the tool ends 1 behind the closing line that names that status. One command's listing holds
+/// every ordinary target ahead of the doc tests, so its judge would reach the missing count line
+/// first: this case holds what the tool names and compares the refusal with no other run's.
+#[test]
+fn a_run_with_two_causes_of_a_refusal_is_refused_for_the_one_the_joined_listing_holds_first() {
+    let doc = "doc:kestrike_tools";
+    let case = Case::new();
+    let mut planned = passing();
+    let targets = workspace(committed());
+    let mut tools = run_by(&targets, &["tools", "library", "library-doc"]);
+    let (_, runnable, _) = tools
+        .iter_mut()
+        .find(|(target, _, _)| target == doc)
+        .expect("the tools package has doc tests");
+    let repeated = runnable[0].clone();
+    runnable.push(repeated.clone());
+    planned.step("list-tools").chunks = listing(&tools, false);
+    let others = run_by(&targets, &["others", "others-doc"]);
+    let at = others
+        .iter()
+        .position(|(target, _, _)| target == LIBRARY)
+        .expect("the library is a target of the second selection");
+    let counted = &mut planned.step("list-others").chunks[2 * at + 1];
+    let names = counted
+        .text
+        .rsplitn(4, '\n')
+        .last()
+        .expect("the chunk holds lines")
+        .to_owned();
+    counted.text = names;
+    assert!(!counted.text.contains("benchmarks"));
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 1, "{}", ended.err);
+    let judged = report(&planned, &ended.out);
+    let reason = format!("--list lists ['{repeated}'] twice in {doc}");
+    assert_eq!(field(&judged, &["credited"]), &Value::Bool(false));
+    assert_eq!(word(field(&judged, &["reason"])), reason);
+    assert_eq!(line(field(&judged, &["code"])), "1");
+    assert!(ended.err.contains(&format!("select-tests: {reason}\n")));
+    assert!(
+        ended.err.ends_with(&closing(1, [0, 0, 0, 1])),
+        "{}",
+        ended.err
+    );
+}
+
 /// Standard output holds the build step's text, then each stream's text whole in the table's order, each
 /// with what its test programs wrote to standard error behind it, then the report. Here the first stream
 /// prints nothing until the two others have ended, by a mark that each row's last call makes at its end.
