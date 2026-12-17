@@ -1,11 +1,12 @@
 //! The cases exercise warm-volume host startup with a fresh [`DaemonClock`] reader per start.
 //!
-//! A warm load samples the clock once. The reader trusts a snapshot only if the writer's `as_of` is at or after reader construction. [`under`] constructs each stage's reader after recovery and before bring-up, then advances the host's monotonic clock by [`ROUND_NS`] per round. [`supervised`] retries after backoff until a start reaches `Live`.
+//! A warm load samples the clock once. The reader trusts a snapshot only if the writer's `as_of` is at or after reader construction. [`under`] constructs each stage's reader after recovery and before bring-up, then advances the host's monotonic clock by [`ROUND_NS`] per round. [`supervised`] retries after backoff until a start reaches `Live`. The `control_` cases use [`unwaited`] to attach immediately.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
+use crate::host::serve::CLOCK_WAIT_OFF;
 use crate::host::serve::loop_tests::{
     FALLEN, PROVIDER, ROUND_LIMIT, ROUND_START, ROUND_US, TRUSTED, staged_reading_on,
 };
@@ -101,6 +102,19 @@ fn under<R>(now: &HostClock, writer: Writer, lead_ns: u64, body: impl FnOnce() -
         fallen: FALLEN.with(|fallen| fallen.borrow().clone().unwrap_or_default()),
     };
     (ran, seen)
+}
+
+/// Runs `body` with [`CLOCK_WAIT_OFF`] set.
+fn unwaited<R>(body: impl FnOnce() -> R) -> R {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            CLOCK_WAIT_OFF.set(false);
+        }
+    }
+    let _cleared = Cleared;
+    CLOCK_WAIT_OFF.set(true);
+    body()
 }
 
 /// A writer of `period_ns` whose next update lands `gap_ns` behind the instant `now` reads.
@@ -213,14 +227,14 @@ fn stopped(seed: u64) -> (Left, Based) {
 const FLOOR: &str = "Held(Cause) after LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoWriterUpdate";
 
 #[test]
-fn a_warm_start_that_samples_inside_the_reader_s_floor_is_held_for_the_clock_and_writes_no_device_byte()
+fn control_a_warm_start_that_samples_inside_the_reader_s_floor_is_held_for_the_clock_and_writes_no_device_byte()
  {
     let (left, based) = stopped(1);
     let volume = (copied_store(&left.store), copied_media(&left.media));
     let now: HostClock = Arc::new(AtomicU64::new(BOOTED_NS));
     let before = (stored_record(&volume.0), volume.1.borrow().clone());
     let writer = writer_ahead(&now, SECOND_NS, SECOND_NS / 2, TICK_NS);
-    let start = || restart(&volume.0, &volume.1);
+    let start = || unwaited(|| restart(&volume.0, &volume.1));
     let (opened, seen) = under(&now, writer, 0, start);
     assert!(matches!(opened, Opened::Short { .. }), "{opened:?}");
     assert_eq!(seen.fallen, [FLOOR], "{seen:?}");
@@ -241,17 +255,17 @@ fn a_warm_start_that_samples_inside_the_reader_s_floor_is_held_for_the_clock_and
 }
 
 #[test]
-fn each_restart_of_the_supervisor_meets_the_floor_of_its_own_reader() {
+fn control_each_restart_of_the_supervisor_meets_the_floor_of_its_own_reader() {
     let (left, based) = stopped(2);
     let volume = (copied_store(&left.store), copied_media(&left.media));
     let now: HostClock = Arc::new(AtomicU64::new(BOOTED_NS));
     let writer = writer_ahead(&now, SECOND_NS, SECOND_NS / 2, TICK_NS);
     let attempts = stored_record(&volume.0).attempts;
-    let run = supervised(&volume, &now, writer, 0, 12);
+    let run = unwaited(|| supervised(&volume, &now, writer, 0, 12));
     assert_eq!(run.starts, 12, "{run:?}");
     assert_eq!(run.held.get(FLOOR), Some(&12), "{run:?}");
     assert_eq!(stored_record(&volume.0).attempts, attempts + 12);
-    let run = supervised(&volume, &now, writer, SECOND_NS, 12);
+    let run = unwaited(|| supervised(&volume, &now, writer, SECOND_NS, 12));
     assert_eq!((run.starts, run.held.len()), (1, 0), "{run:?}");
     let served = run.live.expect("the start reached Live");
     let (prefix, marks) = judged(&left, &based.held, &served);
@@ -271,16 +285,74 @@ fn rolled_under(now: &HostClock, writer: Writer) -> (Left, Based, (Shared, Media
 }
 
 #[test]
-fn the_start_behind_a_roll_is_held_for_the_floor_of_its_reader() {
+fn control_the_start_behind_a_roll_is_held_for_the_floor_of_its_reader() {
+    let now: HostClock = Arc::new(AtomicU64::new(BOOTED_NS));
+    let writer = writer_ahead(&now, SECOND_NS, SECOND_NS / 2, TICK_NS);
+    let (_, _, volume) = rolled_under(&now, writer);
+    let run = unwaited(|| supervised(&volume, &now, writer, 0, 8));
+    assert_eq!(run.held.get(FLOOR), Some(&8), "{run:?}");
+}
+
+#[test]
+fn a_bring_up_that_waits_for_its_provider_opens_warm_at_its_first_start() {
+    let (left, based) = stopped(1);
+    let volume = (copied_store(&left.store), copied_media(&left.media));
+    let now: HostClock = Arc::new(AtomicU64::new(BOOTED_NS));
+    let attempts = stored_record(&volume.0).attempts;
+    let writer = writer_ahead(&now, 2 * SECOND_NS, SECOND_NS, TICK_NS);
+    let (opened, seen) = under(&now, writer, 0, || restart(&volume.0, &volume.1));
+    let Opened::Live { served, .. } = opened else {
+        panic!("{opened:?} {seen:?}");
+    };
+    let (prefix, marks) = judged(&left, &based.held, &served);
+    assert_eq!((prefix, marks), (Some(left.acked.len()), Vec::new()));
+    assert_eq!(stored_record(&volume.0).attempts, attempts + 1);
+    let trusted = |(_, trust): &&(u64, Trust)| *trust == Trust::Trusted;
+    let first = seen.reads.iter().find(trusted).expect("a trusted reading");
+    let waited = first.0 - seen.constructed;
+    assert!(
+        (SECOND_NS..SECOND_NS + TICK_NS + ROUND_NS).contains(&waited),
+        "the wait ends at the writer's next update: {waited}"
+    );
+}
+
+#[test]
+fn the_start_behind_a_roll_waits_for_its_provider_and_serves_the_whole_ledger() {
     let now: HostClock = Arc::new(AtomicU64::new(BOOTED_NS));
     let writer = writer_ahead(&now, SECOND_NS, SECOND_NS / 2, TICK_NS);
     let (left, based, volume) = rolled_under(&now, writer);
     let run = supervised(&volume, &now, writer, 0, 8);
-    assert_eq!(run.held.get(FLOOR), Some(&8), "{run:?}");
-    let run = supervised(&volume, &now, writer, SECOND_NS, 8);
+    assert_eq!((run.starts, run.held.len()), (1, 0), "{run:?}");
     let served = run.live.expect("the start reached Live");
     let (prefix, marks) = judged(&left, &based.held, &served);
     assert_eq!((prefix, marks), (Some(left.acked.len()), Vec::new()));
+}
+
+const ORDER: &str = "Held(Cause) after LoadRefusal::Unrestorable cause=Clock reason=WriterOrder sub_reason=UnorderedWriter";
+
+#[test]
+fn a_bring_up_under_a_provider_that_never_trusts_ends_held_behind_its_wait() {
+    let (left, _) = stopped(1);
+    let volume = (copied_store(&left.store), copied_media(&left.media));
+    let now: HostClock = Arc::new(AtomicU64::new(BOOTED_NS));
+    let media = volume.1.borrow().clone();
+    let writer = Writer {
+        ordered: false,
+        ..writer_ahead(&now, SECOND_NS, SECOND_NS / 2, TICK_NS)
+    };
+    let (opened, seen) = under(&now, writer, 0, || restart(&volume.0, &volume.1));
+    assert!(matches!(opened, Opened::Short { .. }), "{opened:?}");
+    assert_eq!(seen.fallen, [ORDER], "{seen:?}");
+    let waited = seen.reads.last().expect("a reading").0 - seen.constructed;
+    let bound = crate::host::serve::CLOCK_WAIT_US * 1_000;
+    assert!(
+        (bound..bound + SECOND_NS / 100).contains(&waited),
+        "the wait ends at its bound: {waited}"
+    );
+    assert!(
+        *volume.1.borrow() == media,
+        "the held start wrote the device"
+    );
 }
 
 /// A same-host restart whose volume clock repeats `reading`, with the fallback's answers where it ended short of

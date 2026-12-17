@@ -234,12 +234,13 @@ pub(crate) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
     }
 }
 
-/// A turn clock that ticks `control`'s device once per owner poll and fails the test past 4,000 polls.
+/// A turn clock that ticks `control`'s device once per owner poll and fails the test past 50,000 polls, above the
+/// 40,000 polls a bring-up waits for a provider that never reads trusted.
 pub(crate) fn turns(control: &SimControl) -> impl FnMut() -> u64 {
     let turn = Cell::new(0_u64);
     move || {
         turn.set(turn.get() + 1);
-        assert!(turn.get() < 4_000, "the bootstrap never ended");
+        assert!(turn.get() < 50_000, "the bootstrap never ended");
         control.tick(64);
         turn.get() * 100
     }

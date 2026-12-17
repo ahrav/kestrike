@@ -305,6 +305,12 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
+    let mut attachment = attachment;
+    // A restart or a takeover hands the attach a warm source exactly where its named record names a checkpoint.
+    let warm = |read: &Read<ShardRecord>| read.value().checkpoint.is_some();
+    if tenure.named.as_ref().is_some_and(warm) {
+        await_clock(&mut *attachment.clock, &mut now_us);
+    }
     let mut owner = start_up(
         gate,
         tenure,
@@ -619,6 +625,33 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 
 pub const SINGLE_REACH_FOREIGN: &str =
     "serve: a single-reach tenure found a foreign format and requests no flip";
+
+/// The longest span of the turn clock a bring-up over a warm source waits for its provider's first trusted reading.
+pub const CLOCK_WAIT_US: u64 = 4_000_000;
+
+#[cfg(test)]
+thread_local! {
+    /// While set, [`bring_up`] starts its attach with no wait for the provider.
+    pub(crate) static CLOCK_WAIT_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// CLOCK-BEFORE-LOAD: reads `clock` once a turn until a reading is trusted or [`CLOCK_WAIT_US`] of the turn clock
+/// passed behind the first reading. A warm load takes one sample of the provider and refuses for the clock where
+/// that sample is untrusted, and a provider can distrust every snapshot older than its own construction.
+fn await_clock(clock: &mut dyn PhysicalClock, now_us: &mut impl FnMut() -> u64) {
+    #[cfg(test)]
+    if CLOCK_WAIT_OFF.get() {
+        return;
+    }
+    let mut began = None;
+    while clock.read().trust != crate::storage::Trust::Trusted {
+        let now = now_us();
+        let began = *began.get_or_insert(now);
+        if now.saturating_sub(began) >= CLOCK_WAIT_US {
+            return;
+        }
+    }
+}
 
 /// Returns the owner unpolled; [`turn_up`]
 /// judges an end short of `Live` by the `(g, owner, E)` of the owner's tenure. A storage whose facade is already
