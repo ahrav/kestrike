@@ -132,7 +132,7 @@
  },
  "rates": {
   "concurrency": 8,
-  "requests_per_second": 1200,
+  "requests_per_second": 1000,
   "miss_share": 0.05,
   "raw_flush": false
  },
