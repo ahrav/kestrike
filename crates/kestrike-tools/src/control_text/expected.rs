@@ -80,7 +80,7 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
         return ExpectedPanic::Unreadable;
     }
     let floor = shebang_end(source).min(header);
-    let mut said = outer_attributes(&code[floor..], header - floor)
+    let mut said = outer_attributes(&source[floor..], &code[floor..], header - floor)
         .into_iter()
         .filter_map(|span| attribute(source, code, floor + span.start..floor + span.end));
     match (said.next(), said.next()) {
@@ -130,13 +130,21 @@ fn macro_call(head: &str) -> bool {
     name.is_some_and(|name| name.trim_end_matches(blank).ends_with(is_xid_continue))
 }
 
-/// The span of each outer attribute of the run that ends at `at` in `code`, the nearest first.
-/// An inner attribute, and every other code, ends the run.
-fn outer_attributes(code: &str, mut at: usize) -> Vec<Range<usize>> {
+/// Each string and char literal of `source`, as its kind and its span there. The mask blanks a
+/// literal as it blanks a comment, so a gap of the masked code can hold either.
+fn literals(source: &str) -> impl Iterator<Item = (Lexeme, usize, usize)> {
+    let lexemes = rust_text::lexemes(source).into_iter();
+    lexemes.filter(|(kind, ..)| *kind != Lexeme::Comment)
+}
+
+/// The span of each outer attribute of the run that ends at `at` in `code`, the masked code of
+/// `source`, the nearest first. White space and comments between two attributes are passed
+/// over. An inner attribute, a literal and every other code end the run.
+fn outer_attributes(source: &str, code: &str, mut at: usize) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     loop {
         let end = code[..at].trim_end_matches(blank).len();
-        if !code[..end].ends_with(']') {
+        if !code[..end].ends_with(']') || literals(&source[end..at]).next().is_some() {
             return found;
         }
         let Some(open) = pair(code.as_bytes(), end - 1) else {
@@ -212,7 +220,10 @@ fn names(code: &str) -> bool {
 }
 
 /// What the attribute at `span` says, and `None` where it does not name `should_panic`: the
-/// bare attribute names no text, and every shape other than [`SHAPE`] is unreadable.
+/// bare attribute names no text, and every shape other than [`SHAPE`] is unreadable. The one
+/// literal of an attribute that names a text is a string in the place of the value, which the
+/// compiler decodes as `cfg_value` does; a literal at another place of the attribute, which the
+/// mask shows as a gap, makes it unreadable.
 fn attribute(source: &str, code: &str, span: Range<usize>) -> Option<ExpectedPanic> {
     let written = &code[span.clone()];
     if !names(written) {
@@ -221,25 +232,15 @@ fn attribute(source: &str, code: &str, span: Range<usize>) -> Option<ExpectedPan
     let Some(found) = SHAPE.captures(written) else {
         return Some(ExpectedPanic::Unreadable);
     };
-    let Some(value) = found.get(1) else {
-        return Some(ExpectedPanic::NoText);
-    };
-    let value = &source[span.start + value.start()..span.start + value.end()];
-    Some(literal(value).map_or(ExpectedPanic::Unreadable, ExpectedPanic::Text))
-}
-
-/// The text of the one string literal that stands in `value` beside comments and white space,
-/// as the compiler decodes it. `value` is a part of a source that its masked code blanks whole,
-/// so it holds comments, literals and white space alone.
-fn literal(value: &str) -> Option<String> {
-    let mut literals = rust_text::lexemes(value)
-        .into_iter()
-        .filter(|(kind, ..)| *kind != Lexeme::Comment);
-    let (Lexeme::String, start, end) = literals.next()? else {
-        return None;
-    };
-    if literals.next().is_some() {
-        return None;
-    }
-    cfg_value(&value[start..end])
+    let own = &source[span];
+    let mut held = literals(own);
+    Some(match (found.get(1), held.next(), held.next()) {
+        (None, None, _) => ExpectedPanic::NoText,
+        (Some(value), Some((Lexeme::String, start, end)), None)
+            if value.start() <= start && end <= value.end() =>
+        {
+            cfg_value(&own[start..end]).map_or(ExpectedPanic::Unreadable, ExpectedPanic::Text)
+        }
+        _ => ExpectedPanic::Unreadable,
+    })
 }

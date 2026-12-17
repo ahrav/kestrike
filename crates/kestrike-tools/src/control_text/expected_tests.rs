@@ -219,6 +219,31 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "a second literal behind the comma",
+            "#[should_panic(expected = \"a text\", \"more\")]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "a char literal behind the comma",
+            "#[should_panic(expected = \"a text\", 'm')]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "one literal, behind the comma and outside the value's place",
+            "#[should_panic(expected = , \"a text\")]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "a literal beside the bare word",
+            "#[should_panic \"a text\"]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "above a literal, which ends the run as other code does",
+            "#[should_panic(expected = \"a text\")]\n\"between\"\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
+        (
             "a literal that does not decode",
             "#[should_panic(expected = \"a \\q text\")]\n#[test]\nfn t() {}\n",
             Unreadable,
