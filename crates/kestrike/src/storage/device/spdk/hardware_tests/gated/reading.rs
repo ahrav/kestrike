@@ -1059,6 +1059,10 @@ pub(crate) struct Under<'u> {
     /// The cap the road stands under: the count the start's words admit on the kernel's road, and the
     /// capacity of the capped driver the owner attached on the other.
     pub(crate) cap: u64,
+    /// The record the start's earlier reading stated, by its writer and the digest of its bytes, where this
+    /// is the second road behind one that stated a record: the reading replays that record alone, and a
+    /// record that stands in its place counts as one that did not replay.
+    pub(crate) stated: Option<&'u (u64, String)>,
 }
 
 /// `taken` makes one reading for the start and by the road of `under`: it replays the writes record of `dir`,
@@ -1081,7 +1085,15 @@ pub(crate) fn taken(
     read: impl FnOnce(&[Judged]) -> Observed,
 ) -> Result<Report, Unpublished> {
     let (by, road) = (under.by, under.road);
-    let replayed = record(dir, by, under.cap);
+    let replayed = record(dir, by, under.cap).and_then(|replay| {
+        let own = (replay.header.ordinal, replay.sha256.clone());
+        match under.stated.is_none_or(|stated| *stated == own) {
+            true => Ok(replay),
+            false => Err(format!(
+                "{WRITES} is not the record the start's reading through the kernel's node replayed"
+            )),
+        }
+    });
     let (stated, counts, ((whole, by_piece), same), profiles, observed) = match replayed {
         Ok(replay) => {
             let observed = match replay.judged.is_empty() {
@@ -1438,17 +1450,38 @@ impl Prebind {
             })
         };
         let (road, cap) = (Road::Kernel, self.bytes);
-        told_of(&taken(dir, &Under { by: &by, road, cap }, read));
+        let under = Under {
+            by: &by,
+            road,
+            cap,
+            stated: None,
+        };
+        told_of(&taken(dir, &under, read));
     }
 }
 
 /// A reading owed through the driver a start's owner attaches: that start's report stands, made through the
-/// kernel's node by the start whose start record stands, with no piece failed and something unread. `turn`
+/// kernel's node by the start whose start record stands, with no piece failed and something unread, over
+/// the writes record that still stands. `turn`
 /// runs between two looks for a read's completion, with that read outstanding.
 pub(crate) struct Owed {
     dir: PathBuf,
     by: Start,
+    /// The record the report through the kernel's node states it replayed, by its writer and the digest of
+    /// its bytes: the reading through the driver replays that record alone. `None` where that report states
+    /// none, its record not having replayed.
+    stated: Option<(u64, String)>,
     pub(crate) turn: Box<dyn Fn()>,
+}
+
+/// `recorded_as` is the writes record that stands in `dir` as a report states one: the start its header
+/// states and the SHA-256 of its bytes. `None` where no record stands, where it does not read inside
+/// [`RECORD_LIMIT`] bytes, and where its first line is no header.
+fn recorded_as(dir: &Path) -> Option<(u64, String)> {
+    let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT).ok()??;
+    let line = bytes.split_inclusive(|byte| *byte == b'\n').next()?;
+    let header = Header::parse(std::str::from_utf8(line).ok()?)?;
+    (bytes.len() <= RECORD_LIMIT).then(|| (header.ordinal, sha256_of(&bytes)))
 }
 
 /// `owed` returns the reading the owner of the start `by` makes through its driver. It returns `None` where no
@@ -1457,14 +1490,24 @@ pub(crate) struct Owed {
 /// failed, and where it left nothing unread. A report that another start of the same ordinal left states
 /// another start record's digest: it owes this start nothing, as the check passes no such report, so a start
 /// that ran no bind step gets no reading on the word of an earlier start's.
+///
+/// It returns `None` as well where the report states a writes record, by its writer and the digest of its
+/// bytes, and that is not the record that stands. No command of the cell writes the record between a
+/// start's bind step and its owner's adapter, so a record that changed between the two roads is none the
+/// second road may read in the first one's place: the report of the first road stands, with what it left
+/// unread, and no passing report replaces it.
 pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
     let report = standing(dir).ok().flatten()?;
     let kernel = report.by == *by && report.road == Road::Kernel;
     let launch = launched(dir, by.ordinal);
     let own = launch.is_some() && report.started == launch;
-    (kernel && own && report.observed.failed.is_none() && report.unread()).then(|| Owed {
+    let stated = report.writer.zip(report.writes.clone());
+    let stands = stated.is_none() || recorded_as(dir) == stated;
+    let unread = report.observed.failed.is_none() && report.unread();
+    (kernel && own && stands && unread).then(|| Owed {
         dir: dir.to_path_buf(),
         by: by.clone(),
+        stated,
         turn: Box::new(std::hint::spin_loop),
     })
 }
@@ -1634,8 +1677,13 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
                 observed(&mut driven, settled)
             };
             let guard = AbortOnUnwind;
-            let (by, road) = (&owed.by, Road::Attach);
-            told_of(&taken(&owed.dir, &Under { by, road, cap }, read));
+            let under = Under {
+                by: &owed.by,
+                road: Road::Attach,
+                cap,
+                stated: owed.stated.as_ref(),
+            };
+            told_of(&taken(&owed.dir, &under, read));
             drop(guard);
         }
         capped

@@ -340,7 +340,12 @@ behind its reading, by its bind's refusal, with the report stating the pieces un
 The owner of a start whose reading left something unread finds its own start's report with no piece failed,
 and takes the second road ahead of the cache's first command. The report is that start's own only where it
 states the digest of the start record that stands for the start; a report that another start of the same
-ordinal left owes nothing. A start that reuses a standing bind runs no
+ordinal left owes nothing. Where the report states a writes record, the owner takes the second road only
+while that record stands, by the start its header states and the digest of its bytes, and the second road
+replays that record alone: no command of the cell writes the record between a start's bind step and its
+owner's adapter, so a record that changed between the two roads leaves the first road's report standing with
+what it left unread, or a report of the second road that states the record as not the first road's. A start
+that reuses a standing bind runs no
 bind step and reads nothing, and its owner then owes no reading.
 
 At this tree the second road gives no read on a cell. The gated connect starts the device rig's driver under

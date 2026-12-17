@@ -640,7 +640,13 @@ fn taken(
     read: impl FnOnce(&[Judged]) -> Observed,
 ) -> Result<Report, Unpublished> {
     let cap = u64::MAX;
-    reading::taken(dir, &Under { by, road, cap }, read)
+    let under = Under {
+        by,
+        road,
+        cap,
+        stated: None,
+    };
+    reading::taken(dir, &under, read)
 }
 
 /// A report of the start 2 through the kernel's node over the record of nine settled pieces: `read` of them
@@ -3974,6 +3980,95 @@ fn the_attached_road_refuses_a_record_with_a_line_past_the_capacity_of_the_owner
     assert!(why.contains(&stated), "{why}");
     let (result, _) = checked(dir, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD));
+}
+
+/// The attached road reads the writes record the kernel road's report states, and no other. No command of
+/// the cell writes the record between a start's bind step and its owner's adapter, so a record that
+/// changed between the two roads is none the second road may read in the first one's place. The record
+/// here is cut back to its header and its attach line behind the kernel road's report, which states every
+/// piece unread. Cut ahead of the owner's look at what it owes, the owner owes no reading through its
+/// driver: the kernel road's report stands as it was and the tenure publishes no report over it. Cut behind
+/// that look, the reading through the driver refuses the record and its report states why, with no piece
+/// read. Either way the check reads `check:reading`. Read through the driver, the cut record would settle
+/// nothing, and its report of no piece to read would pass.
+#[test]
+fn a_record_cut_back_between_the_two_roads_leaves_the_kernel_road_s_report_and_no_passing_one() {
+    for behind in [false, true] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let (settled, doubled) = interrupted(&setup, &mut rig);
+        let dir = setup.state.as_path();
+        let scratch = Scratch::new();
+        let host = hosted(&scratch);
+        let medium = rig.media.borrow().clone();
+        let refusing = prebind(&host, &medium, Fault::Refused);
+        bound(&setup, &scratch, &host, Some(refusing));
+        let kernel = standing(dir).unwrap().expect("the start's report");
+        let unread = (kernel.road, kernel.settled, kernel.observed.read);
+        assert_eq!(unread, (Road::Kernel, settled.len() as u64, 0));
+        let owes = |dir: &Path| recorded(&base(dir), 2, Armed::Later(HELD, 1)).unwrap();
+        let ahead = owes(dir);
+        assert!(matches!(ahead, Arming::Owed(_)), "the reading is owed");
+        // The record's first two lines: its header and the line of its one attach.
+        let whole = std::fs::read(dir.join(WRITES)).unwrap();
+        let kept: Vec<&[u8]> = (whole.split_inclusive(|byte| *byte == b'\n'))
+            .take(2)
+            .collect();
+        let cut = kept.concat();
+        let stated = replay(&cut).unwrap();
+        let counts = (stated.judged.len(), stated.profiles.len());
+        assert_eq!(counts, (0, 1), "a header and an attach line settle nothing");
+        std::fs::write(dir.join(WRITES), &cut).unwrap();
+        let arming = match behind {
+            true => ahead,
+            false => owes(dir),
+        };
+        let mut rig = rebooted(&rig, &fresh);
+        let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
+        let (attached, ticked) = (Rc::clone(&devices), Rc::clone(&devices));
+        rig.watch = Some(Box::new(move |control| {
+            attached.borrow_mut().extend(control.cloned());
+        }));
+        let arming = match arming {
+            Arming::Owed(mut owed) => {
+                owed.turn = Box::new(move || {
+                    for control in ticked.borrow().iter() {
+                        control.tick(u32::MAX);
+                    }
+                });
+                Arming::Owed(owed)
+            }
+            other => other,
+        };
+        let run = Run {
+            pattern: super::commands::counted(&acts()),
+            ..Run::of(2)
+        };
+        let (second, _) = hold::tenured(&mut rig, doubled, arming, By(&setup, run));
+        assert_ne!(second.open, Opened::Refused, "{second:?}");
+        let stands = standing(dir).unwrap().expect("a report");
+        match behind {
+            false => assert_eq!(
+                stands, kernel,
+                "the kernel road's report stands, with its pieces unread"
+            ),
+            true => {
+                let read = (stands.road, stands.writer, stands.observed.read);
+                assert_eq!(read, (Road::Attach, None, 0), "{stands:?}");
+                let why = stands.observed.unread.as_deref().expect("the reason");
+                let other = "is not the record the start's reading through the kernel's node";
+                assert!(why.contains(other), "{why}");
+            }
+        }
+        let (result, _) = checked(dir, None, &passing_cell());
+        let cut = match behind {
+            true => "behind the owner's look",
+            false => "ahead of it",
+        };
+        assert_eq!(verdict(&result), (false, UNREAD), "cut {cut}");
+    }
 }
 
 const UNWOUND: &str = "storage::device::spdk::hardware_tests::gated::reading_tests::\
