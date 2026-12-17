@@ -1287,6 +1287,40 @@ fn the_volume_s_open_part_holds_at_most_the_commands_of_the_case_s_queue_in_flig
     }
 }
 
+/// A row of the volume's open part takes the commands of its class at the header's block and transfer, and the
+/// raw volume case starts it only where the queue has a free entry for each of them. At the fixture's transfer
+/// of 256 KiB every class takes one command; at a transfer of 128 KiB the class of the 241,059-byte object
+/// takes two. With the first 63 open rows ended at the part's end, in a queue of 64, the rows of one command
+/// behind them are read and the first row of two commands behind them is refused at its line: 63 commands or
+/// more are held and it takes two. The same file under the fixture's transfer, where that row takes one
+/// command, is read, and so is the file of the shorter transfer with 62 rows held, whose rows of two commands
+/// start with 62 in flight.
+#[test]
+fn a_row_of_the_volume_s_open_part_takes_its_class_s_commands_of_the_queue() {
+    let whole = "\"transfer_bytes\":262144,\"large_commands\":1";
+    let split = "\"transfer_bytes\":131072,\"large_commands\":2";
+    let taken = |rows: usize, facts: &str| {
+        let text = held_open(Which::Volume, 4, rows);
+        assert!(text.contains(whole), "the fixture's facts");
+        let read = read(Which::Volume, &text.replacen(whole, facts, 1)).map(|_| ());
+        read.map_err(|refused| (refused.line, refused.reason))
+    };
+    // The first open row behind the 63 held ones whose class is the long object's, and the rows between.
+    let text = held_open(Which::Volume, 4, 63);
+    let class = |at: usize| line(&text, at).split(',').nth(4).map(str::to_owned);
+    let long = (66..3003).find(|at| class(*at).as_deref() == Some("2"));
+    let long = long.expect("a row of the long object behind the held rows");
+    assert!(long > 66, "a row of one command starts ahead of it");
+    assert_eq!(taken(63, whole), Ok(()), "each row takes one command");
+    let reason = "takes 2 commands and starts with 63 rows of the part open in flight, a command or more each, in a queue of 64 commands";
+    assert_eq!(taken(63, split), Err((long, reason.to_owned())));
+    assert_eq!(
+        taken(62, split),
+        Ok(()),
+        "62 rows in flight and a row of two commands fill the queue"
+    );
+}
+
 /// The rows of a part stand in the order they started. Two rows of a part at depth 4 that exchange their stamps,
 /// with no two rows in flight together, are refused at the second. An open row that starts in the microsecond
 /// of the row behind it is read, and one that starts a microsecond later is refused at the row behind it.

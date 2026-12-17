@@ -33,10 +33,11 @@
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
 //!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it. On the wire at
-//!   most [`SLOTS`] of its rows are in flight at a row's start, the exchanges a pinger holds at once, and on the
-//!   volume at most [`queue`] of the workload's `concurrency`: a row takes a command or more of the queue the
-//!   raw volume case asks for, and the case starts a row only where the queue has a free entry for each of its
-//!   commands.
+//!   most [`SLOTS`] of its rows are in flight at a row's start, the exchanges a pinger holds at once. On the
+//!   volume a row takes the commands of its class at the stated block and transfer, each row in flight at its
+//!   start holds a command or more, and the two together are at most [`queue`] of the workload's
+//!   `concurrency`: the raw volume case starts a row only where the queue it asks for has a free entry for
+//!   each of the row's commands.
 //! - The rate parts have the depths 1 and `concurrency`, run for `saturation_s` or longer, and hold their one
 //!   operation over the classes of their tape section in order, from its first row again behind its last; each
 //!   row is intended at its start, and at most the part's depth of rows are in flight at a row's start, a row
@@ -376,11 +377,12 @@ fn totals(workload: &Workload) -> Option<Vec<u64>> {
 
 /// Checks a header's `facts` against the ceiling run's derivation for `workload`, and the digest of the plan the
 /// case ran by against the plan the tool prints for `workload`. Returns their last member, the digest of the
-/// tape the case read.
-fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<String, String> {
+/// tape the case read, and each class's commands at the volume's stated block and transfer, which is empty
+/// for the wire.
+fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(String, Vec<u64>), String> {
     let unrounded = "belongs to a workload with an object too long to round";
     let totals = totals(workload).ok_or(unrounded)?;
-    let (planned, taped) = match which {
+    let (planned, taped, commands) = match which {
         Which::Volume => {
             if workload.raw_flush() {
                 let flushed = "belongs to a workload that asks for a flush, which the raw volume case refuses";
@@ -413,9 +415,13 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<String, Str
             if !whole || !(UNIT_BYTES..=COMMAND_MAX_BYTES).contains(&transfer) {
                 return Err(format!("states a largest transfer of {transfer} bytes"));
             }
-            let longest = totals.iter().copied().max().unwrap_or(0);
-            let rounded = longest.checked_next_multiple_of(sector).ok_or(unrounded)?;
-            let derived = rounded.div_ceil(transfer);
+            // Each class's commands: its object rounded up to the block and cut at the transfer. The longest
+            // class takes the most.
+            let cut =
+                |total: &u64| Some(total.checked_next_multiple_of(sector)?.div_ceil(transfer));
+            let cuts: Option<Vec<u64>> = totals.iter().map(cut).collect();
+            let cuts = cuts.ok_or(unrounded)?;
+            let derived = cuts.iter().copied().max().unwrap_or(0);
             if derived > COMMANDS_MAX {
                 return Err(format!(
                     "gives the longest object {derived} commands, more than the {COMMANDS_MAX} a row of the raw volume case counts"
@@ -435,7 +441,7 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<String, Str
                     "states {commands} commands for the longest object, and the derivation gives {derived}"
                 ));
             }
-            (planned, taped)
+            (planned, taped, cuts)
         }
         Which::Wire => {
             let other = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
@@ -461,7 +467,7 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<String, Str
                     "states the DATA datagrams {stated:?}, and the derivation gives {derived:?}"
                 ));
             }
-            (planned, taped)
+            (planned, taped, Vec::new())
         }
     };
     let printed = sha256::hex(plan::text(workload).as_bytes());
@@ -474,16 +480,20 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<String, Str
     }
     let taped = word(taped).filter(|stated| sha256::is_hex(stated));
     let taped = taped.ok_or("names no tape digest of 64 lowercase hexadecimal digits")?;
-    Ok(taped.to_owned())
+    Ok((taped.to_owned(), commands))
 }
 
-/// Checks a header line against `workload` and returns its seed, its commit and the digest of the tape its case
-/// read.
-fn head(
-    which: Which,
-    header: &Value,
-    workload: &Workload,
-) -> Result<(u64, String, String), String> {
+/// What an accepted header gives its parts: its seed, its commit, the digest of the tape its case read and each
+/// class's commands on the volume, as [`facts`] returns them.
+struct Head {
+    seed: u64,
+    commit: String,
+    tape_sha256: String,
+    commands: Vec<u64>,
+}
+
+/// Checks a header line against `workload` and returns what it gives the parts.
+fn head(which: Which, header: &Value, workload: &Workload) -> Result<Head, String> {
     let keys = [
         "raw",
         "kind",
@@ -509,11 +519,18 @@ fn head(
     let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
     let commit = word(built).filter(|text| text.len() == 40 && text.bytes().all(digit));
     let commit = commit.ok_or("names no commit of 40 lowercase hexadecimal digits")?;
-    facts(which, stated, workload).map(|taped| (seed, commit.to_owned(), taped))
+    let (tape_sha256, commands) = facts(which, stated, workload)?;
+    Ok(Head {
+        seed,
+        commit: commit.to_owned(),
+        tape_sha256,
+        commands,
+    })
 }
 
 /// A file whose header is read and accepted, with what the header and its workload hold the parts to: the
-/// workload's digest and the header's seed, which name the tape, the digest of the tape the case read, and the
+/// workload's digest and the header's seed, which name the tape, the digest of the tape the case read, each
+/// class's commands on the volume at the header's block and transfer, which is empty for the wire, and the
 /// workload's `concurrency` and `saturation_s`.
 pub struct Opened<R> {
     which: Which,
@@ -523,6 +540,7 @@ pub struct Opened<R> {
     seed: u64,
     commit: String,
     tape_sha256: String,
+    commands: Vec<u64>,
     concurrency: u64,
     saturation_us: u64,
 }
@@ -540,8 +558,7 @@ impl<R: BufRead> Opened<R> {
         let Some(value) = lines.value()? else {
             return Err(lines.refused("the file is empty"));
         };
-        let (seed, commit, tape_sha256) =
-            head(which, &value, workload).map_err(|reason| lines.refused(reason))?;
+        let head = head(which, &value, workload).map_err(|reason| lines.refused(reason))?;
         // The value was read from the line's bytes as UTF-8, so the text is the line as the file holds it.
         let header = String::from_utf8_lossy(&lines.line).into_owned();
         Ok(Self {
@@ -549,9 +566,10 @@ impl<R: BufRead> Opened<R> {
             lines,
             header,
             workload_sha256: workload.sha256().to_owned(),
-            seed,
-            commit,
-            tape_sha256,
+            seed: head.seed,
+            commit: head.commit,
+            tape_sha256: head.tape_sha256,
+            commands: head.commands,
             concurrency: workload.concurrency(),
             saturation_us: saturation_us(workload),
         })
@@ -651,8 +669,10 @@ impl<R: BufRead> Opened<R> {
     /// Reads the rows of the part `name`, which begins at `begin_us` and has the depth `depth`, up to its
     /// closing line, and returns them with the part's end and the largest start of a row behind its intended
     /// send. Each row is held to what `schedule` gives it and starts at or behind the row before it. A rate part
-    /// holds at most `depth` rows in flight, the wire's open part at most [`SLOTS`] and the volume's at most
-    /// [`queue`] of the workload's `concurrency`, and a part holds at most `cap` rows.
+    /// holds at most `depth` rows in flight, the wire's open part at most [`SLOTS`], and a part holds at most
+    /// `cap` rows. A row of the volume's open part starts only where the commands of its class, at the header's
+    /// block and transfer, and one command for each row in flight are no more than [`queue`] of the workload's
+    /// `concurrency`.
     fn rows(
         &mut self,
         name: &str,
@@ -665,6 +685,7 @@ impl<R: BufRead> Opened<R> {
         // The rows in flight at the most: a rate part's depth. The open part has the depth 0: on the wire its
         // rows take the pinger's slots, and on the volume a command or more each of the queue the raw volume
         // case asks for.
+        let queued = depth == 0 && self.which == Which::Volume;
         let ceiling = match (depth, self.which) {
             (0, Which::Wire) => SLOTS,
             (0, Which::Volume) => queue(self.concurrency),
@@ -697,8 +718,21 @@ impl<R: BufRead> Opened<R> {
             if start_us < started_us {
                 return Err(self.lines.refused("starts ahead of the row before it"));
             }
-            if !flight.takes(start_us, sample.end_us) {
-                let fault = format!("starts with the {ceiling} rows of the part {name} in flight");
+            // What the row takes of the ceiling at its start: on the volume's open part the commands of its
+            // class, since the case starts a row only where the queue has a free entry for each of them, and
+            // one entry elsewhere.
+            let class = usize::from(sample.class);
+            let cost = match self.commands.get(class) {
+                Some(commands) if queued => (*commands).max(1),
+                _ => 1,
+            };
+            if let Err(flying) = flight.takes(start_us, sample.end_us, cost) {
+                let fault = match cost {
+                    1 => format!("starts with the {ceiling} rows of the part {name} in flight"),
+                    _ => format!(
+                        "takes {cost} commands and starts with {flying} rows of the part {name} in flight, a command or more each, in a queue of {ceiling} commands"
+                    ),
+                };
                 return Err(self.lines.refused(fault));
             }
             started_us = start_us;
@@ -753,18 +787,24 @@ fn closing(value: &Value, name: &str, (begin_us, last_us): (u64, u64)) -> Result
 }
 
 /// The rows of a part that are in flight, by their ends: a row is in flight from its start up to its end.
-/// `ceiling` is the most rows in flight at a row's start.
+/// `ceiling` is the most a row and the rows in flight at its start take together: a count of rows, or on the
+/// volume's open part a count of the queue's commands, of which a row in flight holds one or more.
 struct Flight {
     ceiling: u64,
     ends: BinaryHeap<Reverse<u64>>,
 }
 
 impl Flight {
-    /// Takes a row that starts at `start_us`, at or behind the start of each row taken before it, and ends at
-    /// `end_us`, and returns whether fewer than the ceiling's rows were in flight at its start. A row that ended
-    /// at or ahead of `start_us` is in flight no longer: a case reads the clock for an end ahead of the clock
-    /// for the start that takes its place.
-    fn takes(&mut self, start_us: u64, end_us: u64) -> bool {
+    /// Takes a row that starts at `start_us`, at or behind the start of each row taken before it, ends at
+    /// `end_us` and takes `cost` of the ceiling at its start. A row that ended at or ahead of `start_us` is in
+    /// flight no longer: a case reads the clock for an end ahead of the clock for the start that takes its
+    /// place.
+    ///
+    /// # Errors
+    ///
+    /// The count of the rows in flight at the row's start, where they, at one each, and the row's `cost` are
+    /// more than the ceiling.
+    fn takes(&mut self, start_us: u64, end_us: u64, cost: u64) -> Result<(), u64> {
         while self
             .ends
             .peek()
@@ -772,9 +812,12 @@ impl Flight {
         {
             self.ends.pop();
         }
-        let room = (self.ends.len() as u64) < self.ceiling;
+        let flying = self.ends.len() as u64;
         self.ends.push(Reverse(end_us));
-        room
+        match flying.saturating_add(cost) <= self.ceiling {
+            true => Ok(()),
+            false => Err(flying),
+        }
     }
 }
 
