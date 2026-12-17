@@ -248,7 +248,7 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
         );
         assert_eq!(
             newlines(lane.read("doctests-call.txt")),
-            "+nightly-2026-07-27\ntest\n--locked\n--doc\n-p\nkestrike\n-p\ncampaign-supervisor\n-p\nkestrike-reconciler\n",
+            "+nightly-2026-07-27\ntest\n--locked\n--doc\n-p\nkestrike\n-p\ncampaign-supervisor\n-p\nkestrike-reconciler\n-p\nkestrike-aws\n",
             "smoke={smoke}"
         );
         let target = newlines(lane.read("doctests-call.txt.target"));

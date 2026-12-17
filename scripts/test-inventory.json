@@ -2514,6 +2514,7 @@
             "net::put_tests::an_owner_loss_after_an_accepted_submit_ends_unpublished_and_refuses_later_begins",
             "net::put_tests::an_unwound_stage_ends_the_put_on_its_next_frame",
             "net::put_tests::late_writes_after_a_cancel_drain_beside_a_healthy_get",
+            "net::put_tests::negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live",
             "net::put_tests::negative_control_a_lower_command_threshold_fails_in_the_binding_turn",
             "net::put_tests::negative_control_a_lower_copy_threshold_fails_in_the_binding_turn",
             "net::put_tests::negative_control_a_lower_wake_threshold_fails_in_the_binding_turn",
@@ -3669,6 +3670,8 @@
             "storage::device::identify_capture_tests::tile_refusal_unit_below_io_unit_refuses_the_area_of_the_nvme_cd01_profile",
             "storage::device::identify_capture_tests::unit_source_one_block_is_the_unit_the_nvme_cd01_capture_derives",
             "storage::device::identify_capture_tests::unit_source_vendor_gives_the_hdd_8061_capture_32_blocks_with_nsfeat_bit_1_cleared",
+            "storage::device::pool_replay_tests::committed_pool_traces_replay_and_reach_every_step_choice",
+            "storage::device::pool_replay_tests::negative_control_a_wrong_pool_driver_fails_at_the_step_it_changes",
             "storage::device::power_cut_tests::a_cache_bit_reads_from_the_raw_identify_page_when_its_decode_fails",
             "storage::device::power_cut_tests::a_cache_setting_waits_for_a_journaled_write_on_an_empty_queue",
             "storage::device::power_cut_tests::a_cache_setting_waits_for_a_running_step",
@@ -3928,6 +3931,7 @@
             "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees",
             "storage::device::table_tests::every_output_capacity_delivers_within_its_spare_room",
             "storage::device::table_tests::every_refusal_returns_the_same_buffer_and_owns_nothing",
+            "storage::device::table_tests::negative_control_a_cancelled_read_whose_terminal_arrived_is_not_quarantined",
             "storage::device::table_tests::negative_control_a_table_with_no_stop_calls_the_driver",
             "storage::device::table_tests::negative_control_an_accepted_submit_leaves_the_record_the_ownership_check_rejects",
             "storage::device::table_tests::negative_control_an_output_of_five_lets_the_second_poll_pick_the_stale_completion",
@@ -3988,6 +3992,9 @@
             "storage::extent::partition_tests::ib_partition_checked_transitions_aggregate_invalid_domain",
             "storage::extent::partition_tests::ib_partition_checked_transitions_conserved_domain",
             "storage::extent::partition_tests::ib_partition_checked_transitions_total_at_the_limit",
+            "storage::extent::replay_tests::a_first_fit_reservation_that_leaves_a_remainder_replays_with_its_return",
+            "storage::extent::replay_tests::committed_extent_traces_replay_and_reach_every_step_choice",
+            "storage::extent::replay_tests::negative_control_a_wrong_extent_driver_fails_at_the_step_it_changes",
             "storage::extent::summary_tests::a_join_gives_the_summary_of_the_bitmap_after_it_in_every_node_it_overlaps",
             "storage::extent::summary_tests::a_split_is_exact_when_it_answers_and_answers_every_node_the_run_covers",
             "storage::fixture_ledger_tests::every_fixture_file_matches_its_ledger_row_and_every_row_names_a_file",
@@ -3997,6 +4004,8 @@
             "storage::geometry_tests::one_byte_past_one_extent_takes_two",
             "storage::geometry_tests::the_ceiling_admits_2115_extents_and_one_byte_more_refuses",
             "storage::geometry_tests::the_geometry_matches_the_oracle_at_every_edge",
+            "storage::grace_replay_tests::committed_grace_traces_replay_against_the_grace_words",
+            "storage::grace_replay_tests::negative_control_a_wrong_grace_driver_fails_the_replay_at_its_step",
             "storage::grace_tests::the_terminal_era_poisons_admission_and_keeps_existing_pins_and_leases",
             "storage::hit_tests::a_lost_foreign_volume_refuses_publication_as_foreign",
             "storage::hit_tests::a_new_storage_and_session_over_old_device_bytes_trusts_nothing",
@@ -4134,6 +4143,8 @@
             "storage::readiness_tests::withdraw_returns_the_word_after_its_gate_pass",
             "storage::readiness_tests::withdraw_waits_for_an_open_gate_hold",
             "storage::readiness_tests::withhold_loading_moves_a_loading_word_once_and_no_other",
+            "storage::reclaim_replay_tests::committed_reclaim_traces_replay_against_a_live_storage",
+            "storage::reclaim_replay_tests::negative_control_a_wrong_reclaim_driver_fails_the_replay_at_its_step",
             "storage::record::claim_fuzz_tests::tests::a_claim_run_ends_at_the_header_the_claim_judges",
             "storage::record::claim_fuzz_tests::tests::a_maximal_claim_refuses_at_its_lengths",
             "storage::record::claim_fuzz_tests::tests::ib_record_claims_reach_each_rejection_rung",
@@ -4627,6 +4638,11 @@
             "storage::volume::authority_tests::a_report_that_ends_after_the_close_leaves_the_closed_snapshot",
             "storage::volume::authority_tests::a_report_that_times_out_after_the_close_leaves_the_closed_snapshot",
             "storage::volume::authority_tests::a_retiring_report_after_a_deposition_observation_requests_the_flip_only_for_a_live_target",
+            "storage::volume::authority_tests::a_root_read_dated_before_a_recorded_clock_fault_stays_refused_on_later_passes_of_the_report_basis",
+            "storage::volume::authority_tests::a_root_read_dated_inside_the_window_a_clock_fault_closed_is_refused_on_the_report_basis",
+            "storage::volume::authority_tests::a_root_read_stamped_before_a_report_basis_expiry_recorded_ahead_of_the_own_sample_is_refused",
+            "storage::volume::authority_tests::a_root_read_stamped_inside_a_window_a_report_timeout_or_an_unreadable_report_closed_is_refused",
+            "storage::volume::authority_tests::a_root_read_stamped_inside_the_window_is_refused_once_the_own_sample_stands_at_its_natural_end",
             "storage::volume::authority_tests::a_serving_volume_submits_no_report_while_one_is_pending",
             "storage::volume::authority_tests::a_sighting_of_a_pending_pair_after_the_absence_report_voids_it",
             "storage::volume::authority_tests::a_status_rejudge_across_a_clock_fault_takes_the_first_report_after_it",
@@ -4642,7 +4658,9 @@
             "storage::volume::authority_tests::completing_fill_outside_the_window_refuses_publication_as_closed",
             "storage::volume::authority_tests::deferrals_from_two_reports_keep_key_order_and_their_own_anchors",
             "storage::volume::authority_tests::each_lapse_verification_arm_verifies_from_a_pending_pair",
+            "storage::volume::authority_tests::negative_control_a_write_terminal_with_no_withdrawal_fails_the_withdrawn_judgment",
             "storage::volume::authority_tests::nobody_holding_beside_recorded_registrants_withdraws_with_no_flip",
+            "storage::volume::authority_tests::the_dispatcher_refuses_an_own_holder_report_that_the_judged_terminal_alone_applies",
             "storage::volume::bootstrap_tests::a_cold_attach_resets_over_a_root_that_names_history_reading_only_the_root_slots",
             "storage::volume::bootstrap_tests::a_crash_between_the_reset_writes_keeps_the_highest_root_and_the_next_attach_writes_a_higher_session",
             "storage::volume::bootstrap_tests::a_reset_that_reissues_the_highest_generation_fails_the_issuance_check",
@@ -4859,10 +4877,14 @@
             "storage::volume::sealed_sim_tests::the_one_block_facts_under_the_atomic_verdict_refuse_unit_below_io_unit",
             "storage::volume::sealed_sim_tests::the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_the_bootstrap",
             "storage::volume::sealed_sim_tests::zeroing_the_root_area_clears_a_longer_layouts_slot_b_and_the_next_cold_attach_formats",
+            "storage::volume::single_reach_gate_tests::a_clock_fault_s_second_reading_past_the_last_sample_records_the_close_there_and_becomes_the_own_sample",
             "storage::volume::single_reach_gate_tests::a_driver_that_states_reservation_limits_and_single_reach_ends_unfenced_unsupported",
+            "storage::volume::single_reach_gate_tests::a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sample",
             "storage::volume::single_reach_gate_tests::a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver",
             "storage::volume::single_reach_gate_tests::a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_reservation_arm",
             "storage::volume::single_reach_gate_tests::a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_ungated_branch",
+            "storage::volume::single_reach_gate_tests::a_record_basis_dispatcher_rejects_an_own_holder_report_in_each_state_past_the_crossing",
+            "storage::volume::single_reach_gate_tests::a_record_basis_failed_read_sent_ahead_of_the_own_sample_closes_the_window_at_that_sample_from_its_start",
             "storage::volume::single_reach_gate_tests::a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_admits_it_behind_a_naming_read",
             "storage::volume::single_reach_gate_tests::a_single_reach_driver_over_root_slots_of_arbitrary_bytes_formats_as_over_zeroed_media",
             "storage::volume::single_reach_gate_tests::a_single_reach_driver_passes_the_gate_with_the_ungated_pass_cleared",
@@ -4875,6 +4897,9 @@
             "storage::volume::single_reach_gate_tests::a_standby_over_a_driver_that_states_neither_ends_unfenced_unsupported",
             "storage::volume::single_reach_gate_tests::a_statement_that_begins_while_the_gate_s_report_is_outstanding_ends_unfenced_unsupported",
             "storage::volume::single_reach_gate_tests::a_statement_that_ends_before_the_gate_step_refuses_unsupported_with_no_medium_command",
+            "storage::volume::single_reach_gate_tests::negative_control_a_failed_read_held_to_the_own_sample_with_no_expiry_keeps_a_window_opened_at_that_sample",
+            "storage::volume::single_reach_gate_tests::negative_control_a_failed_read_stepped_at_its_own_send_time_keeps_the_window_open_past_the_own_sample",
+            "storage::volume::single_reach_gate_tests::negative_control_an_own_holder_report_stepped_as_given_stays_in_withdrawn_and_closed",
             "storage::volume::single_reach_gate_tests::negative_control_the_ungated_pass_left_set_passes_a_driver_that_states_neither",
             "storage::volume::single_reach_gate_tests::the_fence_scan_reads_field_accesses_by_token_under_nested_directories_and_refuses_a_link",
             "storage::volume::single_reach_gate_tests::the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_withdraws_it_on_a_later_tenure",
@@ -5160,7 +5185,9 @@
     "kestrike-aws": {
       "targets": [
         "doc:kestrike_aws",
-        "kestrike_aws"
+        "kestrike_aws",
+        "kestrike_owner",
+        "owner_cli"
       ],
       "required": {
         "kestrike_aws": {
@@ -5184,6 +5211,14 @@
             "wire::tests::a_certificate_from_no_trusted_root_is_refused_before_the_request",
             "wire::tests::a_send_lost_on_a_reused_connection_is_not_sent_again",
             "wire::tests::a_wire_that_sends_again_after_a_reset_fails_the_one_attempt_check"
+          ]
+        },
+        "owner_cli": {
+          "modules": [
+            "refusal"
+          ],
+          "tests": [
+            "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty"
           ]
         }
       }

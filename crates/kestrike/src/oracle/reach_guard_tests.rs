@@ -32,7 +32,7 @@ const ENDINGS: [&str; 6] = [
     "Failure",
 ];
 
-const FALSE: [&str; 7] = [
+const FALSE: [&str; 8] = [
     "test",
     "kani",
     "loom",
@@ -40,6 +40,7 @@ const FALSE: [&str; 7] = [
     "protocol_contract",
     "verus_keep_ghost",
     "miri",
+    "kestrike_lab",
 ];
 
 const KEYS: [&str; 8] = [
