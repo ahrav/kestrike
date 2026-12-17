@@ -1,5 +1,6 @@
-//! The rows of [`Reader::expected_panic`]. Each source is the root of a crate `k`, and the answer
-//! is what the attributes of the `fn t` the reader selects there say.
+//! The rows and cases of [`Reader::expected_panic`]. Each row's source is the root of a crate
+//! `k`, and its answer is what the attributes of the `fn t` the reader selects there say. The
+//! case of the scope that holds the item plants crates and roots of its own.
 
 use std::ffi::OsStr;
 use std::fs;
