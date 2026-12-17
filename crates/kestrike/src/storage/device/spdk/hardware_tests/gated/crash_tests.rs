@@ -3233,6 +3233,71 @@ fn a_reuse_exits_2_ahead_of_its_connection_where_a_ledger_row_stands_under_a_ses
     );
 }
 
+/// `reuse` selects the cycle's last start once and dials under that start's open. It reads the last start's
+/// ordinal again ahead of the dial and behind it: a later start that stands at one of those reads is refused
+/// there, also where it opened under the session of the start before it, and the reuse sends no request. Neither
+/// read tells a start that opens behind the second one.
+#[test]
+fn a_reuse_exits_1_with_no_request_where_a_later_start_opens_between_its_selection_and_its_first_read()
+ {
+    use super::instants::LISTED;
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let rows = || {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        held.expect("the cycle's ledger").0.lines.len()
+    };
+    // Where start 3 opens, under the session of start 2: in the reuse's lookup of the interrupted start, which
+    // stands behind its selection of start 2, in its dial, or nowhere.
+    let places = ["earlier", "dial", ""];
+    let runs = behind_a_kill(&cycle, || {
+        let session = second_session(dir);
+        places.map(|at| {
+            let planted = Rc::new(RefCell::new(Vec::new()));
+            let (names, cycled) = (Rc::clone(&planted), exercise.clone());
+            let plant: Rc<dyn Fn()> = Rc::new(move || {
+                *names.borrow_mut() = later(&cycled, (3, session), false);
+            });
+            let hooked = Rc::clone(&plant);
+            let hook = move |reader: &str| {
+                if at == "earlier" && reader == "earlier" {
+                    hooked();
+                }
+            };
+            LISTED.with(|listed| *listed.borrow_mut() = Some(Box::new(hook)));
+            let (made, sent, before) = (Cell::new(false), Cell::new(0), rows());
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                made.set(true);
+                if at == "dial" {
+                    plant();
+                }
+                let call = commands::remote(exercise, acts, opening)?;
+                let (sent, lost) = (&sent, false);
+                Ok(Losing { call, sent, lost })
+            };
+            let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+            LISTED.with(|listed| listed.borrow_mut().take());
+            let last = last_open(exercise, WORKLOAD).map(|(last, _)| last);
+            for name in planted.borrow().iter() {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+            (exit, made.get(), sent.get(), rows() - before, last)
+        })
+    });
+    let [ahead, dialing, none] = runs;
+    assert_eq!(
+        (ahead, dialing),
+        ((1, false, 0, 0, Ok(3)), (1, true, 0, 0, Ok(3))),
+        "a start that opened under the same session behind the reuse's selection is another start: the reuse \
+         asks for a connection only where that start opened in the dial, sends no request and appends no row"
+    );
+    let (exit, made, sent, appended, last) = none;
+    assert!(
+        exit == 0 && made && sent > 0 && appended > 0 && last == Ok(2),
+        "behind no later start the same reuse reads and refills: exit {exit}, {sent} requests, {appended} rows"
+    );
+}
+
 #[test]
 fn a_reuse_with_no_pattern_record_exits_1_behind_an_ended_owner_or_a_refused_open_and_2_while_served()
  {
@@ -4847,10 +4912,11 @@ impl Call for Counting<'_> {
 }
 
 /// The fill reads the armed record of the cycle's last start, and the standing fill behind it reads the last open
-/// on its own. A start that opens between the two is another start than the one the fill was armed for: the
-/// standing fill's connection is refused, so the pattern reaches no owner that the fill's instant was not given to.
-/// The fill reads the last start's ordinal ahead of the dial and behind it, and its open's session ahead of it: a
-/// later start is refused at either read, also where it opened under the session of the start before it.
+/// on its own. A start that opens between the two is another start than the one the fill was armed for. The fill
+/// reads the last start's ordinal ahead of the standing fill's dial and behind it, and the session of the open it
+/// is handed ahead of it: a later start that stands at one of those reads is refused there, also where it opened
+/// under the session of the start before it, and the fill sends no request. Neither read tells a start that
+/// opens behind the second one.
 /// The connection here answers for whichever opening the standing fill hands it, as the later start's owner would.
 #[test]
 fn a_fill_exits_1_with_no_request_where_a_later_start_opens_between_its_read_of_the_armed_record_and_its_connection()

@@ -909,6 +909,7 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// record holds for `check` to fail the cycle on. It exits 1 for what it could not judge: a last start whose
 /// open was refused, whose owner has ended or whose end record is refused, each decided ahead of an absent
 /// pattern record and the ledger, while a pattern record that stands and is refused exits 2 ahead of them; a
+/// later start that stands where `reusing` reads the last start again, ahead of its dial and behind it; a
 /// cycle with no ledger; a range that stays uncovered behind the pass; an owner that
 /// refuses, answers a refill with no acknowledgment or answers under another session than the open record's;
 /// an ask that cannot be published or that no record answers inside its limit; a clock that cannot be read; an
@@ -1018,7 +1019,18 @@ pub(crate) fn reusing<C: Call>(
     }
     let held = (interrupted.as_ref())
         .is_some_and(|interrupted| interrupted.instant().is_some_and(Instant::held));
-    let passed = connect(exercise, &pattern, &opening).and_then(|mut call| {
+    // The last start is read again ahead of the dial and behind it: a later start, also one that opened under
+    // this open's session, takes no refill of a pass that selected the start before it.
+    let another = || match last_start(dir) {
+        Ok(stands) if stands == last => Ok(()),
+        Ok(_) => Err(format!(
+            "another start than start {last} opened behind the read of its records"
+        )),
+        Err(error) => Err(format!("the state directory: {:?}", error.kind())),
+    };
+    let dialed = another().and_then(|()| connect(exercise, &pattern, &opening));
+    let passed = dialed.and_then(|mut call| {
+        another()?;
         let at: At<'_> = (dir, base, last);
         let covering = (held && tally.ranges > 0).then_some((at, &mut *clock));
         let keys = filled(&ledger);
