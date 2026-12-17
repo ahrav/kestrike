@@ -1411,6 +1411,22 @@ struct Added<'a> {
     is: Tally,
 }
 
+/// The rows of one replayed document share one `Prepared` value.
+struct Prepared<'a> {
+    fixture: Fixture,
+    added: Added<'a>,
+}
+
+fn prepared(frozen: &Fixture) -> Prepared<'_> {
+    let fixture = enlarged(frozen);
+    let added = Added {
+        frozen: frozen.cases.iter().map(|case| case.name.as_str()).collect(),
+        was: tally(frozen),
+        is: tally(&fixture),
+    };
+    Prepared { fixture, added }
+}
+
 /// For a credited document, `names` must match the case names in `born().cases`. Any other document
 /// must leave `names` empty.
 fn listed(mut names: Vec<String>, credited: bool) -> Result<usize, String> {
@@ -1673,14 +1689,8 @@ fn rostered(fixture: &Fixture) -> Result<(), String> {
     }
 }
 
-fn started(row: &Row, document: &Document) -> Given {
-    let frozen = &document.fixture;
-    let fixture = &enlarged(frozen);
-    let added = Added {
-        frozen: frozen.cases.iter().map(|case| case.name.as_str()).collect(),
-        was: tally(frozen),
-        is: tally(fixture),
-    };
+fn started(row: &Row, document: &Document, prepared: &Prepared) -> Given {
+    let (fixture, added) = (&prepared.fixture, &prepared.added);
     let root = scratch_root()
         .canonicalize()
         .expect("the scratch root resolves");
@@ -1706,7 +1716,7 @@ fn started(row: &Row, document: &Document) -> Given {
         }
     };
     for (name, text) in &row.derived {
-        let text = expanded(&manifest(text, &added), scratch, fixture);
+        let text = expanded(&manifest(text, added), scratch, fixture);
         named(
             hexdigest(text.as_bytes()),
             format!("<sha256:derived/{name}>"),
@@ -1720,7 +1730,7 @@ fn started(row: &Row, document: &Document) -> Given {
     let mut faults = Vec::new();
     let mut text = |bytes: &[u8], part: &str| {
         let raw = String::from_utf8_lossy(bytes);
-        let mapped = historical(row, part, succeeded, &raw, &added).unwrap_or_else(|fault| {
+        let mapped = historical(row, part, succeeded, &raw, added).unwrap_or_else(|fault| {
             faults.push(fault);
             raw.into_owned()
         });
@@ -2088,6 +2098,7 @@ fn replayed(
     if rows.is_empty() {
         return Err(format!("no row of {word} ran"));
     }
+    let shared = prepared(&document.fixture);
     let next = AtomicUsize::new(0);
     let work = || {
         let mut found = Vec::new();
@@ -2096,7 +2107,7 @@ fn replayed(
             let Some(row) = rows.get(at) else {
                 return found;
             };
-            found.push((at, differences(row, &started(row, document))));
+            found.push((at, differences(row, &started(row, document, &shared))));
         }
     };
     let mut found: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
@@ -2737,11 +2748,7 @@ fn the_registry_without_the_listed_cases_is_the_recorded_registry() {
 fn the_mapping_to_the_recorded_form_refuses_each_planted_fault() {
     let document = recorded();
     let frozen = &document.fixture;
-    let added = Added {
-        frozen: frozen.cases.iter().map(|case| case.name.as_str()).collect(),
-        was: tally(frozen),
-        is: tally(&enlarged(frozen)),
-    };
+    let added = prepared(frozen).added;
     let names: Vec<String> = born().cases.iter().map(|case| case.name.clone()).collect();
     let Some(first) = names.first() else {
         return;
@@ -3048,6 +3055,7 @@ fn at_frozen_evidence(
     row: &Row,
     frozen: &Fixture,
     document: &Document,
+    prepared: &Prepared,
     moved: &[(String, usize, usize)],
 ) -> Given {
     let logs: Vec<(String, String)> = (0..2)
@@ -3064,7 +3072,7 @@ fn at_frozen_evidence(
             *text = text.replace(frozen.as_str(), lengthened);
         }
     }
-    let mut given = started(&declared, document);
+    let mut given = started(&declared, document, prepared);
     let frozen_form = |text: &str| {
         let mut text = at_frozen_length(text, moved);
         for (frozen, lengthened) in &logs {
@@ -3126,13 +3134,14 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
                         .expect("the document holds the row")
                 })
                 .collect();
+            let shared = prepared(&document.fixture);
             let next = AtomicUsize::new(0);
             let work = || {
                 let mut found = Vec::new();
                 while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
                     found.extend(differences(
                         row,
-                        &at_frozen_evidence(row, &frozen.fixture, &document, &moved),
+                        &at_frozen_evidence(row, &frozen.fixture, &document, &shared, &moved),
                     ));
                 }
                 found
