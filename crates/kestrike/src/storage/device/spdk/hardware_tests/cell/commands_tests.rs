@@ -13648,6 +13648,137 @@ fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_
     }
 }
 
+/// `SOCKET_CASES` lists cases shared by both forms that bind a socket under a scratch root or derive an abstract
+/// socket name from that root.
+const SOCKET_CASES: [&str; 73] = [
+    "channel_tests::a_client_of_another_session_starts_no_operation",
+    "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
+    "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
+    "channel_tests::a_connect_requires_a_socket_at_the_owner_s_name_and_dials_no_link_or_other_entry",
+    "channel_tests::a_connect_to_a_full_backlog_ends_at_its_limit",
+    "channel_tests::a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing",
+    "channel_tests::a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_no_row",
+    "channel_tests::a_fill_whose_owner_repeats_the_acknowledgment_of_id_0_appends_no_row_behind_the_first_request",
+    "channel_tests::a_foreign_reply_is_an_identity_error_through_ops_and_call",
+    "channel_tests::a_hit_with_no_bytes_reads_error_through_ops_and_one_with_bytes_reads_hit",
+    "channel_tests::a_largest_record_whose_reply_bound_overflows_is_refused_ahead_of_the_dial",
+    "channel_tests::a_line_past_its_bound_with_no_line_feed_is_refused_at_once_and_the_failed_remote_closes_its_stream",
+    "channel_tests::a_remote_read_the_owner_judged_an_error_settles_as_an_error_and_keeps_its_bytes_for_a_call",
+    "channel_tests::a_reply_for_a_client_that_left_reaches_only_that_client",
+    "channel_tests::a_reply_line_written_behind_an_answered_request_is_refused_ahead_of_the_next_send",
+    "channel_tests::a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_through_call",
+    "channel_tests::a_reply_of_its_own_id_past_the_limit_ends_the_remote",
+    "channel_tests::a_reply_past_its_bound_or_of_two_lines_is_refused_where_it_ends_in_a_line_feed",
+    "channel_tests::a_request_of_its_bound_is_served_and_one_past_it_ends_the_connection",
+    "channel_tests::a_second_reply_line_behind_a_line_feed_at_the_block_s_last_byte_is_refused",
+    "channel_tests::a_second_start_before_its_step_sends_nothing_and_a_later_call_reads_its_own_reply",
+    "channel_tests::a_send_that_ends_part_written_ends_the_remote",
+    "channel_tests::a_send_to_a_full_socket_completes_its_line_where_the_peer_drains_behind_a_timed_out_write",
+    "channel_tests::a_send_to_a_full_socket_writes_again_behind_a_timed_out_write_and_the_reading_at_its_end_ends_it",
+    "channel_tests::a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_error",
+    "channel_tests::a_server_s_drop_leaves_an_entry_that_took_its_socket_s_name",
+    "channel_tests::a_socket_path_too_long_or_holding_a_nul_is_refused_before_a_dial",
+    "channel_tests::a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_check",
+    "channel_tests::a_step_past_its_limit_ends_the_remote_for_a_later_call",
+    "channel_tests::adopt_takes_the_owner_s_session_from_the_session_check_and_holds_later_replies_to_it",
+    "channel_tests::an_operation_on_a_silent_owner_ends_at_its_own_limit",
+    "channel_tests::an_ops_request_and_a_later_call_carry_two_wire_ids_and_settle_returns_the_caller_s_tag",
+    "channel_tests::an_owner_outside_the_host_s_time_namespace_answers_a_hit_whose_reading_the_client_drops",
+    "channel_tests::bind_replaces_a_stale_socket_and_keeps_any_other_entry",
+    "channel_tests::each_call_of_a_remote_carries_its_own_id_and_takes_the_reply_of_that_id_alone",
+    "channel_tests::each_operation_of_a_remote_waits_its_own_span_from_its_start",
+    "channel_tests::each_wait_of_a_remote_ends_at_its_limit",
+    "channel_tests::socket_held_on_a_thread_with_a_descriptor_table_of_its_own_sets_the_mode_of_the_socket_it_opened",
+    "channel_tests::the_session_check_is_answered_ahead_of_the_op_table_and_starts_no_operation",
+    "channel_tests::the_session_check_s_request_and_answer_keep_their_bytes",
+    "channel_tests::the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refused_unfollowed",
+    "channel_tests::turn_returns_every_listener_error_but_an_empty_queue",
+    "commands_tests::a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock",
+    "commands_tests::a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
+    "commands_tests::a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_text_may_stand",
+    "commands_tests::a_start_beside_a_held_lifecycle_lock_exits_2_ahead_of_its_listing_its_bind_and_any_record",
+    "commands_tests::a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
+    "commands_tests::a_start_refused_under_the_lifecycle_lock_frees_it_ahead_of_a_stalled_diagnostic",
+    "commands_tests::a_state_path_with_a_parent_step_is_refused_with_nothing_created",
+    "commands_tests::an_event_variable_that_is_no_utf_8_text_is_refused_by_its_name_and_an_absent_one_is_plain",
+    "commands_tests::answering_reads_a_listener_with_a_full_backlog_as_an_owner_while_its_queue_stays_full",
+    "commands_tests::answering_reads_an_owner_only_where_one_listens_on_the_socket",
+    "commands_tests::answering_refuses_an_entry_at_the_socket_s_name_that_is_no_socket",
+    "commands_tests::check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names",
+    "commands_tests::each_command_forwards_the_process_s_own_identity_to_its_guard",
+    "commands_tests::the_owner_unit_reads_the_starters_cycle_with_a_plain_event",
+    "exercise_tests::a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range_is_refused",
+    "exercise_tests::a_class_the_storage_refuses_ends_serve_with_the_reader_cut",
+    "exercise_tests::a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop",
+    "exercise_tests::a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_range_cuts_the_tenure",
+    "exercise_tests::a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply",
+    "exercise_tests::a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop",
+    "exercise_tests::a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut",
+    "exercise_tests::an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists",
+    "exercise_tests::the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_of_60_s",
+    "extend_tests::a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks",
+    "extend_tests::a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stream",
+    "extend_tests::a_first_ask_that_fails_is_counted_and_the_asks_go_on",
+    "extend_tests::a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner",
+    "extend_tests::an_ask_reaches_an_abstract_socket_named_behind_an_at_sign",
+    "extend_tests::an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
+    "extend_tests::an_owner_held_behind_an_unwritten_mark_outlives_the_stop_command_and_keeps_its_device",
+    "extend_tests::the_asks_begin_at_once_repeat_each_period_and_end_with_the_value",
+];
+
+/// `HEAD_SOCKET_CASES` lists cases of the head form alone that bind a socket under a scratch root.
+const HEAD_SOCKET_CASES: [&str; 3] = [
+    "owner_tests::reach::a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_settles_nothing",
+    "owner_tests::reach::a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_refusal",
+    "owner_tests::reach::a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop",
+];
+
+#[test]
+fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_directory_without_room()
+{
+    const THREADS: usize = 8;
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let long = deep(scratch.path());
+    super::owner_tests::private(&long);
+    let premise = state_socket_room(&rooted(&long, NARROWEST)).is_err();
+    assert!(premise, "premise: {} leaves room", long.display());
+    let widths = root_widths();
+    let probed = |base: &Path| by_width(base, admitted(Scratch::under(base)).map(drop), widths);
+    let executable = std::env::current_exe().unwrap();
+    let beside = probed(executable.parent().unwrap());
+    if beside != ByWidth::Every {
+        let home = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
+        let home = home.map(|base| probed(&base));
+        if home != Ok(ByWidth::Every) {
+            let home = home.map_or_else(|why| why, |read| read.to_string());
+            eprintln!("skipped: the socket cases: beside executable {beside}; under home {home}");
+            return;
+        }
+    }
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let head = HEAD_SOCKET_CASES.into_iter().filter(|_| head_form);
+    let cases: Vec<String> = (SOCKET_CASES.into_iter().chain(head))
+        .map(|case| format!("storage::device::spdk::hardware_tests::cell::{case}"))
+        .collect();
+    let said = scratch.path().join("stderr");
+    let mut child = super::tools_tests::fresh(&said);
+    child.arg("--exact").args(&cases);
+    child.arg(format!("--test-threads={THREADS}"));
+    child.env("TMPDIR", &long).env_remove("RUST_TEST_NOCAPTURE");
+    let rounds = u64::try_from(cases.len().div_ceil(THREADS)).unwrap();
+    let limit = std::time::Duration::from_secs(rounds * CHILD_LIMIT_S + 30);
+    let ran = super::units_tests::ran_within("the socket cases", child, true, limit);
+    let said = super::tools_tests::error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let passed = format!(
+        "test result: ok. {} passed; 0 failed; 0 ignored;",
+        cases.len()
+    );
+    let passed = status.success() && printed.contains(&passed);
+    assert!(passed, "{status:?}\n{printed}\n{said}");
+}
+
 #[test]
 fn home_base_takes_a_private_tmp_below_an_absolute_home_directory_and_refuses_each_other_home() {
     use std::os::unix::fs::MetadataExt;
