@@ -14,10 +14,10 @@
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::json::{self, Object, Value};
-use super::runner::{Seam, document, git, plant, snapshot};
+use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
 use super::{ADMIT, CommandLine};
 use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Write};
 
@@ -46,41 +46,10 @@ fn row(ledger: &str, id: &str, job: &str, record: &str) -> String {
     )
 }
 
-/// `planted` writes one entry below `top` through [`plant`], the replay runner's writer: a text
-/// or an array of bytes as a file, an object as the symbolic link to its `link` and `null` as a
-/// removal. That writer refuses a path below a symbolic link and replaces a link at the path
-/// itself, so no write of the fixture or of a case leaves the scratch checkout.
-fn planted(top: &Path, path: &str, value: Value) {
-    let mut files = Object::new();
-    files.insert(path, value);
-    plant(top, &files).unwrap_or_else(|refused| panic!("{refused}"));
-}
-
+/// `write` writes `text` as the file at `path` below `top` through [`planted`], the replay
+/// runner's writer of one entry, which follows no symbolic link.
 fn write(top: &Path, path: &str, text: &str) {
     planted(top, path, Value::String(text.into()));
-}
-
-/// `beneath` is the place of `path` below `top`, reached through no symbolic link, so an edit
-/// of a case reads and opens no file outside the scratch checkout, as [`planted`] writes none
-/// there. A link at the path itself is refused where `whole` holds; an edit that removes or
-/// replaces the entry at the path takes a link there as that entry.
-fn beneath(top: &Path, path: &str, whole: bool) -> PathBuf {
-    let parts: Vec<_> = Path::new(path).components().collect();
-    let mut place = top.to_path_buf();
-    for (at, part) in parts.iter().enumerate() {
-        let named = matches!(part, std::path::Component::Normal(_));
-        assert!(named, "{path} names no place below the checkout's top");
-        place.push(part);
-        let status = fs::symlink_metadata(&place);
-        let linked = status.is_ok_and(|status| status.file_type().is_symlink());
-        let taken = at + 1 == parts.len() && !whole;
-        assert!(
-            !linked || taken,
-            "{path} is reached through the symbolic link {}",
-            place.display()
-        );
-    }
-    place
 }
 
 fn copied(top: &Path, path: &str) {

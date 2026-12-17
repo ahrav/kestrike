@@ -28,8 +28,8 @@ use std::process::{Command, Stdio};
 
 use kestrike_tools::python::hexdigest;
 
-use super::json::{self, Value};
-use super::runner::{Seam, document, git, plant, snapshot};
+use super::json::{self, Object, Value};
+use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
 use super::{CREDIT, CommandLine};
 use crate::pre_push_checks::push::BINARY;
 use crate::stand_in::executable;
@@ -291,12 +291,16 @@ fn recorded(name: &str) -> Value {
 /// once.
 type Edit = (&'static str, &'static str, &'static str);
 
+/// `edited` makes each of `edits` below `root`. It reads an edited file through [`beneath`] and
+/// writes it through [`planted`], so a link that the recorded checkout or the recorded evidence
+/// holds at an edited path, or above it, leads no edit out of the scratch directory.
 fn edited(root: &Path, edits: &[Edit]) {
     for (path, old, new) in edits {
-        let file = root.join(path);
-        let before = fs::read_to_string(&file).expect("an edited file reads");
+        let file = beneath(root, path, true);
+        let before = fs::read_to_string(file).expect("an edited file reads");
         assert_eq!(before.matches(old).count(), 1, "{path} holds {old:?} once");
-        fs::write(file, before.replace(old, new)).expect("an edited file is written");
+        let after = before.replace(old, new);
+        planted(root, path, Value::String(after.as_str().into()));
     }
 }
 
@@ -375,10 +379,8 @@ fn judge_of(id: &str) -> Vec<String> {
 }
 
 /// `fixture` writes the case's checkout under `top` and commits it, in a repository whose Git
-/// directory is `git`: the recorded credit checkout with the ledger, the statement file, the
-/// project files, the recorded evidence for the stand-in lane and that stand-in behind the
-/// lane script's declarations. Behind the commit it writes a statement file that no commit
-/// holds. It returns the commit and the recorded evidence.
+/// directory is `git`, by [`built`] over the recorded credit checkout and the recorded evidence
+/// of the lane's run. It returns the commit and the recorded evidence.
 fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
     let (Value::Object(checkout), Value::Array(rows)) = (recorded("checkout"), recorded("rows"))
     else {
@@ -389,16 +391,35 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
     let Value::Object(files) = &evidence else {
         panic!("the recorded run holds its evidence");
     };
-    plant(top, &checkout).expect("the recorded checkout is written");
-    plant(&top.join("fixture"), files).expect("the stand-in lane's evidence is written");
-    let script = top.join("scripts/rust-lane.sh");
-    let declared = fs::read_to_string(&script).expect("the lane script reads");
-    fs::write(script, declared + LANE).expect("the stand-in lane is written");
-    fs::create_dir_all(top.join("verification/e")).expect("the ledger's directory is made");
-    fs::write(top.join(LEDGER), ledger(case.mutant)).expect("the ledger is written");
-    fs::write(top.join(STATEMENT), "unit one holds\n").expect("the statement is written");
+    let head = built(case, top, git_directory, &checkout, files);
+    (head, evidence)
+}
+
+/// `built` writes the case's checkout under `top` over the recorded `checkout` and commits it,
+/// in a repository whose Git directory is `git`: the recorded checkout with the ledger, the
+/// statement file, the project files, the recorded evidence `files` for the stand-in lane and
+/// that stand-in behind the lane script's declarations. Behind the commit it writes a statement
+/// file that no commit holds. It returns the commit. Each path it plants is written through
+/// [`plant`] or [`planted`] and read through [`beneath`], so a link that a recorded checkout
+/// holds leads no read and no write of the fixture out of the scratch checkout.
+fn built(
+    case: &Case,
+    top: &Path,
+    git_directory: &Path,
+    checkout: &Object,
+    files: &Object,
+) -> String {
+    plant(top, checkout).expect("the recorded checkout is written");
+    let evidence = beneath(top, "fixture", true);
+    plant(&evidence, files).expect("the stand-in lane's evidence is written");
+    let write = |path: &str, text: &str| planted(top, path, Value::String(text.into()));
+    let script = "scripts/rust-lane.sh";
+    let declared = fs::read_to_string(beneath(top, script, true)).expect("the lane script reads");
+    write(script, &(declared + LANE));
+    write(LEDGER, &ledger(case.mutant));
+    write(STATEMENT, "unit one holds\n");
     for (path, text) in PROJECTS {
-        fs::write(top.join(path), text).expect("a project file is written");
+        write(path, text);
     }
     edited(top, case.committed);
     let run = |words: &[&str]| {
@@ -420,8 +441,8 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
     ]);
     run(&["add", "-A"]);
     run(&["commit", "-q", "-m", "the judged commit"]);
-    fs::write(top.join(LATER), "unit one holds\n").expect("the later statement is written");
-    (run(&["rev-parse", "HEAD"]), evidence)
+    write(LATER, "unit one holds\n");
+    run(&["rev-parse", "HEAD"])
 }
 
 /// `ran` builds the case's checkout and the lane run's evidence, and runs `row` on them with
@@ -455,7 +476,9 @@ fn ran(case: &Case) -> Ran {
     plant(&work, &evidence).expect("the recorded evidence is written");
     edited(&work, case.evidence);
     let path = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
-    let within = |name: &str| path(&work.join("e").join(name));
+    // A file of the evidence is named through `beneath`, so the fixture reads none, and names
+    // none to the tool, that a link of the recorded evidence leads to.
+    let within = |name: &str| path(&beneath(&work, &format!("e/{name}"), true));
     if case.judged {
         let code = fs::read_to_string(within("exit.txt")).expect("the suite's exit");
         let (list, ignored, output) =
@@ -477,9 +500,11 @@ fn ran(case: &Case) -> Ran {
             ]
             .concat(),
         );
-        fs::write(within("report.json"), judged.stdout).expect("the report is written");
+        let report = String::from_utf8(judged.stdout).expect("the report is UTF-8");
+        let report = Value::String(report.as_str().into());
+        planted(&work, "e/report.json", report);
     }
-    let directory = within("");
+    let directory = path(&work.join("e").join(""));
     let mut step = vec![
         "verify-receipts",
         "credit",
@@ -504,13 +529,14 @@ fn ran(case: &Case) -> Ran {
         let marked = ["update-index", "--assume-unchanged", STATEMENT];
         git(&top, &marked).expect("the index marks the file");
     }
-    executable(&work.join("bin/git"), GIT);
-    executable(&work.join("bin/cargo"), CARGO);
-    executable(&work.join("bin/replay-tests"), TESTS);
-    executable(
-        &work.join("bin/rustc"),
-        "#!/bin/sh\necho 'rustc 1.99.0 (stand-in)'\n",
-    );
+    for (name, text) in [
+        ("bin/git", GIT),
+        ("bin/cargo", CARGO),
+        ("bin/replay-tests", TESTS),
+        ("bin/rustc", "#!/bin/sh\necho 'rustc 1.99.0 (stand-in)'\n"),
+    ] {
+        executable(&beneath(&work, name, true), text);
+    }
     let placed = |text: &str| {
         text.replace("{out}", &path(&out))
             .replace("{top}", &path(&top))
@@ -1186,4 +1212,93 @@ fn a_run_that_departs_from_its_case_differs() {
         )
         .is_some()
     );
+}
+
+/// The fixture follows no link that its recorded input holds. A recorded checkout with a link
+/// to a place outside the scratch checkout at a path the fixture reads, at a directory above a
+/// path it writes or at the directory of the stand-in lane's evidence ends the fixture at that
+/// path; a link at a path the fixture writes is replaced as the entry there; and an edit of
+/// recorded evidence whose file is such a link ends at that file. Behind each, the directory
+/// outside holds its one file with that file's bytes.
+#[test]
+fn the_fixture_follows_no_link_of_its_recorded_input() {
+    let (Value::Object(checkout), Value::Array(rows)) = (recorded("checkout"), recorded("rows"))
+    else {
+        panic!("the recorded file holds its checkout and its rows");
+    };
+    let lane = rows.iter().find(|row| text(member(row, "name")) == RUN);
+    let Value::Object(files) = member(lane.expect("the recorded run"), "work") else {
+        panic!("the recorded run holds its evidence");
+    };
+    let link = |target: &str| json::parse(&format!(r#"{{"link": "{target}"}}"#)).expect("a link");
+    // The linked path of the checkout, the link's target, and the panic the fixture ends with,
+    // `None` for a fixture that replaces the link and stands.
+    let linked = [
+        (
+            "scripts/rust-lane.sh",
+            "../../outside/kept",
+            Some("scripts/rust-lane.sh is reached through the symbolic link"),
+        ),
+        (
+            "verification/e",
+            "../../outside",
+            Some("verification/e/ledger.json lies below the symbolic link verification/e"),
+        ),
+        (
+            "fixture",
+            "../outside",
+            Some("fixture is reached through the symbolic link"),
+        ),
+        (LEDGER, "../../../outside/kept", None),
+    ];
+    let scratched = || {
+        let (scratch, removed) = CommandLine.scratch();
+        let [top, work, outside] = ["checkout", "work", "outside"].map(|name| scratch.join(name));
+        for directory in [&top, &work, &outside] {
+            fs::create_dir(directory).expect("a scratch directory is made");
+        }
+        fs::write(outside.join("kept"), "kept\n").expect("the file outside is written");
+        (scratch, removed, top, work, outside)
+    };
+    let untouched = |outside: &Path, path: &str| {
+        let held: Vec<_> = fs::read_dir(outside)
+            .expect("the directory outside lists")
+            .map(|entry| entry.expect("the directory lists").file_name())
+            .collect();
+        assert_eq!(held, ["kept"], "{path}");
+        let kept = fs::read(outside.join("kept")).expect("the file outside reads");
+        assert_eq!(kept, b"kept\n", "{path}");
+    };
+    let ended = |building: &dyn Fn()| {
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(building));
+        ended.err().map(|refused| {
+            let said = refused.downcast_ref::<String>().cloned();
+            said.unwrap_or_else(|| "a panic with no sentence".to_owned())
+        })
+    };
+    for (path, target, refusal) in linked {
+        let (scratch, _removed, top, _, outside) = scratched();
+        let mut checkout = checkout.clone();
+        checkout.insert(path, link(target));
+        let said = ended(&|| {
+            built(&GOOD, &top, &scratch.join("git"), &checkout, files);
+        });
+        match (refusal, &said) {
+            (Some(refusal), Some(said)) => assert!(said.contains(refusal), "{path}: {said}"),
+            (None, None) => {
+                let written = fs::symlink_metadata(top.join(path)).expect("the entry stands");
+                assert!(written.is_file(), "{path}: a file replaces the link");
+            }
+            _ => panic!("{path}: the fixture ended with {said:?}"),
+        }
+        untouched(&outside, path);
+    }
+    let (_scratch, _removed, _, work, outside) = scratched();
+    let mut files = files.clone();
+    files.insert("e/run.txt", link("../../outside/kept"));
+    plant(&work, &files).expect("the recorded evidence is written");
+    let said = ended(&|| edited(&work, FAILED)).expect("an edit through a link is refused");
+    let by_read = said.contains("e/run.txt is reached through the symbolic link");
+    assert!(by_read, "the edit refuses the link: {said}");
+    untouched(&outside, "e/run.txt");
 }
