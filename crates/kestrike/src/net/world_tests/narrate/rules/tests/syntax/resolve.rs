@@ -165,16 +165,18 @@ impl Corpus {
                 module_errors.push(format!("{}: an included file issues an include", file.path));
             }
         }
-        let mut placed: BTreeMap<String, BTreeSet<(String, bool, &String)>> = BTreeMap::new();
+        let mut placed: BTreeMap<String, BTreeSet<(String, bool, &String, bool)>> = BTreeMap::new();
         for file in &files {
             let Some(group) = modules.get(&file.path) else {
                 continue;
             };
+            let root = &chain_roots[&file.path];
             for (target, inline) in &file.include_modules {
                 placed.entry(target.clone()).or_default().insert((
                     format!("{group}{inline}"),
                     !inline.is_empty(),
-                    &chain_roots[&file.path],
+                    root,
+                    *root == file.path,
                 ));
             }
         }
@@ -192,14 +194,19 @@ impl Corpus {
                 ));
                 continue;
             }
-            let nested = labels.iter().any(|(_, nested, _)| *nested);
+            let nested = labels.iter().any(|(_, nested, ..)| *nested);
             // Two includers that one crate root reaches build the file under
             // both of their labels.
-            let shared = labels.iter().any(|(label, _, root)| {
+            let shared = labels.iter().any(|(label, _, root, _)| {
                 labels
                     .iter()
-                    .any(|(other, _, other_root)| root == other_root && label != other)
+                    .any(|(other, _, other_root, _)| root == other_root && label != other)
             });
+            // For `rooted` to hold, each includer that supplies a label other
+            // than the target's own must be its own chain root.
+            let rooted = labels
+                .iter()
+                .all(|(label, .., at_root)| *at_root || *label == modules[&target]);
             let labels: BTreeSet<String> = labels.into_iter().map(|(label, ..)| label).collect();
             let own = labels.contains(&modules[&target]);
             let mut labels = labels.into_iter();
@@ -210,7 +217,7 @@ impl Corpus {
                     }
                     modules.insert(target, label);
                 }
-                _ if nested || shared || !own => module_errors.push(format!(
+                _ if nested || shared || !own || !rooted => module_errors.push(format!(
                     "{target}: an included file stands in more than one module"
                 )),
                 _ => {}

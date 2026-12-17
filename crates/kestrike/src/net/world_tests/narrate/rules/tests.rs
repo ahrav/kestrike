@@ -6975,29 +6975,66 @@ fn a_file_its_includers_place_under_labels_other_than_its_own_fails_the_scan() {
         "include!(\"part.rs\"); pub fn run() { emit(\"uncataloged\"); }",
     );
     let b = ("b.rs", "include!(\"part.rs\");");
-    for sources in [
-        vec![
-            ("lib.rs", "include!(\"mod.rs\"); mod a;"),
-            ("mod.rs", "mod b;"),
-            a,
-            b,
-            part,
-        ],
-        vec![("lib.rs", "mod a;"), ("main.rs", "mod b;"), a, b, part],
-        vec![
-            (
-                "lib.rs",
-                "include!(\"part.rs\"); pub fn run() { emit(\"uncataloged\"); }",
-            ),
-            ("main.rs", "mod b;"),
-            b,
-            part,
-        ],
+    for (file, sources) in [
+        (
+            "part.rs",
+            vec![
+                ("lib.rs", "include!(\"mod.rs\"); mod a;"),
+                ("mod.rs", "mod b;"),
+                a,
+                b,
+                part,
+            ],
+        ),
+        (
+            "part.rs",
+            vec![("lib.rs", "mod a;"), ("main.rs", "mod b;"), a, b, part],
+        ),
+        (
+            "part.rs",
+            vec![
+                (
+                    "lib.rs",
+                    "include!(\"part.rs\"); pub fn run() { emit(\"uncataloged\"); }",
+                ),
+                ("main.rs", "mod b;"),
+                b,
+                part,
+            ],
+        ),
+        (
+            "part.rs",
+            vec![
+                (
+                    "one.rs",
+                    "include!(\"part.rs\"); pub fn run() { emit(\"uncataloged\"); }",
+                ),
+                ("two.rs", "include!(\"part.rs\");"),
+                part,
+            ],
+        ),
+        (
+            "mod.rs",
+            vec![
+                (
+                    "lib.rs",
+                    "fn emit(_: &'static str) {} include!(\"mod.rs\");",
+                ),
+                ("main.rs", "mod b;"),
+                (
+                    "b.rs",
+                    "fn emit(rule: &'static str) { Failure::Violation(0, rule); } include!(\"mod.rs\");",
+                ),
+                ("mod.rs", "pub fn run() { emit(\"uncataloged\"); }"),
+            ],
+        ),
     ] {
         for prune in [false, true] {
             assert_ast_refusals(
                 &ast_fixture(&sources, prune).scan(),
-                &["part.rs: an included file stands in more than one module"],
+                &[&format!(
+                    "{file}: an included file stands in more than one module"
+                )],
             );
         }
     }
