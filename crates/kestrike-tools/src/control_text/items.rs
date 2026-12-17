@@ -7,7 +7,7 @@ use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 use super::declarations::{disabled, inline_spans, masked_name_end, outermost, spaces};
-use super::generated::KEYWORDS;
+use super::generated::{KEYWORDS, attributed};
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::{production_text::closing, rust_text};
 
@@ -253,49 +253,91 @@ fn feed(bytes: &[u8], mut at: usize) -> Option<usize> {
     (bytes.get(at) == Some(&b'\n')).then_some(at)
 }
 
-/// `placed_run` scans outer attributes from line start `at` in masked `code`. It returns the
-/// start of the line behind the run and whether one attribute is `#[test]`. An attribute
-/// opens with `#[` behind spaces and tabs and runs to its matching `]`, and [`feed`] must
-/// match behind that bracket. A line that [`feed`] matches from its start belongs to the run.
-/// `placed_run` returns `None` if [`balancing`] fails or [`feed`] fails at `close + 1`.
-fn placed_run(code: &str, mut at: usize) -> Option<(usize, bool)> {
-    let bytes = code.as_bytes();
-    let mut test = false;
+/// What stands at a line start that opens an item of a placed scope.
+enum Run {
+    /// A run the reader owns whole: the start of the line behind it, and whether one of its
+    /// direct attributes is `#[test]`.
+    Owned(usize, bool),
+    /// A run in a form the reader does not read, with the offset of the item behind its
+    /// attributes, or the text's end where an attribute never closes.
+    Unread(usize),
+}
+
+/// The offset of what stands behind the attributes from `at` on in masked `code`: each `#`
+/// and `[`, with blanks between them, is read to its matching `]`, and blanks between the
+/// attributes are passed over. The text's end where an attribute never closes.
+fn behind_attributes(code: &str, mut at: usize) -> usize {
     loop {
-        let open = indented(bytes, at);
-        if bytes[open..].starts_with(b"#[") {
-            let close = balancing(bytes, open)?;
-            test |= &bytes[open..=close] == b"#[test]";
-            at = feed(bytes, close + 1)? + 1;
-        } else if let Some(blank) = feed(bytes, at) {
-            at = blank + 1;
-        } else {
-            return Some((at, test));
+        let rest = code[at..].trim_start_matches(spaces);
+        let bracket = rest
+            .strip_prefix('#')
+            .map(|rest| rest.trim_start_matches(spaces));
+        let Some(bracket) = bracket.filter(|rest| rest.starts_with('[')) else {
+            return code.len() - rest.len();
+        };
+        match balancing(code.as_bytes(), code.len() - bracket.len()) {
+            Some(close) => at = close + 1,
+            None => return code.len(),
         }
     }
 }
 
-/// `placed_header` matches a function header at line start `at` of masked `code` and returns
-/// the end of its name when [`lists`] accepts the name's token in `source` for `name`.
-fn placed_header(source: &str, code: &str, at: usize, name: &str) -> Option<usize> {
-    let word = at + LITERAL.find(&code[at..])?.end();
-    let (raw, written) = identifier(source.get(word..)?)?;
-    lists(raw, written, name).then(|| word + 2 * usize::from(raw) + written.len())
+/// `placed_run` reads the run of outer attributes that one item owns, from line start `at` in
+/// masked `code`. The run is whole where no attribute stands directly ahead of `at`, each of
+/// its attributes opens with `#[` behind spaces and tabs and runs to its matching `]`, and
+/// [`feed`] matches behind that bracket, so an attribute may span lines and ends its last
+/// line. A line that [`feed`] matches from its start belongs to the run. Every other run is
+/// [`Run::Unread`]: one whose head stands ahead of `at`, one with an attribute that never
+/// closes, and one with a token behind an attribute's closing bracket on its line.
+fn placed_run(code: &str, mut at: usize) -> Run {
+    let bytes = code.as_bytes();
+    if attributed(&code[..at]) {
+        return Run::Unread(behind_attributes(code, at));
+    }
+    let mut test = false;
+    loop {
+        let open = indented(bytes, at);
+        if bytes[open..].starts_with(b"#[") {
+            let Some(close) = balancing(bytes, open) else {
+                return Run::Unread(code.len());
+            };
+            test |= &bytes[open..=close] == b"#[test]";
+            match feed(bytes, close + 1) {
+                Some(end) => at = end + 1,
+                None => return Run::Unread(behind_attributes(code, close + 1)),
+            }
+        } else if let Some(blank) = feed(bytes, at) {
+            at = blank + 1;
+        } else {
+            return Run::Owned(at, test);
+        }
+    }
 }
 
-/// `body_end` returns the offset behind the body of the function whose name ends at `named`
-/// in masked `code`. The body opens at the first `{` outside every `()`, `[]` and `<>` group
+/// `placed_header` matches a function header at offset `at` of masked `code`, behind spaces
+/// and tabs, and returns the end of its name and whether [`lists`] accepts the name's token
+/// in `source` for `name`.
+fn placed_header(source: &str, code: &str, at: usize, name: &str) -> Option<(usize, bool)> {
+    let word = at + LITERAL.find(code.get(at..)?)?.end();
+    let (raw, written) = identifier(source.get(word..)?)?;
+    let end = word + 2 * usize::from(raw) + written.len();
+    Some((end, lists(raw, written, name)))
+}
+
+/// `body_of` returns the offset of the brace that opens the body of the function whose name
+/// ends at `named` in masked `code`, and the offset behind the body. The body opens at the
+/// first `{` outside every `()`, `[]` and `<>` group
 /// of the signature. `->` preserves the group stack. A `)` or `]` pops consecutive `<`
-/// openers and then the next `(` or `[` opener. `body_end` skips each brace block inside a
+/// openers and then the next `(` or `[` opener. `body_of` skips each brace block inside a
 /// group. It returns `None` at a `;` outside every group, at a `)` or `]` on an empty stack
 /// and for an unclosed block.
-fn body_end(code: &str, named: usize) -> Option<usize> {
+fn body_of(code: &str, named: usize) -> Option<(usize, usize)> {
     let bytes = code.as_bytes();
     let mut opened = Vec::new();
     let mut at = named;
     while let Some(&byte) = bytes.get(at) {
         match byte {
-            b'{' if opened.is_empty() => return closing(code, at),
+            b'{' if opened.is_empty() => return Some((at, closing(code, at)?)),
             b'{' => {
                 at = closing(code, at)?;
                 continue;
@@ -319,13 +361,19 @@ fn body_end(code: &str, named: usize) -> Option<usize> {
 /// start outside every group and module span. Its span runs from that line start to the
 /// byte offset immediately after its body. `placed_items` skips functions whose runs satisfy
 /// [`disabled`].
+///
+/// One item owns one whole run of attributes. `placed_items` returns `None`, which refuses the
+/// name for its test status and for its text, where a function that matches `name` stands
+/// behind a run that [`placed_run`] does not read: no later line of that run and no bare
+/// header behind it is read as the item, and no other function of the name answers in its
+/// place. A function of another name behind such a run is passed over whole.
 pub(super) fn placed_items(
     source: &str,
     code: &str,
     modules: &[Range<usize>],
     groups: &[Range<usize>],
     name: &str,
-) -> Vec<Placed> {
+) -> Option<Vec<Placed>> {
     let mut outside = outside(modules);
     let mut items = Vec::new();
     let mut ended = 0;
@@ -333,22 +381,30 @@ pub(super) fn placed_items(
         if start < ended || !opens(&code[start..]) || !outermost(groups, start) || !outside(start) {
             continue;
         }
-        let Some((header, test)) = placed_run(code, start) else {
+        let (header, test, owned) = match placed_run(code, start) {
+            Run::Owned(header, test) => (header, test, true),
+            Run::Unread(behind) => (behind, false, false),
+        };
+        let Some((named, listed)) = placed_header(source, code, header, name) else {
+            ended = header + 1;
             continue;
         };
-        let Some(named) = placed_header(source, code, header, name) else {
+        let body = body_of(code, named);
+        ended = body.map_or(named, |(_, end)| end);
+        if !listed {
             continue;
-        };
-        ended = named;
-        if let Some(end) = body_end(code, named) {
-            ended = end;
-            if !disabled(&code[start..header]) {
-                items.push(Placed {
-                    span: start..end,
-                    test,
-                });
-            }
+        }
+        if !owned {
+            return None;
+        }
+        if let Some((_, end)) = body
+            && !disabled(&code[start..header])
+        {
+            items.push(Placed {
+                span: start..end,
+                test,
+            });
         }
     }
-    items
+    Some(items)
 }

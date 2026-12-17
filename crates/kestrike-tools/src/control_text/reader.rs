@@ -31,6 +31,7 @@ impl Prepared {
         let (text, code, modules) = (&self.text, &self.code, &self.modules);
         let spans = match &self.groups {
             Some(groups) => placed_items(text, code, modules, groups, name)
+                .unwrap_or_default()
                 .into_iter()
                 .map(|item| item.span)
                 .collect(),
@@ -42,8 +43,7 @@ impl Prepared {
     fn declares(&self, name: &str) -> bool {
         match &self.groups {
             Some(groups) => placed_items(&self.text, &self.code, &self.modules, groups, name)
-                .iter()
-                .any(|item| item.test),
+                .is_some_and(|items| items.iter().any(|item| item.test)),
             None => self.items(name).iter().any(|item| is_test(item, name)),
         }
     }
@@ -92,6 +92,11 @@ fn leaf(test: &str) -> Option<&str> {
 /// - The lookup follows the module, and selects the function, whose whole name, normalized to
 ///   NFC, equals its segment of the id. A segment carries `r#` exactly where the source
 ///   writes `r#` ahead of a keyword, as libtest lists the name.
+/// - One function owns one whole run of attributes: each attribute stands at a line's start
+///   and its closing bracket ends its line, and an attribute may span lines. A function of
+///   the id's name behind a run in another form is refused for its test status and for its
+///   text: the lookup reads no later line of the run and no bare header as the item, and no
+///   other function of the name answers in its place.
 /// - `#[cfg(any())]` and `#[cfg(false)]` disable the annotated function in every build. The
 ///   lookup answers for such a function as for an absent one.
 pub struct Reader<'a> {

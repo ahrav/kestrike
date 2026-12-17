@@ -641,9 +641,10 @@ const RUNS: &str = concat!(
 
 /// `Reader` matches each `#[` to the attribute's outer closing bracket. A trailing comment
 /// preserves the attribute run and appears in the returned control text. A token after the
-/// outer bracket ends the attribute run: `Reader` skips the inline `actual` and returns
-/// `helper` as a non-test function, and returns an empty text for `phantom` inside the
-/// `unused` macro definition. `Reader` returns an empty text for `unclosed`, below an
+/// outer bracket ends no attribute run the reader owns: `Reader` refuses the inline `actual`,
+/// and refuses `helper`, whose attribute stands at the end of the line ahead of its header,
+/// for its test status and for its text. It returns an empty text for `phantom` inside the
+/// `unused` macro definition and for `unclosed`, below an
 /// attribute that never closes. `Reader` returns the same declaration status and
 /// LF-normalized control text for LF and CRLF input.
 #[test]
@@ -659,12 +660,42 @@ fn a_read_from_one_root_reads_each_attribute_to_its_own_closing_bracket() {
         assert_eq!(read("refuses"), (true, refuses.to_owned()), "{name}");
         let nested = "#[test]\n#[doc = stringify!([x]\n)]\nfn nested() {\n    inner_close()\n}";
         assert_eq!(read("nested"), (true, nested.to_owned()), "{name}");
-        let helper = "fn helper() {\n    helped()\n}";
-        assert_eq!(read("helper"), (false, helper.to_owned()), "{name}");
-        for id in ["actual", "phantom", "unclosed"] {
+        for id in ["actual", "helper", "phantom", "unclosed"] {
             assert_eq!(read(id), (false, String::new()), "{name} {id}");
         }
     }
+}
+
+const OWNED: &str = concat!(
+    "#[cfg(any())] #[allow(dead_code)]\n#[test]\nfn packed() {\n    gated()\n}\n\n",
+    "# [cfg(any())]\n#[test]\nfn spaced() {\n    gated()\n}\n\n",
+    "struct Before; #[cfg(any())]\n#[test]\nfn trailing() {\n    gated()\n}\n\n",
+    "#[cfg(unix)] #[test]\nfn twice() {\n    first()\n}\n\n",
+    "#[test]\nfn twice() {\n    second()\n}\n\n",
+    "#[test]\n#[cfg_attr(\n    feature = \"x\",\n    ignore\n)]\nfn spanning() {\n    live()\n}\n\n",
+    "#[allow(dead_code)] struct Packed;\n#[test]\nfn after() {\n    live()\n}\n",
+);
+
+/// One function owns one whole run of attributes. A gate that shares its line with a second
+/// attribute, one written with a blank behind its `#`, and one at the end of the line ahead
+/// of the run each belong to the function below, so the lines behind them are no run of
+/// their own: the function is refused for its test status and for its text, and a second
+/// function of its name does not answer for it. An attribute that spans lines, and a run
+/// behind another item's packed attribute, are read.
+#[test]
+fn a_read_from_one_root_takes_no_part_of_an_attribute_run_for_the_whole() {
+    let top = placed_sources("reader-owned", OWNED);
+    for id in ["packed", "spaced", "trailing", "twice"] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    let spanning = concat!(
+        "#[test]\n#[cfg_attr(\n    feature = \"x\",\n    ignore\n)]\n",
+        "fn spanning() {\n    live()\n}",
+    );
+    let read = placed_read(&top.0, "spanning");
+    assert_eq!(read, (true, spanning.to_owned()));
+    let after = "#[test]\nfn after() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "after"), (true, after.to_owned()));
 }
 
 const NAMES: &str = concat!(

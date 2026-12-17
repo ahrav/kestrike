@@ -317,6 +317,7 @@ fn an_attribute_of_a_placed_read_ends_its_line_at_a_carriage_return_and_a_line_f
     let source = "#[test]\r\n#[should_panic(\r\n    expected = \"x\"\r\n)] \t\r\nfn t() {}\r\n";
     let code = rust_text::code(source);
     let items = placed_items(source, &code, &inline_spans(&code), &nested(&code), "t");
+    let items = items.expect("the run is one the reader owns");
     assert_eq!(items.len(), 1);
     assert!(items[0].test);
     assert_eq!(&source[items[0].span.clone()], source.trim_end());
