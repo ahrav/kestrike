@@ -952,11 +952,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Ok(disk)
     }
 
-    /// Installs the authority `admitted` forms on this driver, which [`attach_withheld`](Self::attach_withheld)
-    /// connected for `entry` under `config` and leased from `registration`, and returns the authority's pair.
-    /// `admitted` is the standing admission of the caller's path ([`restart_authority`] or [`fresh_authority`]).
+    /// Installs `authority` on this driver, which [`attach_withheld`](Self::attach_withheld) connected for `entry`
+    /// under `config` and leased from `registration`, and returns the authority's pair. `authority` is what the
+    /// standing admission of the caller's path formed ([`restart_authority`] or [`fresh_authority`]).
     ///
-    /// In order: the admission; the locked mappings file's checks for the admitted entry
+    /// In order: the locked mappings file's checks for the admitted entry
     /// ([`current_entry`](Self::current_entry)), and that entry's equality with `entry` in every field; the
     /// controller's readiness; the registration, which must be the one that leased the device, verified, with the
     /// range [`record_range`](Self::record_range) recorded; the controller's identity, the namespace, the geometry
@@ -968,7 +968,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// # Errors
     ///
-    /// `Unready(Unready::Install(_))` with the admission's refusal, the mappings checks' refusal,
+    /// `Unready(Unready::Install(_))` with the mappings checks' refusal,
     /// `Authority(AdmissionError::Binding)` for another entry than `entry`, a refusal of
     /// [`revalidate`](Self::revalidate), `HostIdUnconfirmed` with the failure of either Host Identifier command,
     /// or `HostIdMismatch` for a controller that returns another identifier than the one set; `Controller` for a
@@ -980,13 +980,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         lock: &OwnerLock,
         registration: &ArenaRegistration<'_>,
         (entry, config): (&NvmeBinding, SpdkConfig),
-        admitted: impl FnOnce() -> Result<AttachAuthority, SpdkAttachError>,
+        authority: AttachAuthority,
     ) -> Result<Pair, InstallRefusal> {
         use super::connect::Unready;
         debug_assert!(self.authority.is_none() && self.own.is_none() && self.medium_withheld);
         debug_assert_eq!(self.address, entry.bdf);
         let install = |error| InstallRefusal::Unready(Unready::Install(error));
-        let authority = admitted().map_err(install)?;
         let current =
             Self::current_entry(host, lock, Checked::Mapped(&authority)).map_err(install)?;
         if &current != entry {

@@ -50,10 +50,10 @@
 
 use std::time::{Duration, Instant};
 
-use super::connect::{ConnectError, Connected, StopUnproven, proven};
+use super::connect::{ConnectError, Connected, StopUnproven, Unready, proven};
 use super::disk::{InstallRefusal, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::native::{Native, Spdk};
-use crate::bind::{Host, Mappings, Metadata, NvmeBinding, OwnerLock};
+use crate::bind::{AttachAuthority, Host, Mappings, Metadata, NvmeBinding, OwnerLock};
 use crate::failover::record::LocalRecord;
 use crate::native::{ArenaRegistration, DeviceStopped, Unregistered};
 use crate::storage::device::{
@@ -139,12 +139,12 @@ impl<'l, N: Native> Pending<'l, N> {
     /// # Errors
     ///
     /// Each error carries the driver, with no authority and the medium withheld (INSTALL-KEEPS-WITHHELD):
-    /// [`ConnectError::Unready`] with [`Install`](super::connect::Unready::Install) for a refusal of the admission
+    /// [`ConnectError::Unready`] with [`Unready::Install`] for a refusal of the admission
     /// (`OwnerLock::restart_authority`, as `attach_restart` maps it), of the mappings check, of an entry that
     /// differs from the attach's (`Authority(AdmissionError::Binding)`), of the controller's or the namespace's
     /// second read, or of the host identifier (`HostIdUnconfirmed`, `HostIdMismatch`);
     /// [`ConnectError::Controller`] for a controller that reads not ready or stopped running;
-    /// [`ConnectError::Unready`] with [`Reservations`](super::connect::Unready::Reservations) for a registration
+    /// [`ConnectError::Unready`] with [`Unready::Reservations`] for a registration
     /// that is not the attach's, is
     /// unverified, or whose range the check did not record.
     pub fn install_restart(
@@ -178,10 +178,12 @@ impl<'l, N: Native> Pending<'l, N> {
         })
     }
 
+    /// The one install: forms the authority through `admitted`, the standing admission of the caller's path, and
+    /// gives it to the driver's install. A refused admission hands the driver back as every refusal does.
     fn install(
         self,
         registration: &ArenaRegistration<'_>,
-        admitted: impl FnOnce() -> Result<crate::bind::AttachAuthority, SpdkAttachError>,
+        admitted: impl FnOnce() -> Result<AttachAuthority, SpdkAttachError>,
     ) -> Connected<SpdkDisk<'l, N>> {
         let Self {
             mut disk,
@@ -190,7 +192,14 @@ impl<'l, N: Native> Pending<'l, N> {
             entry,
             config,
         } = self;
-        match disk.install(&host, lock, registration, (&entry, config), admitted) {
+        let authority = match admitted() {
+            Ok(authority) => authority,
+            Err(refused) => {
+                let unready = Unready::Install(refused);
+                return Err(ConnectError::Unready(Box::new(disk), unready));
+            }
+        };
+        match disk.install(&host, lock, registration, (&entry, config), authority) {
             Ok(pair) => Ok((disk, pair)),
             Err(InstallRefusal::Controller) => Err(ConnectError::Controller(Box::new(disk))),
             Err(InstallRefusal::Unready(unready)) => {
