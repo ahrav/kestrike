@@ -165,16 +165,17 @@ impl Corpus {
                 module_errors.push(format!("{}: an included file issues an include", file.path));
             }
         }
-        let mut placed: BTreeMap<String, BTreeSet<(String, bool)>> = BTreeMap::new();
+        let mut placed: BTreeMap<String, BTreeSet<(String, bool, &String)>> = BTreeMap::new();
         for file in &files {
             let Some(group) = modules.get(&file.path) else {
                 continue;
             };
             for (target, inline) in &file.include_modules {
-                placed
-                    .entry(target.clone())
-                    .or_default()
-                    .insert((format!("{group}{inline}"), !inline.is_empty()));
+                placed.entry(target.clone()).or_default().insert((
+                    format!("{group}{inline}"),
+                    !inline.is_empty(),
+                    &chain_roots[&file.path],
+                ));
             }
         }
         let mut moved = BTreeSet::new();
@@ -191,8 +192,16 @@ impl Corpus {
                 ));
                 continue;
             }
-            let nested = labels.iter().any(|(_, nested)| *nested);
-            let mut labels = labels.into_iter().map(|(label, _)| label);
+            let nested = labels.iter().any(|(_, nested, _)| *nested);
+            // Two includers that one crate root reaches build the file under
+            // both of their labels.
+            let shared = labels.iter().any(|(label, _, root)| {
+                labels
+                    .iter()
+                    .any(|(other, _, other_root)| root == other_root && label != other)
+            });
+            let labels: BTreeSet<String> = labels.into_iter().map(|(label, ..)| label).collect();
+            let mut labels = labels.into_iter();
             match (labels.next(), labels.next()) {
                 (Some(label), None) => {
                     if modules.get(&target) != Some(&label) {
@@ -200,7 +209,7 @@ impl Corpus {
                     }
                     modules.insert(target, label);
                 }
-                _ if nested => module_errors.push(format!(
+                _ if nested || shared => module_errors.push(format!(
                     "{target}: an included file stands in more than one module"
                 )),
                 _ => {}

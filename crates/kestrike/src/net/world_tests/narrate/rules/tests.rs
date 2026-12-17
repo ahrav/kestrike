@@ -6923,6 +6923,30 @@ fn a_file_that_a_module_declaration_and_an_include_both_name_fails_the_scan() {
     }
 }
 
+/// The scan refuses a file that two modules of one crate root include at
+/// file scope: the crate builds the file's items in both modules.
+#[test]
+fn a_file_two_modules_of_one_crate_include_fails_the_scan() {
+    let sources = [
+        ("lib.rs", "mod a; mod b;"),
+        (
+            "a.rs",
+            "include!(\"part.rs\"); pub fn run() { emit(\"uncataloged\"); }",
+        ),
+        ("b.rs", "include!(\"part.rs\");"),
+        (
+            "part.rs",
+            "fn emit(rule: &'static str) { Failure::Violation(0, rule); }",
+        ),
+    ];
+    for prune in [false, true] {
+        assert_ast_refusals(
+            &ast_fixture(&sources, prune).scan(),
+            &["part.rs: an included file stands in more than one module"],
+        );
+    }
+}
+
 /// The scan refuses a cross-file read of `crate::labels::RULE_TEXT` when a
 /// macro invocation in the crate root, or a `macro_rules!` definition
 /// invoked there, holds tokens that declare `mod labels` with
