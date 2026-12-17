@@ -478,6 +478,45 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
     assert_eq!(crate_roots(&package).unwrap(), [read]);
 }
 
+/// The rules of a `macro_rules!` definition are expanded where the macro is called and never at
+/// the definition. An attributed include inside the definition's braces stays as written for
+/// `placed_root` and `crate_roots`, at the root's outer depth and inside an inline module, and
+/// both splice the include below the definition. `placed_root` opens no file for an
+/// unattributed include inside the braces, where `crate_roots` splices it.
+#[test]
+fn a_root_preserves_an_attributed_include_inside_a_macro_definition() {
+    let scratch = Scratch::new("sibling-defined");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
+    fs::write(source.join("returned.rs"), "// note\rfn hidden() {}\n").unwrap();
+    let lib = source.join("lib.rs");
+    let rules = "() => {\n    #[cfg(any())]\n    include!(\"returned.rs\");\n};\n";
+    for defined in [
+        format!("macro_rules! unused {{\n{rules}}}\n"),
+        format!("macro_rules ! r#try\n{{\n{rules}}}\n"),
+        format!("mod held {{\nmacro_rules! unused {{\n{rules}}}\n}}\n"),
+    ] {
+        fs::write(&lib, format!("{defined}include!(\"body.rs\");\n")).unwrap();
+        let read = ("lib.rs", format!("{defined}#[test]\nfn t() {{}}\n\n"));
+        assert_eq!(
+            placed_root(&package, false).expect(&defined),
+            Some(read.clone())
+        );
+        assert_eq!(crate_roots(&package).expect(&defined), [read], "{defined}");
+    }
+    let plain = "macro_rules! unused {\n() => {\n    include!(\"returned.rs\");\n};\n}\n";
+    fs::write(&lib, plain).unwrap();
+    let read = ("lib.rs", plain.to_owned());
+    assert_eq!(placed_root(&package, false).unwrap(), Some(read));
+    let spliced = "macro_rules! unused {\n() => {\n// note\rfn hidden() {}\n\n};\n}\n";
+    assert_eq!(
+        crate_roots(&package).unwrap(),
+        [("lib.rs", spliced.to_owned())]
+    );
+}
+
 /// Rust decodes the escapes of a cooked string literal, so `include!("a\x2ers")` includes
 /// `a.rs`. `placed_root` opens no file for a literal that holds a backslash and leaves the
 /// include as written, beside a file whose name is the literal's written spelling;

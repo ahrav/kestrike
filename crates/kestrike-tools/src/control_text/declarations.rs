@@ -43,6 +43,13 @@ static PATH: LazyLock<Regex> = LazyLock::new(|| {
         r##"#\[{SPACE}*path{SPACE}*={SPACE}*(r#*)?"([^"]+)"#*{SPACE}*\]"##
     ))
 });
+/// The head of a `macro_rules!` definition whose rules stand in braces, through the opening
+/// brace.
+static DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\bmacro_rules{SPACE}*!{SPACE}*(?:r#)?{WORD}+{SPACE}*\{{"
+    ))
+});
 
 pub(super) enum Declaration<'a> {
     /// An unrecognized path override supplies an empty scope even with components left. It takes
@@ -171,8 +178,10 @@ pub(super) fn nested(code: &str) -> Vec<Range<usize>> {
 }
 
 /// The outermost parenthesis and bracket groups of `code`, a text's masked code, by the rule of
-/// [`nested`], counting only parentheses and brackets toward depth. Parenthesized or bracketed
-/// macro input falls within a group. An inline module's braces preserve the surrounding depth.
+/// [`nested`], and the braces of each `macro_rules!` definition that opens outside them, inside
+/// which every delimiter counts toward depth. No other brace counts. Parenthesized or bracketed
+/// macro input and the rules of a macro's definition fall within a group. An inline module's
+/// braces preserve the surrounding depth.
 pub(super) fn enclosed(code: &str) -> Vec<Range<usize>> {
     groups(code, false)
 }
@@ -180,9 +189,18 @@ pub(super) fn enclosed(code: &str) -> Vec<Range<usize>> {
 fn groups(code: &str, braces: bool) -> Vec<Range<usize>> {
     let mut groups = Vec::new();
     let (mut depth, mut opened) = (0_usize, 0);
+    // Braces count for `braces` and, without it, from the brace that opens a macro definition's
+    // rules at depth 0 to the delimiter that closes that group.
+    let mut counted = braces;
+    let unread = if braces { "" } else { code };
+    let mut rules = DEFINITION.find_iter(unread).map(|m| m.end() - 1).peekable();
     for (at, byte) in code.bytes().enumerate() {
+        if !counted && depth == 0 && byte == b'{' {
+            while rules.next_if(|&open| open < at).is_some() {}
+            counted = rules.next_if_eq(&at).is_some();
+        }
         match byte {
-            b'{' | b'}' if !braces => (),
+            b'{' | b'}' if !counted => (),
             b'{' | b'(' | b'[' => {
                 if depth == 0 {
                     opened = at;
@@ -193,6 +211,7 @@ fn groups(code: &str, braces: bool) -> Vec<Range<usize>> {
                 depth -= 1;
                 if depth == 0 {
                     groups.push(opened + 1..at);
+                    counted = braces;
                 }
             }
             _ => (),

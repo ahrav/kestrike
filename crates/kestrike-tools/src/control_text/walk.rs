@@ -185,7 +185,8 @@ pub(crate) enum Input {
 /// A lookup that reads such an including file of a tools package returns `InvalidData` with the
 /// path of an entry the build script refuses, and the other errors of [`spliced`].
 /// A root whose include of a readable sibling file carries an outer attribute, outside every
-/// parenthesis and bracket group, returns `InvalidData` with the root's path.
+/// parenthesis and bracket group and every `macro_rules!` definition, returns `InvalidData`
+/// with the root's path.
 pub fn module_scopes(top: &Path, test: &str, crate_name: &OsStr) -> Result<Vec<Scope>, PathError> {
     scopes_with(top, test, crate_name, &mut Declared::default())
 }

@@ -291,11 +291,12 @@ pub(crate) fn placed_root(
 
 /// `text`, the root at `root`, with each sibling include that stands in code and names a readable
 /// file of `source` replaced by that file's text, within [`LIMIT`] bytes in all. A strict `walk`
-/// preserves includes inside the parenthesis or bracket groups identified by [`enclosed`], and
+/// preserves includes inside the groups identified by [`enclosed`], the parentheses and brackets
+/// of a macro's input and the braces of a `macro_rules!` definition, and
 /// an include whose literal holds a backslash: Rust decodes the escape, so the written spelling
 /// can name another file. On every walk an include that carries an outer attribute inside such
-/// a group stays as written. Braces count toward no group, so an include in a macro call's
-/// braces is spliced as one in an inline module's is.
+/// a group stays as written. No other brace counts toward a group, so an include in a macro
+/// call's braces is spliced as one in an inline module's is.
 ///
 /// An include stays as written where its file is absent or no regular file, resolves outside
 /// `package`, fails to open or to read, holds more than [`LIMIT`] bytes or bytes outside
