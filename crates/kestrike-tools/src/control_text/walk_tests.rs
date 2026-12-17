@@ -785,3 +785,35 @@ fn a_strict_walk_refuses_a_module_that_two_files_stand_for() {
     let read = walk(first(), &["named"], &mut Declared::default());
     assert_eq!(read.unwrap(), [flat]);
 }
+
+/// A text's declarations are parsed once, and each route to a scope is still one state of the
+/// walk. A walk charges a state where it enqueues it, its start among them, and refuses the
+/// declaration that passes 65,536 states with the file of its scope. A walk within the bound
+/// gives every scope it reached before, in the same order.
+#[test]
+fn a_walk_is_refused_at_the_state_that_passes_its_bound() {
+    let scratch = Scratch::new("walk-states");
+    let source = scratch.0.join("probe.rs");
+    let rooted = |outer: usize, inner: usize| {
+        let below = "mod b {}\n".repeat(inner);
+        let root = format!("mod a {{\n{below}}}\n").repeat(outer);
+        Input::Body(root, scratch.0.clone(), source.clone())
+    };
+    type Walked = fn(Input, &[&str], &mut Declared) -> Result<Vec<String>, PathError>;
+    let walks: [Walked; 2] = [listing_walk, walk];
+    for walked in walks {
+        // 1 + 255 + 255 * 255 states stand within the bound.
+        let within = walked(rooted(255, 255), &["a", "b"], &mut Declared::default());
+        assert_eq!(within.unwrap().len(), 255 * 255);
+        // 1 + 256 + 256 * 256 states pass it.
+        let error = walked(rooted(256, 256), &["a", "b"], &mut Declared::default()).unwrap_err();
+        assert_eq!(error.path(), source);
+        assert_eq!(error.error().kind(), ErrorKind::InvalidData);
+        let words = error.error().to_string();
+        assert!(words.contains("more than 65536 module scopes"), "{words}");
+    }
+    let ordered = "mod a {\n    first();\n}\nmod a {\n    second();\n}\n";
+    let first = Input::Body(ordered.to_owned(), scratch.0.clone(), source.clone());
+    let found = listing_walk(first, &["a"], &mut Declared::default()).unwrap();
+    assert_eq!(found, ["\n    first();\n", "\n    second();\n"]);
+}

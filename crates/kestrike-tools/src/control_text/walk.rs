@@ -152,6 +152,10 @@ pub(super) fn select_packages(
 
 const DEPTH_LIMIT: usize = 128;
 
+/// The most states one walk enqueues, its start among them: the bound of the listing reader's
+/// search for a module's witness.
+pub(super) const STATE_LIMIT: usize = 1 << 16;
+
 pub(crate) enum Input {
     Body(String, PathBuf, PathBuf),
     Override(PathBuf),
@@ -176,7 +180,10 @@ pub(crate) enum Input {
 /// # Errors
 ///
 /// Reaching module depth 128 returns `InvalidData` with the file containing that scope; an
-/// unrecognized path override reached as component 128 contributes its empty text.
+/// unrecognized path override reached as component 128 contributes its empty text. A walk that
+/// enqueues more than 65,536 states, its start among them, returns `InvalidData` with the file
+/// of the scope whose declaration passes the bound; a walk within the bound gives its scopes
+/// in the same order and number as before.
 /// If a listed entry's joined path exceeds 4,095 bytes, `module_scopes` returns the status
 /// lookup error for that path.
 /// A directory `top` requires `*` or one literal name; other selectors yield `InvalidInput`.
@@ -403,7 +410,8 @@ pub(super) fn walk(
 /// return at the end of the file or directly before a byte other than a line feed, and with the
 /// flat file's path for a module declared with no path attribute whose flat file and `mod.rs`
 /// both stand. At module
-/// depth 128, `listing_walk` returns `InvalidData` with the scope's file path. A fault checking
+/// depth 128, and for a walk that enqueues more than 65,536 states, `listing_walk` returns
+/// `InvalidData` with the scope's file path. A fault checking
 /// or reading a module file reports its path.
 pub(crate) fn listing_walk(
     first: Input,
@@ -433,6 +441,9 @@ fn walked(
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
     let mut pending = vec![(first, names)];
+    // Each state is charged where it is enqueued, the start among them, ahead of the copy of an
+    // inline module's text: a parsed text is kept once, and a route to it is read once a state.
+    let mut charged = 1_usize;
     let mut found = Vec::new();
     while let Some((input, names)) = pending.pop() {
         let (body, directory, attr_dir, source) = match input {
@@ -494,6 +505,12 @@ fn walked(
         let place = if walk.strict() { word_of(name) } else { name };
         // Reading each queued file on pop puts its descendants ahead of the next sibling's fault.
         for decl in declared.children(&body, name, walk).iter().rev() {
+            charged += 1;
+            if charged > STATE_LIMIT {
+                let words = format!("the walk reaches more than {STATE_LIMIT} module scopes");
+                let error = io::Error::new(io::ErrorKind::InvalidData, words);
+                return Err(PathError::new(&source, error));
+            }
             let child = match decl {
                 Child::Unknown => Input::Unknown,
                 Child::Inline(text, path) => {
