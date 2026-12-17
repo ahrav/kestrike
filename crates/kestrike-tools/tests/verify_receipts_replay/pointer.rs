@@ -2454,12 +2454,16 @@ fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
 /// any other: a held status at its root commit passes, and so does a run with a base and no
 /// ledger. A checkout there with no repository of its own, inside another one, is judged by no
 /// commit of that other repository: a held status ends the run with a crash that names the
-/// directory, and with no pass and no refusal.
+/// directory, and with no pass and no refusal. The same holds where the repository above names
+/// the checkout as its work tree by `core.worktree`: Git then prints the checkout's own path as
+/// that repository's top level, and the checkout holds no `.git` entry that names it, so the
+/// rule reads neither a check's commit nor a base of it.
 #[test]
 fn a_checkout_below_a_directory_with_a_colon_is_judged_in_its_own_repository_alone() {
     let (scratch, _removed) = CommandLine.scratch();
     let top = scratch.join("a:b").join("checkout");
     let bare = scratch.join("c:d").join("checkout");
+    let claimed = scratch.join("e:f").join("checkout");
     let path: OsString = "/usr/bin:/bin".into();
     let committed = |at: &Path| {
         let run = |words: &[&str]| {
@@ -2508,6 +2512,48 @@ fn a_checkout_below_a_directory_with_a_colon_is_judged_in_its_own_repository_alo
         code == 2 && crash.contains("holds a colon"),
         "exit {code}, report {stdout}"
     );
+    // A repository above the checkout that names the checkout as its work tree: its commit
+    // holds the fixture at the paths the checkout's own would, and Git prints the checkout's
+    // path as its top level.
+    fs::create_dir_all(&claimed).expect("the checkout's directory is made");
+    fixture(&claimed);
+    let above = scratch.join("e:f");
+    let started = [
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ];
+    git(&above, &started).expect("git makes the repository above");
+    let work = claimed.to_str().expect("the scratch path is UTF-8");
+    git(&above, &["config", "core.worktree", work]).expect("git takes the work tree");
+    for words in [&["add", "-A"][..], &["commit", "-q", "-m", "the root"]] {
+        git(&claimed, words).expect("git runs from the claimed work tree");
+    }
+    let printed = git(&claimed, &["rev-parse", "HEAD"]).expect("git names the commit");
+    let root = String::from_utf8(printed).expect("git prints UTF-8");
+    let root = root.trim().to_owned();
+    let level = git(&claimed, &["rev-parse", "--show-toplevel"]).expect("git names a top");
+    assert_eq!(
+        String::from_utf8(level).expect("git prints UTF-8").trim(),
+        work,
+        "the repository above prints the checkout as its top level"
+    );
+    apply(&claimed, &[CREDIT], &[("{root}", root.clone())]);
+    for args in [
+        &["admit", "--ledger", F][..],
+        &["admit", "--base", &root, "--ledger", E],
+    ] {
+        let (code, stdout) = ran(&claimed, args);
+        let report = json::parse(&stdout).unwrap_or(Value::Null);
+        let crash = json::line(member(&report, "crash"));
+        assert!(
+            code == 2 && crash.contains("holds a colon"),
+            "{args:?} under a repository above that claims the checkout: exit {code}, report {stdout}"
+        );
+    }
 }
 
 /// The fixture's writer plants no entry of a repository's own directory: a recorded name with a
