@@ -452,7 +452,8 @@ impl Corpus {
                 .filter(|(file, _, _)| path(&self.files[*file].path))
                 .any(|(file, site, event)| match event {
                     Event::Text(literal) => literal == text,
-                    // A file's own constant of the name shadows the
+                    // A constant of the name in the read's own file, or in
+                    // another file of the read's module, shadows the
                     // catalog's.
                     Event::HistoryName(name) => {
                         constants
@@ -1019,8 +1020,9 @@ impl<'a> Solver<'a> {
             }
         }
         matches.sort_unstable_by_key(|matched| matched.0);
-        // An opaque macro in the same inline module can declare the rule constant's name even
-        // when the read's own module has a unique match.
+        // An opaque macro of the read's module, in another file or in an inline module of the
+        // read's own file, can declare the rule constant's name even when the read's own module
+        // has a unique match.
         let beside = hidden.iter().any(|(other, at, ..)| {
             (*other != file || !at.inline.is_empty())
                 && self.corpus.group(*other, &at.inline) == group
