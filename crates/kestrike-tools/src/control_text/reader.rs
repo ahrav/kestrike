@@ -1,5 +1,6 @@
 //! [`control_text`] returns the source of the one `fn` a test id names in the scopes it reaches.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
@@ -12,7 +13,8 @@ use unicode_normalization::is_nfc;
 use super::cases::table_cases;
 use super::declarations::{inline_spans, nested};
 use super::items::{
-    attributes, coded_spans, direct_items, header_behind, identifier, placed_items,
+    Functions, attributes, coded_spans, direct_items, header_behind, identifier, placed_functions,
+    placed_items,
 };
 use super::module_scopes;
 use super::walk::{Declared, Gate, Start, constant_gate, scopes_from};
@@ -25,13 +27,22 @@ struct Prepared {
     code: String,
     modules: Vec<Range<usize>>,
     groups: Option<Vec<Range<usize>>>,
+    /// The functions of a placed scope, read once at the scope's first lookup and kept for
+    /// each later name: the ids of one module share one read of its functions.
+    functions: OnceCell<Functions>,
 }
 
 impl Prepared {
+    /// The functions of this scope by their listed names, for a scope with `groups`.
+    fn placed(&self, groups: &[Range<usize>]) -> &Functions {
+        self.functions
+            .get_or_init(|| placed_functions(&self.text, &self.code, &self.modules, groups))
+    }
+
     fn items(&self, name: &str, gate: &mut Gate<'_>) -> Vec<&str> {
         let (text, code, modules) = (&self.text, &self.code, &self.modules);
         let spans = match &self.groups {
-            Some(groups) => placed_items(text, code, modules, groups, name, gate)
+            Some(groups) => placed_items(text, code, self.placed(groups), name, gate)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|item| item.span)
@@ -42,9 +53,9 @@ impl Prepared {
     }
 
     fn declares(&self, name: &str, gate: &mut Gate<'_>) -> bool {
-        let (text, code, modules) = (&self.text, &self.code, &self.modules);
+        let (text, code) = (&self.text, &self.code);
         match &self.groups {
-            Some(groups) => placed_items(text, code, modules, groups, name, gate)
+            Some(groups) => placed_items(text, code, self.placed(groups), name, gate)
                 .is_some_and(|items| items.iter().any(|item| item.test)),
             None => self
                 .items(name, gate)
@@ -176,6 +187,7 @@ impl<'a> Reader<'a> {
                     code,
                     modules,
                     groups,
+                    functions: OnceCell::new(),
                 }
             })
             .collect();

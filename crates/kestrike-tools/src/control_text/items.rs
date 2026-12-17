@@ -1,5 +1,6 @@
 //! Item ranges share byte offsets with the source, including attributes and closing braces.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -346,13 +347,14 @@ fn placed_run(code: &str, mut at: usize) -> Run {
 }
 
 /// `placed_header` matches a function header at offset `at` of masked `code`, behind spaces
-/// and tabs, and returns the end of its name and whether [`lists`] accepts the name's token
-/// in `source` for `name`.
-fn placed_header(source: &str, code: &str, at: usize, name: &str) -> Option<(usize, bool)> {
+/// and tabs, and returns the end of its name and the spelling [`listed_name`] gives the
+/// name's token in `source`: the one name [`lists`] accepts that token for, or `None` for a
+/// token it accepts under no name.
+fn placed_header(source: &str, code: &str, at: usize) -> Option<(usize, Option<String>)> {
     let word = at + LITERAL.find(code.get(at..)?)?.end();
     let (raw, written) = identifier(source.get(word..)?)?;
     let end = word + 2 * usize::from(raw) + written.len();
-    Some((end, lists(raw, written, name)))
+    Some((end, listed_name(&source[word..end])))
 }
 
 /// `body_of` returns the offset of the brace that opens the body of the function whose name
@@ -389,10 +391,69 @@ fn body_of(code: &str, named: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// `placed_items` returns spans and test flags for the functions that match `name` in
-/// `source`, in source order. `code` is the masked code of `source`, `modules` its inline
-/// module spans and `groups` its outermost delimiter groups. A function starts at a line
-/// start outside every group and module span. Its span runs from that line start to the
+/// One function at the outer depth of a placed scope, as [`placed_functions`] reads it.
+pub(super) struct Function {
+    /// The line start the function's run of attributes opens at.
+    start: usize,
+    /// The start of the header's line behind an owned run, and the offset of the item behind
+    /// a run the reader does not read.
+    header: usize,
+    /// Whether an owned run holds a direct `#[test]`.
+    test: bool,
+    /// Whether [`placed_run`] reads the run whole.
+    owned: bool,
+    /// The brace that opens the body and the offset behind the body, where one stands.
+    body: Option<(usize, usize)>,
+}
+
+/// The functions of a placed scope under the name libtest lists each by.
+pub(super) type Functions = HashMap<String, Vec<Function>>;
+
+/// `placed_functions` reads each function at the outer depth of `source` once and returns
+/// them by the name [`listed_name`] gives each, in source order under a name. `code` is the
+/// masked code of `source`, `modules` its inline module spans and `groups` its outermost
+/// delimiter groups. A function starts at a line start outside every group and module span,
+/// and the read goes on behind its body. A function whose name token lists under no spelling
+/// stands under no name.
+pub(super) fn placed_functions(
+    source: &str,
+    code: &str,
+    modules: &[Range<usize>],
+    groups: &[Range<usize>],
+) -> Functions {
+    let mut outside = outside(modules);
+    let mut functions = Functions::new();
+    let mut ended = 0;
+    for start in std::iter::once(0).chain(code.match_indices('\n').map(|(i, _)| i + 1)) {
+        if start < ended || !opens(&code[start..]) || !outermost(groups, start) || !outside(start) {
+            continue;
+        }
+        let (header, test, owned) = match placed_run(code, start) {
+            Run::Owned(header, test) => (header, test, true),
+            Run::Unread(behind) => (behind, false, false),
+        };
+        let Some((named, listed)) = placed_header(source, code, header) else {
+            ended = header + 1;
+            continue;
+        };
+        let body = body_of(code, named);
+        ended = body.map_or(named, |(_, end)| end);
+        if let Some(listed) = listed {
+            functions.entry(listed).or_default().push(Function {
+                start,
+                header,
+                test,
+                owned,
+                body,
+            });
+        }
+    }
+    functions
+}
+
+/// `placed_items` returns spans and test flags for the functions that libtest lists as `name`
+/// among `functions`, which [`placed_functions`] read from `source` with its masked `code`, in
+/// source order. A function's span runs from the line start of its run to the
 /// byte offset immediately after its body. `placed_items` hands `gate` the run of attributes
 /// each function of the name owns, as the source writes it, and passes over a function the
 /// gate's build does not compile.
@@ -408,38 +469,19 @@ fn body_of(code: &str, named: usize) -> Option<(usize, usize)> {
 pub(super) fn placed_items(
     source: &str,
     code: &str,
-    modules: &[Range<usize>],
-    groups: &[Range<usize>],
+    functions: &Functions,
     name: &str,
     gate: &mut Gate<'_>,
 ) -> Option<Vec<Placed>> {
-    let mut outside = outside(modules);
     let mut items = Vec::new();
-    let mut ended = 0;
-    for start in std::iter::once(0).chain(code.match_indices('\n').map(|(i, _)| i + 1)) {
-        if start < ended || !opens(&code[start..]) || !outermost(groups, start) || !outside(start) {
-            continue;
-        }
-        let (header, test, owned) = match placed_run(code, start) {
-            Run::Owned(header, test) => (header, test, true),
-            Run::Unread(behind) => (behind, false, false),
-        };
-        let Some((named, listed)) = placed_header(source, code, header, name) else {
-            ended = header + 1;
-            continue;
-        };
-        let body = body_of(code, named);
-        ended = body.map_or(named, |(_, end)| end);
-        if !listed {
-            continue;
-        }
-        if !owned {
+    for function in functions.get(name).into_iter().flatten() {
+        if !function.owned {
             return None;
         }
-        let Some((open, end)) = body else {
+        let Some((open, end)) = function.body else {
             continue;
         };
-        let run = &source[start..header];
+        let run = &source[function.start..function.header];
         match if run.trim().is_empty() {
             Some(true)
         } else {
@@ -453,8 +495,8 @@ pub(super) fn placed_items(
             return None;
         }
         items.push(Placed {
-            span: start..end,
-            test,
+            span: function.start..end,
+            test: function.test,
         });
     }
     Some(items)

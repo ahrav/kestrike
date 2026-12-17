@@ -560,7 +560,8 @@ impl<'a> Catalog<'a> {
     /// `declares_test` returns whether `test` names a `#[test]` function where
     /// [`Self::item_text`] reads its text for `krate` and `origin`. From one root that is
     /// whether one build of [`Self::builds`] compiles the function with every module on its
-    /// way: each build is asked from the root through the function, so the attributes of a
+    /// way: the builds are asked in their order until one holds the test, each from the root
+    /// through the function, so the attributes of a
     /// module and of the function below it are weighed for one and the same build.
     ///
     /// # Errors
@@ -588,7 +589,12 @@ impl<'a> Catalog<'a> {
                     .reader
                     .declares_test_in(&key.0, krate, start, name, gate)
                 {
-                    Ok(found) => declared |= found,
+                    // One build that holds the test answers: no later build is asked.
+                    Ok(true) => {
+                        declared = true;
+                        break;
+                    }
+                    Ok(false) => {}
                     Err(error) => refused = refused.or(Some(error)),
                 }
             }

@@ -312,20 +312,14 @@ fn a_header_opens_with_an_attribute_line_pub_async_or_fn_behind_spaces_and_tabs(
 #[test]
 fn an_attribute_of_a_placed_read_ends_its_line_at_a_carriage_return_and_a_line_feed() {
     use super::declarations::nested;
-    use super::items::placed_items;
+    use super::items::{placed_functions, placed_items};
     use super::walk::constant_gate;
 
     let source = "#[test]\r\n#[should_panic(\r\n    expected = \"x\"\r\n)] \t\r\nfn t() {}\r\n";
     let code = rust_text::code(source);
     let gate = &mut constant_gate;
-    let items = placed_items(
-        source,
-        &code,
-        &inline_spans(&code),
-        &nested(&code),
-        "t",
-        gate,
-    );
+    let functions = placed_functions(source, &code, &inline_spans(&code), &nested(&code));
+    let items = placed_items(source, &code, &functions, "t", gate);
     let items = items.expect("the run is one the reader owns");
     assert_eq!(items.len(), 1);
     assert!(items[0].test);
