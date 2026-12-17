@@ -1404,3 +1404,43 @@ fn outside_probe_a_lifetime_carries_keys_with_a_life_only_from_the_key() {
     let long = run(1.5, true);
     assert!(long.0 < 0.70 && long.2[1] > 0.05, "{long:?}");
 }
+
+/// On a pool of 256 MiB that holds every one of its still, uniform keys, over 300,000 requests with a lifetime of four mean requests a key: the storage as it stands fills 0.15 times a request or more, and with a renewal at the lookup that finds its object expired, the sweep never run, each key is filled once and the hits are the same within 0.005.
+#[test]
+fn outside_probe_a_renewal_writes_no_object_again_on_a_pool_that_holds_its_keys() {
+    let run = |renew: bool| {
+        let readings = large_objects(&Settings {
+            mib: 256,
+            payloads: 1.0e6,
+            requests: 300_000,
+            universe: 0.8,
+            extents: 1,
+            headroom: (1, 1),
+            flight: 0,
+            turn: 0,
+            ttl: (4.0, if renew { 1.0e9 } else { 0.0 }),
+            renew,
+            ..turned(0, false)
+        });
+        let sum = |of: fn(&Reading) -> u64| readings.iter().map(of).sum::<u64>();
+        (
+            sum(|reading| reading.all.0),
+            sum(|reading| reading.all.1),
+            sum(|reading| reading.all.2),
+            sum(|reading| reading.left.2),
+        )
+    };
+    let (asked, hits, fills, renewed) = run(false);
+    assert!(
+        renewed == 0 && fills * 100 >= asked * 15,
+        "{fills} of {asked}"
+    );
+    let kept = run(true);
+    assert_eq!(kept.0, asked);
+    assert!(
+        kept.2 * 100 <= asked && kept.2 + kept.3 + kept.1 == asked,
+        "{kept:?}"
+    );
+    assert!(kept.1.abs_diff(hits) * 200 <= asked, "{kept:?} {hits}");
+    assert!(kept.3 * 100 >= asked * 15, "{kept:?}");
+}
