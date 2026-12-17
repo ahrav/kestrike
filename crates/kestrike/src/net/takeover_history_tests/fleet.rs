@@ -1519,7 +1519,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v107-a-transfer-s-row-holds-the-directory-state-of-its-target-and-a-tenure-with-a-recorded-drop-owes-no-sweep";
+    b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.

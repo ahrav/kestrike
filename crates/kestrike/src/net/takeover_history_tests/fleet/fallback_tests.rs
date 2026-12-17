@@ -450,6 +450,42 @@ fn a_recording_of_the_damaged_fallback_under_the_earlier_tag_is_refused_and_its_
     assert_eq!(replays(), before + 1, "the tape ran once");
 }
 
+/// A recording made under the tag the fleet's reports carried ahead of the supervised runs is refused. Those
+/// reports hold each shard's supervision log and statuses that carry the run a supervisor core gave, and a host's
+/// agent receives the statuses an incarnation publishes, so a legal run's report under the earlier tag is not
+/// this build's. The damaged fallback's configuration is older than that change. Its recording under the
+/// earlier tag is refused by its identity ahead of the tape: with the tape the run recorded and with a tape no
+/// run could read, and no replay ran a tape for either. The run's own recording replays to an equal report,
+/// once.
+#[test]
+fn a_recording_under_the_tag_ahead_of_the_supervised_runs_is_refused_ahead_of_its_tape() {
+    let config = Config::cold_fallback(1, true);
+    let report = run_shared(&config).expect("a run that ends");
+    let recording = report.recording();
+    assert_eq!(recording.identity, config.identity());
+    let earlier = config.identity_tagged(
+        b"fleet-v107-a-transfer-s-row-holds-the-directory-state-of-its-target-and-a-tenure-with-a-recorded-drop-owes-no-sweep",
+    );
+    assert_ne!(earlier, config.identity());
+    let before = replays();
+    for tape in [recording.tape.clone(), vec![0xff; 3]] {
+        let recorded = Recording {
+            identity: earlier.clone(),
+            tape,
+        };
+        assert_eq!(
+            replay(&config, &recorded),
+            Err(Stopped::Identity {
+                recorded: earlier.clone(),
+                replayed: config.identity(),
+            })
+        );
+    }
+    assert_eq!(replays(), before, "a refused recording runs no tape");
+    assert_eq!(replay(&config, &recording), Ok(report));
+    assert_eq!(replays(), before + 1, "the tape ran once");
+}
+
 #[test]
 fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses_its_witness() {
     let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
