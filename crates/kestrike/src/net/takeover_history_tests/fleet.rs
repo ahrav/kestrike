@@ -116,7 +116,8 @@ use super::super::requests::RequestId;
 use super::cycles::{Plant as CyclePlant, Verdict, hex};
 use super::{
     FleetDuties, Grounds, Inline, Pools, ROUND_US, Serving, Source, WINDOW, World, accepted_by,
-    activate, closed, collect, content, first, honest, release_clock, tenure_of,
+    activate, closed, collect, commands_step, content, first, honest, release_clock,
+    sample_overflow, tenure_of,
 };
 
 pub(crate) mod actors;
@@ -3691,7 +3692,9 @@ struct Short {
 /// `serve::ended_short` builds the bring-up's value from the owner its last turn left and that turn's exit, and
 /// [`host::incarnation::settle`](crate::host::incarnation::settle) runs its one cold fallback through `client`,
 /// hands its final status over to a status cell of its own and releases the owner down to its driver inside
-/// [`TEARDOWN_ROUNDS`], on the tenure's release clock (`release_clock`), as `Serving::tear_down` does. Returns
+/// [`TEARDOWN_ROUNDS`], on the tenure's release clock (`release_clock`), as `Serving::tear_down` does. The
+/// release drains the device behind the cell's close, so the capture's overflow is sampled once more behind it,
+/// with a deposed tenure's last `Commands` step, as `Serving::tear_down` samples them behind its drain. Returns
 /// what the fallback came to.
 ///
 /// Where the clock-clear script selects the bring-up's shard and the bring-up's verdict holds on its load's cause,
@@ -3728,13 +3731,16 @@ where
         run,
         planted,
     } = short;
-    let fenced = serving.deposed() && serving.scripts_conflict;
+    let deposed = serving.deposed();
+    let fenced = deposed && serving.scripts_conflict;
     let shard = serving.shard;
     let Serving {
         owner,
         control,
         mut conflicted,
+        steps,
         now,
+        tenure,
         turn,
         ..
     } = serving;
@@ -3775,6 +3781,12 @@ where
         accepted,
         "the release of a bring-up short of `Live` issued a medium command"
     );
+    // A command the device accepted ahead of the release can complete inside its drain: the ownership monitor
+    // judges a deposed tenure's successes there, and a capture that passed its bound there reads truncated.
+    if deposed {
+        commands_step(&steps, &control, tenure, deposed);
+    }
+    sample_overflow(&steps, &control);
     let fallback = match settled.fallback {
         Fell::Back(fallback) => fallback,
         Fell::Unwound => panic!("the cold fallback unwound"),
