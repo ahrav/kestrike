@@ -9,13 +9,13 @@
 //! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned with the key and the interval it sent, taken no later than the turn that takes the next session's activating READY, which under CONFIRM UNCHALLENGED, the premise below, ends every invalidate sent before it. The engine's INVALIDATED names no session, so within that one turn the tie to the session of the call rests on the owner, which seals each INVALIDATED under the session of its INVALIDATE, and on the engine's request fields, which never repeat over the client's life.
 //! - CONFIRM UNCHALLENGED, a premise apart from the two on an acknowledgment's session: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Under it the engine's state leaves `Active` only where this driver opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so the driver sees each activation the engine accepted as a turn that began in another engine state and ended `Active`. Where the engine takes one, a poll's receive batch can hold an activation that the turn's two reads of the state do not show: a READY with the CHALLENGE behind it, which leaves the state outside `Active` at both ends, or the CHALLENGE with, behind it, the READY that echoes the number the engine took for its next CONFIRM, which leaves the state `Active` at both ends. The driver then sees no activation in that turn: it counts no generation and leaves the invalidates sent before that READY pending, to end `Failed` in the turn of the next activation it sees, else by their deadline or a cancel. The session generation counts the activations the driver saw, up to its last value, where it stands. The count is a reading for the caller and for the session policy, which counts the ending of a get or a put only under the generation of its admission and counts none admitted at the last value: what ties an acknowledgment to the session of its invalidate is the order of a turn's passes, not this number. A session the engine ends with no activating READY behind it, one whose send sequence is spent, changes neither the engine's state nor this count: its invalidates end by their deadline or a cancel, unless a later activation comes first.
 //! - Every INVALIDATED the engine admitted reaches a turn's match: the engine keeps 64 of them between two reads and drops the next, a turn reads all it kept once, behind its one receive, and a build refuses a client whose one receive could bring more than the engine keeps.
-//! - ONLY THE POLICY OPENS: the driver calls the engine's `session` and `abandon_opening` nowhere but for an action of [`policy::decide`], whose record it keeps for the one peer. A turn gives the policy what its poll showed, then what each operation's ending and each refusal showed, an invalidate's refusal only in a turn that offers it, and the passed time last, so what the poll read is weighed ahead of a deadline of the same turn. An abandonment takes the engine's state from `Opening` to `Failed`, never from or to `Active`, so it shows no activation and hides none. The READY that replaces a session ends what the session before it held unsettled: the engine fails its gets and ends its puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and, under CONFIRM UNCHALLENGED, the turn whose poll takes that READY ends `Failed` each invalidate sent before it that is still pending behind that turn's step and its acknowledgments: one at or past its deadline ends `Expired` there, a cancelled one `Cancelled`, and one an INVALIDATED of that poll names `Acknowledged`. An invalidate no engine call had sent is not ended: that turn offers it under the new session. A session whose send sequence is spent shows the policy its end as the `NoSession` refusal of the next offer, and the session that refusal opens is the later activation its invalidates then meet where its READY comes ahead of their deadline.
+//! - ONLY THE POLICY OPENS: the driver calls the engine's `session` and `abandon_opening` nowhere but for an action of `policy::decide`, whose record it keeps for the one peer. A turn gives the policy what its poll showed, then what each operation's ending and each refusal showed, an invalidate's refusal only in a turn that offers it, and the passed time last, so what the poll read is weighed ahead of a deadline of the same turn. An abandonment takes the engine's state from `Opening` to `Failed`, never from or to `Active`, so it shows no activation and hides none. The READY that replaces a session ends what the session before it held unsettled: the engine fails its gets and ends its puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and, under CONFIRM UNCHALLENGED, the turn whose poll takes that READY ends `Failed` each invalidate sent before it that is still pending behind that turn's step and its acknowledgments: one at or past its deadline ends `Expired` there, a cancelled one `Cancelled`, and one an INVALIDATED of that poll names `Acknowledged`. An invalidate no engine call had sent is not ended: that turn offers it under the new session. A session whose send sequence is spent shows the policy its end as the `NoSession` refusal of the next offer, and the session that refusal opens is the later activation its invalidates then meet where its READY comes ahead of their deadline.
 //!
 //! An operation waits in its entry until a turn's engine call admits it. The engine's `RequestPressure` and `ReceivePressure` leave it waiting; `NoSession` and `Unrouted` end it [`Outcome::OwnerUnavailable`]; one still waiting at its deadline never starts. An invalidate is not offered while a sent invalidate of its key and interval is pending: the owner holds one asker for a key and an interval under a session and answers the INVALIDATE of the highest sequence alone, so of two such invalidates out at once the earlier would never be acknowledged. The driver sends them one behind the other, each in the turn that ends the one before it, and each gets its own INVALIDATED.
 //!
 //! # Sessions
 //!
-//! The driver opens a session at its first turn, and again on the engine's state `Failed`, on a `NoSession` refusal or a request ended by its session while the session stood, on an `Unrouted` refusal, and when the owner stays silent, each inside the bounds of [`SessionPolicy`]; the policy's module states the rule and the condition under which the client serves again.
+//! The driver opens a session at its first turn, and again on the engine's state `Failed`, on a `NoSession` refusal or a get its session ended while the session stood, on an `Unrouted` refusal, and when the owner stays silent, each inside the bounds of [`SessionPolicy`]; the policy's module states the rule and the condition under which the client serves again. A put its session ended is weighed as any put the engine ended `Unknown`: it shows silence where no datagram came since its admission and nothing else, and the `NoSession` refusal of the next admission then shows the lost session.
 //!
 //! # Slots
 //!
@@ -87,7 +87,7 @@ pub struct Driver<'m, D> {
     bounds: Bounds,
     /// The session policy's record of the one peer, which holds the session generation.
     record: Record,
-    /// Datagrams the client's polls received so far, by which the policy tells whether the owner was heard since a request's admission.
+    /// The count of datagrams the client's polls received so far, whatever their sender: the policy reads no datagram since a request's admission where the count stands as it stood at that admission.
     received: u64,
     late_results: u64,
     failed_polls: u64,
@@ -206,9 +206,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         taken
     }
 
-    /// One turn at `now_us`, which is at or after the time of every earlier call: polls the client; gives the session policy what the poll showed, a received datagram, then an activating READY, which starts the next session generation, or the engine's state `Failed` or `Opening`; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed`, under CONFIRM UNCHALLENGED of the module's invariants, the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged; offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval is pending, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram or a READY the poll read is weighed ahead of a deadline that came in the same turn. A session the policy opens in a turn sends its HELLO in the next turn's poll.
+    /// One turn at `now_us`, which is at or after the time of every earlier call: polls the client; gives the session policy what the poll showed, a received datagram, then an activating READY, which starts the next session generation, or the engine's state `Failed` or `Opening`; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed`, under CONFIRM UNCHALLENGED of the module's invariants, the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged; offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval is pending, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram or a READY the poll read is weighed ahead of a deadline that came in the same turn. A session the policy opens in a turn has its HELLO offered to the transport in the next turn's poll.
     ///
-    /// Returns the earliest time the driver knows a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline, which is 0 while a HELLO waits to leave; the deadline of each operation with no terminal; the policy's next-open time, the abandonment of its opening in flight or its silence deadline; and `now_us` while an ended request waits to retire, where an INVALIDATE this turn offered stayed unsent, and behind a poll that received a datagram, since one poll makes one receive call and the transport may hold more than that call returned. An invalidate that waits behind a pending one of its key and interval asks for no turn of its own: the turn that ends the pending one offers it. `None` when the driver knows of no such time. The returned time is no bound on the caller's sleep. The driver sees no datagram that stands behind a receive that returned none, which a receive that failed, would block or dropped every frame it took does; it sees no return by the device of a source slot a put waits for or of a receive buffer a get waits for; and it sees no change another holder makes to the shard routes its client shares, which ends the session's gets and puts at the next poll once the route stops admitting the session's tenure. A level-triggered readiness read of the transport shows the first of the three and neither of the others, so the caller keeps that read and, where its device returns capacity with no datagram or another holder can change its shard routes, also turns again within a period of its own. A submit or a cancel behind the turn gives the next turn work at once, whatever time this one returned.
+    /// Returns the earliest time the driver knows a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline, which is 0 while a HELLO waits to leave; the deadline of each operation with no terminal; the policy's next-open time, the abandonment of its opening in flight or its silence deadline; and `now_us` while an ended request waits to retire, where an INVALIDATE this turn offered stayed unsent, in a turn in which the policy opened a session, whatever retry time a send that the poll's transport refused left in the engine, and behind a poll that received a datagram, since one poll makes one receive call and the transport may hold more than that call returned. An invalidate that waits behind a pending one of its key and interval asks for no turn of its own: the turn that ends the pending one offers it. `None` when the driver knows of no such time. The returned time is no bound on the caller's sleep. The driver sees no datagram that stands behind a receive that returned none, which a receive that failed, would block or dropped every frame it took does; it sees no return by the device of a source slot a put waits for or of a receive buffer a get waits for; and it sees no change another holder makes to the shard routes its client shares, which ends the session's gets and puts at the next poll once the route stops admitting the session's tenure. A level-triggered readiness read of the transport shows the first of the three and neither of the others, so the caller keeps that read and, where its device returns capacity with no datagram or another holder can change its shard routes, also turns again within a period of its own. A submit or a cancel behind the turn gives the next turn work at once, whatever time this one returned.
     pub fn turn(&mut self, now_us: u64) -> Option<u64> {
         let began = self.client.state();
         let report = self.client.poll(now_us);
@@ -217,8 +217,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             self.last_failure = report.failed;
         }
         self.received += u64::from(report.received);
+        // Whether a decision of this turn opened a session, whose HELLO then waits for the next turn's poll.
+        let mut opened = false;
         if report.received > 0 {
-            self.signal(Signal::Heard, now_us);
+            opened |= self.signal(Signal::Heard, now_us);
         }
         let activated =
             began != SessionState::Active && self.client.state() == SessionState::Active;
@@ -229,7 +231,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             SessionState::Active | SessionState::Idle => None,
         };
         if let Some(shown) = shown {
-            self.signal(shown, now_us);
+            opened |= self.signal(shown, now_us);
         }
         let turn = Turn {
             now_us,
@@ -251,7 +253,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 self.operations.remove(at);
             }
             if let Some(shown) = shown {
-                self.signal(shown, now_us);
+                opened |= self.signal(shown, now_us);
             }
         }
         self.acknowledge(now_us);
@@ -276,7 +278,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                     unsent |= operation.unsent();
                     sent |= operation.invalidation().is_some();
                     if let Some(shown) = shown {
-                        signal(
+                        opened |= signal(
                             &self.bounds,
                             &mut self.record,
                             &mut self.client,
@@ -293,12 +295,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 let shown = (self.operations.slot_mut(at))
                     .and_then(|(_, operation)| operation.settle(&mut self.client, turn));
                 if let Some(shown) = shown {
-                    self.signal(shown, now_us);
+                    opened |= self.signal(shown, now_us);
                 }
             }
         }
         // The passed time comes last, behind everything the turn read.
-        self.signal(Signal::Tick, now_us);
+        opened |= self.signal(Signal::Tick, now_us);
         let wakes = self
             .each()
             .filter_map(|operation| operation.wake_us(now_us));
@@ -309,20 +311,22 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .into_iter()
             .chain(more)
             .chain(unsent.then_some(now_us))
+            // The engine names no turn at once for a HELLO that waits behind a send its poll's transport refused; the turn that opened does.
+            .chain(opened.then_some(now_us))
             .chain(self.record.wake_us(&self.bounds))
             .chain(wakes)
             .min()
     }
 
-    /// Gives the session policy `shown` at `now_us`.
-    fn signal(&mut self, shown: Signal, now_us: u64) {
+    /// Gives the session policy `shown` at `now_us`, and returns whether its decision opened a session.
+    fn signal(&mut self, shown: Signal, now_us: u64) -> bool {
         signal(
             &self.bounds,
             &mut self.record,
             &mut self.client,
             shown,
             now_us,
-        );
+        )
     }
 
     /// Shows the session policy a lost session at `now_us`, as a request ended by its session does, so a case replaces a session through the policy's own opening.
@@ -405,14 +409,14 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     }
 }
 
-/// Gives the session policy `shown` at `now_us`, keeps the record it returns, and carries its action out on `client`: the one place the driver opens a session or ends an opening.
+/// Gives the session policy `shown` at `now_us`, keeps the record it returns, and carries its action out on `client`: the one place the driver opens a session or ends an opening. Returns whether the decision opened a session.
 fn signal<'m, D: Datagrams<'m>>(
     bounds: &Bounds,
     record: &mut Record,
     client: &mut Client<'m, D>,
     shown: Signal,
     now_us: u64,
-) {
+) -> bool {
     let (next, action) = policy::decide(bounds, *record, shown, now_us);
     *record = next;
     match action {
@@ -420,4 +424,5 @@ fn signal<'m, D: Datagrams<'m>>(
         Some(Action::Abandon) => client.abandon_opening(),
         None => {}
     }
+    action == Some(Action::Open)
 }

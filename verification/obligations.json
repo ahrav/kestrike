@@ -4416,7 +4416,7 @@
           "violation": "an INVALIDATED acknowledged another invalidate than the one it names"
         }
       ],
-      "reference": "the row's deadline as the case computes it at the submit, against the time of each round and the terminal's decided instant; the outcome and status of each row as the case's own table states them; the engine's request census, its reserved receive boxes and the receive view's report after the drain, each read apart from the driver's table, and the thread's allocation count around every call of the driver; the first control takes the driver's deadline step out (Plant::NoDeadline), and the invalidate under a silent owner, which the deadline alone ends, has no terminal at the first turn at or after its deadline; the second control gives every INVALIDATED the request field of the oldest pending invalidate (Plant::OldestAcknowledged), and the second invalidate, whose own INVALIDATE the link lost, reads Acknowledged on the INVALIDATED that names the cancelled first; the runs are over the simulated link and the simulated owner on heap arenas, and no device, no second endpoint, no session policy and no hosted shell is part of this record"
+      "reference": "the row's deadline as the case computes it at the submit, against the time of each round and the terminal's decided instant; the outcome and status of each row as the case's own table states them; the engine's request census, its reserved receive boxes and the receive view's report after the drain, each read apart from the driver's table, and the thread's allocation count around every call of the driver; the first control takes the driver's deadline step out (Plant::NoDeadline), and the invalidate under a silent owner, which the deadline alone ends, has no terminal at the first turn at or after its deadline; the second control gives every INVALIDATED the request field of the oldest pending invalidate (Plant::OldestAcknowledged), and the second invalidate, whose own INVALIDATE the link lost, reads Acknowledged on the INVALIDATED that names the cancelled first; the runs are over the simulated link and the simulated owner on heap arenas, and no device, no second endpoint and no hosted shell is part of this record; the rows run under the driver's session policy, which makes the opening that replaces a session"
     },
     {
       "id": "b-unsettled-put-stays-unknown",
@@ -4468,7 +4468,13 @@
         "net::driver_tests::sessions::an_opening_the_engine_reopens_is_taken_as_the_one_in_flight",
         "net::driver_tests::sessions::an_unrouted_refusal_backs_off_one_opening_time_and_a_get_the_route_ends_opens_at_once",
         "net::driver_tests::sessions::a_session_a_spent_send_sequence_ended_opens_at_the_next_admissions_refusal",
-        "net::driver_tests::sessions::a_request_admitted_at_the_generations_last_value_shows_the_policy_nothing"
+        "net::driver_tests::sessions::a_request_admitted_at_the_generations_last_value_shows_the_policy_nothing",
+        "net::driver_tests::sessions::the_policys_two_values_are_refused_at_their_bounds",
+        "net::driver_tests::sessions::a_get_its_session_ends_inside_a_turns_offers_opens_in_that_turn",
+        "net::driver_tests::sessions::a_put_its_session_ends_inside_a_turns_offers_sets_the_silence_deadline_in_that_turn",
+        "net::driver_tests::sessions::an_invalidate_held_unoffered_shows_the_policy_no_refusal_until_the_turn_that_offers_it",
+        "net::driver_tests::sessions::the_turn_that_opens_returns_its_own_time_behind_a_send_its_poll_refused",
+        "net::driver_tests::sessions::the_driver_opens_again_behind_a_lost_first_train_and_serves"
       ],
       "controls": [
         {
@@ -4491,7 +4497,10 @@
       "tests": [
         "net::driver_tests::sessions::the_driver_serves_a_put_and_its_get_after_each_of_two_owner_relaunches",
         "net::driver_tests::sessions::the_driver_serves_puts_alone_after_each_of_two_owner_relaunches",
-        "net::driver_tests::sessions::a_get_cancelled_unsent_leaves_a_later_gets_silence_to_open_a_session"
+        "net::driver_tests::sessions::a_get_cancelled_unsent_leaves_a_later_gets_silence_to_open_a_session",
+        "net::driver_tests::sessions::invalidates_alone_behind_an_owners_relaunch_open_no_session_and_a_get_of_their_key_opens_one",
+        "net::driver_tests::sessions::a_get_cancelled_behind_its_first_frame_opens_no_session_and_a_get_its_wait_ends_opens_one",
+        "net::driver_tests::sessions::an_owner_drops_every_frame_of_a_session_it_does_not_hold"
       ],
       "controls": [
         {

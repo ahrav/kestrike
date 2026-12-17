@@ -249,6 +249,8 @@ fn scene_of(
     };
     let (storage, buffers) = build();
     let later: Vec<_> = (0..spares).map(|_| build()).collect();
+    // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
+    let controls = super::put_tests::Controls::default();
     let owner_receive = pool();
     let shape = EndpointConfig {
         receive_reserve: sizes.batch,
@@ -269,7 +271,7 @@ fn scene_of(
     let capacity = 64.max(2 * sizes.batch as usize);
     let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
     let address = owner_end.rejoin();
-    let mut device = Device::new(&storage, &buffers);
+    let mut device = controls.scope(&buffers).device(&storage);
     for (key, metadata, bytes) in published {
         publish(&storage, &mut device, key, *metadata, bytes);
     }
@@ -317,7 +319,7 @@ fn scene_of(
         .expect("the driver builds");
     // Each device takes its storage's tenure as it is built, so the spares are built in launch order.
     let mut spares: Vec<_> = (later.iter())
-        .map(|(storage, buffers)| (storage, Device::new(storage, buffers)))
+        .map(|(storage, buffers)| (storage, controls.scope(buffers).device(storage)))
         .collect();
     spares.reverse();
     let scene = Scene {
@@ -1224,9 +1226,9 @@ fn every_operation_under_every_ending_writes_one_terminal_by_its_deadline() {
                 (Ending::WithdrawnRoute, Asked::Get) => Some(Standing::Opening {
                     began_us: terminal.decided_us,
                 }),
-                (Ending::ReplacedSession, Asked::Get) | (Ending::WithdrawnRoute, Asked::Put) => {
-                    Some(Standing::Up { silence_us: None })
-                }
+                // A get the caller cancelled shows the policy no silence; behind a replacing READY the record reads up under the next generation.
+                (Ending::ReplacedSession | Ending::Cancel, Asked::Get)
+                | (Ending::WithdrawnRoute, Asked::Put) => Some(Standing::Up { silence_us: None }),
                 _ => None,
             };
             if let Some(shown) = shown {

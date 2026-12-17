@@ -4,23 +4,23 @@
 //!
 //! - PURE: [`decide`] reads the record, one signal and the passed time, and returns the next record with at most one action. It reads no clock and no engine; the driver's turn gathers the signals and carries the actions out. A test build's planted defects, read from the test's thread, are its one other input.
 //! - ONE OPENING AT A TIME: [`Action::Open`] is returned only from a record with no opening in flight, and leaves the record with one. From a record that reads down it is returned only at or after the record's next-open time.
-//! - BOUNDED: an opening in flight for twice the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` is abandoned, and the opening behind failed opening `k` waits `min(T_open × 2^k, backoff_ceiling_us)`, computed without overflow and with no jitter. An activating READY resets `k`.
+//! - BOUNDED: an opening in flight for twice the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` is abandoned, and the opening behind failed opening `k` waits `min(T_open × 2^k, backoff_ceiling_us)`, computed without overflow and with no jitter. An activating READY resets `k`. Two limits of the abandonment stand. The turn that abandons polls first, so its poll can answer a CHALLENGE it read with a CONFIRM that the abandonment then leaves without its READY: the owner may activate the session of that CONFIRM and end the one that served, while the client refuses the READY and keeps the earlier session through the backoff, where its requests end as under a silent owner until the opening behind the backoff replaces it. And the engine ends an opening by drawing the next bootstrap sequence: at the session table's last bootstrap sequence that draw retires the peer, which ends the session that serves too, as the next opening's own draw would.
 //! - An `Unrouted` refusal goes into backoff and never straight into an opening. The bound covers the refusal: a get in flight that the engine ends because the route stopped admitting its session is a request ended by its session, which opens at once as any lost session does, and the refusals behind it find that opening in flight.
-//! - SILENCE is one deadline, held only while the record reads up: the floor past the admission of the oldest request that ended in silence. A datagram of the peer and a new generation clear it; a client with no such request holds none and sends no probe. A request shows silence only together with no datagram received since its admission: a put the engine ended `Unknown` behind a reply of the owner is no candidate, and an operation's absent endpoint is never read as silence.
-//! - A lost session reaches the policy as a refusal or as a request's ending: a session that a spent send sequence ended shows as `NoSession` at the next admission, and a get of the standing generation that its session ended shows at its ending, in the turn that writes its terminal. A refusal reaches the policy only from a turn's offer: an invalidate the driver holds unoffered behind a sent one of its key and interval shows none until the turn that offers it. The engine's client gives the policy `first_taken` and `abandon_opening` and no other item.
+//! - SILENCE is one deadline, held only while the record reads up: the floor past the admission of the oldest request that ended in silence. A received datagram and a new generation clear it; a client with no such request holds none and sends no probe. A request shows silence only together with no datagram received since its admission: a put the engine ended `Unknown` behind a reply of the owner is no candidate, an operation's absent endpoint is never read as silence, and a get the caller cancelled ahead of the engine's wait shows none, also where its first frame was taken, while a cancelled put that a send call was offered a frame of ends `Unknown` and is weighed as any such put.
+//! - A lost session reaches the policy as a refusal or as a request's ending: a session that a spent send sequence ended shows as `NoSession` at the next admission, and a get of the standing generation that its session ended shows at its ending, in the turn that writes its terminal. A refusal reaches the policy only from a turn's offer: an invalidate the driver holds unoffered behind a sent one of its key and interval shows none until the turn that offers it. A put its session ended shows no lost session: it is weighed as any put the engine ended `Unknown`, silence where no datagram came since its admission and else nothing, and the refusal of the next admission shows the loss. Of the engine client's items only `first_taken` and `abandon_opening` exist for the policy; its other signals come from the engine's state, its endings, its refusals and the poll's report.
 //! - Only an activating READY brings the record up, with `k` at zero, so a record that reads up holds no failed opening. A record that left up for an opening or a backoff stays so until the next READY, also where the engine's earlier session still serves.
 //!
 //! # The heal is conditional
 //!
-//! The client serves again within `silence_floor_us + 2 × T_open` of the end of the request that showed the silence, under four conditions: turns advance; a put or a get is admitted behind the owner's change and ends in silence, since an idle client sends no probe; the route admits the answering owner's tenure; and the handshake is delivered within the opening that silence starts, with no datagram clearing the deadline first. An opening that fails, by the engine's spent resends or by its abandonment, starts the bound anew with the next opening, which waits its backoff.
+//! The client serves again within `silence_floor_us + 2 × T_open` of the end of the request that showed the silence, under four conditions: the caller turns at each time a turn returned, since the driver names its deadlines and reads no clock, so a turn that comes late moves the opening and its bound by as much; a put or a get is admitted behind the owner's change and ends in silence, since an idle client sends no probe; the route admits the answering owner's tenure; and the handshake is delivered within the opening that silence starts, with no datagram clearing the deadline first. An opening that fails, by the engine's spent resends or by its abandonment, starts the bound anew with the next opening, which waits its backoff. An opening is judged on the passed time alone: a caller that stays away for twice the opening time across a handshake finds that opening abandoned in its next turn, unless that turn's poll reads the READY first.
 //!
-//! The floor is also the one grace of a slow owner. An owner whose replies come later than a request's wait and the floor, while its handshakes complete, is opened again once a floor for as long as such requests end, and each READY ends the requests in flight; the floor is sized above the slowest reply of a healthy owner.
+//! The floor is the grace of an owner whose other traffic is slow, and of a put's late reply. An owner whose datagrams come later than a request's wait and the floor, while its handshakes complete, is opened again once a floor for as long as such requests end, and each READY ends the requests in flight. A get has no grace beyond its own wait: the engine ends a get at its wait with a CANCEL, and the owner sends nothing for a cancelled request, so a get that a healthy owner answers later than the get's wait ends in silence unless another datagram came since its admission, whatever the floor.
 //!
 //! # The flow an opening rides
 //!
 //! On the native transport the base flow in each direction runs from the sender's base port, source offset 0, to the peer's base port, and every opening the policy starts rides that flow in each direction. Loss of that flow in either direction prevents a new session while it lasts. The policy promises no recovery over another flow and no retry on another slot or flow. Reopening between two endpoints still requires the same base flow each way.
 //!
-//! The policy judges silence by peer: the witness that the owner was heard is a datagram of that peer since a request's admission, counted by the client's poll, which names no flow. A dead flow does not read as silence while another flow of that peer delivers datagrams.
+//! The policy judges silence by peer: the witness that the owner was heard is a datagram of that peer since a request's admission, counted by the client's poll, which names no flow. A dead flow does not read as silence while another flow of that peer delivers datagrams. The count the code reads is of every datagram the client's poll received on this endpoint's receive stream since the admission, whatever its sender and whether or not it verified as a reply, until datagrams are filed by peer, which the driver does not do: one stray datagram inside a floor clears a set deadline.
 //!
 //! # The premise on observing an activation
 //!
@@ -37,7 +37,7 @@ use crate::net::driver_tests::{Plant, planted};
 pub struct SessionPolicy {
     /// The most microseconds an opening waits behind a failed one. At or above the opening time `T_open = (bootstrap_attempts + 1) × bootstrap_retry_us` of the driver's client, which is above zero.
     pub backoff_ceiling_us: u64,
-    /// Microseconds from the admission of a request that ended in silence to the opening that silence starts. At or above the larger retry interval of the client's fetch and upload, the least time in which a silent request has resent a frame; a floor that also holds the round trip to the owner lets the answer to that resend clear the deadline.
+    /// The least microseconds from the admission of a request that ended in silence to the opening that silence starts: the opening comes at the later of that request's end and this floor past its admission, unless a received datagram clears the deadline first. A request ends in silence only as a put the engine ended `Unknown`, or a get the engine's wait ended with its first GET frame taken, with no datagram received since its admission; an invalidate and a get the caller cancelled show none, and an idle client sends no probe. At or above the larger retry interval of the client's fetch and upload. The floor promises no resend and no reply inside it: a get can end ahead of its first resend, and the engine withdraws a get at its wait, so no answer to it comes later.
     pub silence_floor_us: u64,
 }
 
@@ -102,7 +102,7 @@ pub(in crate::net) enum Standing {
     Down { next_open_us: u64 },
     /// An opening is in flight since `began_us`.
     Opening { began_us: u64 },
-    /// The session of the record's generation serves. `silence_us` is the deadline at which the driver opens again unless a datagram of the peer clears it first; `None` while no request ended in silence.
+    /// The session of the record's generation serves. `silence_us` is the deadline at which the driver opens again unless a received datagram clears it first; `None` while no request ended in silence.
     Up { silence_us: Option<u64> },
 }
 
@@ -141,11 +141,11 @@ pub(in crate::net) enum Signal {
     Tick,
     /// The engine accepted an activating READY.
     Activated,
-    /// The engine's state reads `Failed`: its last opening spent its resends, or the session table refused it.
+    /// The engine's state reads `Failed`: its last opening spent its resends, the policy abandoned it, or the session table refused it.
     Failed,
     /// The engine's state reads `Opening`: an opening of the policy's, or one a late CHALLENGE reopened.
     Reopened,
-    /// The engine refused a request with `NoSession`, or a request admitted under the record's generation was ended by its session.
+    /// The engine refused a request with `NoSession`, or a get admitted under the record's generation was ended by its session. A put its session ended shows [`Silent`](Self::Silent) or nothing.
     Lost,
     /// The engine refused a request with `Unrouted`.
     Unrouted,
@@ -235,7 +235,7 @@ pub(in crate::net) fn decide(
             (stand(Standing::Up { silence_us }), None)
         }
         (Signal::Heard, Standing::Up { .. }) => (stand(Standing::Up { silence_us: None }), None),
-        // Each signal is named, so a new one meets no silent row.
+        // Each signal and each standing is named, so a new one meets no silent row.
         (
             Signal::Tick
             | Signal::Failed
@@ -244,7 +244,7 @@ pub(in crate::net) fn decide(
             | Signal::Unrouted
             | Signal::Silent { .. }
             | Signal::Heard,
-            _,
+            Standing::Down { .. } | Standing::Opening { .. } | Standing::Up { .. },
         ) => (record, None),
     }
 }
