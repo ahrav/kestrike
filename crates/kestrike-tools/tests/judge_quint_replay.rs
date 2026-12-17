@@ -1297,11 +1297,7 @@ fn evidence(f: &CaseFields, pin: Option<&Value>) -> (String, String) {
     }
     let invariant = f.invariant.as_deref().is_some_and(|text| !text.is_empty());
     let plain = f.command == Form::Tlc && invariant && !f.lasso;
-    assert!(
-        plain && f.after.is_none() && f.depth.is_none(),
-        "{}: no evidence of this form",
-        f.name
-    );
+    assert!(plain, "{}: no evidence of this form", f.name);
     let steps = f.recipe.len() + 1;
     let explored = "states left on queue\nThe depth of the complete state graph search is";
     if f.expected == Expected::Ok {
@@ -1310,7 +1306,11 @@ fn evidence(f: &CaseFields, pin: Option<&Value>) -> (String, String) {
             _ => None,
         };
         let distinct = distinct.unwrap_or_else(|| panic!("{}: the registry pins no count", f.name));
-        let depth = if f.recipe.is_empty() { 5 } else { steps };
+        let depth = match &f.depth {
+            Some(declared) => declared.as_str().to_owned(),
+            None if f.recipe.is_empty() => "5".to_owned(),
+            None => steps.to_string(),
+        };
         let log = format!(
             "{distinct} states generated, {distinct} distinct states found, 0 {explored} {depth}\n\
              Model checking completed. No error has been found.\n[ok] No violation found\n"

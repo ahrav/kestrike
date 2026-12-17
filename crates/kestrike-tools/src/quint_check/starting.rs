@@ -7,10 +7,14 @@
 //!   replay reads under a run's name follows the recipe the model checker ran under that name.
 //! - ONE-FAILING-FORM: each of the model's four safety properties has a mutant that ends in that property's
 //!   violation, and `startingFirst` has one for each action that records its history: `serve` and `leave`.
+//! - BOUND-HELD: the free safety case declares the depth of a complete search of `BOUND` steps, and each free
+//!   witness a trace of two states to `BOUND + 1`, so the judge refuses a completed log of another depth and a
+//!   witness trace past the bound.
 
 use super::dispatch::Module;
-use super::{Case, Family, Refusal, Traces, forms};
+use super::{Case, Depth, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
+use crate::json::Integer;
 use crate::tools::starting_fixtures::RECIPES;
 
 #[cfg(test)]
@@ -87,7 +91,18 @@ const MUTANTS: [(&str, &str, &[&str], forms::Mutation); 5] = [
 ];
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let bound: u64 = BOUND.parse().expect("BOUND is a decimal literal");
     let mut cases = forms::checked(FAMILY_NAME, WITNESSES, &RUNS)?;
+    let free = cases.iter_mut().skip(1).take(1 + WITNESSES.len());
+    for (at, case) in free.enumerate() {
+        let mut fields = case.fields().clone();
+        if at == 0 {
+            fields.depth = Some(Depth::after(&Integer::from(bound)));
+        } else {
+            fields.after = Some(Integer::from(1u64));
+        }
+        *case = Case::try_from(fields)?;
+    }
     for (name, invariant, recipe, mutation) in MUTANTS {
         cases.push(forms::mutant(
             FAMILY_NAME,

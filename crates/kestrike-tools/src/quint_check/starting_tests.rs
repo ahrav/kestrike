@@ -1,6 +1,7 @@
 use super::super::extent::tests::source;
-use super::super::{DISPATCH, Expected};
+use super::super::{DISPATCH, Expected, Refused, SessionModel, judge};
 use super::*;
+use crate::json::{Object, Value};
 use crate::tools::starting_fixtures;
 
 fn model() -> String {
@@ -108,4 +109,56 @@ fn the_checked_runs_are_the_writer_s_first_recipes_under_their_names() {
         }
     }
     assert_eq!(BOUND, starting_fixtures::STEPS.to_string());
+}
+
+/// The judge credits a completed safety search at the depth of `BOUND` steps and a witness trace of two
+/// states to `BOUND + 1`, and refuses a completed search of another depth and a trace of more states, each
+/// with the counts and the end lines of a run it would credit.
+#[test]
+fn the_judge_refuses_a_safety_search_off_the_bound_s_depth_and_a_witness_trace_off_the_bound() {
+    let cases = listed();
+    let named = |name: &str| {
+        let case = cases.iter().find(|case| case.fields().name == name);
+        case.unwrap_or_else(|| panic!("no case {name}"))
+    };
+    let session = SessionModel::no_session();
+    let judged = |case: &Case, log: &str, status: u64| {
+        let status = Value::Integer(Integer::from(status));
+        judge(&DISPATCH, case, log, &status, &session)
+    };
+    let sentence = |refused: Result<Object, Refused>| match refused {
+        Err(Refused::Mismatch(sentence)) => sentence,
+        other => panic!("a mismatch: {other:?}"),
+    };
+    let searched = |depth: usize| {
+        format!(
+            "9 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete \
+             state graph search is {depth}.\nModel checking completed. No error has been found.\n[ok] No \
+             violation found\n"
+        )
+    };
+    let safety = named("starting-safety");
+    let deep: usize = BOUND.parse().unwrap();
+    assert!(judged(safety, &searched(deep + 1), 0).is_ok());
+    assert_eq!(
+        sentence(judged(safety, &searched(5), 0)),
+        "starting-safety: the search reached depth 5, not 17"
+    );
+    let traced = |states: usize| {
+        let states: String = (1..=states)
+            .map(|at| format!("State {at}: made\n"))
+            .collect();
+        format!(
+            "17 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete \
+             state graph search is 5.\nError: Invariant q_inv is violated.\n[violation] Found an issue\n{states}"
+        )
+    };
+    for witness in WITNESSES {
+        let reach = named(&format!("starting-reach-{witness}"));
+        for states in [2, deep + 1] {
+            assert!(judged(reach, &traced(states), 1).is_ok(), "{witness}");
+        }
+        let past = sentence(judged(reach, &traced(deep + 2), 1));
+        assert!(past.ends_with(" with 1 < N <= 17"), "{past}");
+    }
 }

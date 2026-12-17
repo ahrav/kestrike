@@ -9795,8 +9795,10 @@ incarnation breaks `oneAtATime`; an incarnation that serves ahead of its
 (`starting-mutant-serve-before-starting`), and so does one that leaves with
 a published final status ahead of it
 (`starting-mutant-leave-before-starting`): `serve` and `leave` each record
-that history, so the property fails where either guard is gone. These are
-finite checks at the stated bounds.
+that history, so the property fails where either guard is gone. The family
+declares the depth of the safety search, 17, and holds each witness's trace
+to at most 17 states, so the judge refuses a completed log of another depth
+and a longer trace. These are finite checks at the stated bounds.
 
 ### Replay against the supervisor core
 
