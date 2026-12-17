@@ -2660,6 +2660,7 @@ fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
         run: RUN.to_owned(),
         cycle: CYCLE,
         namespace: NODE.to_owned(),
+        bytes: u64::MAX,
         bound,
         open,
         wait: Arc::new(timed),
@@ -2865,6 +2866,7 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
 /// The first road's refusals: a node that does not open, is no block device, has other numbers or another
 /// serial than the volume's, refuses its reads or gives no answer inside the bound leaves a report that states
 /// the reason with no piece read. Each reads `check:reading` and leaves the reading owed to the start's owner.
+/// A piece that ends past the bytes the exercise's words admit gets no read through the node.
 /// A start whose own record does not stand writes no report, a report that another start of the same ordinal
 /// left owes nothing, and a whole reading owes nothing.
 #[test]
@@ -2919,6 +2921,21 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
         assert!(stated.contains(why), "{what}: {stated}");
         assert_eq!(report.fact(&start(2), Some((1, 1))), Some(UNREAD), "{what}");
         assert!(owes(), "{what}");
+    }
+    // The exercise's commands touch the device inside the bytes its words admit, and so does the reading: the
+    // node, which holds bytes past them, is asked for no piece that ends past them. With the piece inside
+    // them by its last byte the reading is whole; one byte fewer, and the piece stays unread.
+    for (cap, read) in [(UNIT, 1), (UNIT - 1, 0)] {
+        let capped = Prebind {
+            bytes: cap,
+            ..prebind(&host, &bytes, Fault::None)
+        };
+        capped.read(&host, &state, SERIAL);
+        let report = standing(&state).unwrap().expect("the start's report");
+        assert_eq!(report.observed.read, read, "{cap}");
+        let why = report.observed.unread.as_deref();
+        let past = why.is_some_and(|why| why.contains("past the 4095 bytes of the exercise"));
+        assert_eq!(past, read == 0, "{cap}: {why:?}");
     }
     // The last row's report is the start 2's own, with its pieces unread. A start of the same ordinal whose
     // record states another clock reading is another start: the report owes it nothing.

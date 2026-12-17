@@ -95,7 +95,8 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
 /// `worded` is [`ebs`] for a start: it refuses what [`arms`] and [`written`] refuse for the start's words and
 /// carries what they arm. It reads the run and the cycle; the cell's readers of a start's and a tenure's record
 /// take a `Base` and read its run, cycle and state directory, so the other members stay empty. A start that
-/// finds its cycle's writes record also reads the device's node name and the limit, for the reading ahead of
+/// finds its cycle's writes record also reads the device's node name, the bytes the exercise may touch on the
+/// device, which bound the reading's reads, and the limit, for the reading ahead of
 /// its bind, which waits [`READING_SHARE`] of the limit for the reading. `cased` is the binder with what the
 /// start was given of the cycle's crash.
 pub(crate) fn worded(var: Var<'_>, cased: Cased) -> Result<Box<dyn Owner>, String> {
@@ -115,6 +116,7 @@ pub(crate) fn worded(var: Var<'_>, cased: Cased) -> Result<Box<dyn Owner>, Strin
                 run: base.run,
                 cycle: base.cycle,
                 namespace: namespace.ok_or("the device's name")?.to_owned(),
+                bytes: reader.bytes()?,
                 bound: Duration::from_secs(reader.limit_s()?) / READING_SHARE,
                 open: Arc::new(reading::direct),
                 wait: Arc::new(reading::timed),

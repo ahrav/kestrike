@@ -1071,18 +1071,27 @@ pub(crate) fn direct(path: &Path) -> io::Result<Found> {
     })
 }
 
-/// The kernel's block node of one namespace, read through a unit aligned for direct I/O.
+/// The kernel's block node of one namespace, read through a unit aligned for direct I/O, inside the bytes the
+/// exercise's commands may touch on the device.
 struct Node {
     read: Units,
     bounce: Vec<u8>,
     at: usize,
+    cap: u64,
 }
 
 /// `node` opens the block node `namespace` of `host` and admits it only where the opened file is a block
 /// device whose numbers are the namespace's and whose serial is `serial`, as the cell's own read does. The
 /// serial is the device's identity as the cell reads one: the field less its line feed and its trailing
 /// blanks, and no other byte, so a field that differs from `serial` ahead of its last letter is another's.
-fn node(host: &Host, namespace: &str, serial: &str, open: Open) -> Result<Node, String> {
+/// `cap` is the count of the device's bytes that the exercise's commands may touch; the node gives no read
+/// that ends past it.
+fn node(
+    host: &Host,
+    namespace: &str,
+    (serial, cap): (&str, u64),
+    open: Open,
+) -> Result<Node, String> {
     let opened = open(&host.dev().join(namespace))
         .map_err(|error| format!("the node {namespace} does not open: {:?}", error.kind()))?;
     let number = format!("{}:{}", libc::major(opened.rdev), libc::minor(opened.rdev));
@@ -1100,11 +1109,23 @@ fn node(host: &Host, namespace: &str, serial: &str, open: Open) -> Result<Node, 
         read: opened.read,
         bounce,
         at,
+        cap,
     })
 }
 
 impl Medium for Node {
+    /// The owner's driver stands under the cell's cap, which refuses a command past the bytes the exercise's
+    /// words admit; the node has no such cap of its own, and the device holds bytes past them. A record states
+    /// the wrapper's writes, which stood under that cap, so a piece past it is none the wrapper stated: the
+    /// node gives no read of it, and the reads end there.
     fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String> {
+        if start
+            .checked_add(PIECE as u64)
+            .is_none_or(|end| end > self.cap)
+        {
+            let cap = self.cap;
+            return Err(format!("it lies past the {cap} bytes of the exercise"));
+        }
         let aligned = (self.bounce)
             .get_mut(self.at..self.at.saturating_add(PIECE))
             .ok_or("no aligned unit")?;
@@ -1183,6 +1204,9 @@ pub(crate) struct Prebind {
     pub(crate) cycle: u64,
     /// The name of the kernel's block node under the host's device directory.
     pub(crate) namespace: String,
+    /// The bytes of the device that the exercise's commands may touch, the cap the owner's driver stands
+    /// under: the reading's reads through the node end inside them.
+    pub(crate) bytes: u64,
     /// The longest the start waits for its reading: seven eighths of it for the node's reads, and the rest for
     /// the reading's thread to answer behind the stop.
     pub(crate) bound: Duration,
@@ -1220,6 +1244,7 @@ impl Prebind {
         };
         let (host, namespace, serial) = (host.clone(), self.namespace.clone(), serial.to_owned());
         let (open, bound, wait) = (Arc::clone(&self.open), self.bound, Arc::clone(&self.wait));
+        let cap = self.bytes;
         let read = move |settled: &[Judged]| {
             let (settled, count) = (settled.to_vec(), settled.len() as u64);
             // What the reads have observed, and whether the start still waits for them.
@@ -1230,7 +1255,7 @@ impl Prebind {
                 if !waited() {
                     return Observed::default();
                 }
-                match node(&host, &namespace, &serial, open) {
+                match node(&host, &namespace, (&serial, cap), open) {
                     // A wait that ended while the node opened begins no read: the node is let go unread.
                     Ok(_) if !waited() => Observed::default(),
                     Ok(mut node) => watched(&mut node, &settled, &mut |so_far| {
