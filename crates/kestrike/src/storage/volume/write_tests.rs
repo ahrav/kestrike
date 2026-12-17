@@ -2107,8 +2107,10 @@ fn a_stale_attempt_on_an_extent_reused_under_its_key_is_refused_by_allocation_an
 
 /// Runs the scenario with the slot's count set to zero while the held command is outstanding and judges step 3's
 /// no-overlap reading, which that state fails: service returns the slot under the write, and a reservation
-/// receives units of the fill's extent.
-fn count_planted_to_zero(sibling: Sibling) {
+/// receives units of the fill's extent. `order` lists every reading the case takes between the abort and the
+/// reservations. A run that leaves a sibling held reads a shorter list and fails the premise ahead of the
+/// judgment.
+fn count_planted_to_zero(sibling: Sibling, order: &[Reading]) {
     let run = held_write(
         Layout::Shared,
         Late::Written,
@@ -2117,11 +2119,11 @@ fn count_planted_to_zero(sibling: Sibling) {
         Mode::ZeroCount,
     );
     assert_eq!(
-        (run.hold.count[0], run.hold.order.last()),
-        (1, Some(&Reading::Pass(RETURNED))),
-        "premise: the slot counted its right until the plant, and the service pass ahead of the reservations then \
-         returned it under the write: between the abort and the reservations the scenario read {:?}",
-        run.hold.order
+        (run.hold.count[0], &run.hold.order[..]),
+        (1, order),
+        "premise: the slot counted its right until the plant, and between the abort and the reservations the \
+         scenario read each delivery of a sibling's terminal the case names and then the service pass that \
+         returned the slot under the write"
     );
     no_reservation_overlaps(&run.hold);
 }
@@ -2132,7 +2134,7 @@ fn count_planted_to_zero(sibling: Sibling) {
 #[test]
 #[should_panic(expected = "a reservation received a unit of an extent under a held write")]
 fn negative_control_a_count_planted_to_zero_under_the_held_write_fails_the_no_overlap_judgment() {
-    count_planted_to_zero(Sibling::BeforeEnd);
+    count_planted_to_zero(Sibling::BeforeEnd, &[Reading::Pass(RETURNED)]);
 }
 
 /// The same plant where the siblings' terminals follow the fill's end: behind them the count is zero, the state a
@@ -2141,7 +2143,12 @@ fn negative_control_a_count_planted_to_zero_under_the_held_write_fails_the_no_ov
 #[test]
 #[should_panic(expected = "a reservation received a unit of an extent under a held write")]
 fn negative_control_a_count_planted_to_zero_before_late_siblings_fails_the_no_overlap_judgment() {
-    count_planted_to_zero(Sibling::AfterEnd);
+    /// After each sibling's terminal the slot counts no right and the volume keeps the fill's write set.
+    const PLANTED: Reading = Reading::Delivered { count: 0, sets: 1 };
+    count_planted_to_zero(
+        Sibling::AfterEnd,
+        &[PLANTED, PLANTED, Reading::Pass(RETURNED)],
+    );
 }
 
 /// The read after the landing expects the stale image's own identity, fill A's key and allocation, the state in
