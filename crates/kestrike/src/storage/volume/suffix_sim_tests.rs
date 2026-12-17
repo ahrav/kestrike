@@ -1559,11 +1559,12 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
         .is_err()
     );
     assert_eq!(storage.with_suffix(|log| log.is_open()), Ok(false));
-    // A busy capture mutex leaves the log closed after the reservation committed; the next call opens
-    // over that reservation and reserves nothing more.
+    // Capture mutex contention at the placement preserves the shard record's version and ancestry. After the mutex
+    // release, `open_suffix` opens the log over the suffix the store committed.
     let read = host
         .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
         .unwrap();
+    let unreserved = (read.version(), read.value().ancestry.as_slice().to_vec());
     let held = storage.pool().capture_lock().unwrap();
     let (read, opened) = open_suffix(
         &mut host,
@@ -1575,7 +1576,12 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
     .unwrap();
     drop(held);
     assert!(!opened, "a busy mutex leaves the log closed");
-    let reserved = read.value().ancestry.as_slice().to_vec();
+    assert_eq!(
+        (read.version(), read.value().ancestry.as_slice().to_vec()),
+        unreserved,
+        "a busy mutex at the placement reserves nothing"
+    );
+    assert_eq!(unreserved.1, [], "premise: the record holds no suffix");
     let (read, opened) = open_suffix(
         &mut host,
         &mut possible,
@@ -1587,17 +1593,27 @@ fn open_suffix_opens_the_log_only_over_a_committed_reservation() {
     assert!(opened);
     assert_eq!(
         read.value().ancestry.as_slice(),
-        reserved,
-        "the retry reserved nothing more"
-    );
-    assert_eq!(
-        read.value().ancestry.as_slice(),
         [Suffix {
             session,
             start: 0,
             certified: 0,
             end: 4
         }]
+    );
+    let reserved = (read.version(), read.value().ancestry.as_slice().to_vec());
+    let (read, opened) = open_suffix(
+        &mut host,
+        &mut possible,
+        (read, own),
+        (&storage, &[]),
+        bounds,
+    )
+    .unwrap();
+    assert!(!opened, "the log opens once");
+    assert_eq!(
+        (read.version(), read.value().ancestry.as_slice().to_vec()),
+        reserved,
+        "the retry reserved nothing more"
     );
 }
 
@@ -4265,7 +4281,9 @@ fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
 #[test]
 fn open_suffix_leaves_the_log_closed_while_another_slot_stays_possibly_named() {
     use super::super::super::checkpoint::tests::published_over;
-    use super::super::super::checkpoint::{WriteRefused, confirm, settled_floor};
+    use super::super::super::checkpoint::{
+        WriteRefused, confirm, reserve_suffix, settled_floor, suffix_start,
+    };
     use super::super::super::store::StoreError;
     let storage = atomic(storage(1));
     let (records, mut possible) = named_store();
@@ -4279,18 +4297,17 @@ fn open_suffix_leaves_the_log_closed_while_another_slot_stays_possibly_named() {
         step: 2,
         margin: 1,
     };
-    // A busy mutex leaves the log closed over the committed reservation.
-    let held = storage.pool().capture_lock().unwrap();
-    let (read, opened) = open_suffix(
-        &mut host,
-        &mut possible,
-        (read, own),
-        (&storage, &[]),
-        bounds,
-    )
-    .unwrap();
-    drop(held);
-    assert!(!opened);
+    // The store holds the tenure's reservation before `open_suffix` opens the log over it.
+    let start = suffix_start(read.value());
+    let reserved = Suffix {
+        session,
+        start,
+        certified: start,
+        end: start + bounds.step,
+    };
+    let read = reserve_suffix(&mut host, &mut possible, (&read, own), reserved).unwrap();
+    assert_eq!(read.value().ancestry.as_slice(), [reserved]);
+    assert_eq!(storage.with_suffix(|log| log.recorded().session), Ok(0));
     let counter = storage.start_capture(1024, true, 1024).unwrap();
     let entries = drain(&storage);
     let proof = storage.cut_intact((shard(), session), counter).unwrap();

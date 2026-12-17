@@ -88,8 +88,18 @@ fn held(expected: &[Value]) -> Vec<CaseFields> {
         .filter(|f| f.name != "endbind-replay")
         .collect()
 }
-fn declared(actual: &[Case]) -> Vec<CaseFields> {
-    actual.iter().map(|c| c.fields().clone()).collect()
+fn follows(actual: &[Case], frozen: &[CaseFields]) -> Result<(), String> {
+    if actual.len() != frozen.len() {
+        return Err(format!(
+            "{} cases for {} frozen rows",
+            actual.len(),
+            frozen.len()
+        ));
+    }
+    for (declared, frozen) in actual.iter().map(Case::fields).zip(frozen) {
+        recorded_tests::departs(declared, frozen)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -99,16 +109,24 @@ fn the_cases_are_the_recorded_rows_less_the_replay_in_order() {
     assert_eq!(text(get(&expected[1], "name")), "endbind-replay");
     let actual = cases().unwrap();
     assert_eq!(actual.len(), 60);
-    assert_eq!(declared(&actual), held(&expected));
+    follows(&actual, &held(&expected)).unwrap();
     let mut with_replay = actual.clone();
     with_replay.insert(1, Case::try_from(fields(&expected[1])).unwrap());
-    assert_ne!(declared(&with_replay), held(&expected));
+    assert_eq!(
+        follows(&with_replay, &held(&expected)),
+        Err("61 cases for 60 frozen rows".into())
+    );
     let mut changed = expected.clone();
     let Value::Object(row) = &mut changed[20] else {
         panic!("a case row")
     };
     row.insert("extra", Value::String("changed".into()));
-    assert_ne!(declared(&actual), held(&changed));
+    let named = format!(
+        "{}: the declaration differs from its frozen row",
+        text(get(&expected[20], "name"))
+    );
+    let refused = follows(&actual, &held(&changed)).unwrap_err();
+    assert!(refused.starts_with(&named), "{refused}");
 }
 
 fn compare(model: &[u8], mut notices: impl Write) {
