@@ -21,12 +21,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::bringup::{ReleaseStage, Stage};
+use super::bringup::{Native, ReleaseStage, Stage};
 use super::bringup_tests::{self, Plant, Process};
 use super::dataplane_tests::mappings;
 use super::hosted::{
     Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check, free_hugepages,
-    native, notified, parse,
+    native, native_stages, notified, parse,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -2659,4 +2659,21 @@ fn the_environment_s_native_log_goes_out_behind_the_end_record() {
         assert!(failed.contains("the start failed: ") && *stood, "{said:?}");
         let _ = std::fs::remove_dir_all(&state);
     });
+}
+
+/// The stages a start over the process's native calls hands to its guard
+/// keep the environment's native log: `native_stages` makes the value
+/// `native` passes on, and it reads as the kept form, where the plain
+/// form, whose environment stage writes the log to the error stream under
+/// the start's locks, does not.
+#[test]
+fn the_stages_a_native_start_hands_its_guard_keep_the_environment_s_native_log() {
+    assert!(
+        native_stages().keeps_log(),
+        "a hosted start's native stages keep the environment's native log"
+    );
+    assert!(
+        !Native::default().keeps_log(),
+        "the premise: the plain form keeps no log"
+    );
 }

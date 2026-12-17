@@ -628,6 +628,13 @@ impl Native {
             log: Some(String::new()),
         }
     }
+
+    /// Whether these calls keep the environment's native log for their
+    /// caller, as [`keeping_log`](Self::keeping_log) makes them.
+    #[cfg(test)]
+    pub(crate) fn keeps_log(&self) -> bool {
+        self.log.is_some()
+    }
 }
 
 impl<P: Platform> Stages<P> for Native {

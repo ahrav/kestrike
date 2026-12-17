@@ -1540,16 +1540,24 @@ pub(crate) fn native(
         locks,
     };
     let supervisor = Arc::new(Parked);
-    // SIGNAL: the environment's stage keeps its native log for the start's last lines and writes none of it to the error stream under the locks.
     guarded(
         locked,
-        &mut Native::keeping_log(),
+        &mut native_stages(),
         LinuxPlatform,
         supervisor,
         counts,
         notify,
         streams,
     )
+}
+
+/// SIGNAL: the stages [`native`] hands to [`guarded`], the process's
+/// native calls in the form that keeps the environment's native log: their
+/// environment stage puts that log aside for the start's last lines and
+/// writes none of it to the error stream while the start holds its arena
+/// and its locks.
+pub(crate) fn native_stages() -> Native {
+    Native::keeping_log()
 }
 
 /// `stop`: runs `program` with `arguments` as the service manager's stop
