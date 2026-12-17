@@ -30,8 +30,27 @@ static NAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"((?:r#)?{WO
 /// 2 the literal's text and group 3 the marks behind its closing quote.
 static LITERAL: LazyLock<Regex> = LazyLock::new(|| compiled(r##"\A(?:r(#*))?"([^"\\]*)"(#*)\z"##));
 
+const IDENTIFIER: &str = "[A-Za-z_][A-Za-z0-9_]*";
+
 /// A name that is the whole of a text.
-static NAME: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[A-Za-z_][A-Za-z0-9_]*\z"));
+static NAME: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{IDENTIFIER}\z")));
+
+/// The head of a `const` or `static` declaration in masked code, through its name, which
+/// group 1 holds.
+static DECLARED: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\b(?:const|static){SPACE}+(?:mut{SPACE}+)?({IDENTIFIER})\b"
+    ))
+});
+
+/// The head of a string constant's declaration at the start of a text of masked code, through
+/// its `=`. Group 1 holds the constant's name. Masked code blanks the literal behind the `=`,
+/// so [`constant`] reads the right-hand side from the match's end and trims it.
+static STRING: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\Aconst{SPACE}+({IDENTIFIER}){SPACE}*:{SPACE}*&{SPACE}*(?:'static{SPACE}+)?str{SPACE}*="
+    ))
+});
 
 /// The offset behind the delimiter group that opens at `open` in masked `code`, where `open` is
 /// a `(`, a `[` or a `{`: every delimiter between counts, so the group ends at its own closer.
@@ -93,24 +112,27 @@ fn literal(written: &str) -> Option<&str> {
 /// the modules around it are the ones around the table, whose gates a reader weighs. A
 /// second declaration of the name, an attribute, which can take the declaration out of a
 /// build and which no reader weighs, and a declaration in another scope, which the table's
-/// scope sees through an import alone, each leave the binding unread and give `None`.
+/// scope sees through an import alone, each leave the binding unread and give `None`. The
+/// fixed patterns [`DECLARED`] and [`STRING`] read the declarations, and each declared name
+/// is compared with `name` as text, so a name of any length is read at the cost of the
+/// scope's own bytes.
 fn constant<'t>(text: &'t str, masked: &str, table: usize, name: &str) -> Option<&'t str> {
-    let declared = format!(r"\b(?:const|static){SPACE}+(?:mut{SPACE}+)?{name}\b");
-    let declared = compiled(&declared);
-    let mut declarations = declared.find_iter(masked);
+    let named = |found: &regex::Captures<'_>| found.get(1).is_some_and(|at| at.as_str() == name);
+    let mut declarations = DECLARED
+        .captures_iter(masked)
+        .filter(named)
+        .map(|found| found.get_match().start());
     let (first, None) = (declarations.next()?, declarations.next()) else {
         return None;
     };
-    let ahead = &masked[..first.start()];
+    let ahead = &masked[..first];
     let item = VISIBLE.find(ahead).map_or(ahead.len(), |seen| seen.start());
-    let between = first.start().min(table)..first.start().max(table);
+    let between = first.min(table)..first.max(table);
     if attributed(&masked[..item]) || !balanced(&masked[between]) {
         return None;
     }
-    // The pattern ends at the `=`: the blanks behind it are the literal's own in masked code.
-    let head =
-        format!(r"\Aconst{SPACE}+{name}{SPACE}*:{SPACE}*&{SPACE}*(?:'static{SPACE}+)?str{SPACE}*=");
-    let from = first.start() + compiled(&head).find(&masked[first.start()..])?.end();
+    let head = STRING.captures(&masked[first..]).filter(named)?;
+    let from = first + head.get_match().end();
     let end = from + masked[from..].find(';')?;
     literal(text[from..end].trim())
 }
@@ -336,6 +358,22 @@ mod tests {
             let words = table_cases(&text).unwrap_err();
             assert!(words.contains("by `NAME`"), "{text}: {words}");
         }
+    }
+
+    #[test]
+    fn a_constant_s_name_of_a_mebibyte_binds_or_refuses_and_panics_no_reader() {
+        let long = "N".repeat(1 << 20);
+        let table = format!("const CASES: [Case; 2] = [({long}, run), (SHORT, run)];\n");
+        let short = "const SHORT: &str = \"short::case\";\n";
+        let bound = format!("const {long}: &str = \"long::case\";\n{short}{table}");
+        let read = std::panic::catch_unwind(|| table_cases(&bound));
+        assert!(read.is_ok(), "the reader panics on a name of a mebibyte");
+        assert_eq!(read.unwrap().unwrap(), ["long::case", "short::case"]);
+        let unbound = std::panic::catch_unwind(|| table_cases(&format!("{short}{table}")));
+        assert!(unbound.is_ok(), "the reader panics on an unbound name");
+        let words = unbound.unwrap().unwrap_err();
+        assert!(words.contains("by `NNNN"), "{}", &words[..80]);
+        assert!(words.ends_with("behind no attribute"), "{}", &words[..80]);
     }
 
     /// The table's place is the chain of inline modules around it, by the names libtest
