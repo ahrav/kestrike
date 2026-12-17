@@ -1638,6 +1638,9 @@ pub(crate) mod capture_tests;
 #[path = "duties_cover_tests.rs"]
 pub(super) mod cover_tests;
 #[cfg(test)]
+#[path = "duties_earlier_volume_tests.rs"]
+mod earlier_volume_tests;
+#[cfg(test)]
 #[path = "duties_lapse_tests.rs"]
 mod lapse_tests;
 #[cfg(test)]

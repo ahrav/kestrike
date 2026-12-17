@@ -129,6 +129,7 @@ pub(crate) mod catalog;
 pub(crate) mod cycles;
 pub(crate) mod degraded;
 pub(crate) mod draws;
+pub(crate) mod earlier;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
@@ -151,6 +152,8 @@ mod alarm_tests;
 mod degraded_tests;
 #[cfg(test)]
 mod driven;
+#[cfg(test)]
+mod earlier_tests;
 #[cfg(test)]
 mod fallback_tests;
 #[cfg(test)]
@@ -4714,6 +4717,7 @@ impl<'c> Fleet<'c> {
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.earlier_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
@@ -6762,6 +6766,11 @@ impl Store for DutyCounted {
         self.counts.borrow_mut().entry(*key).or_default().0 += 1;
         // An unavailable reply stands, and the aim waits for a read that returns a value.
         let read = Ok(self.inner.read(key)?);
+        if let Key::Volume(volume) = key
+            && let Some(item) = earlier::served(&self.inner, *volume, self.host)
+        {
+            return Ok(Some(item));
+        }
         let aimed = match (key, self.stale.aimed.get()) {
             (Key::Page(shard, _), Some((of, Stale::Page))) => (*shard == of).then_some(Stale::Page),
             (Key::Shard(shard), Some((of, Stale::Record))) => {
