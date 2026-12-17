@@ -13,7 +13,7 @@ use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
 use super::super::super::portable::{ClockOther, ClockReason, Untrusted};
-use super::super::super::publication_tests::publish;
+use super::super::super::publication_tests::{payload, publish};
 use super::super::super::publish_tests::key;
 use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
 use super::super::super::readiness::{Event, State};
@@ -26,11 +26,12 @@ use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
     Device, MEDIA, TestVolume, arena_with, attach_over, fenced, fenced_over, read_back,
 };
-use super::super::super::{MetadataOutcome, ReadStatus, ReserveError, Storage};
+use super::super::super::{MetadataOutcome, ReadStatus, Registration, ReserveError, Storage};
 use super::super::bootstrap_tests::submitted;
 use super::super::helpers::PARK;
 use super::super::journal_tests::storage_with;
 use super::Stage;
+use crate::failover::records::CoveragePage;
 use crate::index::IndexConfig;
 use crate::storage::checkpoint::SlotReader;
 
@@ -194,7 +195,7 @@ fn written_bodies(
     (store, entries, units(&storage))
 }
 
-/// The allocator's free and placeable units and the slot ledger's resident count, read in one pool-gate hold.
+/// The allocator's free units and its placeable units, in that order, read in one pool-gate hold.
 pub(super) fn units(storage: &Storage<TestPlatform>) -> (u64, u64) {
     let pool = storage.live_pool().unwrap();
     let mut access = pool.lock().unwrap();
@@ -459,6 +460,25 @@ pub(super) fn served<'s>(
     let delivered = read_back(volume, control, &lease);
     assert_eq!(delivered.status, ReadStatus::Complete, "key {n}");
     delivered.bytes
+}
+
+/// The bytes a read of `key` through `reader` delivers, or `None` where the key reads missing. Any other refusal of
+/// the lookup and a read that does not complete fail the test.
+pub(super) fn read_or_miss<'s, D: super::super::super::device::Disk>(
+    reader: &mut Registration<'s, TestPlatform>,
+    volume: &mut super::super::Volume<'s, '_, TestPlatform, D>,
+    control: &SimControl,
+    key: &[u8; 32],
+) -> Option<Vec<u8>> {
+    match lookup(reader, key, 4) {
+        Ok(lease) => {
+            let delivered = read_back(volume, control, &lease);
+            assert_eq!(delivered.status, ReadStatus::Complete);
+            Some(delivered.bytes)
+        }
+        Err(LookupError::Missing) => None,
+        Err(refused) => panic!("{refused:?}"),
+    }
 }
 
 /// Brings a loaded volume to `Live` through replay of its restored rows; a load that restored none is live at once.
@@ -3658,6 +3678,191 @@ fn a_version_zero_entry_under_any_interval_of_its_key_is_omitted() {
             );
         },
     );
+}
+
+/// The page count of the coverage that the saturated-page cases hand a load: `key(n)` lies on page `n % 2`.
+const PAGES: std::num::NonZeroU16 = std::num::NonZeroU16::new(2).unwrap();
+
+/// What a load showed for one captured key: the key, and the bytes a read of it delivered at `Live` or `None` where
+/// the key read missing.
+type Shown = ([u8; 32], Option<Vec<u8>>);
+
+/// What a load counted: the entries it installed and the entries it omitted, by its recovery report, and the units it
+/// left free beyond the writer's.
+struct Counts {
+    installed: u64,
+    omitted: u64,
+    freed: u64,
+}
+
+/// The values of coverage page `page` of [`PAGES`] before and after its saturation, built by the merge function under
+/// a cap of one entry from the entries that two invalidations at version 0 would write: that of `key(held)`, then
+/// that of `key(over)`, which would pass the cap. Asserts as premises that both keys lie on `page`, that the first
+/// value holds its one entry and reads unsaturated, and that the second reads saturated.
+fn saturating(page: u16, [held, over]: [u8; 2]) -> (CoveragePage, CoveragePage) {
+    use super::super::super::cache::coverage::{
+        Interval, Limits, decode_entries, merged, page_len, page_of,
+    };
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: page_len(1),
+    };
+    let zero = super::super::super::CacheVersion(0);
+    let entry = |n: u8| (key(n), Interval::new(zero, zero).unwrap());
+    assert_eq!([held, over].map(|n| page_of(&key(n), PAGES)), [page; 2]);
+    let before = merged(&CoveragePage::default(), entry(held), limits).unwrap();
+    let after = merged(&before, entry(over), limits).unwrap();
+    assert_eq!(decode_entries(&before.entries), Some(vec![entry(held)]));
+    assert_eq!((before.saturated, after.saturated), (false, true));
+    (before, after)
+}
+
+/// The bytes [`written`] published under each of its two keys, as a read delivers them.
+fn published() -> [([u8; 32], Vec<u8>); 2] {
+    [1, 2].map(|n| (key(n), payload(&key(n), &[n; 40])))
+}
+
+/// Runs a warm load of the two entries [`written`] captured, under the coverage of `pages`, the values of pages 0 and
+/// 1, to `Live`. Asserts as premises that keys 1 and 2 lie on pages 1 and 0 and that each captured entry stands at
+/// version 0, then that the load ends open and that its recovery report holds the warm attempt's own installed and
+/// omitted counts. Returns what the load counted and what a read of each captured key showed, in key order.
+fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
+    use super::super::super::cache::coverage::{Coverage, page_of};
+    assert_eq!([1, 2].map(|n| page_of(&key(n), PAGES)), [1, 0]);
+    let (store, entries, writer) = written(2);
+    assert!(entries.iter().all(|entry| entry.version == 0));
+    relaunch_under(
+        narrow,
+        &store,
+        Coverage::of_pages(PAGES, pages),
+        whole(&entries),
+        |storage, volume, control| {
+            settle(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            let warm = volume.metadata.warm.as_ref().unwrap();
+            let report = volume.recovery_report().warm;
+            assert_eq!(
+                (report.installed, report.omitted),
+                (warm.rows(), warm.omitted)
+            );
+            let counts = Counts {
+                installed: report.installed,
+                omitted: report.omitted,
+                freed: units(storage).0 - writer.0,
+            };
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            let mut shown: Vec<Shown> = (entries.iter())
+                .map(|entry| {
+                    let read = read_or_miss(&mut reader, volume, control, &entry.key);
+                    (entry.key, read)
+                })
+                .collect();
+            shown.sort();
+            (counts, shown)
+        },
+    )
+}
+
+/// The rule that what a load showed breaks against a reference: `pages`, the values of the coverage pages in page
+/// order, and `published`, the bytes the writer published under each captured key, in the key order of `shown`. The
+/// judge reads a key's page with `page_of` and a value's `saturated` flag and entries, and never the coverage's own
+/// exclusion rule. A key on a saturated page must read missing. The reference holds the coverage alone, so the judge
+/// takes each captured key for an entry that the load restores unless its coverage excludes it, neither live-only
+/// nor expired, as both entries of [`written`] are: nothing excludes such a key whose page is not saturated and
+/// holds no entry of the key, so the load must serve it its published bytes. The judge rules on no captured key that
+/// an entry of an unsaturated page names: the coverage excludes such a key at version 0 under any interval and at a
+/// later version under an interval that contains it, and the reference holds no captured version. It asserts that
+/// the reference names no such key, and that `shown` holds each captured key once, in the order of `published`.
+fn judged(
+    shown: &[Shown],
+    pages: &[CoveragePage; 2],
+    published: &[([u8; 32], Vec<u8>)],
+) -> Result<(), &'static str> {
+    use super::super::super::cache::coverage::{decode_entries, page_of};
+    assert!(
+        (shown.iter().map(|(key, _)| key)).eq(published.iter().map(|(key, _)| key)),
+        "what the load showed holds each captured key once, in the order of the published bytes"
+    );
+    for ((key, bytes), (_, exact)) in shown.iter().zip(published) {
+        let value = &pages[usize::from(page_of(key, PAGES))];
+        let entries = decode_entries(&value.entries).expect("a reference value's entries decode");
+        assert!(
+            value.saturated || entries.iter().all(|(of, _)| of != key),
+            "the judge rules on no captured key that an entry of an unsaturated page names"
+        );
+        if value.saturated && bytes.is_some() {
+            return Err("a captured key on a saturated page is served");
+        }
+        if !value.saturated && bytes.as_ref() != Some(exact) {
+            return Err("a captured key that nothing excludes is missing or is served other bytes");
+        }
+    }
+    Ok(())
+}
+
+/// A warm load that is handed a coverage with a saturated page omits the captured entry whose key lies on that page,
+/// though no invalidation named the key, counts it once and serves the other entry: under the empty page 0 and the
+/// saturated page 1 the load ends open with one entry installed, one omitted and one unit more free than the writer
+/// left, key 1 reads missing, key 2 is served its exact published bytes, and the judge accepts the load against the
+/// page values and the published bytes.
+#[test]
+fn a_load_handed_a_saturated_coverage_page_omits_its_member_and_serves_the_other_entry() {
+    let (_, saturated) = saturating(1, [3, 5]);
+    let pages = [CoveragePage::default(), saturated];
+    let [_, (_, two)] = published();
+    let (counts, shown) = loaded_under(&pages);
+    assert_eq!((counts.installed, counts.omitted, counts.freed), (1, 1, 1));
+    assert_eq!(shown, [(key(1), None), (key(2), Some(two))]);
+    assert_eq!(judged(&shown, &pages, &published()), Ok(()));
+}
+
+/// Control: the judge fails a load that serves a member of a saturated page. Under page 1 as it stood before the
+/// saturating invalidation, one entry and no saturation, the load omits nothing and serves both keys their exact
+/// bytes, which the judge accepts against the page values the load was handed; held to the saturated value of page 1,
+/// that load fails by the judge's first rule.
+#[test]
+fn a_served_member_of_a_saturated_page_fails_the_judge_of_the_page_values() {
+    let (before, saturated) = saturating(1, [3, 5]);
+    let handed = [CoveragePage::default(), before];
+    let (counts, shown) = loaded_under(&handed);
+    let counted = (counts.installed, counts.omitted, counts.freed);
+    assert_eq!(counted, (2, 0, 0), "premise: nothing is omitted");
+    let served = published().map(|(key, bytes)| (key, Some(bytes)));
+    assert_eq!(shown, served, "premise: key 1 is served its exact bytes");
+    assert_eq!(judged(&shown, &handed, &published()), Ok(()));
+    assert_eq!(
+        judged(&shown, &[CoveragePage::default(), saturated], &published()),
+        Err("a captured key on a saturated page is served")
+    );
+}
+
+/// Control: the judge fails a load that omits an entry nothing excludes. Under a coverage whose page 0 is saturated
+/// too, the load omits both entries and key 2 reads missing, which the judge accepts against the page values the load
+/// was handed; held to a reference in which page 1 alone is saturated, whether page 0 is empty or holds the one entry
+/// of key 4 that it held before its saturating invalidation, that load fails by the judge's second rule.
+#[test]
+fn an_omitted_entry_that_nothing_excludes_fails_the_judge_of_the_page_values() {
+    let (before, zero) = saturating(0, [4, 6]);
+    let (_, one) = saturating(1, [3, 5]);
+    let handed = [zero, one.clone()];
+    let (counts, shown) = loaded_under(&handed);
+    let counted = (counts.installed, counts.omitted, counts.freed);
+    assert_eq!(counted, (0, 2, 2), "premise: both entries are omitted");
+    assert_eq!(
+        shown,
+        [(key(1), None), (key(2), None)],
+        "premise: key 2 reads missing"
+    );
+    assert_eq!(judged(&shown, &handed, &published()), Ok(()));
+    for unsaturated in [CoveragePage::default(), before] {
+        let reference = [unsaturated, one.clone()];
+        assert_eq!(
+            judged(&shown, &reference, &published()),
+            Err("a captured key that nothing excludes is missing or is served other bytes"),
+            "held to {reference:?}"
+        );
+    }
 }
 
 /// A withdrawal that completes just before a stage's pool-gate try-lock is seen by the stage's read under the gate:
