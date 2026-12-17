@@ -1297,8 +1297,14 @@ fn a_recorded_key_that_leaves_the_scratch_directory_is_refused_before_a_file_is_
     assert_eq!(tree(&parent.0), written);
 }
 
+/// The stand-in of [`sleeper`] writes this file once its one-second sleeps end.
+const FINISHED: &str = "finished";
+
 fn sleeper(path: &str, seconds: u32) -> Value {
-    let sleep = format!("echo $$ > {{scratch}}/started; exec /bin/sleep {seconds}");
+    let second = "/bin/sleep 1 < /dev/null > /dev/null 2>&1";
+    let slept = format!("n=0; while [ \"$n\" -lt {seconds} ]; do {second}; n=$((n + 1)); done");
+    let ended = format!("echo > {{scratch}}/{FINISHED}; exit");
+    let sleep = format!("echo $$ > {{scratch}}/started; {slept}; {ended}");
     let standin = match path {
         "rev-parse" | "status" => {
             format!("#!/bin/sh\ncase \"$3\" in\n{path}) {sleep} ;;\nesac\necho 0\n")
@@ -1324,10 +1330,9 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
     ] {
         let began = Instant::now();
         let ran = ran_within(&sleeper(start, 30), bound);
-        let waited = began.elapsed();
         assert!(
-            bound <= waited && waited < Duration::from_secs(20),
-            "{start}: the bound ends the wait"
+            bound <= began.elapsed(),
+            "{start}: the wait lasts the bound"
         );
         assert_eq!(ran.exit, 1, "{start}");
         let line = format!("quint-check: {program} did not end within 1 seconds\n");
@@ -1339,11 +1344,19 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
             "{start}: no results.json"
         );
         assert_reaped(&ran.scratch, start);
+        assert!(
+            !ran.scratch.0.join(FINISHED).try_exists().unwrap(),
+            "{start}: the bound ends the wait ahead of the stand-in's own end"
+        );
         let control = ran_within(&sleeper(start, 0), START_BOUND);
         assert_eq!(control.exit, 0, "{start}: the control arm");
         assert!(
             control.scratch.0.join("out/results.json").is_file(),
             "{start}"
+        );
+        assert!(
+            control.scratch.0.join(FINISHED).is_file(),
+            "{start}: the control arm's stand-in ends"
         );
     }
 }
@@ -1385,10 +1398,8 @@ fn signalled(row: &Value, sent: Sent) -> (u8, Vec<u8>, Scratch, Vec<String>) {
             let done = std::sync::atomic::AtomicBool::new(false);
             std::thread::scope(|scope| {
                 scope.spawn(|| {
-                    let until = Instant::now() + Duration::from_secs(20);
                     let ready = || fs::read_to_string(&started).is_ok_and(|id| id.ends_with('\n'));
-                    while !done.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < until
-                    {
+                    while !done.load(std::sync::atomic::Ordering::SeqCst) {
                         if ready() {
                             interrupt.record(libc::SIGTERM);
                             return;
@@ -1408,13 +1419,8 @@ fn signalled(row: &Value, sent: Sent) -> (u8, Vec<u8>, Scratch, Vec<String>) {
 #[test]
 fn a_recorded_signal_ends_a_stalled_start_with_the_signal_s_exit_and_leaves_no_record() {
     for start in ["quint", "java", "rev-parse", "status"] {
-        let began = Instant::now();
         let (exit, err, scratch, calls) = signalled(&sleeper(start, 30), Sent::DuringAStart);
         assert_eq!((exit, err), (128 + 15, Vec::new()), "{start}");
-        assert!(
-            began.elapsed() < Duration::from_secs(20),
-            "{start}: the signal ends the wait ahead of the stand-in's 30 seconds"
-        );
         assert_eq!(calls, Vec::<String>::new(), "{start}: no case runs");
         let output = scratch.0.join("out");
         assert_eq!(
@@ -1423,6 +1429,16 @@ fn a_recorded_signal_ends_a_stalled_start_with_the_signal_s_exit_and_leaves_no_r
             "{start}: no results.json"
         );
         assert_reaped(&scratch, start);
+        assert!(
+            !scratch.0.join(FINISHED).try_exists().unwrap(),
+            "{start}: the signal ends the wait ahead of the stand-in's own end"
+        );
+        let control = ran_within(&sleeper(start, 0), START_BOUND);
+        assert_eq!(control.exit, 0, "{start}: the control arm");
+        assert!(
+            control.scratch.0.join(FINISHED).is_file(),
+            "{start}: the control arm's stand-in ends"
+        );
     }
 }
 
