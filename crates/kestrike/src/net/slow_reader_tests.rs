@@ -24,7 +24,7 @@ fn printing() -> bool {
 const READER: usize = 1;
 const HOT: u8 = 5;
 const PROBE: u8 = 60;
-/// Turns between the end of one probe upload and the start of the next.
+/// Turns between one probe's end and the next probe's start.
 const PROBE_GAP: u64 = 20;
 
 fn turn(scene: &mut Scene<'_, '_>, both: bool) {
@@ -164,7 +164,7 @@ impl Peer {
     fn get(
         &mut self,
         scene: &mut Scene<'_, '_>,
-        slot: u16,
+        at: u64,
         name: u8,
         wait_ms: u32,
     ) -> Result<(), String> {
@@ -178,7 +178,6 @@ impl Peer {
                 self.stalled.push((id, None));
             }
             Reader::Silent | Reader::Trickle { .. } | Reader::Prompt | Reader::Full => {
-                let at = request(slot, 1);
                 let mut get = scene.get(READER, at, name);
                 get.remaining_ms = wait_ms;
                 scene.inject(READER, &get);
@@ -224,7 +223,7 @@ impl Peer {
         for (id, _) in &self.stalled {
             scene.clients[READER].cancel(*id);
         }
-        for open in &self.opens {
+        for open in self.opens.iter().filter(|open| open.end.is_none()) {
             let session = scene.get(READER, open.at, open.name);
             let cancel = Header {
                 sequence: session.sequence,
@@ -449,7 +448,8 @@ fn slow(row: Row) -> Seen {
             seen.free_before_and_after.0 = free(&scene);
             let opened = scene.turn;
             for object in 0..row.objects {
-                let opened = peer.get(&mut scene, u16::from(object), HOT + object, row.wait_ms);
+                let at = request(u16::from(object), 1);
+                let opened = peer.get(&mut scene, at, HOT + object, row.wait_ms);
                 seen.other.extend(opened.err());
             }
             for _ in 0..12 {
@@ -838,7 +838,7 @@ fn rights(row: Rights) -> RightsSeen {
                 .expect("the hot object published");
             let opened = scene.turn;
             for slot in 0..row.gets {
-                let opened = peer.get(&mut scene, slot, HOT, row.wait_ms);
+                let opened = peer.get(&mut scene, request(slot, 1), HOT, row.wait_ms);
                 seen.other.extend(opened.err());
             }
             for _ in 0..12 {
@@ -930,6 +930,137 @@ fn outside_slow_gets_of_one_key_against_its_rights() {
                     wait_ms: 1_000,
                     cap: 12_000,
                 });
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Sustained {
+    reader: Reader,
+    wait_ms: u32,
+    turns: u64,
+    every: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SustainedSeen {
+    gets: u32,
+    refreshes_published_and_refused: (u32, u32),
+    uploads_published_and_refused: (u32, u32),
+    other: Vec<String>,
+    charged_turns: u64,
+    reader_frames: u64,
+    live_after: u32,
+}
+
+fn sustained(row: Sustained) -> SustainedSeen {
+    let mut seen = SustainedSeen::default();
+    let shaped = Row {
+        pool: LONG_POOL,
+        ..FIXTURE_ROW
+    };
+    scene_built(
+        storage_of(shaped),
+        (owner_of(shaped), true),
+        client_config(0),
+        SOURCES,
+        &PRINCIPALS,
+        None,
+        |mut scene| {
+            let mut peer = Peer::new(row.reader);
+            let both = peer.both();
+            upload(&mut scene, HOT, payload(LONG, 31), 60_000, both)
+                .expect("the hot object published");
+            let mut live: Option<(bool, Upload)> = None;
+            let (mut started, mut next) = (0u32, 20);
+            for elapsed in 0..row.turns {
+                if row.reader != Reader::Absent && peer.ends().iter().all(Option::is_some) {
+                    for (id, _) in peer.stalled.drain(..) {
+                        let _ = scene.clients[READER].retire(id);
+                    }
+                    seen.gets += 1;
+                    let at = request(0, u64::from(seen.gets));
+                    let opened = peer.get(&mut scene, at, HOT, row.wait_ms);
+                    seen.other.extend(opened.err());
+                }
+                if live.is_none() && elapsed >= next {
+                    let refresh = started % 2 == 0;
+                    started += 1;
+                    let (name, len) = if refresh {
+                        (HOT, LONG)
+                    } else {
+                        let published = seen.uploads_published_and_refused.0;
+                        (PROBE + (published % 120) as u8, FRAGMENT)
+                    };
+                    let bytes = payload(len, 171 + u64::from(started));
+                    match begin_upload(&mut scene, name, bytes, 60_000) {
+                        Ok(upload) => live = Some((refresh, upload)),
+                        Err(refused) => seen.other.push(refused),
+                    }
+                }
+                turn(&mut scene, both);
+                peer.after_turn(&mut scene);
+                if let Some((refresh, upload)) = &mut live
+                    && let Some(end) = advance_upload(&mut scene, upload)
+                {
+                    let counts = if *refresh {
+                        &mut seen.refreshes_published_and_refused
+                    } else {
+                        &mut seen.uploads_published_and_refused
+                    };
+                    match end {
+                        Ok(()) => counts.0 += 1,
+                        Err(end) if end == "Failed(StoragePressure)" => counts.1 += 1,
+                        Err(end) => seen.other.push(end),
+                    }
+                    live = None;
+                    next = elapsed + row.every;
+                }
+                let (units, limit) = retired(&scene);
+                seen.charged_turns += u64::from(units >= limit);
+            }
+            seen.reader_frames = peer.frames;
+            peer.cancel(&mut scene);
+            for _ in 0..600 {
+                turn(&mut scene, both);
+                peer.after_turn(&mut scene);
+                if let Some((_, upload)) = &mut live
+                    && advance_upload(&mut scene, upload).is_some()
+                {
+                    live = None;
+                }
+            }
+            seen.live_after = scene.live();
+        },
+    );
+    seen.other.sort();
+    seen.other.dedup();
+    seen
+}
+
+#[test]
+fn outside_slow_gets_across_the_refreshes_of_one_key() {
+    if !printing() {
+        return;
+    }
+    let print = |reader, wait_ms, every| {
+        let row = Sustained {
+            reader,
+            wait_ms,
+            turns: 50_000,
+            every,
+        };
+        let seen = sustained(row);
+        println!("sustained {row:?} | {seen:?}");
+    };
+    for every in [100, 1_000] {
+        for reader in [Reader::Absent, Reader::Prompt] {
+            print(reader, 1_000, every);
+        }
+        for wait_ms in [300, 1_000, 5_000] {
+            for reader in [Reader::Silent, Reader::Full, Reader::Stalled] {
+                print(reader, wait_ms, every);
             }
         }
     }
@@ -1146,4 +1277,39 @@ fn open_gets_holding_every_right_of_a_key_refuse_the_other_peers_gets() {
         );
         assert!(below.first_complete_turns < Some(60), "{row:?} {below:?}");
     }
+}
+
+#[test]
+fn a_reader_alone_keeps_uploads_refused_across_the_refreshes_of_one_key() {
+    let row = Sustained {
+        reader: Reader::Full,
+        wait_ms: 300,
+        turns: 12_000,
+        every: 100,
+    };
+    for reader in [Reader::Full, Reader::Stalled] {
+        let seen = sustained(Sustained { reader, ..row });
+        let (published, refused) = seen.uploads_published_and_refused;
+        assert!(
+            seen.gets >= 4 && seen.other.is_empty(),
+            "{reader:?} {seen:?}"
+        );
+        assert!(
+            refused >= 9 * published && refused >= 40,
+            "{reader:?} {seen:?}"
+        );
+        assert_eq!(
+            seen.refreshes_published_and_refused.0, seen.gets,
+            "one refresh published under each GET: {reader:?} {seen:?}"
+        );
+        assert!(seen.charged_turns >= 10_800, "{reader:?} {seen:?}");
+    }
+    let control = sustained(Sustained {
+        reader: Reader::Absent,
+        ..row
+    });
+    let (published, refused) = control.uploads_published_and_refused;
+    assert!(published >= 40 && refused == 0, "{control:?}");
+    assert_eq!(control.refreshes_published_and_refused.1, 0, "{control:?}");
+    assert_eq!(control.charged_turns, 0, "{control:?}");
 }
