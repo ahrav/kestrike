@@ -15,7 +15,7 @@
 //!
 //! # What the late count rests on
 //!
-//! [`Counters::late_results`] counts a dropped publication that reads `Failed` and none that reads `Expired` or `Cancelled`, so for a sent invalidate it tells the first ending from the other two. Which of the three the request driver publishes rests on CONFIRM UNCHALLENGED, the premise of the driver's invariants: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the engine takes one, the driver can miss an activation, and an invalidate sent before it then ends `Failed` one activation late, or `Expired`, or `Cancelled`, and this count moves with that. None of the three endings says whether the invalidate applied, and neither does the count.
+//! [`Counters::late_results`] counts a dropped publication of a sent invalidate that reads `Failed` and none that reads `Expired` or `Cancelled`, so it tells the first ending from the other two. Which of the three the request driver publishes rests on CONFIRM UNCHALLENGED, the premise of the driver's invariants: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the engine takes one, the driver can miss an activation, and an invalidate sent before it then ends `Failed` one activation late, or `Expired`, or `Cancelled`, and this count moves with that. None of the three endings says whether the invalidate applied, and neither does the count.
 
 use std::mem::replace;
 
@@ -119,7 +119,7 @@ pub struct Counters {
     pub entries_in_use: u32,
     /// Calls refused `Busy`.
     pub busy: u64,
-    /// Results the polling side published behind a terminal or a cancel, which were dropped. One that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is not counted: it is the same ending, or an ending the driver wrote with no send call that reported a frame of the request taken. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one under the premise the module states, and says of none whether the invalidate applied.
+    /// Results the polling side published behind a terminal or a cancel, which were dropped, where a reply of the owner decided them. Three kinds of dropped result are not counted. One that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is the same ending, or an ending the driver wrote with no send call that reported a frame of the request taken. An `Unknown` put ended with no reply that told its outcome. A `Failed` get whose terminal names no deciding endpoint ended in the engine, by its wait, a cancel, a session's end or its refusal of an object above the caps. Every other dropped result counts. A `Failed` sent invalidate is one of them, though its terminal names no endpoint: the activation of a later session decided it. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one under the premise the module states, and says of none whether the invalidate applied.
     pub late_results: u64,
 }
 
@@ -584,13 +584,18 @@ impl Table {
             entry.terminal = Some(terminal);
             return Ok(true);
         }
-        // The result is dropped. It counts as late unless its outcome is one of four: `Expired` or `Cancelled`, the same deadline or cancel, and `NotStarted` or `OwnerUnavailable`, an ending the driver wrote with no send call that reported a frame of the request taken.
-        let resultless = matches!(
-            terminal.outcome,
-            Outcome::Expired | Outcome::Cancelled | Outcome::NotStarted | Outcome::OwnerUnavailable
-        );
+        // The result is dropped, and it counts as late only where a reply of the owner decided it. `Expired` and `Cancelled` are the same deadline or cancel; `NotStarted` and `OwnerUnavailable` are endings the driver wrote with no send call that reported a frame of the request taken; an `Unknown` put ended with no reply that told its outcome; and a `Failed` get with no deciding endpoint ended in the engine. A `Failed` invalidate names no endpoint and counts: a later session's activation decided it.
+        let undecided = match terminal.outcome {
+            Outcome::Expired
+            | Outcome::Cancelled
+            | Outcome::NotStarted
+            | Outcome::OwnerUnavailable
+            | Outcome::Unknown => true,
+            Outcome::Failed => entry.request == Request::Get && terminal.endpoint.is_none(),
+            _ => false,
+        };
         entry.buffer = Some(terminal.into_buffer());
-        self.late_results += u64::from(!resultless);
+        self.late_results += u64::from(!undecided);
         Ok(false)
     }
 

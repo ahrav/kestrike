@@ -662,7 +662,7 @@ fn a_refusal_and_an_unlend_leave_an_entry_at_its_last_generation_usable() {
     );
 }
 
-/// `publish` drops a terminal that arrives after a cancel. `late_results` stays unchanged for a cancelled put's `NotStarted` and for `Expired`, `Cancelled` and `OwnerUnavailable`, and rises by one for each dropped `Complete`, `Published`, `Failed` or `Unknown`.
+/// `publish` drops a terminal that arrives after a cancel. `late_results` stays unchanged for a cancelled put's `NotStarted` and for `Expired`, `Cancelled` and `OwnerUnavailable`, rises by one for a dropped `Complete` and for a dropped `Published`, and stays unchanged for a get's `Failed` that names no deciding endpoint and for an `Unknown`.
 #[test]
 fn a_cancelled_put_s_own_ending_is_not_a_late_result() {
     let mut table = Table::new(1, LIMITS);
@@ -684,8 +684,8 @@ fn a_cancelled_put_s_own_ending_is_not_a_late_result() {
         (Outcome::OwnerUnavailable, 0),
         (Outcome::Complete, 1),
         (Outcome::Published, 2),
-        (Outcome::Failed, 3),
-        (Outcome::Unknown, 4),
+        (Outcome::Failed, 2),
+        (Outcome::Unknown, 2),
     ];
     for (outcome, late) in endings {
         let ticket = get(&mut table, 2, 20, 100).unwrap();
@@ -699,6 +699,76 @@ fn a_cancelled_put_s_own_ending_is_not_a_late_result() {
         table.retired(started);
         assert_eq!(table.counters(), counters(0, 0, late), "{outcome:?}");
     }
+}
+
+/// A dropped `Failed` is a late result where a reply decided it: a get's whose terminal names the deciding endpoint, and a sent invalidate's, which the activation of a later session decided and whose terminal names no endpoint.
+#[test]
+fn a_dropped_failed_get_with_a_deciding_endpoint_and_a_failed_invalidate_are_late_results() {
+    let mut table = Table::new(1, LIMITS);
+    let ticket = get(&mut table, 1, 10, 100).unwrap();
+    let (started, mut failed) = start(&mut table, 11, Outcome::Failed);
+    failed.endpoint = Some(0);
+    assert!(table.cancel(ticket));
+    assert_eq!(table.publish(started, failed, 12), Ok(false));
+    assert!(table.retired(started));
+    assert_eq!(
+        table.counters(),
+        counters(0, 0, 1),
+        "the owner's reply failed the get"
+    );
+
+    let invalidate = Request::Invalidate { low: 1, high: 2 };
+    let ticket = table.submit(KEY, invalidate, 2, 120, 20).unwrap();
+    let (started, failed) = start(&mut table, 21, Outcome::Failed);
+    assert_eq!(failed.endpoint, None);
+    assert!(table.cancel(ticket));
+    assert_eq!(table.publish(started, failed, 22), Ok(false));
+    assert!(table.retired(started));
+    assert_eq!(
+        table.counters(),
+        counters(0, 0, 2),
+        "a later session's activation failed the invalidate"
+    );
+}
+
+/// The late count rises only where a reply of the owner decided the dropped result. A cancelled put that the engine settles `Unknown` under a silent owner, a get the engine failed behind its caller's cancel and a get it failed behind its caller's expiry, each with no deciding endpoint, are no late results; the `Published` that an owner's reply gave a cancelled put is the one that counts.
+#[test]
+fn a_dropped_ending_that_no_reply_decided_is_no_late_result() {
+    let mut table = Table::new(1, LIMITS);
+    let lent = table.lend(10).unwrap();
+    let silent = table.put(lent, KEY, put(1, 1, 1), 1, 200, 11).unwrap();
+    let (started, unknown) = start(&mut table, 12, Outcome::Unknown);
+    assert!(table.cancel(silent));
+    assert_eq!(table.publish(started, unknown, 13), Ok(false));
+    assert!(table.retired(started));
+
+    let cancelled = get(&mut table, 2, 20, 100).unwrap();
+    let (started, failed) = start(&mut table, 21, Outcome::Failed);
+    assert!(table.cancel(cancelled));
+    assert_eq!(table.publish(started, failed, 22), Ok(false));
+    assert!(table.retired(started));
+
+    let overdue = get(&mut table, 3, 30, 10).unwrap();
+    let (started, failed) = start(&mut table, 31, Outcome::Failed);
+    let expired = done(table.take(overdue, 40));
+    assert_eq!(expired.terminal().outcome, Outcome::Expired);
+    assert_eq!(table.publish(started, failed, 41), Ok(false));
+    table.release(expired);
+    assert!(table.retired(started));
+
+    let lent = table.lend(50).unwrap();
+    let answered = table.put(lent, KEY, put(1, 1, 1), 4, 200, 51).unwrap();
+    let (started, mut published) = start(&mut table, 52, Outcome::Published);
+    published.endpoint = Some(0);
+    assert!(table.cancel(answered));
+    assert_eq!(table.publish(started, published, 53), Ok(false));
+    assert!(table.retired(started));
+
+    assert_eq!(
+        table.counters(),
+        counters(0, 0, 1),
+        "the owner's answer to the cancelled put is the one late result"
+    );
 }
 
 /// BOUNDED: the tested calls preserve the thread's allocation count measured after `Table::new`.
