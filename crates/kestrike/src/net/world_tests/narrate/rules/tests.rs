@@ -6947,6 +6947,54 @@ fn a_file_two_modules_of_one_crate_include_fails_the_scan() {
     }
 }
 
+#[test]
+fn a_file_its_includers_place_under_labels_other_than_its_own_fails_the_scan() {
+    let part = (
+        "part.rs",
+        "fn emit(rule: &'static str) { Failure::Violation(0, rule); }",
+    );
+    let a = (
+        "a.rs",
+        "include!(\"part.rs\"); pub fn run() { emit(\"uncataloged\"); }",
+    );
+    let b = ("b.rs", "include!(\"part.rs\");");
+    for sources in [
+        vec![
+            ("lib.rs", "include!(\"mod.rs\"); mod a;"),
+            ("mod.rs", "mod b;"),
+            a,
+            b,
+            part,
+        ],
+        vec![("lib.rs", "mod a;"), ("main.rs", "mod b;"), a, b, part],
+        vec![
+            (
+                "lib.rs",
+                "include!(\"part.rs\"); pub fn run() { emit(\"uncataloged\"); }",
+            ),
+            ("main.rs", "mod b;"),
+            b,
+            part,
+        ],
+    ] {
+        for prune in [false, true] {
+            assert_ast_refusals(
+                &ast_fixture(&sources, prune).scan(),
+                &["part.rs: an included file stands in more than one module"],
+            );
+        }
+    }
+    let shared = [
+        ("lib.rs", "include!(\"mod.rs\");"),
+        ("unit.rs", "include!(\"mod.rs\");"),
+        (
+            "mod.rs",
+            "fn emit(rule: &'static str) { Failure::Violation(0, rule); }\npub fn run() { emit(\"kept\"); }",
+        ),
+    ];
+    assert_ast_rules(ast_fixture(&shared, false).scan(), &["kept"]);
+}
+
 /// The scan refuses a cross-file read of `crate::labels::RULE_TEXT` when a
 /// macro invocation in the crate root, or a `macro_rules!` definition
 /// invoked there, holds tokens that declare `mod labels` with

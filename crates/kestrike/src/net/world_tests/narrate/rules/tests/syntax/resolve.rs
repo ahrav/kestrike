@@ -201,6 +201,7 @@ impl Corpus {
                     .any(|(other, _, other_root)| root == other_root && label != other)
             });
             let labels: BTreeSet<String> = labels.into_iter().map(|(label, ..)| label).collect();
+            let own = labels.contains(&modules[&target]);
             let mut labels = labels.into_iter();
             match (labels.next(), labels.next()) {
                 (Some(label), None) => {
@@ -209,7 +210,7 @@ impl Corpus {
                     }
                     modules.insert(target, label);
                 }
-                _ if nested || shared => module_errors.push(format!(
+                _ if nested || shared || !own => module_errors.push(format!(
                     "{target}: an included file stands in more than one module"
                 )),
                 _ => {}
