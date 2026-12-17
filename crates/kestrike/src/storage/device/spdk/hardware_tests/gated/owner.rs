@@ -49,7 +49,7 @@ use super::relay::Relayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::Refusals;
@@ -1035,6 +1035,23 @@ fn sized_still(
     pages_hold(&mut client, &record)
 }
 
+/// The gated owner's control plane. It answers a listing from `listed` while `passes` holds and answers none
+/// where it does not. A fresh sequence reads the listing ahead of its first write, so a listing left unanswered
+/// ends it with nothing persisted, enrolled or bumped.
+struct Vetted<F> {
+    listed: crate::failover::sim::Plane,
+    passes: F,
+}
+
+impl<F: FnMut() -> bool> ControlPlane for Vetted<F> {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        match (self.passes)() {
+            true => self.listed.attachments(volume),
+            false => Err(Unlisted),
+        }
+    }
+}
+
 fn pages_hold<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     record: &ShardRecord,
@@ -1282,22 +1299,25 @@ where
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
     // `prepared` runs its owner-only sizing checks for the role it reads, on the records it reads. The
-    // incarnation reads the role and the records again, so the connect is barred where the first read sized no
-    // owner (code `role`), and where the records the sizing read stand otherwise by the connect (code
-    // `sizing`): a record that changed under an unchanged owner role serves no tenure on checks of another
-    // record. The bar's limit: it stands at the connect, which a fresh sequence reaches behind its persist, its
-    // enrollment and its bump, so a fresh sequence the second read chose has spent its bump when the bar
-    // refuses.
+    // incarnation reads the role and the records again. Where the first read sized no owner, the plane answers
+    // no listing and the connect is barred, both coded `role`: a fresh sequence the second read chose ends at
+    // its listing, ahead of its persist, its enrollment and its bump, and a restart sequence, which reads no
+    // listing, ends at the connect, its first device call, ahead of its bump. Where the records the sizing read
+    // stand otherwise by the connect, the connect is barred (code `sizing`): a record that changed under an
+    // unchanged owner role serves no tenure on checks of another record. That bar's limit: a fresh sequence
+    // reaches the connect behind its persist, its enrollment and its bump, so it has spent its bump when the
+    // bar refuses.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
+    let unowned = || {
+        let why = "the role read ahead of the sizing named no owner".to_owned();
+        Ending::named("role")(why)
+    };
     let connect = || {
         let issued = inside.borrow().issued(&**rig.borrow(), pair);
         let barring = match LocalSource::local(lock).map(|record| record.pair()) {
             Err(error) => Some(Ending::named("local")(format!("{error:?}"))),
             Ok(held) if held != pair || issued != pair => Some(Ending::clean("pair")),
-            Ok(_) if !sized_as_owner => {
-                let why = "the role read ahead of the sizing named no owner".to_owned();
-                Some(Ending::named("role")(why))
-            }
+            Ok(_) if !sized_as_owner => Some(unowned()),
             Ok(_) => sized_still(lock, &holder, &sized_on).err(),
         };
         if let Some(barring) = barring {
@@ -1327,9 +1347,17 @@ where
             }
         }
     };
-    let mut plane = crate::failover::sim::Plane {
-        listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
-        down: 0,
+    let mut plane = Vetted {
+        listed: crate::failover::sim::Plane {
+            listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
+            down: 0,
+        },
+        passes: || {
+            if !sized_as_owner {
+                *barred.borrow_mut() = Some(unowned());
+            }
+            sized_as_owner
+        },
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;
     let Some(started) = turns.read() else {

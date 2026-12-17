@@ -2753,6 +2753,13 @@ fn identity(path: &std::path::Path) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+/// The file of the host-local record of `setup`: its device and inode, and its bytes. A persist of the record
+/// installs a new file, of another inode, whatever bytes it holds.
+fn local_file(setup: &Setup) -> ((u64, u64), Vec<u8>) {
+    let path = setup.state.join("authority");
+    (identity(&path), std::fs::read(&path).unwrap())
+}
+
 type Outgoing = Arc<std::sync::Mutex<Option<Option<Vec<u8>>>>>;
 
 fn at_the_sync(
@@ -5587,11 +5594,12 @@ fn a_retired_volume_the_shard_record_still_names_ends_retired_ahead_of_the_sizin
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
 }
 
-/// The role's bar stands at the connect and no earlier. The preparation reads another host as the owner and
-/// sizes none; between the tenure's two reads the records name this host owner, over a page cap the sizing
-/// refuses for an owner. The connect is barred, coded `role`, with no driver start. The fresh sequence the
-/// second read chose has persisted, enrolled and spent its bump by then, the bar's stated limit, so the record
-/// reads one attempt.
+/// A host the preparation sized no owner for runs no write of a fresh sequence. The preparation reads another
+/// host as the owner and sizes none; between the tenure's two reads the records name this host owner, over a
+/// page cap the sizing refuses for an owner. The fresh sequence the second read chose is answered no listing
+/// and ends ahead of its persist, its enrollment and its bump: the tenure is coded `role`, with no driver
+/// start, the store's records and the host-local record as the second read found them, and no attempt in the
+/// shard record.
 #[test]
 fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_the_connect() {
     let one_tenure = crate::storage::page_coverage::page_len(PATTERN.invalidations as usize);
@@ -5615,12 +5623,16 @@ fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_t
     let ours = shard_file(&setup);
     let rewrites = Rc::new(Cell::new(0_u32));
     let rewritten = Rc::clone(&rewrites);
+    let found = Rc::new(std::cell::RefCell::new(BTreeMap::new()));
+    let (finds, state) = (Rc::clone(&found), setup.state.clone());
     super::owner::PREPARED.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
             std::fs::write(&ours, &owned).unwrap();
             rewritten.set(rewritten.get() + 1);
+            *finds.borrow_mut() = store_in(&state);
         }));
     });
+    let local = local_file(&setup);
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, drivers) = rig(&arena);
     let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
@@ -5643,8 +5655,18 @@ fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_t
     let record = shard_record(&setup);
     assert_eq!(
         (record.owner, record.attempts),
-        (host, 1),
-        "the bar stands at the connect, behind the fresh sequence's bump"
+        (host, 0),
+        "the fresh sequence ends at its listing, ahead of its bump"
+    );
+    assert_eq!(
+        store_records(&setup),
+        *found.borrow(),
+        "the store's records behind the second read"
+    );
+    assert_eq!(
+        local_file(&setup),
+        local,
+        "the host-local record's file, which a persist installs anew"
     );
 }
 
