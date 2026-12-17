@@ -137,6 +137,25 @@ fn constant<'t>(text: &'t str, masked: &str, table: usize, name: &str) -> Option
     literal(text[from..end].trim())
 }
 
+/// The table reader distinguishes a leading inner attribute from an interpreter line before
+/// scanning for `const CASES`. Rust drops an interpreter line, the first line of a file that
+/// opens with `#!`, while masked code keeps its bytes as code, so a declaration spelled on
+/// it is visible to the table reader alone.
+///
+/// # Errors
+///
+/// `interpreter_line` accepts a leading `#!` followed by zero or more spaces, tabs, or line
+/// feeds and then `[`, an inner attribute. It returns `Err` for every other leading `#!`.
+fn interpreter_line(text: &str) -> Result<(), String> {
+    let attribute = |rest: &str| rest.trim_start_matches([' ', '\t', '\n']).starts_with('[');
+    if text.strip_prefix("#!").is_some_and(|rest| !attribute(rest)) {
+        let words = "opens with an interpreter line, behind which the reader takes no table \
+                     of cases";
+        return Err(words.to_owned());
+    }
+    Ok(())
+}
+
 /// `table_place` returns where the one table `const CASES` of `text` stands: the names of the
 /// inline modules that enclose it, outermost first and as libtest lists them, and none for a
 /// table at the text's outer depth. A reader follows those modules from the root for one
@@ -150,6 +169,7 @@ fn constant<'t>(text: &'t str, masked: &str, table: usize, name: &str) -> Option
 /// module, a module whose name no listing spells, and a table whose own item carries an
 /// attribute, which can take the table out of a build and which no reader weighs.
 pub(crate) fn table_place(text: &str) -> Result<Vec<String>, String> {
+    interpreter_line(text)?;
     let masked = code(text);
     let mut tables = TABLE.find_iter(&masked);
     let (Some(table), None) = (tables.next(), tables.next()) else {
@@ -204,6 +224,7 @@ pub(crate) fn table_place(text: &str) -> Result<Vec<String>, String> {
 /// is neither such a literal nor such a constant's name, with that part as written. No case
 /// is taken from a table with such an entry: a name the reader cannot bind may be any case's.
 pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
+    interpreter_line(text)?;
     let masked = code(text);
     let mut tables = TABLE.find_iter(&masked);
     let (Some(table), None) = (tables.next(), tables.next()) else {
@@ -405,6 +426,35 @@ mod tests {
             assert_eq!(table_place(&own), Ok(Vec::new()), "{spelled}");
             let placed = table_place(&format!("#[cfg(any())]\n{own}"));
             assert!(placed.is_err(), "{spelled}: {placed:?}");
+        }
+    }
+
+    #[test]
+    fn a_root_that_opens_with_an_interpreter_line_gives_no_table_and_an_inner_attribute_does() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        let named = "const NAME: &str = \"plain::case\";\n";
+        let phantom = "const NAME: &str = \"phantom::case\";";
+        for first in [
+            format!("#!/usr/bin/env run {phantom}\n{table}"),
+            format!("#! {phantom}\n{table}"),
+            format!("#!/usr/bin/env run\n{named}{table}"),
+            format!("#! /* [ */ {phantom}\n{table}"),
+        ] {
+            let words = table_cases(&first).unwrap_err();
+            assert!(words.contains("an interpreter line"), "{first}: {words}");
+            assert_eq!(table_place(&first), Err(words), "{first}");
+        }
+        for head in [
+            "",
+            "#![allow(dead_code)]\n",
+            "#! [allow(dead_code)]\n",
+            "#!\n[allow(dead_code)]\n",
+            "// #!/usr/bin/env run\n",
+            "\n#![allow(dead_code)]\n",
+        ] {
+            let text = format!("{head}{named}{table}");
+            assert_eq!(table_cases(&text).unwrap(), ["plain::case"], "{head:?}");
+            assert_eq!(table_place(&text), Ok(Vec::new()), "{head:?}");
         }
     }
 
