@@ -4207,6 +4207,65 @@ fn the_runner_s_entry_takes_no_file_under_a_link_or_under_a_directory_others_can
     );
 }
 
+/// The runner's entry takes no file under a spelling that names a directory: one that ends in a
+/// separator, or in a separator and a dot. An open of such a spelling finds no regular file, and
+/// the directory and the name that the entry looks under hold neither end. This case gives the
+/// entry a regular file of its own user whose last line stands open, under each of the two
+/// spellings: the entry ends 1 behind its one line, with nothing on standard output, starts no
+/// program and leaves the file's bytes as they stood, with no line feed behind them. Under the
+/// file's plain spelling the entry starts the program, which ends 7, and the file holds the line
+/// feed and the program's line behind its first bytes: the two refusals rest on the spelling's end
+/// alone.
+#[test]
+fn the_runner_s_entry_takes_no_file_under_a_spelling_that_names_a_directory() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    let held = "a line that stands open";
+    fs::write(&file, held).expect("the stream's file is written");
+    let made = case.dir.join("made");
+    crate::stand_in::executable(&made, MADE_PROGRAM);
+    let record = case.dir.join("record");
+    // The entry's status, what it printed on each stream and whether the program started, for the
+    // file under its spelling with `end` behind it.
+    let entry = |end: &str| {
+        let mut spelled = file.clone().into_os_string();
+        spelled.push(end);
+        let mut command = Command::new(BINARY);
+        command
+            .arg(tree())
+            .args(["suite-with-selection", "--test-program-runner"])
+            .arg(&spelled)
+            .args([&made, &record]);
+        let (status, printed, errors) = ran(command, "the entry did not end");
+        let started = record.with_extension("parent").exists();
+        for part in ["environ", "arguments", "directory", "parent"] {
+            let _ = fs::remove_file(record.with_extension(part));
+        }
+        (status.code(), printed, errors, started)
+    };
+    let stands = || fs::read_to_string(&file).expect("the stream's file is read");
+    for end in ["/", "/."] {
+        let unopened = format!(
+            "suite-with-selection: cannot open {}{end} for the standard error of {}: its spelling \
+             names a directory\n",
+            file.display(),
+            made.display()
+        );
+        assert_eq!(
+            entry(end),
+            (Some(1), String::new(), unopened, false),
+            "{end:?}"
+        );
+        assert_eq!(stands(), held, "{end:?}");
+    }
+    let output = "made: a line on standard output\n";
+    assert_eq!(entry(""), (Some(7), output.to_owned(), String::new(), true));
+    assert_eq!(
+        stands(),
+        format!("{held}\nmade: a line on standard error\n")
+    );
+}
+
 /// The runner's entry starts each program's standard error at a line's start: where the stream's
 /// file holds a byte and its last is no line feed, the entry appends one ahead of the start. The
 /// stream's file takes every test program of its stream, and a marker that a program writes first,

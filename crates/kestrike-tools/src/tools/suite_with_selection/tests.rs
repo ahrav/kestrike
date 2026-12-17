@@ -8,12 +8,12 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use super::linux::{End, Markers, read_of};
+use super::linux::{End, Markers, pieces, read_of};
 use super::runner::{appended, entered};
 use crate::paths::tests::Scratch;
 use crate::selector;
@@ -216,6 +216,57 @@ fn a_line_of_more_bytes_than_the_bound_is_a_fault_at_the_piece_that_passes_it() 
     whole.take(b"nated").unwrap();
     whole.close().unwrap();
     assert_eq!(whole.found(), ["Terminated", "Terminated"]);
+}
+
+/// A work file that holds fewer bytes than it held is a fault of the copy that finds it so. A copy
+/// hands over what the file holds up to its end as it stands when the copy starts, and a command
+/// only appends to a work file, so a file that ends ahead of that end has lost bytes that the judge
+/// was to read. The case makes two files of three pieces' bytes. The copy of the first hands every
+/// byte over, and a second copy of it, behind a cut of the file to one byte, starts behind the
+/// file's end and is the fault. The second file is cut to one byte more than a piece while its
+/// copy hands the first piece over: the copy hands that byte over and is the fault, where a copy
+/// that takes the early end for the file's end returns with two pieces' bytes less.
+#[test]
+fn a_work_file_that_ends_ahead_of_the_end_a_copy_found_is_a_fault() {
+    const PIECE: usize = 1 << 16;
+    const CUT: u64 = (1 << 16) + 1;
+    let said = "cannot read the work file: it holds fewer bytes than it held";
+    let scratch = Scratch::new("suite-pieces");
+    let made = |name: &str| {
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(scratch.0.join(name))
+            .expect("the work file is made");
+        file.write_all(&vec![b'a'; 3 * PIECE]).unwrap();
+        file.rewind().unwrap();
+        file
+    };
+    let mut kept = made("kept.txt");
+    let mut handed = 0;
+    let copied = pieces(&mut kept, |piece| {
+        handed += piece.len();
+        Ok(())
+    });
+    copied.unwrap();
+    assert_eq!(handed, 3 * PIECE);
+    kept.set_len(1).unwrap();
+    assert_eq!(fault(pieces(&mut kept, |_| Ok(()))), said);
+    let mut cut = made("cut.txt");
+    let shorter = cut
+        .try_clone()
+        .expect("the work file's descriptor is copied");
+    let mut handed = 0;
+    let copied = pieces(&mut cut, |piece| {
+        if handed == 0 {
+            shorter.set_len(CUT).unwrap();
+        }
+        handed += piece.len();
+        Ok(())
+    });
+    assert_eq!(fault(copied), said);
+    assert_eq!(handed, 1 + PIECE);
 }
 
 /// Whether the judge, which reads the judged text through the selector's reader of an input, reads

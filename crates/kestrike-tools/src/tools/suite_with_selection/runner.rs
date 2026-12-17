@@ -18,7 +18,8 @@
 //! user's and neither its group nor other users can write it. Under that directory's descriptor it
 //! follows no link at FILE's name and takes FILE only where it is a regular file of the entry's
 //! effective user that has one name: a link, a FIFO, a device, a file of another user and a file that
-//! a second name reaches are each refused. The entry looks at what stands at the name without opening
+//! a second name reaches are each refused, and so is a FILE whose spelling ends in a separator, or
+//! in a separator and a dot, which names a directory. The entry looks at what stands at the name without opening
 //! it for data, and opens for appending the file that the look holds and no other, so it opens no
 //! FIFO and waits for no reader. These checks
 //! hold against an entry that another user or a link put at FILE's name, and against a link or a
@@ -77,10 +78,19 @@ pub(super) const ENTRY: &str = "--test-program-runner";
 /// waits for no reader, and it holds a regular file of the entry's effective user with one name. The
 /// file `appended` returns is an open of the file that the look holds, made through the look's entry
 /// in the calling thread's descriptor table and held to the look's device and inode.
+///
+/// A spelling of `file` that ends in a separator, or in a separator and a dot, names a directory,
+/// and `appended` refuses it ahead of every open: the directory and the name it looks under are
+/// the spelling's without that end, and under them the look would hold a regular file that the
+/// spelling does not name.
 pub(super) fn appended(file: &Path) -> io::Result<File> {
     let named = |name: &OsStr| {
         CString::new(name.as_bytes()).map_err(|_| io::Error::other("its path holds a NUL byte"))
     };
+    let spelled = file.as_os_str().as_bytes();
+    if spelled.ends_with(b"/") || spelled.ends_with(b"/.") {
+        return Err(io::Error::other("its spelling names a directory"));
+    }
     let (Some(home), Some(leaf)) = (file.parent(), file.file_name()) else {
         return Err(io::Error::other("it names no entry of a directory"));
     };

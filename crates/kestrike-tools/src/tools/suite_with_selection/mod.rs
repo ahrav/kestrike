@@ -95,8 +95,11 @@
 //! states the entry. The text of such a call in its stream's file is therefore Cargo's two streams and
 //! the test programs' standard output: its `Running` lines stand among the outcome lines in the order
 //! of the writes, and what a test program, or a process that inherits its standard error, writes to
-//! standard error stands in FILE, each program's from a line's start: the entry ends with a line
-//! feed a last line that an earlier program left open there. libtest writes an outcome's word and its line end in two writes, and a
+//! standard error stands in FILE, each program's from a line's start as FILE stands when the entry
+//! looks at it: the entry ends with a line feed a last line that an earlier program left open
+//! there. It looks at FILE's last byte once, so what a process that an earlier program left
+//! running writes to FILE behind that look stands ahead of the program's first byte, on one line
+//! with it where it ends at no line end. libtest writes an outcome's word and its line end in two writes, and a
 //! line written between the two into the same file leaves an outcome that the judge cannot read, so the
 //! judge would refuse a sound run. Of what stands in FILE the judge still reads one kind of line. With
 //! one command, a cancel or timeout marker that a test program wrote to standard error stood in the
@@ -267,8 +270,9 @@
 //! SIGTERM to each command that
 //! runs, waits for each and removes the directory. In that wait the first stop signal that the tool
 //! has recorded goes once to each command the tool still waits for, where its number is not
-//! SIGTERM's and it has not gone to that command: a SIGINT or a SIGHUP that arrives during the wait
-//! with no stop signal recorded ahead of it. The tool's record keeps the first stop signal alone, so
+//! SIGTERM's and it has not gone to that command: a SIGINT or a SIGHUP that is the first stop
+//! signal the tool records, where it arrives during the wait or arrived ahead of the fault and no
+//! pass had sent it. The tool's record keeps the first stop signal alone, so
 //! a stop signal that arrives behind another, a SIGINT behind a SIGTERM among them, goes to no
 //! command. The tool ends 1 behind the fault's
 //! line all the same.
@@ -422,7 +426,8 @@ mod linux {
     ///
     /// Each signal goes out ahead of a look that has not read the call's end, at three points: the stop
     /// signal at the head of a pass, ahead of that pass's look at the call; SIGTERM ahead of the first
-    /// look behind a fault; and the recorded stop signal ahead of a later look of that wait. The
+    /// look behind a fault; and the recorded stop signal ahead of a look of that wait, its first
+    /// among them. The
     /// calling process is
     /// each call's one waiter, so a call's id names it at each. A call
     /// whose look failed is sent nothing further and is not waited for.
@@ -582,18 +587,27 @@ mod linux {
     /// call starts, at most [`PIECE`] bytes at a time and no empty piece. A byte that is written behind
     /// that end while the call runs is left for a later call, so a writer that keeps appending cannot
     /// hold one call.
-    fn pieces(
+    ///
+    /// A file that ends ahead of that end, or ahead of the position, is a fault: a command only
+    /// appends to a work file, so such a file has lost bytes that the tool was to print or the judge
+    /// to read. The call finds a file that was cut while it ran or between two calls; it does not
+    /// find one that was cut ahead of the first call that reads it.
+    pub(super) fn pieces(
         source: &mut File,
         mut each: impl FnMut(&[u8]) -> Result<(), End>,
     ) -> Result<(), End> {
         let unread = |error: io::Error| End::Fault(format!("cannot read the work file: {error}"));
+        let cut = || {
+            End::Fault("cannot read the work file: it holds fewer bytes than it held".to_owned())
+        };
         let end = source.metadata().map_err(unread)?.len();
-        let mut left = end.saturating_sub(source.stream_position().map_err(unread)?);
+        let at = source.stream_position().map_err(unread)?;
+        let mut left = end.checked_sub(at).ok_or_else(cut)?;
         let mut piece = vec![0; PIECE];
         while left > 0 {
             let most = usize::try_from(left).map_or(PIECE, |left| left.min(PIECE));
             let read = match source.read(&mut piece[..most]) {
-                Ok(0) => return Ok(()),
+                Ok(0) => return Err(cut()),
                 Ok(read) => read,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(unread(error)),
@@ -866,7 +880,8 @@ mod linux {
         Ok((calls, written))
     }
 
-    /// The most bytes of `uname -m`'s output that the tool reads: an architecture's name is a few.
+    /// The most bytes of `uname -m`'s output that the tool takes: an architecture's name is a few. The
+    /// tool reads one byte more than these, which shows output that is longer.
     const ARCH_BYTES: u64 = 256;
 
     /// What `uname -m` prints, without the space around it. The tool starts `uname` with the null
@@ -1169,15 +1184,20 @@ mod linux {
     /// `run` is meant to run once, in a process of its own that ends with the code it returns.
     ///
     /// Where the first word of `args` is the runner's entry word, `run` is the entry, as the module
-    /// `runner` states it: it reads no `top`, installs no handler, replaces the calling process with
+    /// `runner` states it: it reads no `top`, installs none of the handlers of a run of the suite,
+    /// replaces the calling process with
     /// the program the words name, and returns only where that program did not start. It can then
-    /// return with the process's standard error turned to the entry's file, with SIGXFSZ caught and
-    /// with SIGPIPE ignored. Every other
+    /// return with the process's standard error turned to the entry's file, with a handler of
+    /// SIGXFSZ installed and with SIGPIPE ignored, which it sets ahead of its one line. Every other
     /// `args` is a run of the suite, and the rest of this comment is about that run.
     ///
     /// It installs handlers of SIGXFSZ, SIGTERM,
     /// SIGINT and SIGHUP that stay behind its return, unblocks the three stop signals in the calling
-    /// thread, and keeps a stop signal that the process ignored at its start ignored. The calling
+    /// thread, and keeps a stop signal that the process ignored at its start ignored. It sets no
+    /// disposition of SIGPIPE: the calling process is to ignore that signal, as the startup of a Rust
+    /// binary does, so that a write to a pipe with no reader fails and is the fault the module
+    /// states. Under that signal's default action such a write ends the process, with no command
+    /// signalled or waited for and the work directory left. The calling
     /// process has no other waiter while `run` runs: no other code of it waits for any child, so each
     /// command `run` starts stays unreaped, and its id its own, until `run`'s wait reads its end.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
