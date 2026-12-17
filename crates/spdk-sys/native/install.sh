@@ -40,7 +40,11 @@
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
 # its isa-l and isa-l-crypto submodules. It applies
-# native/patches/*.patch in name order, configures with the options
+# native/patches/*.patch in name order to the tree's files and leaves each
+# index as the checkout made it: a patch names a file by its path from the
+# SPDK root, and the SPDK index holds no file of a submodule
+# (`dpdk/drivers/net/ena/ena_ethdev.c`). `build` then configures with the
+# options
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
 # the DPDK driver set and installs. It keeps the effective build inputs (the
@@ -109,6 +113,9 @@ unset CDPATH || { echo "install.sh: CDPATH does not unset, so a relative cd can 
 # A GLOBIGNORE that the caller's BASH_ENV file set removes each matching name from the script's globs over
 # the patches, the stage and the archives.
 unset GLOBIGNORE || { echo "install.sh: GLOBIGNORE does not unset, so a glob can drop an entry" >&2; exit 1; }
+# A GLOBSORT that the caller's BASH_ENV file set gives the script's globs over the patches and the archives
+# another order than the names', under Bash 5.3 and later.
+unset GLOBSORT || { echo "install.sh: GLOBSORT does not unset, so a glob can leave the order of the names" >&2; exit 1; }
 # A relative TMPDIR, PIP_CONFIG_FILE, RUSTUP_HOME or CARGO_HOME resolves against the caller's working
 # directory. The script changes directory before it starts the launcher, `mktemp` and `make install`.
 for variable in TMPDIR PIP_CONFIG_FILE RUSTUP_HOME CARGO_HOME; do
@@ -391,13 +398,15 @@ build() (
   dpdk=$(git -C "$tree/spdk/dpdk" rev-parse HEAD)
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
-  # `git apply` and the digest read one copy of the patch set, in the build's tree.
+  # `git apply` and the digest read one copy of the patch set, in the build's tree. The apply changes the tree's
+  # files and leaves each index as the checkout made it: the SPDK index holds no file of the `dpdk` submodule,
+  # and no step behind the apply reads an index.
   mkdir "$tree/patches"
   patches native > /dev/null || die "$CRATE/native/patches cannot be read as a patch set"
   (shopt -s nullglob; set -- native/patches/*.patch; [ $# -eq 0 ] || cp -- "$@" "$tree/patches/")
   applied=$(patches "$tree")
   (cd "$tree" && export LC_ALL=C && shopt -s nullglob && for patch in patches/*.patch; do
-    git -C "$tree/spdk" apply --index "$tree/$patch" || exit
+    git -C "$tree/spdk" apply "$tree/$patch" || exit
   done)
   stage=$tree/stage$prefix
   mkdir -p "$stage"

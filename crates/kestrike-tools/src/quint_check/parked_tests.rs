@@ -53,7 +53,7 @@ fn traces_come_from_each_kill_s_mutant_and_refuse_a_kill_that_names_none() {
     let generated = cases(None).unwrap();
     let traced: Vec<_> = generated
         .iter()
-        .filter(|c| c.fields().trace.is_some())
+        .filter(|c| !c.fields().mutations.is_empty() && c.fields().trace.is_some())
         .map(|c| c.fields().name.as_str())
         .collect();
     assert_eq!(traced, ["parked-mutant-OnlyOwedVisited"]);

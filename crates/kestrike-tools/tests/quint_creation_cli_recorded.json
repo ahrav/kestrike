@@ -8,6 +8,7 @@
       "quint/creation.qnt": "799c00e771eeff0c3bae583c5d2a33550fb296ad"
     }
   },
+  "note": "Every row but `run-creation-run-create-then-replay-reached`, `run-creation-run-racing-creations-reached` and `run-creation-run-attach-once-reached` is the frozen record of the Python runner quint/check.py at commit 7592e8ab22ec6810fe3fce64e2ad1d23224842c1 and is not regenerated. At that commit the runner passed each of the three reach twins on the two-state trace of its log with exit 0 and one result of trace 2, because a directed reach twin declared no trace length. A two-state trace ends before the recipe's last action. Each of the three rows keeps the frozen log and holds the native runner's refusal of it: a directed reach twin declares its recipe's length plus one states, and the judge refuses another count.",
   "family": "creation",
   "quint": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\"\nread status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
   "cargo": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\"\nread status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
@@ -2209,9 +2210,9 @@
       "names": [
         "creation-run-create-then-replay-reached"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  creation-run-create-then-replay-reached\nPASS creation-run-create-then-replay-reached\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-run-create-then-replay-reached\n",
+      "stderr": "quint-check: creation-run-create-then-replay-reached: the violation's trace holds 2 states, not states 1 to 10 in order\n",
       "files": {
         "creation-run-create-then-replay-reached/": "",
         "creation-run-create-then-replay-reached/case.qnt": "bc94e9a22315f80ec3f6bf53f857eab23098131cefaa5fcc9af6f39fb8bb468f",
@@ -2224,46 +2225,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "creation-run-create-then-replay-reached",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "creationCase",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--backend",
-              "tlc",
-              "--tlc-config",
-              "{dir}/out/creation-run-create-then-replay-reached/tlc.json",
-              "--invariant",
-              "runWitness",
-              "--step",
-              "recipe"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "BOUND": "9"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
-              "case.qnt": "bc94e9a22315f80ec3f6bf53f857eab23098131cefaa5fcc9af6f39fb8bb468f"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "creation-run-create-then-replay-reached",
+          "reason": "creation-run-create-then-replay-reached: the violation's trace holds 2 states, not states 1 to 10 in order"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -2346,9 +2313,9 @@
       "names": [
         "creation-run-racing-creations-reached"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  creation-run-racing-creations-reached\nPASS creation-run-racing-creations-reached\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-run-racing-creations-reached\n",
+      "stderr": "quint-check: creation-run-racing-creations-reached: the violation's trace holds 2 states, not states 1 to 14 in order\n",
       "files": {
         "creation-run-racing-creations-reached/": "",
         "creation-run-racing-creations-reached/case.qnt": "7e43eb1d9a2ba9a0375ee4918357fa893ea065c626ec21d101f60679cd26f12c",
@@ -2361,46 +2328,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "creation-run-racing-creations-reached",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "creationCase",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--backend",
-              "tlc",
-              "--tlc-config",
-              "{dir}/out/creation-run-racing-creations-reached/tlc.json",
-              "--invariant",
-              "runWitness",
-              "--step",
-              "recipe"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "BOUND": "13"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
-              "case.qnt": "7e43eb1d9a2ba9a0375ee4918357fa893ea065c626ec21d101f60679cd26f12c"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "creation-run-racing-creations-reached",
+          "reason": "creation-run-racing-creations-reached: the violation's trace holds 2 states, not states 1 to 14 in order"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
@@ -2483,9 +2416,9 @@
       "names": [
         "creation-run-attach-once-reached"
       ],
-      "code": 0,
-      "stdout": "Evidence: {dir}/out\nRUN  creation-run-attach-once-reached\nPASS creation-run-attach-once-reached\nAll 1 expected outcomes verified.\n",
-      "stderr": "",
+      "code": 1,
+      "stdout": "Evidence: {dir}/out\nRUN  creation-run-attach-once-reached\n",
+      "stderr": "quint-check: creation-run-attach-once-reached: the violation's trace holds 2 states, not states 1 to 13 in order\n",
       "files": {
         "creation-run-attach-once-reached/": "",
         "creation-run-attach-once-reached/case.qnt": "5468ca9b176692573160385052a3841da371affe547e7b019dfde98442218679",
@@ -2498,46 +2431,12 @@
         "dirty": [],
         "quint": "0.33.0",
         "runtime": "stub\n",
-        "results": [
-          {
-            "case": "creation-run-attach-once-reached",
-            "command": [
-              "verify",
-              "case.qnt",
-              "--main",
-              "creationCase",
-              "--server-endpoint",
-              "127.0.0.1:{port}",
-              "--backend",
-              "tlc",
-              "--tlc-config",
-              "{dir}/out/creation-run-attach-once-reached/tlc.json",
-              "--invariant",
-              "runWitness",
-              "--step",
-              "recipe"
-            ],
-            "expected": "violation",
-            "returncode": 1,
-            "port": "{port}",
-            "constants": {
-              "BOUND": "12"
-            },
-            "states": [
-              4,
-              2,
-              0
-            ],
-            "depth": null,
-            "trace": 2,
-            "inputs": {
-              "creation.qnt": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
-              "case.qnt": "5468ca9b176692573160385052a3841da371affe547e7b019dfde98442218679"
-            }
-          }
-        ],
-        "complete": true,
-        "failure": null,
+        "results": [],
+        "complete": false,
+        "failure": {
+          "case": "creation-run-attach-once-reached",
+          "reason": "creation-run-attach-once-reached: the violation's trace holds 2 states, not states 1 to 13 in order"
+        },
         "ci": {
           "GITHUB_RUN_ID": null,
           "GITHUB_RUN_ATTEMPT": null
