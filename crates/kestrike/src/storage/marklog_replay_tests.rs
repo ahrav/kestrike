@@ -159,8 +159,8 @@ fn page(named: &Value) -> Option<Key> {
     Some(Key::Page(shard(), page as u16 - 1))
 }
 
-/// The pages of a call's argument as keys, in page order, or `None` where a member is no page of the model's.
-/// Panics on an argument that is no list.
+/// The pages of a call's argument as keys, in the argument's order, or `None` where a member is no page of the
+/// model's. Panics on an argument that is no list.
 fn pages(argument: &Value) -> Option<Vec<Key>> {
     let listed = argument.as_array().expect("a list of pages").iter();
     listed.map(page).collect()
@@ -368,7 +368,8 @@ fn a_marklog_that_loses_a_returned_raise_fails_at_the_restart() {
     );
 }
 
-/// A trace with one recorded value changed, or with a call given to its first state, fails at the changed state.
+/// A trace with one recorded value changed, or with a call that names another action than `init` given to its first
+/// state, fails at the changed state.
 #[test]
 fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
     let (name, trace) = trace("partly_landed");
@@ -440,19 +441,25 @@ fn a_perturbed_marklog_trace_fails_at_the_changed_state() {
 }
 
 /// A page slot of another shard than the replay's fails the reading of a file's slots. The file is the watermark of
-/// a client that read one page, as the log writes it whole, with one byte of its one page slot's shard changed and
-/// no other byte; each of the shard's four bytes is changed in turn.
+/// a client that read two pages, as the log writes it whole, with one byte of one page slot's shard changed and no
+/// other byte; each of the four bytes of the shard is changed in turn, in the first page slot and in the second.
 #[test]
 fn a_slot_of_another_shard_fails_the_reading_of_the_file() {
     let mut reader = client(&seeded());
-    reader.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
+    for page in 0..2 {
+        reader
+            .read::<CoveragePage>(Key::Page(shard(), page))
+            .unwrap();
+    }
     let file = reader.watermark().encode();
-    assert_eq!(slots(&file)[..2], [(1, 1), (0, 0)]);
-    for byte in SLOT + 1..SLOT + 5 {
-        let mut file = file.clone();
-        file[byte] ^= 0xFF;
-        let message = failure(move || drop(slots(&file)));
-        assert!(message.contains("a slot of another shard"), "{message}");
+    assert_eq!(slots(&file)[..3], [(1, 1), (2, 1), (0, 0)]);
+    for slot in [SLOT, 2 * SLOT] {
+        for byte in slot + 1..slot + 5 {
+            let mut file = file.clone();
+            file[byte] ^= 0xFF;
+            let message = failure(move || drop(slots(&file)));
+            assert!(message.contains("a slot of another shard"), "{message}");
+        }
     }
 }
 
