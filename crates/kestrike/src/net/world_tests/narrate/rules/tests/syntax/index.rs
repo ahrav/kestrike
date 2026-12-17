@@ -3621,6 +3621,12 @@ impl Index {
                                 format!("opaque {origin} can hide an include"),
                             );
                         }
+                        if parameter_macro(&tokens[..index], tail) {
+                            self.error(
+                                ident.span(),
+                                format!("opaque {origin} can hide an include"),
+                            );
+                        }
                         // An `extern crate` alias named `std` or `core` can
                         // redirect a rooted library macro path.
                         if word == "extern"
@@ -3758,6 +3764,33 @@ fn opaque_imports(tokens: &[TokenTree]) -> (BTreeSet<usize>, Vec<Span>) {
 
 fn path_sep(a: &proc_macro2::Punct, b: &proc_macro2::Punct) -> bool {
     a.as_char() == ':' && b.as_char() == ':' && a.spacing() == proc_macro2::Spacing::Joint
+}
+
+fn parameter_macro(prefix: &[TokenTree], tail: &[TokenTree]) -> bool {
+    let [before @ .., TokenTree::Punct(dollar)] = prefix else {
+        return false;
+    };
+    let invoked =
+        matches!(tail, [TokenTree::Punct(bang), TokenTree::Group(_), ..] if bang.as_char() == '!');
+    if dollar.as_char() != '$' || !invoked {
+        return false;
+    }
+    match before {
+        [
+            ..,
+            TokenTree::Punct(meta),
+            TokenTree::Ident(_),
+            TokenTree::Punct(a),
+            TokenTree::Punct(b),
+        ] if path_sep(a, b) && meta.as_char() == '$' => true,
+        [
+            ..,
+            TokenTree::Ident(krate),
+            TokenTree::Punct(a),
+            TokenTree::Punct(b),
+        ] if path_sep(a, b) => krate == "core" || krate == "std",
+        _ => true,
+    }
 }
 
 /// Whether a bracket group is an attribute a macro forwards, `#[$meta]`.

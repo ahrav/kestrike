@@ -8116,6 +8116,46 @@ fn a_macro_whose_tokens_rename_include_fails_the_scan() {
     assert_ast_rules(scan(other, false), &[]);
 }
 
+#[test]
+fn a_macro_that_invokes_a_macro_its_parameter_names_fails_the_scan() {
+    let hidden = ("hidden.rs", "{ Failure::Violation(0, \"uncataloged\"); }");
+    let scan = |definition: &str, invocation: &str, prune: bool| {
+        let root =
+            format!("{definition}\n#[cfg(any())] mod hidden;\npub fn run() {{ {invocation} }}");
+        ast_fixture(&[("lib.rs", &root), hidden], prune).scan()
+    };
+    for (definition, invocation) in [
+        (
+            "macro_rules! invoke { ($m:ident) => { $m!(\"hidden.rs\") }; }",
+            "invoke!(include);",
+        ),
+        (
+            "macro_rules! invoke { ($m:ident) => { ::core::$m!(\"hidden.rs\") }; }",
+            "invoke!(include);",
+        ),
+        (
+            "macro_rules! invoke { ($m:ident) => { std::$m!(\"hidden.rs\") }; }",
+            "invoke!(include);",
+        ),
+        (
+            "macro_rules! invoke { ($k:ident, $m:ident) => { $k::$m!(\"hidden.rs\") }; }",
+            "invoke!(core, include);",
+        ),
+    ] {
+        for prune in [false, true] {
+            assert_ast_refusal(
+                &scan(definition, invocation, prune),
+                "opaque invoke can hide an include",
+            );
+        }
+    }
+    let detect = "macro_rules! invoke { ($m:ident) => { std::arch::$m!(\"neon\") }; }";
+    let report = scan(detect, "invoke!(is_aarch64_feature_detected);", false);
+    assert_ast_rules(report, &[]);
+    let compare = "macro_rules! invoke { ($a:ident, $b:ident) => { $a != $b }; }";
+    assert_ast_rules(scan(compare, "invoke!(left, right);", false), &[]);
+}
+
 /// A trait's default method stands in the trait, outside the module's free
 /// functions, so a bare call of its name beside it fails the scan.
 #[test]
