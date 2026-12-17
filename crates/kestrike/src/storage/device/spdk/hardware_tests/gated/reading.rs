@@ -8,6 +8,8 @@
 //!   read, the start's owner reads through the driver it attached, ahead of handing that driver to the cache;
 //!   on a cell that driver stands under the medium gate at this tree and refuses each such read, so the road
 //!   reads over the simulated disk alone and a cell's report states the pieces unread.
+//!   A later tenure of the cycle runs only behind a report of its own start ([`tied`]): the owner of a start
+//!   that left none, as one that read nothing, is refused ahead of its first device command.
 //!   On either road the reading precedes every write of the start and passes through no serving owner. Its
 //!   report is written and synced under a staging name, renamed over the report's name, and the directory is
 //!   synced, each before the cache opens; a reading whose publish fails at any of those steps cuts the entry at
@@ -2460,10 +2462,41 @@ fn recorded_as(dir: &Path) -> Option<(u64, String)> {
     Some((header.ordinal, sha256_of(&bytes)))
 }
 
+/// `tied` is the report in `dir` that is the start `by`'s own, with the digest of the start record that
+/// stands for `by` ([`launched`]): a report's file that reads ([`standing`]), whose line states the run, the
+/// cycle and the ordinal of `by` and that digest. A start that made its reading at its bind step left such
+/// a report, whatever the reading read, and where its report did not publish it left none. So a later
+/// tenure whose owner finds no such report stands behind a start that read nothing of the device: one that
+/// read its words beside no writes record, one that ran no bind step, or one whose report does not stand.
+///
+/// # Errors
+///
+/// The reason: no entry stands at the report's name, the entry is no report's file, the report is of
+/// another run, cycle or start, the start record of `by` does not read, or the report states another start
+/// record's digest than the one that stands, as the report does that another start of the same ordinal left.
+pub(crate) fn tied(dir: &Path, by: &Start) -> Result<(Report, String), String> {
+    let report = standing(dir)?.ok_or_else(|| format!("no {READING} stands"))?;
+    if report.by != *by {
+        let (run, cycle, ordinal) = (&report.by.run, report.by.cycle, report.by.ordinal);
+        return Err(format!(
+            "{READING} is of run {run}, cycle {cycle} and the start {ordinal}"
+        ));
+    }
+    let ordinal = by.ordinal;
+    let launch = launched(dir, ordinal)
+        .ok_or_else(|| format!("the start record of the start {ordinal} does not read"))?;
+    match report.started.as_deref() == Some(launch.as_str()) {
+        true => Ok((report, launch)),
+        false => Err(format!(
+            "{READING} does not state the start record that stands for the start {ordinal}"
+        )),
+    }
+}
+
 /// `owed` returns the reading the owner of the start `by` makes through its driver. It returns `None` where no
-/// report of that start stands in `dir`, where the report was not made through the kernel's node, where it
-/// does not state the digest of the start record that stands for `by` ([`launched`]), where a piece of it
-/// failed, and where it left nothing unread. A report that another start of the same ordinal left states
+/// report of that start stands in `dir` ([`tied`]), where the report was not made through the kernel's node,
+/// where a piece of it failed, and where it left nothing unread. A report that another start of the same
+/// ordinal left states
 /// another start record's digest: it owes this start nothing, as the check passes no such report, so a start
 /// that ran no bind step gets no reading on the word of an earlier start's. The digest admitted here goes
 /// with the owed reading to its publish, so the report through the driver names the start record this look
@@ -2480,19 +2513,20 @@ fn recorded_as(dir: &Path) -> Option<(u64, String)> {
 /// refusal. On a cell the same bytes replay no better through the driver: it stands under the cap of the
 /// exercise's bytes that the node's reads stood under, and the replay reads the same start and tenure
 /// records.
+///
+/// `None` states that the driver has nothing to read for `by`, and not that a report of `by` stands: the
+/// owner of a later tenure asks [`tied`] for that, and runs no tenure where none does.
 pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
-    let report = standing(dir).ok().flatten()?;
-    let kernel = report.by == *by && report.road == Road::Kernel;
-    let launch = launched(dir, by.ordinal);
-    let own = launch.is_some() && report.started == launch;
+    let (report, launch) = tied(dir, by).ok()?;
     let stated = report.writer.zip(report.writes.clone())?;
+    let kernel = report.road == Road::Kernel;
     let stands = recorded_as(dir).as_ref() == Some(&stated);
     let unread = report.observed.failed.is_none() && report.unread();
-    (kernel && own && stands && unread).then(|| Owed {
+    (kernel && stands && unread).then(|| Owed {
         dir: dir.to_path_buf(),
         by: by.clone(),
         stated,
-        launch,
+        launch: Some(launch),
         turn: Box::new(std::hint::spin_loop),
     })
 }

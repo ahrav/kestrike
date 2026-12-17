@@ -181,7 +181,9 @@ record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal and `started`, the SHA-256 of that start's own start record, which states the start's boot
 and clock readings. The ordinal alone names no start: a start behind a wipe that left the record would draw
-it again. A later tenure of the cycle finds the record, says so in one line and runs unrecorded. Under an
+it again. A later tenure of the cycle finds the record, says so in one line and runs unrecorded, and it
+runs only behind the reading of its own start: where no `cell-reading` of that start stands, its owner
+exits 2 ahead of its first device command, as the section on the reading states. Under an
 instant, a `cell-writes` of another run, cycle or instant, or one that opens with no header, is a refused input:
 `start` and the owner exit 2. So do both beside a `cell-writes` whose header states a start that left no start
 record or no tenure record of the cycle, or whose start record there is not, by its digest, the one the header
@@ -469,7 +471,7 @@ behind its reading, by its bind's refusal, with the report stating the pieces un
 The owner of a start whose reading left something unread finds its own start's report with no piece failed,
 and takes the second road ahead of the cache's first command. The report is that start's own only where it
 states the digest of the start record that stands for the start; a report that another start of the same
-ordinal left owes nothing. The owner takes the second road only where the report states a writes record,
+ordinal left is none of this owner's, which is then refused as beside no report. The owner takes the second road only where the report states a writes record,
 the one its reading replayed, and only
 while that record stands, by the start its header states and the digest of its bytes, and the second road
 replays that record alone: no command of the cell writes the record between a start's bind step and its
@@ -480,9 +482,25 @@ record stands by then, and `check` reads `check:reading`. On either
 road the report states the digest of the start record that was read once, ahead of the reads: by the start
 at its bind step, and by the owner when it finds the reading owed. Nothing reads the record again at the
 publish, so a start record put at the ordinal behind that is not the one the report names, and `check` holds
-the report to the record that stands. A start
-that reuses a standing bind runs no
-bind step and reads nothing, and its owner then owes no reading.
+the report to the record that stands.
+
+A later tenure runs only behind a report of its own start. The owner of a start that finds the cycle's
+`cell-writes` looks, at its admission, for a `cell-reading` that reads, that is of its run, its cycle and its
+ordinal, and that states the digest of the start record that stands for its start. Where none stands the
+owner exits 2 with the report it misses named in its line, ahead of its lock, its tenure record and every
+custody step, the attach of its driver among them: it issues no device command, and the device stays as the
+interruption left it. Its `start` then ends with 1, for a unit that ended with no open record, and `check`
+reads no pass over that cycle: beside a passing verdict of the cell it reads `check:reading`. A report of the owner's own start passes this admission whatever it states, a failed
+piece and a record that did not replay among it; `check` judges it. The owner looks again where it chooses
+its tenure's adapter, behind the bind and the custody steps, and a tenure that finds no such report there
+is refused with the code `reading`. Three starts leave no report of their own. A start that reuses a
+standing bind runs no bind step and reads nothing. A start that read its words beside no `cell-writes`
+built no reading, and one that then launched its owner behind another start's whole tenure, which began the
+record, still runs its bind step with no reading. And a start whose report did not publish left none. The
+owner of each is refused, so none of them writes over a device that no reading of its start read. The
+refusal comes ahead of the owner's device commands and not ahead of its start's bind: the start that read
+its words beside no record has bound by then. The cycle's first tenure, which begins the record, and a
+tenure under `control` or with no instant, which reads no record, need no report.
 
 At this tree the second road gives no read on a cell. The gated connect starts the device rig's driver under
 the medium gate, where the driver refuses every read and write until its fence's gate pass, and the second

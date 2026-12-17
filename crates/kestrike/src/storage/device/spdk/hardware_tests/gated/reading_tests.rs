@@ -25,7 +25,7 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::check::{READING_TAG, Witness, check_by, filed};
-use super::commands::{Cased, Worded, counted, recorded, start_under, worded};
+use super::commands::{Cased, Worded, admitted, counted, recorded, start_under, worded};
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{Lingering, SECOND_BOOT, acts, judge, killed, rebooted, served};
 use super::hold::{self, Armed, Arming, Header, PIECE, Recording, Tenure, WRITES, Writes};
@@ -5274,10 +5274,11 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
     assert!(why.contains(&format!("errno {}", libc::EBADE)), "{why}");
     let (result, _) = checked(dir, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD), "neither road has read");
-    let other = recorded(&base(dir), 3, Armed::Later(HELD, 1)).unwrap();
-    assert!(
-        matches!(other, Arming::Plain),
-        "another start's owner owes none"
+    let other = recorded(&base(dir), 3, Armed::Later(HELD, 1));
+    assert_eq!(
+        other.err().map(|refused| refused.code),
+        Some("reading".to_owned()),
+        "another start's owner finds no report of its own start and runs no tenure"
     );
     let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
     let (attached, ticked) = (Rc::clone(&devices), Rc::clone(&devices));
@@ -5338,6 +5339,252 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
         matches!(arming, Arming::Plain),
         "a whole reading is made once"
     );
+}
+
+/// What a tenure of [`owned`] ran under.
+#[derive(Debug, PartialEq)]
+enum Ran {
+    Plain,
+    Recorded,
+    Owed,
+}
+
+/// `owned` is the owner of the start `ordinal` as its command composes it, over the simulated rig: its
+/// admission under the instant's word and the word of `arm`, its adapter's selection, and the tenure
+/// under that adapter over `rig` with the adapter of `doubled`. It returns what the tenure ran under, or
+/// the refusal of the admission or of the selection, behind which no tenure runs, with what the rig's
+/// devices saw: the drivers the rig handed out, the calls those drivers received, and the reads and
+/// writes their devices accepted.
+fn owned(
+    setup: &Setup,
+    rig: &mut Sim<'_>,
+    doubled: &mut Option<Doubled>,
+    (ordinal, arm): (u64, Option<&'static str>),
+) -> (Result<Ran, String>, [usize; 3]) {
+    let dir = setup.state.as_path();
+    let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
+    let (attached, ticked) = (Rc::clone(&devices), Rc::clone(&devices));
+    rig.watch = Some(Box::new(move |control| {
+        attached.borrow_mut().extend(control.cloned());
+    }));
+    let var = words(dir, arm);
+    let armed = admitted(&var, &base(dir), ordinal);
+    let arming = armed
+        .and_then(|armed| recorded(&base(dir), ordinal, armed).map_err(|refused| refused.code));
+    let ran = arming.map(|arming| {
+        let (ran, arming) = match arming {
+            Arming::Plain => (Ran::Plain, Arming::Plain),
+            Arming::Recorded(writes) => (Ran::Recorded, Arming::Recorded(writes)),
+            Arming::Owed(mut owed) => {
+                // A read the road issues completes once the simulated devices turn.
+                owed.turn = Box::new(move || {
+                    for control in ticked.borrow().iter() {
+                        control.tick(u32::MAX);
+                    }
+                });
+                (Ran::Owed, Arming::Owed(owed))
+            }
+        };
+        let run = Run {
+            pattern: counted(&acts()),
+            ..Run::of(ordinal)
+        };
+        let inside = doubled.take().expect("an adapter for the tenure");
+        let (tenured, latched) = hold::tenured(rig, inside, arming, By(setup, run));
+        assert_ne!(tenured.open, Opened::Refused, "{tenured:?}");
+        assert!(!latched, "{tenured:?}");
+        ran
+    });
+    rig.watch = None;
+    let devices = devices.borrow();
+    let calls = devices.iter().map(SimControl::driver_calls).sum();
+    let commands = (devices.iter())
+        .map(|control| control.accepted(Operation::Read) + control.accepted(Operation::Write))
+        .sum();
+    (ran, [devices.len(), calls, commands])
+}
+
+/// READ-FIRST at the owner: a later tenure beside the cycle's writes record runs only behind a report of
+/// its own start. The cycle here holds the record of a first tenure that a kill cut and the record of a
+/// second start that made no reading, as a start does that read its words beside no writes record and
+/// launched its owner behind another start's whole tenure, or that reused a standing bind. The owner of
+/// that start is refused at its admission, with the report that does not stand named in the refusal, and
+/// the rig hands out no driver: no call reaches a driver and no device accepts a read or a write. So is
+/// the owner beside a report that is none of its start's: of another run, of another cycle, of another
+/// start's ordinal, one that states another start record's digest, and an entry that is no report. The
+/// check over that cycle reads `check:reading` beside a passing cell. Behind the report of its own start,
+/// which leaves the driver nothing to read, the same owner runs its tenure through the plain adapter.
+#[test]
+fn a_later_owner_with_no_report_of_its_own_start_is_refused_ahead_of_its_first_device_command() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (_, doubled) = interrupted(&setup, &mut rig);
+    let dir = setup.state.as_path();
+    let scratch = Scratch::new();
+    let host = hosted(&scratch);
+    let medium = rig.media.borrow().clone();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let mut doubled = Some(doubled);
+    let mut refused = |what: &str, named: &str| {
+        let (ran, seen) = owned(&setup, &mut rig, &mut doubled, (2, None));
+        assert_eq!(
+            (ran.as_ref().ok(), seen),
+            (None, [0, 0, 0]),
+            "{what}: what the tenure ran under, and the drivers, driver calls and device commands"
+        );
+        let why = ran.unwrap_err();
+        let told =
+            format!("{WRITES} stands and no {READING} of this owner's start 2 does: {named}");
+        assert!(
+            why.contains(&told) && why.ends_with(super::instant::WORDS),
+            "{what}: {why}"
+        );
+    };
+    assert_eq!(standing(dir), Ok(None), "the start made no reading");
+    refused("the journal and no report", &format!("no {READING} stands"));
+    // The start's own reading, made as its bind step makes it, is the report the foreign ones are cut from.
+    let node = prebind(&host, &medium, Fault::None);
+    bound(&setup, &scratch, &host, Some(node));
+    let own = standing(dir).unwrap().expect("the start's report");
+    assert_eq!(
+        (&own.by, own.started.as_ref()),
+        (&start(2), Some(&launch(2)))
+    );
+    let of = |by: Start| Report { by, ..own.clone() };
+    let another = Report {
+        started: Some(sha256_of(b"another start that drew the ordinal 2")),
+        ..own.clone()
+    };
+    let run = Start {
+        run: "another-run".to_owned(),
+        ..start(2)
+    };
+    let cycle = Start {
+        cycle: CYCLE + 1,
+        ..start(2)
+    };
+    let stale = [
+        (
+            "a report of another run",
+            of(run),
+            format!("{READING} is of run another-run, cycle {CYCLE} and the start 2"),
+        ),
+        (
+            "a report of another cycle",
+            of(cycle),
+            format!(
+                "{READING} is of run {RUN}, cycle {} and the start 2",
+                CYCLE + 1
+            ),
+        ),
+        (
+            "the report of an earlier start",
+            of(start(1)),
+            format!("{READING} is of run {RUN}, cycle {CYCLE} and the start 1"),
+        ),
+        (
+            "a report that states another start record",
+            another,
+            format!("{READING} does not state the start record that stands for the start 2"),
+        ),
+    ];
+    for (what, report, named) in &stale {
+        state::publish(dir, READING, report.filed().as_bytes()).unwrap();
+        assert_eq!(standing(dir), Ok(Some(report.clone())), "{what}");
+        refused(what, named);
+    }
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(
+        verdict(&result),
+        (false, UNREAD),
+        "no pass beside a report that is none of the start's"
+    );
+    std::fs::write(dir.join(READING), b"").unwrap();
+    refused(
+        "an entry that is no report",
+        &format!("{READING} is no report of a reading"),
+    );
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(
+        verdict(&result),
+        (false, UNREAD),
+        "no pass beside no report"
+    );
+    // The control: the report of the owner's own start, which left nothing unread.
+    state::publish(dir, READING, own.filed().as_bytes()).unwrap();
+    let (ran, [drivers, calls, commands]) = owned(&setup, &mut rig, &mut doubled, (2, None));
+    assert_eq!(
+        ran,
+        Ok(Ran::Plain),
+        "nothing is left for the driver to read"
+    );
+    assert!(
+        drivers > 0 && calls > 0 && commands > 0,
+        "the tenure ran: {drivers} drivers, {calls} calls, {commands} commands"
+    );
+}
+
+/// The owner's admission leaves the tenures that need no report of their start as they were. The cycle's
+/// first tenure under an instant, beside no writes record, begins the record and runs under the recording
+/// wrapper. Under the control arm the owner reads no instant and no report: beside the record of a killed
+/// first tenure and no report of its start, its tenure runs through the plain adapter. And a later tenure
+/// whose start's report through the kernel's node left every piece unread runs behind the reading it
+/// owes through its driver, whose whole report then stands.
+#[test]
+fn the_owner_s_admission_passes_a_first_tenure_the_control_arm_and_a_tenure_that_owes_its_reading()
+{
+    let ran = |ran: (Result<Ran, String>, [usize; 3]), under: Ran| {
+        let (ran, [drivers, calls, commands]) = ran;
+        assert_eq!(ran, Ok(under));
+        assert!(
+            drivers > 0 && calls > 0 && commands > 0,
+            "the tenure ran: {drivers} drivers, {calls} calls, {commands} commands"
+        );
+    };
+    let first = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut first_rig, _) = rig(&arena);
+    started(&first.state, 1);
+    let mut inside = Some(Doubled::new());
+    ran(
+        owned(&first, &mut first_rig, &mut inside, (1, None)),
+        Ran::Recorded,
+    );
+    assert!(first.state.join(WRITES).exists(), "the record is begun");
+    for refusing in [false, true] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let (settled, doubled) = interrupted(&setup, &mut rig);
+        let dir = setup.state.as_path();
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut second = rebooted(&rig, &fresh);
+        let mut doubled = Some(doubled);
+        if !refusing {
+            assert_eq!(standing(dir), Ok(None), "no report of the start");
+            let control = owned(&setup, &mut second, &mut doubled, (2, Some("control")));
+            ran(control, Ran::Plain);
+            assert_eq!(standing(dir), Ok(None), "the control arm reads nothing");
+            continue;
+        }
+        let scratch = Scratch::new();
+        let host = hosted(&scratch);
+        let medium = rig.media.borrow().clone();
+        let node = prebind(&host, &medium, Fault::Refused);
+        bound(&setup, &scratch, &host, Some(node));
+        let kernel = standing(dir).unwrap().expect("the start's report");
+        assert_eq!((kernel.road, kernel.observed.read), (Road::Kernel, 0));
+        ran(
+            owned(&setup, &mut second, &mut doubled, (2, None)),
+            Ran::Owed,
+        );
+        let stands = standing(dir).unwrap().expect("the owner's report");
+        assert_eq!(lined(&stands), whole_of(dir, &settled, Road::Attach));
+        let (result, _) = checked(dir, None, &passing_cell());
+        assert_eq!(verdict(&result), (true, "Warm"));
+    }
 }
 
 /// The attached road holds the record's lines to the bytes its driver stands under, the cap of the owner's

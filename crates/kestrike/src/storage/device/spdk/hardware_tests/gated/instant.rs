@@ -57,7 +57,10 @@ start record or tenure record does not stand, or whose start record is not the o
 digest, exit 2; so does, at the owner, one that states the owner's own
 start or a later one. A start and an owner that find no cell-writes behind an earlier start's tenure record
 exit 2 as well: the record of the cycle's first tenure is lost or was never begun, and a later start begins
-none in its place. A start that finds its cycle's cell-writes and runs its bind step reads each piece a
+none in its place. An owner that finds cell-writes and no cell-reading of its own start exits 2 ahead of its
+first device command: its start read nothing of the device, as a start that reused a standing bind or read
+its words ahead of the record, and a later tenure writes to no device that its own start did not read. A
+start that finds its cycle's cell-writes and runs its bind step reads each piece a
 completed write left on the device, ahead of its bind or, where the kernel's node gives no read, through its
 owner's driver ahead of the cache, a road that gives no read on a cell while that driver stands under the
 medium gate, and writes cell-reading. The gated check then prints a passing result of the

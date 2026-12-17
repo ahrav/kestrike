@@ -22,7 +22,7 @@ use super::hold::{self, Armed, Arming, Header, WRITES, Writes};
 use super::instant::{ARM, INSTANT, Instant, WORDS, crash_words, named, observed};
 use super::instants::{self, Given};
 use super::owner_tests::{Doubled, Run, rig, shape};
-use super::reading::READING;
+use super::reading::{Observed, READING, Report, Road, Start, launched};
 use super::reading_tests::By;
 use crate::bind::authority_tests::owner_setup;
 use crate::storage::owner_fixture::TestPlatform;
@@ -676,13 +676,47 @@ fn held_to_its_start(cycle: &Cycle, hold: &dyn Fn() -> Result<(), String>) {
     assert_eq!(hold(), Ok(()), "the start that created the record");
 }
 
+/// Publishes in the cycle's state directory the start record of the start `ordinal` and a report of that
+/// start through the kernel's node, which states that record's digest and a record that did not replay:
+/// what a start that made its reading at its bind step leaves ahead of its owner.
+fn read_by(cycle: &mut Cycle, ordinal: u64) {
+    cycle.started(ordinal);
+    let (base, dir) = (cycle.base(), cycle.state.as_path());
+    let report = Report {
+        by: Start {
+            run: base.run,
+            cycle: base.cycle,
+            ordinal,
+        },
+        started: launched(dir, ordinal),
+        road: Road::Kernel,
+        writer: None,
+        writes: None,
+        due: 0,
+        settled: 0,
+        unjudged: 0,
+        overlapped: 0,
+        whole: Vec::new(),
+        by_piece: Vec::new(),
+        same: Vec::new(),
+        profiles: Vec::new(),
+        observed: Observed {
+            unread: Some("the record did not replay".to_owned()),
+            ..Observed::default()
+        },
+    };
+    state::publish(dir, READING, report.filed().as_bytes()).unwrap();
+}
+
 /// The owner of a start holds a standing writes record to an earlier start that left its start record and its
 /// tenure record. Beside both records its admission, which reads the header the record itself states, still
-/// refuses a record of its own start or of a later one.
+/// refuses a record of its own start or of a later one. The owner here is of a start that left its own
+/// report: beside the same records and no report of its start, the admission refuses the later tenure.
 #[test]
 fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_its_records() {
     let mut cycle = Cycle::new();
     worded_as(&mut cycle, None, Some("header-landed"));
+    read_by(&mut cycle, 4);
     let (base, var) = (cycle.base(), cycle.var());
     let later = Armed::Later(Instant::HeaderLanded, 3);
     held_to_its_start(&cycle, &|| admitted(&var, &base, 4).map(drop));
@@ -695,6 +729,15 @@ fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_i
     for unheld in [Armed::Nothing, Armed::First(Instant::HeaderLanded)] {
         assert_eq!(earlier(unheld, &base, 1), Ok(unheld), "no record to hold");
     }
+    std::fs::remove_file(cycle.state.join(READING)).unwrap();
+    let unread = admitted(&var, &base, 4).unwrap_err();
+    let named = format!(
+        "{WRITES} stands and no {READING} of this owner's start 4 does: no {READING} stands"
+    );
+    assert!(
+        unread.contains(&named) && unread.ends_with(WORDS),
+        "{unread}"
+    );
 }
 
 /// The start's own command runs through to a recorded tenure. The command is `start_under` over the host's
@@ -807,10 +850,11 @@ fn a_start_s_preflight_holds_a_standing_writes_record_to_a_start_that_left_both_
     refused_as(&own_start, "this owner is of the start 3");
 }
 
-/// Only the cycle's first tenure under an instant begins a writes record. With no instant and in a later tenure
-/// of the cycle the state directory gains no `cell-writes`, and with no instant the tenure owes no reading and
-/// the directory gains no `cell-reading`. A creation beside a standing entry is refused as `writes` and leaves
-/// that entry.
+/// Only the cycle's first tenure under an instant begins a writes record. With no instant the tenure runs
+/// through its adapter alone, owes no reading, and the state directory gains neither `cell-writes` nor
+/// `cell-reading`. A later tenure of the cycle beside no report of its own start is refused as `reading`
+/// and begins no record either. A creation beside a standing entry is refused as `writes` and leaves that
+/// entry.
 #[test]
 fn only_the_cycle_s_first_tenure_under_an_instant_begins_a_writes_record() {
     let mut cycle = Cycle::new();
@@ -822,9 +866,12 @@ fn only_the_cycle_s_first_tenure_under_an_instant_begins_a_writes_record() {
     assert!(!cycle.state.join(WRITES).exists(), "no start record");
     cycle.started(2);
     let stands = || cycle.state.join(WRITES).exists();
-    for unrecorded in [Armed::Nothing, Armed::Later(Instant::SuffixWrite, 1)] {
+    let later = Armed::Later(Instant::SuffixWrite, 1);
+    for (unrecorded, refused) in [(Armed::Nothing, None), (later, Some("reading"))] {
         let arming = recorded(&base, 2, unrecorded);
-        assert!(matches!(arming, Ok(Arming::Plain)), "{unrecorded:?}");
+        let plain = matches!(arming, Ok(Arming::Plain));
+        let code = arming.err().map(|refused| refused.code);
+        assert_eq!((plain, code.as_deref()), (refused.is_none(), refused));
         assert!(!stands(), "{unrecorded:?}");
         assert!(!cycle.state.join(READING).exists(), "{unrecorded:?}");
     }
@@ -1056,6 +1103,67 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
             assert!(
                 !cycle.state.join(WRITES).exists(),
                 "a tenure refused at the arena begins no record"
+            );
+        },
+    );
+}
+
+/// The owner's command of a later tenure. Beside the writes record of an earlier start that entered its
+/// tenure and no report of its own start, it exits 2 ahead of every custody step, the attach among them:
+/// this owner issues no device command, and writes neither a tenure record nor an open record. Behind the
+/// report of its own start the same command takes the custody steps `admitted`, `bound` and `release`.
+#[test]
+fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_no_report_of_its_start()
+ {
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_no_report_of_its_start",
+        std::time::Duration::from_secs(120),
+        || {
+            let mut cycle = Cycle::new();
+            let caller = (own_euid(), (0, &host));
+            worded_as(&mut cycle, None, Some("segment-write"));
+            // The cycle's first start entered its tenure and began the record.
+            cycle.started(1);
+            let (base, dir) = (cycle.base(), cycle.state.clone());
+            let entered = tenure_record(&base, 1);
+            state::publish(&dir, &record_name("tenure", 1), entered.as_bytes()).unwrap();
+            let first = Header {
+                started: launched(&dir, 1).expect("the start record of the start 1"),
+                ..header(&base.run, base.cycle, Instant::SegmentWrite)
+            };
+            drop(Writes::begin(&dir, &first).unwrap());
+            // The second start left its record and made no reading.
+            cycle.started(2);
+            let owned = |cycle: &Cycle| {
+                let log = custody::Log::default();
+                let records = cycle.records(&cycle.host.0);
+                let exit = owner_under(&cycle.var(), caller, &cycle.kind(&log), &records);
+                let steps: Vec<String> = log
+                    .borrow()
+                    .iter()
+                    .map(|(step, _, _)| step.clone())
+                    .collect();
+                (exit, steps)
+            };
+            assert_eq!(
+                owned(&cycle),
+                (2, Vec::new()),
+                "the exit and the custody steps beside no report of the owner's own start"
+            );
+            for kind in ["tenure", "open"] {
+                assert!(!dir.join(record_name(kind, 2)).exists(), "{kind}");
+            }
+            read_by(&mut cycle, 2);
+            let (exit, steps) = owned(&cycle);
+            assert_eq!(
+                (exit, steps.as_slice()),
+                (1, &["admitted", "bound", "release"].map(String::from)[..]),
+                "behind the report of its own start"
             );
         },
     );

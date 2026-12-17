@@ -552,14 +552,63 @@ pub(crate) fn owner_under(
 }
 
 /// `admitted` is what the owner of the start `ordinal` arms: what the words of `var` arm beside the writes
-/// record of `base`'s state directory, with a standing record held to an earlier start by [`earlier`].
+/// record of `base`'s state directory, with a standing record held to an earlier start by [`earlier`] and
+/// the owner of a later tenure held to the report of its own start by [`read_first`]. This admission
+/// stands ahead of the owner's lock, its tenure record and its first device step.
 ///
 /// # Errors
 ///
-/// As [`arms`] and [`earlier`].
+/// As [`arms`], [`earlier`] and [`read_first`].
 pub(super) fn admitted(var: Var<'_>, base: &Base, ordinal: u64) -> Result<hold::Armed, String> {
     let armed = arms(var, &base.state, (&base.run, base.cycle))?;
-    earlier(armed, base, ordinal)
+    let armed = earlier(armed, base, ordinal)?;
+    read_first(armed, base, ordinal)
+}
+
+/// `read_first` refuses, for the owner of the start `ordinal`, a later tenure beside a standing writes
+/// record where no report of the owner's own start stands in the state directory ([`reading::tied`]): a
+/// report that reads, of the owner's run, cycle and ordinal, that states the digest of the start record
+/// that stands for the start. The device then holds what the interruption left and no reading of this
+/// start read it. A start leaves no such report where it read its words beside no writes record and
+/// launched its owner behind another start's whole tenure, where it reused a standing bind and ran no bind
+/// step, and where its report did not publish; a report another start left is none of this owner's. A
+/// tenure through the plain adapter would write over that device unread, so the owner runs none. A report
+/// of the owner's own start passes whatever it states, a failed piece and a record that did not replay
+/// among it: the check judges it, and the tenure's adapter then reads what the report leaves the driver
+/// ([`recorded`]). Every other `armed` passes as it is: the cycle's first tenure, and a command that names
+/// no instant.
+///
+/// # Errors
+///
+/// [`instant::refused`] with the owner's start and the report that does not stand.
+pub(super) fn read_first(
+    armed: hold::Armed,
+    base: &Base,
+    ordinal: u64,
+) -> Result<hold::Armed, String> {
+    if let hold::Armed::Later(..) = armed {
+        let by = reading::Start {
+            run: base.run.clone(),
+            cycle: base.cycle,
+            ordinal,
+        };
+        reading::tied(&base.state, &by).map_err(|why| {
+            let rule = unread(ordinal, &why);
+            instant::refused(&format!("{rule}: this owner issues no device command"))
+        })?;
+    }
+    Ok(armed)
+}
+
+/// The rule a later tenure is refused by where no report of its own start stands: `why` is the report
+/// that is missing, as [`reading::tied`] states it.
+fn unread(ordinal: u64, why: &str) -> String {
+    let report = reading::READING;
+    format!(
+        "{WRITES} stands and no {report} of this owner's start {ordinal} does: {why}; the start made no \
+         reading of the device ahead of this tenure, and a later tenure writes to no device that its own \
+         start did not read"
+    )
 }
 
 /// `written` holds a standing writes record to the start its header states: that start's record and its tenure
@@ -716,10 +765,16 @@ pub(crate) fn served(
 /// reading through its driver where its start's reading through the kernel's node left something unread. The
 /// record is one more entry of the state directory, inside the reserve the start confirms.
 ///
+/// A later tenure runs through the plain adapter only behind a report of its own start that leaves the
+/// driver nothing to read. The owner's admission refused the tenure where no such report stood
+/// ([`read_first`]); this selection looks for the report again, behind the bind and the custody steps, and
+/// holds the tenure to the same rule, so a later tenure reaches the plain adapter by no other road.
+///
 /// # Errors
 ///
-/// The refusal `writes` where the start's own record does not read or the record's creation fails; the tenure
-/// then ends with a refused open of that code.
+/// The refusal `writes` where the start's own record does not read or the record's creation fails, and the
+/// refusal `reading` where a later tenure finds no report of its own start; the tenure then ends with a
+/// refused open of that code.
 pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<Arming, Refused> {
     let instant = match armed {
         hold::Armed::First(instant) => instant,
@@ -730,7 +785,17 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
                 cycle: base.cycle,
                 ordinal,
             };
-            return Ok(reading::owed(&base.state, &by).map_or(Arming::Plain, Arming::Owed));
+            // A later tenure runs only behind a report of the owner's own start. Where none stands the
+            // tenure is refused; where one does, the driver reads what that report leaves it, or nothing.
+            let tied = reading::tied(&base.state, &by).map(|_| reading::owed(&base.state, &by));
+            let owed = tied.map_err(|why| {
+                let rule = unread(ordinal, &why);
+                told(format_args!(
+                    "{rule}: the open is refused and the cache gets no driver"
+                ));
+                Refused::new("reading")
+            })?;
+            return Ok(owed.map_or(Arming::Plain, Arming::Owed));
         }
         hold::Armed::Nothing => return Ok(Arming::Plain),
     };
