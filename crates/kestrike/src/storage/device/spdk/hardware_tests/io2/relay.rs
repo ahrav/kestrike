@@ -280,17 +280,50 @@ pub(crate) fn capture_withheld(
     })
 }
 
-/// The `value` of the judge's line for `measure` among `lines`, or null where it printed none.
-fn line_value(lines: &[String], kind: &str, measure: &str) -> Value {
+/// The figure of the judge's line for `measure` among `lines`, for the member `member` of `RECORD`: null where the judge printed no such line or the line holds no figure. The line is read by the cell's reader, which keeps a decimal by its token, and the figure is stated as the number it is only where that number restates the token: an integer of the reader, or a plain decimal (digits with one point, no sign and no exponent) that the shortest decimal of its parsed double equals once the token's trailing zeros, and a point left bare, are dropped; every other figure is refused by the member's name, so the record states no figure that a float rounded.
+pub(super) fn line_value(
+    lines: &[String],
+    kind: &str,
+    (measure, member): (&str, &str),
+) -> Result<Value, String> {
+    use json::Value as Read;
     let target = format!("{kind}.{measure}");
-    let value = |line: &String| {
-        let line: Value = serde_json::from_str(line.strip_prefix("MEASURE ")?).ok()?;
-        (line["target"] == target.as_str()).then(|| line["value"].clone())
+    let figure = |line: &String| {
+        let line = line.strip_prefix("MEASURE ")?;
+        let Ok(Read::Object(members)) = json::parse(line.as_bytes()) else {
+            return None;
+        };
+        let of = |key: &str| members.iter().find(|(name, _)| name == key);
+        let named = matches!(of("target"), Some((_, Read::Text(named))) if *named == target);
+        named.then(|| of("value").map(|(_, figure)| figure.clone()))
     };
-    lines.iter().find_map(value).unwrap_or(Value::Null)
+    let refused = |token: &str| {
+        format!("{member}: the judge's figure {token} is restated by no number of the record")
+    };
+    match lines.iter().find_map(figure).flatten() {
+        None | Some(Read::Null) => Ok(Value::Null),
+        Some(Read::Integer(integer)) => Ok(integer.into()),
+        Some(Read::Decimal(token)) => restated(&token).ok_or_else(|| refused(&token)),
+        Some(_) => Err(format!("{member}: the judge's figure is no number")),
+    }
 }
 
-/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure: the judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit. A run with a targets file states null for both: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
+/// The double of `token`, a decimal as the cell's reader kept it, where that double restates the token: the token holds digits and one point alone, and the shortest decimal that reads back as the double is the token with its trailing zeros, and a point left bare, dropped. `None` for every other token: one with a sign or an exponent, and one whose digits a double rounds.
+fn restated(token: &str) -> Option<Value> {
+    let (whole, fraction) = token.split_once('.')?;
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    let number: f64 = token.parse().ok()?;
+    let shortest = match fraction.trim_end_matches('0') {
+        "" => whole.to_owned(),
+        kept => format!("{whole}.{kept}"),
+    };
+    (number.to_string() == shortest).then(|| number.into())
+}
+
+/// `amended` adds to a run's end what the case states beside the cell's record. `capture` is the capture tenure with its samples' digest, where one ran, and `judged` what its judge run gave; its record goes under `capture`. Where the run ended with exit 0, the capture lines follow the arm "none"'s lines with the same member, and the record's count states the lines of both arms; a run that ended otherwise prints no line of either arm. The cell's record reads the verdict `none` only for a run that ended with exit 0 and no line, so a record that gains capture lines reads no verdict, as the cell's own reads with a line. `arms` states for each arm whether its lines were printed and, where they were withheld, one word of why. `first_recovered_hit` and `refill_time` hold the values of the lines of those names in `ended.measures`, the lines the run took from the arm "none"'s judge, in seconds as the judge wrote them, or null where `ended.measures` holds no line of the name or holds one whose figure [`line_value`] refuses: an end that took no line of that judge states null for both, whatever the judge wrote. A value is the judge's own figure: the judge's line of the first recovered hit reads the restart span's seconds where that span holds no recovered hit, so a value stated does not by itself show a recovered hit. A run with a targets file states null for both: the arm "none"'s copy of that file holds the rows of its five measures and no row of either of these, so its judge prints no line of them. `saturation` holds the arm "none"'s saturation span, or null.
 pub(crate) fn amended(
     mut ended: Ended,
     capture: Option<(&Captured, Option<&str>)>,
@@ -300,8 +333,12 @@ pub(crate) fn amended(
     let none = none_withheld(&ended);
     let withheld = capture_withheld(capture, judged, ended.exit);
     let kind = ended.record["kind"].as_str().unwrap_or_default().to_owned();
-    let first = line_value(&ended.measures, &kind, "first-recovered-hit");
-    let refill = line_value(&ended.measures, &kind, "refill-time");
+    let first = line_value(
+        &ended.measures,
+        &kind,
+        ("first-recovered-hit", "first_recovered_hit"),
+    );
+    let refill = line_value(&ended.measures, &kind, ("refill-time", "refill_time"));
     if let (None, Some(Ok(lines))) = (withheld, judged) {
         let lines = lines.iter().map(|line| membered(line, install_run));
         ended.measures.extend(lines);
@@ -315,8 +352,9 @@ pub(crate) fn amended(
         "none": {"printed": none.is_none(), "withheld": none},
         "capture": {"printed": withheld.is_none(), "withheld": withheld},
     });
-    ended.record["first_recovered_hit"] = first;
-    ended.record["refill_time"] = refill;
+    // A figure that was refused is stated as null, as the figure of a line that cannot be read is.
+    ended.record["first_recovered_hit"] = first.unwrap_or(Value::Null);
+    ended.record["refill_time"] = refill.unwrap_or(Value::Null);
     ended.record["saturation"] = saturation.map_or(Value::Null, |span| span.json());
     ended
 }
