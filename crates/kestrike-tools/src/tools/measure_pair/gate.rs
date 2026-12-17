@@ -25,18 +25,26 @@
 //! pass, gives that reading as the first attempt to every GET whose intended send has come
 //! and as the admission to every GET the pass admits, so each `attempted_us` and each
 //! `admitted_us` is the time of a pass, a GET is first tried at the first pass at or behind
-//! its intended send, and an `end_us`, the end of a turn, is taken as the time of none; while no
-//! earlier line ended in an error, no two earlier lines end at different instants at or
+//! its intended send, and an `end_us`, the end of a turn, is taken as the time of none; no
+//! two earlier lines end at different instants at or
 //! behind line `i`'s intended send and ahead of its first attempt, since a pass runs one turn
 //! behind its first attempts and admissions and the turn gives its one end to every GET it
 //! decides, so the later of two ends that differ is the end of a later pass's turn, and that
 //! pass, at or behind the earlier end, first tries every GET whose intended send has come;
-//! a GET that ended in an error can hold a CANCEL due, and the cell runs further turns inside
-//! one pass until that GET retires, so behind such a line two ends that differ prove no pass
-//! and the reader holds no line to them; and
+//! where an earlier line ended in an error, the two ends are held only where the earlier of
+//! them stands at or behind the second of two passes, first attempts or admissions of earlier
+//! lines at two instants, that stand behind the greatest end of such a line, since a GET that
+//! ended in an error can hold a CANCEL due, and the cell runs further turns inside one pass
+//! until that GET retires, in the pass whose turn decided it or in the next, so up to the
+//! second pass behind such an end two ends that differ prove no pass between them; and
 //! no more GETs stand between `admitted_us` and `end_us` at one instant than the header's
 //! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
 //! and frees the slot behind the GET's end.
+//!
+//! The rules on a samples file's stamps that hold a line to its loop are witnesses: each names
+//! a turn or a pass that the file's own stamps show and holds one line to it. They do not
+//! decide whether a run could have written the file, and a file that passes them is read as
+//! its stamps state.
 //!
 //! Line 1 reaches [`read`] behind the command's reading of it, which picks the file's form
 //! with `measure::reader` and refuses, as no JSON object, a first line that opens with a byte
@@ -188,6 +196,35 @@ fn headed(head: &[u8], workload: &Workload) -> Result<Header, String> {
     })
 }
 
+/// The first attempt of the GET of `row`, a row of the hit gate's form: its end less its
+/// latency is its intended send, and its lag the time from that send to its first attempt.
+fn tried_us(row: &Request) -> u64 {
+    row.end_us - row.latency_us + row.lag_us
+}
+
+/// The second of the two earliest instants behind `stamp` at which `rows` show a pass of the
+/// cell's loop, or `None` where they show fewer than two. Each first attempt and each
+/// admission of a row is the time of a pass, and the first attempts and the admissions of
+/// `rows`, the rows of the lines read so far, each stand in order, so the first pass behind a
+/// stamp is found by halving both.
+///
+/// `stamp` is the end of a GET that ended in an error. The pass whose turn decided that GET
+/// stands at or ahead of that end, and the GET retires in that pass or in the next, so the
+/// first pass behind the end is the next at the earliest and the second stands behind every
+/// further turn that the retirement ran.
+fn second_pass(rows: &[Request], stamp: u64) -> Option<u64> {
+    let next = |stamp: u64| {
+        let tried = rows.partition_point(|row| tried_us(row) <= stamp);
+        let admitted = rows.partition_point(|row| row.start_us <= stamp);
+        let passes = [
+            rows.get(tried).map(tried_us),
+            rows.get(admitted).map(|row| row.start_us),
+        ];
+        passes.into_iter().flatten().min()
+    };
+    next(stamp).and_then(next)
+}
+
 /// # Errors
 ///
 /// The first point in which the file differs from the module's text, a line's point with the
@@ -230,9 +267,9 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
     // stand in order, as the intended sends do, so that place only moves forward.
     let (mut before, mut passed) = (None::<(u64, u64)>, 0);
     // The ends of the rows admitted ahead of the line's intended send that stand at or behind
-    // it, the GETs in flight just ahead of that send; none behind a line that ended in an
-    // error, whose retirement can run further turns inside one pass.
-    let mut ends = Some(BTreeSet::new());
+    // it, the GETs in flight just ahead of that send; and the greatest end of a line that
+    // ended in an error, whose retirement can run further turns inside one pass.
+    let (mut ends, mut failed) = (BTreeSet::new(), None::<u64>);
     for (i, line) in lines.enumerate() {
         let refuse = |what: &str| format!("sample {i}: {what}");
         let line = line.strip_suffix(b"\n");
@@ -279,9 +316,7 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
         let due = sample.intended()..sample.attempted();
         let rows = &run.requests;
         while let Some(row) = rows.get(passed).filter(|row| row.start_us < due.start) {
-            if let Some(ends) = &mut ends {
-                ends.insert(row.end_us);
-            }
+            ends.insert(row.end_us);
             passed += 1;
         }
         let tried = before.map(|(tried, _)| tried);
@@ -294,14 +329,18 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
         }
         // An earlier line that ends among those instants was admitted ahead of them, or its
         // admission stands among them and refused this line above, so `ends` holds its end.
-        if ends.as_mut().is_some_and(|ends| turned(ends, &due)) {
+        // Behind a line that ended in an error the two ends count from the second pass on
+        // that stands behind that line's end.
+        let differ = turned(&mut ends, &due);
+        let held = |pass: u64| pass < due.end && ends.range(pass..due.end).nth(1).is_some();
+        if differ && failed.is_none_or(|failed| second_pass(rows, failed).is_some_and(held)) {
             return Err(refuse(
                 "is first tried behind two ends of earlier samples that differ, at which it \
                  was due",
             ));
         }
         if sample.stratum() == Stratum::Error {
-            ends = None;
+            failed = failed.max(Some(sample.end()));
         }
         before = Some(order);
         run.requests.push(Request {

@@ -29,6 +29,29 @@ const IDLE: &str = "sample 0: is the first GET and is admitted behind its first 
 const TURNED: &str =
     "is first tried behind two ends of earlier samples that differ, at which it was due";
 
+/// `base` with the four times of its first lines set to the rows of `times`, in microseconds
+/// behind the first intended send, a line a row; the lines behind them stand as they were.
+/// Each row's first time is the intended send the fixture gives its line.
+fn first_lines_at(base: &[String], times: &[[u64; 4]]) -> Vec<String> {
+    let zero = fixtures::number(&base[1], 0);
+    let mut lines = base.to_vec();
+    for (line, times) in lines[1..].iter_mut().zip(times) {
+        let sent = fixtures::number(line, 0) - zero;
+        assert_eq!(sent, times[0], "the fixture's intended send");
+        for (place, time) in times.iter().enumerate() {
+            *line = with(line, place, zero + time);
+        }
+    }
+    lines
+}
+
+/// `lines` with the GET on the line `at`, a hit, ended in an error.
+fn failed(mut lines: Vec<String>, at: usize) -> Vec<String> {
+    lines[at] = lines[at].replace("\"hit\"", "\"error\"");
+    assert!(lines[at].contains("\"error\""), "{}", lines[at]);
+    lines
+}
+
 /// `base` with the four times of its first three lines set, in microseconds behind the first
 /// intended send, to `(0, 0, 0, first)`, `(2500, 2500, 2500, second)` and
 /// `(5000, 5300, 5300, 7131)`. The third GET is due at 5,000 and first tried at 5,300, no
@@ -36,21 +59,12 @@ const TURNED: &str =
 /// end at `first` and `second`. No more than two GETs stand in flight, and the lines behind
 /// the third stand as they were.
 fn first_two_ended_at(base: &[String], first: u64, second: u64) -> Vec<String> {
-    let zero = fixtures::number(&base[1], 0);
-    let sent = [1, 2, 3].map(|at| fixtures::number(&base[at], 0) - zero);
-    assert_eq!(sent, [0, 2500, 5000], "the fixture's first three sends");
     let times = [
         [0, 0, 0, first],
         [2500, 2500, 2500, second],
         [5000, 5300, 5300, 7131],
     ];
-    let mut lines = base.to_vec();
-    for (line, times) in lines[1..].iter_mut().zip(times) {
-        for (place, time) in times.into_iter().enumerate() {
-            *line = with(line, place, zero + time);
-        }
-    }
-    lines
+    first_lines_at(base, &times)
 }
 
 /// `lines` with its third GET first tried and admitted `tried` microseconds behind the first
@@ -555,11 +569,6 @@ fn a_first_get_admitted_behind_its_first_attempt_refuses_the_file() {
 #[test]
 fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
     let base = gate();
-    let failed = |mut lines: Vec<String>, at: usize| {
-        lines[at] = lines[at].replace("\"hit\"", "\"error\"");
-        assert!(lines[at].contains("\"error\""), "{}", lines[at]);
-        lines
-    };
     let turned = format!("sample 2: {TURNED}");
     let desk = Desk::new();
     for (lines, what) in [
@@ -613,6 +622,79 @@ fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
         (
             failed(first_two_ended_at(&base, 5100, 5200), 1),
             "two ends behind a GET that ended in an error",
+        ),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!(ended.code, 0, "{what} is taken: {:?}", ended.err);
+    }
+}
+
+/// A GET that ended in an error can hold a CANCEL due, and the cell runs further turns inside
+/// one pass until that GET retires, in the pass whose turn decided it or in the next. Up to
+/// the second pass behind its end two ends that differ prove no pass between them, and from
+/// that pass on they are the ends of two passes' turns again. So a line first tried behind
+/// two ends of earlier lines that differ, the earlier of them at or behind the second of two
+/// passes that stand behind the greatest end of an earlier line's error, is refused at its
+/// index, with no line; with `--record` the ending is the same and no entry stands at the
+/// record's path.
+///
+/// In the refused file the first GET ends in an error 100 microseconds behind the first
+/// intended send, the second and the third are first tried and admitted at 2,500 and at
+/// 5,000, two passes behind that end, and end at 7,600 and at 7,700, and the fourth, due at
+/// 7,500, is first tried at 7,800. It is refused at sample 3.
+///
+/// The controls are taken. The first holds the same four lines with the error on the second
+/// GET, whose end of 7,600 is the earlier of the two ends, so no pass stands behind it. The
+/// other two are files of three slots in which the first two GETs end in errors, the fourth
+/// is first tried at 7,500 and admitted at 9,900, the third and the fourth end at 10,100 and
+/// at 10,200, and the fifth, due at 10,000, is first tried at 10,300: one pass alone, the
+/// admission at 9,900, stands behind the errors' ends, at 7,700 and 7,600 in the one file
+/// and at 7,500 both in the other, the instant of the fourth GET's first attempt, a pass at
+/// that end and not behind it. A run writes such a file where a further turn of the pass
+/// that retires the second GET decides the first, the turn of the pass at 9,900 ends at
+/// 10,100, and the first GET's retirement in that pass runs the turn that ends at 10,200.
+#[test]
+fn two_ends_that_differ_behind_the_second_pass_behind_an_error_refuse_the_file() {
+    let base = gate();
+    let zero = fixtures::number(&base[1], 0);
+    let ended = |at: usize| fixtures::number(&base[at], 3) - zero;
+    assert!(ended(4) > 7800 && ended(5) > 10_300, "the fixture's ends");
+    let four = [
+        [0, 0, 0, 100],
+        [2500, 2500, 2500, 7600],
+        [5000, 5000, 5000, 7700],
+        [7500, 7800, 7800, ended(4)],
+    ];
+    let five = |first: u64, second: u64| {
+        let times = [
+            [0, 0, 0, first],
+            [2500, 2500, 2500, second],
+            [5000, 5000, 5000, 10_100],
+            [7500, 7500, 9900, 10_200],
+            [10_000, 10_300, 10_300, ended(5)],
+        ];
+        let mut lines = failed(failed(first_lines_at(&base, &times), 1), 2);
+        lines[0] = lines[0].replace("\"slots\":2", "\"slots\":3");
+        assert!(lines[0].contains("\"slots\":3"), "{}", lines[0]);
+        lines
+    };
+    let desk = Desk::new();
+    let behind = failed(first_lines_at(&base, &four), 1);
+    let refused = desk.lines(&behind, &[]);
+    assert_eq!((refused.code, refused.out.as_str()), (1, ""));
+    let turned = format!("sample 3: {TURNED}");
+    assert!(refused.err[0].ends_with(&turned), "{:?}", refused.err);
+    desk.unrecorded(&text(&behind), &refused);
+
+    for (lines, what) in [
+        (
+            failed(first_lines_at(&base, &four), 2),
+            "an error whose end is the earlier of the two ends",
+        ),
+        (five(7700, 7600), "one pass behind the ends of two errors"),
+        (
+            five(7500, 7500),
+            "two errors ended at the instant of a pass, and one pass behind it",
         ),
     ] {
         let ended = desk.lines(&lines, &[]);

@@ -72,9 +72,12 @@ the header's, where the first line is admitted behind its first attempt, since t
 starts a run with no request in flight, where a line is first tried or admitted ahead of the
 line before it, where a line is first tried behind an earlier line's first attempt or admission
 that stands at or behind its own intended send, a pass of the cell's loop at which its GET was
-due, where, with no error on an earlier line, a line is first tried behind two ends of earlier
+due, where a line is first tried behind two ends of earlier
 lines that differ and stand at or behind its own intended send, since a pass of that loop runs
-one turn, which gives one end to every GET it decides, and where more of its GETs stand
+one turn, which gives one end to every GET it decides, the two ends held behind an earlier
+line that ended in an error only where the earlier of them stands at or behind the second pass
+behind that line's end, since the pass that retires such a GET can run further turns, and where
+more of its GETs stand
 between admission and end at one instant than its
 header's slots. Its header names no kind and no workload digest: its lines take their kind, and
 the large row its size, from the workload file given, and the record's workload_sha256 is that
