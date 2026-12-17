@@ -2,7 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -12,8 +12,8 @@ use super::super::cell::inputs::{Inputs, Reader, USAGE, Workload};
 use super::super::cell::json;
 use super::super::cell::measure::{
     Checked, Reads, Stopped as Custody, checked, clock_us, collides, custody_begun, custody_ended,
-    device, fits, inside, queued, regular, settled, shown_attribute, state_rule, tagged,
-    unrecorded_read,
+    device, fits, inside, node_serial, queued, regular, settled, shown_attribute, state_rule,
+    tagged,
 };
 use super::super::cell::owner::FORM;
 use super::super::cell::record::{Binding, Ended, LOAD_SOURCE, membered};
@@ -99,10 +99,15 @@ binding of the volume, bound or stale: the cell's stop, or its pass that empties
 first. It is refused by KESTRIKE_CELL_BYTES where the volume holds no block of 4096 bytes behind that span,
 as the measure case refuses such a volume. Ahead of every tool the node at the device's name is opened once,
 with no link followed, and held to the volume the probe read: a block device whose number is the one the
-kernel shows under the volume's name and whose serial is the probe's. fio-run is handed the node's name and
+kernel shows under the volume's name and whose serial is the probe's, by the attributes of that one open,
+with no byte of the volume read. fio-run is handed the node's name and
 opens it itself, so a node put at the name between that check and the tool's open is written; behind
-fio-run the receipt's device, which the tool read through its own descriptor, is held to a block device of
-that number, so a run that wrote another target prints no line.
+fio-run the node at the name is read again and held to the same number and serial, and the receipt's
+device, which fio-run read through its own opens of the name, is held to a block device of that number: a
+run whose fio-run opened a node of another type or number, and a run behind which the name shows another
+volume, prints no line. fio opens the name itself and the receipt states no serial, so a node that stood at
+the name for fio's open alone is not seen, and the write is not prevented: the operator keeps the node's
+name on the volume until the run ends.
 The run takes the guard of this module's runs on the state directory and then its owner lock, and holds
 both to its end. The directory the lock holds is one of mode 0700 that root owns, by the cell's rule of a
 state directory, and it holds no owner file, cell-owner: this entry writes the volume and retires no owner
@@ -216,7 +221,7 @@ pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -
     sha256_within(&file, meta.len(), timely).ok()
 }
 
-/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as every later read of the run is. The variable is refused by its name where it is unset or no absolute path in UTF-8, where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
+/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as the read of fio's file behind `fio-run` is. The variable is refused by its name where it is unset or no absolute path in UTF-8, where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
 pub(super) fn fio_of(
     var: &dyn Fn(&str) -> Option<OsString>,
     state: &Path,
@@ -284,21 +289,37 @@ pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Resul
     }
 }
 
-/// The device number of the volume's kernel node, where the node at the device's name is the volume the cell's probe read: `serial` is the probe's serial and `namespace` the node's name, which the probe held to the controller of that serial. The cell's own read of an unrecorded volume opens the node once with no link followed and holds it to a block device whose number is the one the kernel shows under the volume's name and whose serial is `serial`; the number is then read from the kernel's attribute of that name. A node that is another entry, a block device of another number or of another serial, and a number that cannot be read are refused by the device's variable, ahead of every tool: `fio-run` takes a regular file and any block device at the name it is handed, so without this check a run could write another target under the probed volume's serial. The check and the tool's open are two reads of one name: `fio-run` refuses a path through a descriptor's link, so it is handed the node's name and opens it itself, and a node put at the name between the two is written. The receipt's device, which the tool reads through its own descriptor, then refuses the run's lines.
-pub(super) fn node_of(kind: &dyn Reads, (serial, namespace): (&str, &str)) -> Result<u64, String> {
-    let refused = |what: &str| format!("KESTRIKE_CELL_DEVICE: {what}");
-    if unrecorded_read(kind, serial).is_none() {
-        return Err(refused(
-            "the node at the device's name is no block device of the volume the probe read",
-        ));
+/// What one open of a node gave of its attributes: its device number, and whether it is a block device.
+pub(super) type Node = (u64, bool);
+
+/// One open of the node at `path` for its attributes alone, with no link followed at the name and no wait for a device's readiness. The descriptor is closed ahead of the return, so the open that `fio-run` makes of the name meets no holder, and no byte of the node is read: a volume that answers no read holds this check for no read's time. The open itself can wait on the device, and no clock ends it. `None` for a name that does not open and for attributes that cannot be read.
+pub(super) fn node_opened(path: &Path) -> Option<Node> {
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mut options = std::fs::OpenOptions::new();
+    let opened = options.read(true).custom_flags(flags).open(path);
+    let meta = opened.ok()?.metadata().ok()?;
+    Some((meta.rdev(), meta.file_type().is_block_device()))
+}
+
+/// The device number of the volume's kernel node, where the node at the device's name is the volume the cell's probe read: `serial` is the probe's serial and `namespace` the node's name, which the probe held to the controller of that serial. `open` opens the node that `fio-run` is handed, the entry `namespace` of the host's device directory, once and with no link followed, and the number is the one of that descriptor: it is held to a block device, to the number the kernel shows under the volume's name, and to `serial` as the kernel shows it under that number. So the node that is checked, the number that is returned and the serial are of one open, and a name that the kernel has given another volume since the probe is refused. A node that is another entry, a block device of another number or of another serial, and a node that cannot be opened are refused by the device's variable, ahead of every tool: `fio-run` takes a regular file and any block device at the name it is handed, so without this check a run could write another target under the probed volume's serial. The check and the tool's open are two reads of one name: `fio-run` refuses a path through a descriptor's link, so it is handed the node's name and opens it itself, and fio opens the name once more by itself. A node put at the name between this check and those opens is written, and nothing here prevents that write. Behind `fio-run` the driver asks this check again, and the receipt's device, which `fio-run` read through its own opens of the name, is held to a block device of this number: a run whose `fio-run` opened a node of another type or number, and a run behind which the name shows another number or another serial, prints no line. The receipt states no serial and no open of fio's, so a node that stood at the name for fio's open alone is seen by neither check, and the operator keeps the node's name on the volume until the run ends.
+pub(super) fn node_of(
+    host: &Host,
+    (serial, namespace): (&str, &str),
+    open: &dyn Fn(&Path) -> Option<Node>,
+) -> Result<u64, String> {
+    let refused = || {
+        "KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read"
+            .to_owned()
+    };
+    let (rdev, block) = open(&host.dev().join(namespace)).ok_or_else(refused)?;
+    let sys = host.sys();
+    let number = format!("{}:{}", libc::major(rdev), libc::minor(rdev));
+    let named = shown_attribute(sys, &sys.join("block").join(namespace).join("dev"));
+    let shown = shown_attribute(sys, &node_serial(sys, rdev));
+    match block && named.as_deref() == Some(number.as_str()) && shown.as_deref() == Some(serial) {
+        true => Ok(rdev),
+        false => Err(refused()),
     }
-    let sys = kind.host().sys();
-    let shown = shown_attribute(sys, &sys.join("block").join(namespace).join("dev"));
-    let numbered = shown.as_deref().and_then(|shown| {
-        let (major, minor) = shown.split_once(':')?;
-        Some(libc::makedev(major.parse().ok()?, minor.parse().ok()?))
-    });
-    numbered.ok_or_else(|| refused("the node's device number is unread"))
 }
 
 /// The block of the tools' raw jobs: the raw mode rounds each class's body up to whole blocks of this length, and fio's rate lines count the bytes of those blocks.
@@ -420,6 +441,8 @@ pub(super) struct Raw<'r> {
     pub(super) fio_sha256: &'r str,
     /// The device number of the volume's kernel node, as [`node_of`] read it ahead of the run, which the receipt's device is held to.
     pub(super) rdev: u64,
+    /// The driver's check of the node behind `fio-run`: [`node_of`] again, over the same host, serial and name, once the tool has closed its own descriptor of the node. A number other than `rdev` and a refusal end the run ahead of the judge.
+    pub(super) node: &'r dyn Fn() -> Result<u64, String>,
     /// The host's boot id, as the cell's probe read it, which the run's mark of an unproven stop holds.
     pub(super) boot: &'r str,
     /// The sealed copy of the workload file's bytes as the input check read them. Both tools are handed its path, so the span `fio-run` writes and the rows the judge reads come from the bytes the input check admitted, whatever stands at the file's name by then, and the run's receipt is held to its digest.
@@ -560,6 +583,16 @@ impl Raw<'_> {
             });
         }
         held(&mut *clock)?;
+        // The exit of `fio-run` was read as 0, so the tool has closed its descriptor of the node: the name is held to the probed volume again, by its number and its serial, ahead of every read of the run's files.
+        match (self.node)() {
+            Ok(rdev) if rdev == self.rdev => {}
+            Ok(_) => {
+                let other =
+                    "the node at the device's name shows another device number behind fio-run";
+                return Err(other.to_owned().into());
+            }
+            Err(refused) => return Err(format!("{refused}, behind fio-run").into()),
+        }
         self.fio_unchanged(&mut *clock)?;
         // One read of each file is sealed, held to the receipt, handed to the judge and named in `RECORD`: a file changed at its name behind this read is not read again.
         let sealed = |name: &str| {
@@ -756,7 +789,7 @@ fn member<'m>(members: &'m [(String, json::Value)], key: &str) -> Option<&'m jso
     (members.iter().find(|(name, _)| name == key)).map(|(_, value)| value)
 }
 
-/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, its `job_sha256` is the digest of the job text as it stands saved under the run's name, its `output_sha256` is the digest of fio's output as this case read and sealed it, and its `device` is a block device of the number `rdev`, the probed volume's node, so a run that wrote another target prints no line. The saved job text is held to the text the receipt hashes; that shows the file as it stands behind the run, and does not show which bytes fio opened at its name. The receipt's other members are the tool's own and are not compared here: its argument vector, and the path, the word and the length of its device. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run. The receipt is read by the cell's own reader of JSON, which refuses a key that repeats in an object: a receipt that states a member twice is read as no receipt, where a reader that keeps the last member would hold it to that one.
+/// Holds a receipt of `fio-run` to the run: its `workload_sha256` is the digest of the sealed copy of the workload file's bytes, which `fio-run` was handed, its `job_sha256` is the digest of the job text as it stands saved under the run's name, its `output_sha256` is the digest of fio's output as this case read and sealed it, and its `device` is a block device of the number `rdev`, the number the node was held to ahead of the run. That device is what `fio-run` read through its own opens of the name: a run whose `fio-run` opened a node of another type or number prints no line. The receipt shows neither which device fio opened nor a serial, so a node that stood at the name for fio's open alone, and another volume under the same number, pass this check; the serial under that number is held by the driver's second check of the node behind `fio-run`. The saved job text is held to the text the receipt hashes; that shows the file as it stands behind the run, and does not show which bytes fio opened at its name. The receipt's other members are the tool's own and are not compared here: its argument vector, and the path, the word and the length of its device. The judge binds the receipt to the workload and the output it is handed, the same sealed copies; this holds the two to the bytes whose digests `RECORD` states, ahead of the judge's run. The receipt is read by the cell's own reader of JSON, which refuses a key that repeats in an object: a receipt that states a member twice is read as no receipt, where a reader that keeps the last member would hold it to that one.
 fn receipt_bound(
     receipt: &[u8],
     (workload, job, output): (&str, &str, &str),
@@ -823,6 +856,8 @@ struct Admission {
     fio: PathBuf,
     fio_sha256: String,
     serial: String,
+    namespace: String,
+    host: Host,
     boot: String,
     rdev: u64,
     _guard: AdmittedDir,
@@ -909,8 +944,9 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
     let device = device(&inputs.base(), &binder, &lock)
         .map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
     volume_admitted((device.step, device.size), inputs.bytes)?;
-    // The node that `fio-run` is handed by its name is held to the probed volume ahead of every tool, and its number is kept for the receipt's device.
-    let rdev = node_of(&binder, (&device.serial, &device.namespace))?;
+    // The node that `fio-run` is handed by its name is held to the probed volume ahead of every tool, and its number is kept for the receipt's device and for the check behind `fio-run`.
+    let host = binder.host().clone();
+    let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;
     Ok(Admission {
         kind: workload.kind.clone(),
         rate: plan.rate,
@@ -923,6 +959,8 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
         fio,
         fio_sha256,
         serial: device.serial,
+        namespace: device.namespace,
+        host,
         boot: device.boot,
         rdev,
         _guard: guard,
@@ -942,6 +980,7 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         rate: admission.rate,
         load_start: load(),
     };
+    let named = (admission.serial.as_str(), admission.namespace.as_str());
     let raw = Raw {
         inputs: &admission.inputs,
         kind: &admission.kind,
@@ -949,6 +988,7 @@ fn characterized(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         fio: &admission.fio,
         fio_sha256: &admission.fio_sha256,
         rdev: admission.rdev,
+        node: &|| node_of(&admission.host, named, &node_opened),
         boot: &admission.boot,
         workload: &admission.workload,
         sealing: Some(&admission.lock),

@@ -18,8 +18,8 @@ use super::super::cell::tools::{Hashed, Pinned, Tools, sha256_of};
 use super::admission::admitted;
 use super::characterize::{
     Collected, FIO_BYTES, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums, class_admitted,
-    executable_sha256, fio_of, fio_placed, held_admitted, limit_admitted, node_of, printed,
-    unbound, under_targets, volume_admitted,
+    executable_sha256, fio_of, fio_placed, held_admitted, limit_admitted, node_of, node_opened,
+    printed, unbound, under_targets, volume_admitted,
 };
 use super::measure::{CAPTURE_SAMPLES, reserved_input};
 use super::measure_tests::{inputs, quoted};
@@ -58,6 +58,11 @@ fn workload_sha256() -> String {
 
 /// The device number a case states for the volume's kernel node, which the stand-in's receipt names as a block device's.
 const NODE: u64 = 66_305;
+
+/// The check of the node behind `fio-run` in a case whose host shows the node as it stood ahead of the run.
+fn same_node() -> Result<u64, String> {
+    Ok(NODE)
+}
 
 /// The entry of the state directory that holds the run's mark of an unproven stop, by the name the cell's probe reads it under.
 const MARK: &str = "cell-unstopped";
@@ -211,6 +216,7 @@ fn raw<'r>(
         fio: fio.0,
         fio_sha256: fio.1,
         rdev: NODE,
+        node: &same_node,
         boot: BOOT,
         workload: &WORKLOAD,
         sealing: None,
@@ -1322,7 +1328,12 @@ fn a_node_that_the_host_shows_as_no_block_device_of_the_probed_volume_is_refused
     let host = Host::rooted(root.path(), INSTANCE, BOOT);
     let steps = admitted(&|_| None, host, state.path(), "io2");
     let steps = steps.unwrap_or_else(|refused| panic!("{refused}"));
-    let refused = node_of(&steps, ("vol0123456789abcdef", "nvme1n1")).unwrap_err();
+    let refused = node_of(
+        steps.host(),
+        ("vol0123456789abcdef", "nvme1n1"),
+        &node_opened,
+    )
+    .unwrap_err();
     assert_eq!(
         refused,
         "KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read"
@@ -1626,7 +1637,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "fio_placed(&held_inputs.state, &fio)?;",
         "device(&inputs.base(), &binder, &lock)",
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
-        "node_of(&binder, (&device.serial, &device.namespace))?;",
+        "node_of(&host, (&device.serial, &device.namespace), &node_opened)?;",
     ];
     let mut from = 0;
     for step in steps {
@@ -1723,7 +1734,7 @@ impl Reads for Shown {
     }
 }
 
-/// A regular file at the node's name is refused where the host shows everything else of the volume: the serial resolves to a controller of the node's name, and the kernel's attribute under that name states a device number. Without the node's own check that number would be returned. A node of the probed volume and a block device of another number need a block device at the name, which no case of a user without root can make, so no case holds those two.
+/// A regular file at the node's name is refused where the host shows everything else of the volume: the kernel's attribute under that name states a device number, and the serial under that number is the probe's. The node's own open reads it as no block device. A block device at the name needs root to make, which the module's cases run without, so the case behind this one hands the check what an open of such a node gives.
 #[test]
 fn a_regular_file_at_the_node_s_name_is_refused_though_the_host_shows_its_number() {
     let root = Dir::new();
@@ -1733,11 +1744,138 @@ fn a_regular_file_at_the_node_s_name_is_refused_though_the_host_shows_its_number
     std::fs::write(shown.join("dev"), "259:1\n").unwrap();
     std::fs::create_dir_all(root.path().join("dev")).unwrap();
     std::fs::write(root.path().join("dev/nvme1n1"), b"a regular file").unwrap();
-    let refused = node_of(&Shown(host), ("vol0123456789abcdef", "nvme1n1")).unwrap_err();
+    let refused = node_of(&host, ("vol0123456789abcdef", "nvme1n1"), &node_opened).unwrap_err();
     assert_eq!(
         refused,
         "KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read"
     );
+}
+
+/// The node's check holds one open of the node the tool is handed to the probed volume, by that open's own number. Over a host whose kernel shows the number 259:1 under the name and the probe's serial under that number, an open that gives a block device of that number is admitted and its number returned. The same open is refused where the kernel shows another number under the name, though the probe's serial stands under the open's number: the name was given another volume. It is refused where the serial under the open's number is another volume's, though the number under the name agrees: a receipt of that number would otherwise pass for the probed serial. An open that gives no block device and a name that does not open are refused. Each open is of the entry of the host's device directory that the tool is handed.
+#[test]
+fn a_node_is_held_to_the_probed_volume_by_the_number_and_the_serial_of_its_own_open() {
+    let root = Dir::new();
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let serial = "vol0123456789abcdef";
+    let sys = root.path().join("sys");
+    let shows = |number: &str, serial: &str| {
+        let device = sys.join("dev/block").join(number).join("device");
+        std::fs::create_dir_all(&device).unwrap();
+        std::fs::write(device.join("serial"), format!("{serial}\n")).unwrap();
+    };
+    let named = |number: &str| {
+        std::fs::create_dir_all(sys.join("block/nvme1n1")).unwrap();
+        std::fs::write(sys.join("block/nvme1n1/dev"), format!("{number}\n")).unwrap();
+    };
+    let node = root.path().join("dev/nvme1n1");
+    let opened = |gives: Option<(u64, bool)>| {
+        let node = node.clone();
+        move |path: &Path| {
+            assert_eq!(path, node, "the open is of the node the tool is handed");
+            gives
+        }
+    };
+    let check = |gives| node_of(&host, (serial, "nvme1n1"), &opened(gives));
+    let refusal = "KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read";
+    let other = libc::makedev(259, 2);
+    named("259:1");
+    shows("259:1", serial);
+    shows("259:2", serial);
+    assert_eq!(
+        check(Some((NODE, true))),
+        Ok(NODE),
+        "the probed volume's node"
+    );
+    assert_eq!(
+        check(Some((other, true))).unwrap_err(),
+        refusal,
+        "a node of another number than the name's"
+    );
+    assert_eq!(
+        check(Some((NODE, false))).unwrap_err(),
+        refusal,
+        "no block device"
+    );
+    assert_eq!(
+        check(None).unwrap_err(),
+        refusal,
+        "a name that does not open"
+    );
+    shows("259:1", "vol0000000000000000");
+    assert_eq!(
+        check(Some((NODE, true))).unwrap_err(),
+        refusal,
+        "a number that shows another volume's serial"
+    );
+    named("259:2");
+    assert_eq!(
+        check(Some((other, true))),
+        Ok(other),
+        "the volume under its new number"
+    );
+}
+
+/// The node's check reads no byte of the volume: the source of the characterization names neither the cell's read of an unrecorded volume, which reads the node's first block, nor a positioned read, nor the flag of a direct open. The check's own open returns the attributes of its descriptor and nothing else, which its type holds.
+#[test]
+fn the_node_s_check_reads_no_byte_of_the_volume() {
+    let source = include_str!("characterize.rs");
+    for read in ["unrecorded_read", "read_at", "O_DIRECT", "kernel_read"] {
+        assert!(!source.contains(read), "{read}");
+    }
+    let opened: fn(&Path) -> Option<(u64, bool)> = node_opened;
+    assert_eq!(opened(Path::new("/nonexistent/node")), None);
+}
+
+/// The node is held to the probed volume again behind `fio-run`, ahead of the judge. A stand-in `fio-run` ends with exit 0 and a receipt of the probed number; where the check behind it then gives another number, as a name that the kernel gave another volume during the run would, and where it refuses the node, as a name that shows another serial under the same number would, the run ends with exit 1 and no line, the judge is not started, and the mark leaves, since the end of `fio-run` was read. With the check giving the number of the run's start the same stand-in prints the eight lines.
+#[test]
+fn a_node_that_shows_another_volume_behind_fio_run_ends_the_run_ahead_of_the_judge() {
+    let another = || Ok(NODE + 1);
+    let refused = || {
+        Err("KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read".to_owned())
+    };
+    type Check<'c> = &'c dyn Fn() -> Result<u64, String>;
+    let rows: [(Check<'_>, Option<&str>); 3] = [
+        (
+            &another,
+            Some("the node at the device's name shows another device number behind fio-run"),
+        ),
+        (
+            &refused,
+            Some(
+                "KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read, behind fio-run",
+            ),
+        ),
+        (&same_node, None),
+    ];
+    for (node, cut) in rows {
+        let state = Dir::new();
+        let inputs = characterizing(state.path());
+        let fio = StandIn::whole().written(&inputs);
+        let (tools, digest) = (tools(), fio_sha256());
+        let limit_us = clock_us().unwrap() + 600_000_000;
+        let run = Raw {
+            node,
+            ..raw(&inputs, &tools, (&fio, &digest), limit_us)
+        };
+        let ended = run
+            .marked(&stated(), &mut clock_us, &loaded)
+            .expect("the mark");
+        let started = words(state.path());
+        assert_eq!(ended.record["cut"], json!(cut), "{}", ended.record);
+        assert_eq!(ended.record["unstopped"], Value::Null, "a proven end");
+        assert!(!state.path().join(MARK).exists(), "the mark left");
+        match cut {
+            Some(_) => {
+                assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+                assert_eq!(started.len(), 1, "the judge is not started: {started:?}");
+                assert_eq!(ended.record["raw"]["lines"], Value::Null);
+            }
+            None => {
+                assert_eq!((ended.exit, ended.measures.len()), (0, 8));
+                assert_eq!(started.len(), 2, "both tools ran: {started:?}");
+            }
+        }
+    }
 }
 
 /// A writer that outlives `fio-run` meets a refused probe. A stand-in `fio-run` starts a child that lives on and then stalls; the runner ends the tools program at the limit, the child still lives behind the run, and the next run of the same state directory is refused by the mark, in the cell's words on an unproven stop, with no tool started.
