@@ -245,7 +245,7 @@ impl Lane<'_> {
             if self.abandoned() {
                 self.settle();
             }
-            if begun.elapsed() > Duration::from_secs(60) {
+            if begun.elapsed() > Duration::from_secs(20) {
                 return 3;
             }
             sleep(0.02);

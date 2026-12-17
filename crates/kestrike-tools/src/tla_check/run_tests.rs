@@ -866,7 +866,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         new_file(&source.join("M.cfg"), b"SPECIFICATION Spec\n").unwrap();
         let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
         let program = format!(
-            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 600; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
+            "#!/bin/sh\nif [ \"$5\" = '{}' ]; then printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 5; fi\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module M';; tlc2.TLC) printf '%s\\n' '{}';; *) exit 98;; esac\n",
             stalled.unwrap_or("control"),
             super::super::COMPLETED
         );
@@ -900,7 +900,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
             None,
         );
         let case_dir = output.join("bounded");
-        assert!(began.elapsed() < Duration::from_secs(20));
+        assert!(began.elapsed() < Duration::from_secs(4));
         assert!(case_dir.join("model.cfg").is_file());
         match stalled {
             None => {
@@ -2451,7 +2451,7 @@ fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
     let scratch = Scratch::new("tlc-stalled-capture");
     let env = java(
         &scratch.0,
-        "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid; printf first; exec /usr/bin/sleep 12\n",
+        "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid; printf first; exec /usr/bin/sleep 120\n",
     );
     let job = Java {
         args: &[],
@@ -2489,7 +2489,7 @@ fn the_supervisor_returns_while_capture_writer_close_is_held() {
         let env = if launches {
             java(
                 &scratch.0,
-                "#!/bin/sh\nexec >/dev/null 2>&1\nset -C; printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 10\n",
+                "#!/bin/sh\nexec >/dev/null 2>&1\nset -C; printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 120\n",
             )
         } else {
             vec![("PATH".into(), scratch.0.as_os_str().to_owned())]

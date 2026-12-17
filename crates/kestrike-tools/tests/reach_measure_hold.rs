@@ -23,7 +23,7 @@ const ESCALATE: Duration = Duration::from_secs(60);
 
 const REAP: Duration = Duration::from_secs(10);
 
-const PROMPT: Duration = Duration::from_secs(30);
+const PROMPT: Duration = Duration::from_secs(5);
 
 const LOOK: Duration = Duration::from_millis(10);
 
@@ -789,12 +789,12 @@ fn a_tool_that_a_job_control_stop_holds_past_its_bound_sends_sigkill_at_its_resu
     ];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
     let child = case.written("pid");
-    let asked = Instant::now();
     hold.stop();
     assert!(
         within(PROMPT, || taken.exists()),
         "premise: the child {child} takes the stop signal"
     );
+    let asked = Instant::now();
     hold.signal(libc::SIGSTOP);
     let tool = hold.tool.id();
     assert!(
@@ -802,8 +802,8 @@ fn a_tool_that_a_job_control_stop_holds_past_its_bound_sends_sigkill_at_its_resu
         "premise: the tool stops"
     );
     thread::sleep((ESCALATE + Duration::from_secs(1)).saturating_sub(asked.elapsed()));
-    hold.signal(libc::SIGCONT);
     let resumed = Instant::now();
+    hold.signal(libc::SIGCONT);
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = resumed.elapsed();
     assert_eq!(line.as_deref(), Some("143\n"), "the child {child}");
@@ -1660,7 +1660,7 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
     let tool = Traced::seized(hold.tool.id());
     assert!(tool.halted(), "premise: the tool's first thread stops");
     assert!(
-        tool.entered(libc::SYS_getpgid, u64::from(member), ESCALATE),
+        tool.entered(libc::SYS_getpgid, u64::from(member), REAP),
         "premise: a pass reads the process group of the member {member} behind its listing"
     );
     let opened = within(PROMPT, || {
