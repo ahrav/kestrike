@@ -16,14 +16,15 @@ use super::super::cell::measure::{
     Advance, Stopped, Tenures, Untenured, advanced, clock_us, closed, custody_begun, inside,
     stopped,
 };
-use super::super::cell::owner::{Cut, Refused, recover_store};
+use super::super::cell::owner::{Cut, Refused, recover_store, state_admitted};
 use super::super::cell::phases::{Bench, Runner, Stretch as Phase};
+use super::cell_form;
 use super::tenure::{Arm, Stand, Stretch, held_form, held_path, identity};
 use crate::native::{DmaReport, Environment};
 use crate::storage::BufferArena;
 use crate::storage::owner_fixture::TestPlatform;
 
-/// The stand of a measured run over the bound volume, which holds the tenure's owner lock exclusively. Each stretch of the capture tenure runs over a fresh rig whose drivers borrow the lock shared, and the draw between the two borrows it exclusively. The five phases run over the cell's own bench, built over the same lock, environment and arena. The stand owns its rig's construction and its stop state: [`rigged`](Self::rigged) builds each rig and keeps what it left, and `unstopped` is set once a rig or the bench left a registration or an unproven driver stop behind. The state is only ever set: the stand then refuses every further rig and draw, and the cell's bench does the same. Every member is the module's own, so no caller outside it builds a rig of its own past the stop state, replaces the stand's lock, or writes the three members that carry the rule, `unstopped`, `started` and `drawn`: such a caller reads the stop state through [`unstopped`](Self::unstopped) and runs over a rig through `rigged`. Inside its own run a closure holds its rig whole, and the stand reads the rig's stop state and registration where the closure returns: what a closure clears in its own rig ahead of that is not seen.
+/// The stand of a measured run over the bound volume, which holds the tenure's owner lock exclusively. Each stretch of the capture tenure runs over a fresh rig whose drivers borrow the lock shared, and the draw between the two borrows it exclusively. The five phases run over the cell's own bench, built over the same lock, environment and arena. The stand owns its rig's construction and its stop state: [`rigged`](Self::rigged) builds each rig and keeps what it left, and `unstopped` is set once a rig or the bench left a registration or an unproven driver stop behind. The state is only ever set: the stand then refuses every further rig and draw, and the cell's bench does the same. Every member is the module's own, so no caller outside it builds a rig from the stand's members past the stop state, replaces the stand's lock, or writes the three members that carry the rule, `unstopped`, `started` and `drawn`: such a caller reads the stop state through [`unstopped`](Self::unstopped) and runs over a rig through `rigged`. Inside its own run a closure holds its rig whole, and the stand reads the rig's stop state and registration where the closure returns: what a closure clears in its own rig ahead of that is not seen. The rig a closure is handed holds the stand's environment and arena as references of the stand's own lifetime, which the closure can hand on: a rig that a caller builds from those behind the closure's return stands outside the stop state's rule.
 pub(crate) struct Volume<'a, 'l> {
     pub(super) lock: &'l mut OwnerLock,
     pub(super) env: &'a Environment,
@@ -130,16 +131,28 @@ pub(super) struct Held<B> {
     pub(super) held: Option<(u64, u64)>,
 }
 
-impl<'a, B: Bench<'a>> Bench<'a> for Held<B> {
-    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+impl<B> Held<B> {
+    /// [`Bench::admits`] of this bench, with `named` run between the inner bench's admission of the name `dir` and the read of that name against the lock: a case changes there what stands at the name. The inner bench reads the owner and the mode of the entry at the name, and the name is then read again against the lock's directory, so the two reads can be of two directories. The owner and the mode are therefore read once more through the held path, behind the read of the name: the directory judged private is the one the lock holds, as in the capture arm's held form.
+    pub(super) fn admits_with<'a>(&self, dir: &Path, named: impl FnOnce()) -> Result<PathBuf, Cut>
+    where
+        B: Bench<'a>,
+    {
         use std::os::unix::fs::MetadataExt;
         self.bench.admits(dir)?;
+        named();
         let named = std::fs::symlink_metadata(dir)
             .map_err(|error| Cut::new(format!("the state directory: {:?}", error.kind())))?;
-        match self.held == Some((named.dev(), named.ino())) {
-            true => Ok(self.dir.clone()),
-            false => Err(Cut::new(ELSEWHERE_NAMED)),
+        if self.held != Some((named.dev(), named.ino())) {
+            return Err(Cut::new(ELSEWHERE_NAMED));
         }
+        state_admitted(&self.dir, &self.dir)?;
+        Ok(self.dir.clone())
+    }
+}
+
+impl<'a, B: Bench<'a>> Bench<'a> for Held<B> {
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        self.admits_with(dir, || ())
     }
 
     fn over<C: FnMut() -> Option<u64>>(
@@ -182,11 +195,19 @@ impl<'a> Stand<'a> for Volume<'a, '_> {
 pub(super) const ELSEWHERE: &str =
     "the tenure's owner lock holds another directory than the one the run was admitted in";
 
+/// The refusal of a tenure whose run did not read the directory it was admitted in: nothing is bound for it.
+pub(super) const UNREAD: &str =
+    "the directory the run was admitted in was not read: no tenure is bound for it";
+
 /// The refusal of a held bench whose state directory's name leads to another directory than the one its owner lock holds, in the cell's words for that.
 pub(super) const ELSEWHERE_NAMED: &str =
     "the state directory's path names another directory than the locked one";
 
-/// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the stop mark begun ahead of the run and settled behind it. The tenure runs only in the directory the run was admitted in, `admitted` by its device and inode: the kind's steps take the tenure's lock by the state directory's name, and a lock that holds another directory, or a run whose admitted directory was not read, is refused with [`ELSEWHERE`] directly behind the bind, ahead of the stop mark, the store's recovery and the zeroing. A lock that the tenure hands back or moves into `custody` therefore holds the admitted directory. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
+/// The refusal of a tenure whose values state another admitted directory than the one the tenure is asked for.
+pub(super) const TWO_ADMITTED: &str =
+    "the tenure's values state another admitted directory than the one it is asked for";
+
+/// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the cell's custody check ahead of the run, which lodges the stop mark early only where a run with no IOMMU is allowed, and the mark settled behind the run, where one is lodged late for an unproven stop in either mode. The tenure runs only in the directory the run was admitted in, `admitted` by its device and inode. A run whose admitted directory was not read is refused with [`UNREAD`] ahead of the bind, so the kind's steps take no lock and make no entry for it. The kind's steps take the tenure's lock by the state directory's name, and a lock that holds another directory is refused with [`ELSEWHERE`] directly behind the bind, ahead of the stop mark, the store's recovery and the zeroing. A lock that the tenure hands back or moves into `custody` therefore holds the admitted directory. The numbers name that directory only while the caller holds a descriptor of it open, from the read of the numbers until this call has compared the tenure's lock with them: nothing here keeps the directory alive, and the numbers of a directory that was removed can pass to another. The cell's values `of` can state the admitted directory as well, in the form of the cell that holds a member for it: values that state another directory than `admitted` are refused with [`TWO_ADMITTED`] ahead of the bind, so the directory the cell's steps are told of and the one the tenure is held to are one. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
 pub(crate) fn tenured<T>(
     of: &Tenures<'_>,
     io: &mut Option<Value>,
@@ -199,10 +220,16 @@ pub(crate) fn tenured<T>(
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
     }
+    let Some(numbers) = admitted else {
+        return Err(Untenured::refused(UNREAD.to_owned()));
+    };
+    if !cell_form::agreed(of, numbers) {
+        return Err(Untenured::refused(TWO_ADMITTED.to_owned()));
+    }
     let (lock, env) = of
         .binder
         .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
-    if admitted.is_none() || identity(&lock) != admitted {
+    if identity(&lock) != Some(numbers) {
         return Err(Untenured::refused(ELSEWHERE.to_owned()).behind(unbound(env)));
     }
     let held = match held_form(&lock, of.state) {

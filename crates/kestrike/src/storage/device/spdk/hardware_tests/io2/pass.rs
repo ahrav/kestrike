@@ -71,8 +71,8 @@ struct Span {
     flight: Flight,
 }
 
-/// One capture pass over a tenure's storage, with the possibly-named set of that one pass: [`start`](Self::start) starts it once, [`step`](Self::step) makes its transitions, and it ends unpublished. The set names no checkpoint slot and quarantines none, so the pass stages its units into the lowest slot: the tenure it runs over names no checkpoint, as one opened cold behind a zeroing does.
-pub(crate) struct Pass<'s> {
+/// One capture pass over a tenure's storage, with the possibly-named set of that one pass: [`start`](Self::start) starts it once, [`step`](Self::step) makes its transitions, and it ends unpublished. The set names no checkpoint slot and quarantines none, so the pass stages its units into the lowest slot: the tenure it runs over names no checkpoint, as one opened cold behind a zeroing does. The type is this module's own, where the capture tenure makes a pass only behind an open it read as cold: the module's file is open to the sibling modules of the hardware tests for the shared types beside it, and none of them can name the pass, so none can make one over a tenure whose store names a checkpoint.
+pub(super) struct Pass<'s> {
     storage: &'s Storage<TestPlatform>,
     tenure: (Shard, u64),
     policy: CapturePolicy,
@@ -93,6 +93,8 @@ pub(crate) struct Pass<'s> {
     cut: bool,
     /// The reading a span counts from behind the pass's start: the reading the start was handed, moved up to the clock's first reading behind the start's return where [`live`](Self::live) took one.
     started_us: Option<u64>,
+    /// Whether a span read has counted time behind the pass's start: [`live`](Self::live) takes a reading only ahead of the first such read.
+    counted: bool,
     span: Option<Span>,
 }
 
@@ -156,6 +158,7 @@ impl<'s> Pass<'s> {
             ended_early: None,
             cut: false,
             started_us: None,
+            counted: false,
             span: None,
         })
     }
@@ -187,16 +190,22 @@ impl<'s> Pass<'s> {
         }
     }
 
-    /// Takes `at_us`, the clock's first reading behind the start's return. The start is handed a reading that was taken ahead of it, and the pass is in flight only from the start itself, so a span counts nothing ahead of `at_us`: an open span's last read moves up to it, and a span opened later reads from the later of its begin and this reading. The time between the two readings is credited to no word. A pass that has not started takes nothing, and a reading ahead of the one it holds changes nothing.
-    pub(crate) fn live(&mut self, at_us: u64) {
+    /// Takes `at_us`, the clock's first reading behind the start's return. The start is handed a reading that was taken ahead of it, and the pass is in flight only from the start itself, so a span counts nothing ahead of `at_us`: an open span's last read moves up to it, and a span opened later reads from the later of its begin and this reading. The time between the two readings is credited to no word. A pass that has not started takes nothing, and a reading ahead of the one it holds changes nothing. The reading is taken only ahead of the first span read behind the start: such a read has counted the time from the start's own reading as in flight, which a later reading cannot take back, so a call behind one is refused and changes nothing.
+    pub(crate) fn live(&mut self, at_us: u64) -> Result<(), Cut> {
         let Some(started_us) = self.started_us.as_mut() else {
-            return;
+            return Ok(());
         };
+        if self.counted {
+            let late =
+                "capture-start: a span was read behind the start ahead of the start's reading";
+            return Err(Cut::new(late));
+        }
         *started_us = (*started_us).max(at_us);
         let from_us = *started_us;
         if let Some(span) = self.span.as_mut() {
             span.read_us = span.read_us.max(from_us);
         }
+        Ok(())
     }
 
     pub(crate) fn turn(&self) -> Turn {
@@ -286,6 +295,7 @@ impl<'s> Pass<'s> {
         };
         let elapsed = now_us.saturating_sub(span.read_us);
         span.read_us = span.read_us.max(now_us);
+        self.counted |= self.started_us.is_some();
         match word {
             Word::InFlight => span.flight.in_flight_us += elapsed,
             Word::Released => span.flight.released_us += elapsed,

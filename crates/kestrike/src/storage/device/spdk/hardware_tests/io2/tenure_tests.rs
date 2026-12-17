@@ -29,22 +29,30 @@ pub(super) const TAPE: &str =
 pub(super) const FIRST_US: u64 = 5_000_000;
 pub(super) const STEP_US: u64 = 250;
 
-/// A state directory of the calling case alone, removed at its drop.
-pub(super) struct Dir(PathBuf);
+/// A state directory of the calling case alone, in a root of the case's own that never moves. The root is a directory of mode 0700 that this value makes in the temporary directory, and the state directory is its one child at first: a case that renames the state directory away vacates a name inside that root, which no other user can take, and the drop removes the root, by the root's name, with what stands in it.
+pub(super) struct Dir {
+    root: PathBuf,
+    dir: PathBuf,
+}
 
 impl Dir {
     pub(super) fn new() -> Self {
-        Self(crate::scratch::own_dir(&std::env::temp_dir(), "io2", 0o700))
+        use std::os::unix::fs::DirBuilderExt;
+        let root = crate::scratch::own_dir(&std::env::temp_dir(), "io2", 0o700);
+        let dir = root.join("state");
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+        made.expect("the state directory in the case's root");
+        Self { root, dir }
     }
 
     pub(super) fn path(&self) -> &Path {
-        &self.0
+        &self.dir
     }
 }
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        let removed = std::fs::remove_dir_all(&self.0);
+        let removed = std::fs::remove_dir_all(&self.root);
         if !std::thread::panicking() {
             removed.unwrap();
         }
@@ -1649,6 +1657,84 @@ fn a_stand_that_replaces_its_lock_behind_the_admission_cuts_the_tenure_ahead_of_
         return;
     }
     panic!("premise: in no run of sixteen did the stand's descriptor take the released number");
+}
+
+/// A stand over a simulated rig that states the owner lock of one directory at the first ask and the owner lock of another at every later ask, and names each stretch and each draw it is asked for in `calls`.
+struct Changing<'a> {
+    sim: Sim<'a>,
+    locks: [OwnerLock; 2],
+    asked: Cell<u32>,
+    calls: Vec<&'static str>,
+}
+
+impl<'a> Stand<'a> for Changing<'a> {
+    fn lock(&self) -> Option<&OwnerLock> {
+        let asked = self.asked.replace(self.asked.get() + 1);
+        Some(&self.locks[usize::from(asked > 0)])
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        arm: &mut Arm<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        self.calls.push(match stretch {
+            Stretch::Zero => "zero",
+            Stretch::Serve => "serve",
+        });
+        arm.stretch(&mut self.sim, stretch)
+    }
+
+    fn draw(&mut self) -> Result<(), Cut> {
+        self.calls.push("draw");
+        Ok(())
+    }
+}
+
+/// The tenure reads the directory it admits and the numbers it holds its stand's lock to from one lock, at one ask of the stand. A stand that states the lock of the admitted directory at that ask and the lock of another directory from then on is cut ahead of the zeroing, by the words of a lock that does not hold the admitted directory: it is asked for no stretch and no draw, and the other directory, furnished as a cell's, keeps every entry and byte.
+#[test]
+fn a_stand_that_states_another_lock_behind_the_admission_s_read_is_cut_ahead_of_the_zeroing() {
+    let plan = plan();
+    let (dir, elsewhere) = (Dir::new(), Dir::new());
+    furnished(elsewhere.path(), "another cell");
+    let locks = [dir.path(), elsewhere.path()].map(|path| OwnerLock::acquire(path).unwrap());
+    let before = entries(elsewhere.path());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Changing {
+        sim: Sim::shaped(&arena, &plan.shape),
+        locks,
+        asked: Cell::new(0),
+        calls: Vec::new(),
+    };
+    let ran = clocked(&mut stand, &plan, dir.path(), &Cell::new(FIRST_US));
+    assert_eq!(ran.cut, Some(Cut::new(UNHELD)));
+    assert!(stand.calls.is_empty(), "{:?}", stand.calls);
+    assert!(ran.open.is_none() && ran.spans.is_empty());
+    assert_eq!(entries(elsewhere.path()), before, "the other directory");
+    assert!(before.len() >= 3, "premise: a furnished directory");
+}
+
+/// A case's state directory stands in a root of the case's own, of mode 0700, in the temporary directory, so a case that moves the directory away vacates a name that no other user can take. The drop removes that root by its name: with the state directory moved into another case's root, the first root goes and the moved directory stays where it was put.
+#[test]
+fn a_case_s_state_directory_stands_in_a_root_of_its_own_that_the_drop_removes() {
+    use std::os::unix::fs::MetadataExt;
+    let (dir, park) = (Dir::new(), Dir::new());
+    let state = dir.path().to_owned();
+    let root = state.parent().expect("a root").to_owned();
+    let shared = std::env::temp_dir();
+    assert_eq!(root.parent(), Some(shared.as_path()), "the root's place");
+    for own in [&root, &state] {
+        let meta = std::fs::symlink_metadata(own).unwrap();
+        assert!(meta.is_dir() && meta.mode() & 0o7777 == 0o700, "{own:?}");
+    }
+    assert_ne!(park.path().parent(), Some(root.as_path()), "a root each");
+    let moved = park.path().join("held");
+    std::fs::write(state.join("kept"), "the case's\n").unwrap();
+    std::fs::rename(&state, &moved).unwrap();
+    drop(dir);
+    assert!(!root.exists(), "the root is removed with the name vacated");
+    let kept = std::fs::read_to_string(moved.join("kept")).unwrap();
+    assert_eq!(kept, "the case's\n", "the directory that was moved away");
 }
 
 /// A span holds where the pass stood in flight for 95 percent of it or more and released for none of it, and a span of no length holds no share: it is not held, where a span of one microsecond with the pass in flight for that microsecond and released for none is.
