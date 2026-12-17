@@ -12,7 +12,7 @@ use super::super::cell::phases::{Bench, Plan, Runner, Stretch as Phase, five_pha
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Tape;
 use super::cell_form::{agreed, tenures};
-use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, TWO_ADMITTED, Volume, tenured};
+use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, TWO_ADMITTED, UNREAD, Volume, tenured};
 use super::tenure::{Stand, admitted, captured, held_form, held_path, identity};
 use super::tenure_tests::{
     Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, entries, furnished, plan, swapped, zeroed,
@@ -166,7 +166,7 @@ impl Steps for Locking {
     }
 }
 
-/// The tenure runs only in the directory the run was admitted in. With the admitted directory parked and another private directory at its name, which holds a kept store of its own, the lock the tenure's bind takes by that name holds the other directory, and the tenure is refused directly behind the bind: no stop mark is lodged, no store recovered, `run` is not called, no lock goes into custody, and that directory keeps every entry and byte. A run whose admitted directory was not read is refused the same way.
+/// The tenure runs only in the directory the run was admitted in. With the admitted directory parked and another private directory at its name, which holds a kept store of its own, the lock the tenure's bind takes by that name holds the other directory, and the tenure is refused directly behind the bind: no stop mark is lodged, no store recovered, `run` is not called, no lock goes into custody, and that directory keeps every entry and byte. A run whose admitted directory was not read is refused by its own words.
 #[test]
 fn the_tenure_is_refused_where_its_lock_holds_another_directory_than_the_admitted_one() {
     const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
@@ -196,19 +196,63 @@ fn the_tenure_is_refused_where_its_lock_holds_another_directory_than_the_admitte
         "premise: the admitted directory was read"
     );
     assert_eq!(elsewhere.as_deref(), Some(ELSEWHERE));
-    assert_eq!(unread.as_deref(), Some(ELSEWHERE));
+    assert_eq!(unread.as_deref(), Some(UNREAD));
     assert!(ran == 0 && custody.is_none() && io.is_none());
     assert_eq!(at_path, before, "the directory at the name");
 }
 
-/// A tenure whose admitted directory was not read is refused in the admitted directory itself. The cell's values of such a tenure hold no numbers of that directory, zeros over a cell that has a member for them, and the tenure takes the same unread numbers as its own argument: it is refused directly behind its bind, ahead of every step that takes those values. No stop mark is lodged, no store is recovered, `run` is not called, no lock goes into custody, and the directory keeps every entry and byte.
+/// The steps of a kind that a tenure asks for nothing: each of them ends the case.
+struct Unasked;
+
+impl Reads for Unasked {
+    fn host(&self) -> &Host {
+        unreachable!("a tenure reads no host")
+    }
+
+    fn held(&self, _: &OwnerLock, _: (&str, &str)) -> Result<Option<(Recorded, bool)>, String> {
+        unreachable!("a tenure reads no record")
+    }
+
+    fn resolved(&self, _: &str) -> Result<Resolved, String> {
+        unreachable!("a tenure resolves no serial")
+    }
+}
+
+impl Steps for Unasked {
+    fn attached(&self, _: &str) -> Result<(), String> {
+        unreachable!("a tenure attaches no kind")
+    }
+
+    fn state_dir(&self) -> &Path {
+        unreachable!("a tenure is handed its state directory")
+    }
+
+    fn bind(&self, _: &str, _: &Manifest, _: bool) -> Result<Option<Recorded>, Unbound> {
+        unreachable!("a tenure binds nothing")
+    }
+
+    fn bound(
+        &self,
+        _: &Path,
+        _: &Recorded,
+        _: &str,
+        _: Option<Cpus>,
+    ) -> Result<(OwnerLock, crate::native::Environment), Untenured> {
+        unreachable!("a tenure with no admitted directory asks for no lock")
+    }
+
+    fn release(&self, _: &str, _: Option<&Recorded>, _: Left<'_>) -> Result<Recorded, String> {
+        unreachable!("a tenure releases nothing")
+    }
+}
+
+/// A tenure whose admitted directory was not read is refused ahead of its bind, by its own words. The cell's values of such a tenure hold no numbers of that directory, zeros over a cell that has a member for them, and the tenure takes the same unread numbers as its own argument: the kind's steps are asked for nothing, so no owner lock is taken and no entry of a bind is made, no stop mark is lodged, no store is recovered, `run` is not called, no lock goes into custody, and the directory keeps every entry and byte.
 #[test]
 fn a_tenure_whose_admitted_directory_was_not_read_is_refused_ahead_of_every_step() {
     const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
     let (plan, dir) = (plan(), Dir::new());
     furnished(dir.path(), "the admitted cell");
     assert_eq!(keep_store(dir.path()), Ok(()));
-    let read = identity(&OwnerLock::acquire(dir.path()).unwrap());
     let before = entries(dir.path());
     let (binding, _) = Record::sample().standing(Check::Current).unwrap();
     let scope = (plan.run.as_str(), 1);
@@ -220,19 +264,20 @@ fn a_tenure_whose_admitted_directory_was_not_read_is_refused_ahead_of_every_step
         scope,
         u64::MAX,
         BOOT,
-        &Locking,
+        &Unasked,
     );
     let (mut io, mut custody, mut ran) = (None, None, 0);
     let ended = tenured(&of, &mut io, &mut custody, None, |_| ran += 1, |_| None);
     let refused = ended.err().map(|refused| refused.why().to_owned());
+    assert_eq!(refused.as_deref(), Some(UNREAD));
+    assert!(ran == 0 && custody.is_none() && io.is_none());
+    assert_eq!(entries(dir.path()), before, "the admitted directory");
+    assert!(dir.path().join(KEPT).exists(), "the kept store stays aside");
+    let read = identity(&OwnerLock::acquire(dir.path()).unwrap());
     assert!(
         read.is_some(),
         "premise: the directory's numbers can be read"
     );
-    assert_eq!(refused.as_deref(), Some(ELSEWHERE));
-    assert!(ran == 0 && custody.is_none() && io.is_none());
-    assert_eq!(entries(dir.path()), before, "the admitted directory");
-    assert!(dir.path().join(KEPT).exists(), "the kept store stays aside");
 }
 
 /// The tenure is held to one admitted directory. The cell's values of a tenure can state the admitted directory beside the numbers the tenure is asked with, and the two could differ: values built for one directory, and a tenure asked for at another directory's path with that directory's numbers, which the lock taken by the path would match. Where the cell's values hold the numbers, such a tenure is refused ahead of its bind, by its own words: the kind's steps are asked for no lock, `run` is not called, no lock goes into custody, and both directories keep every entry and byte. The form for a cell whose values hold no numbers agrees with every numbers, and there the tenure is held to the numbers it is asked with alone.

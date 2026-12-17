@@ -6,7 +6,7 @@ use super::super::cell::binding::Recorded;
 use super::super::cell::measure::{Steps, Tenures};
 use super::super::cell::owner::Shape;
 
-/// The cell's values of a tenure in the state directory `state`. `admitted` holds the device and inode numbers of the directory the run was admitted in, or `None` where they could not be read, and the start commit's cell has no member for them. `stand::tenured` takes the same numbers as its own argument and refuses a tenure whose lock holds another directory, or whose numbers were not read, directly behind its bind: over this cell that hold is the only one. The numbers name the admitted directory only while their reader holds a descriptor of that directory open, from the read to the tenure's comparison of its lock with them: the numbers of a directory that was removed can pass to another.
+/// The cell's values of a tenure in the state directory `state`. `admitted` holds the device and inode numbers of the directory the run was admitted in, or `None` where they could not be read, and the start commit's cell has no member for them. `stand::tenured` takes the same numbers as its own argument and refuses a tenure whose numbers were not read ahead of its bind, and one whose lock holds another directory directly behind it: over this cell that hold is the only one. The numbers name the admitted directory only while their reader holds a descriptor of that directory open, from the read to the tenure's comparison of its lock with them: the numbers of a directory that was removed can pass to another.
 pub(super) fn tenures<'t>(
     (state, admitted): (&'t Path, Option<(u64, u64)>),
     binding: &'t Recorded,
