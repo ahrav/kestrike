@@ -2909,6 +2909,150 @@ pub(crate) mod tests {
         WARM_LOADS, arm_warm, fill_2, pairs, publish_2, warm_load,
     };
 
+    thread_local! {
+        /// The control of the device [`relaunch_keeping_the_tenures_control`] kept from the tenure between two incarnations, with the count of events the device had logged by then.
+        static TENURE: std::cell::RefCell<Option<(crate::storage::owner_fixture::SimControl, u64)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Relaunches the closed owner warm behind a tenure with no owner, as
+    /// `relaunch_through_expired` does, whose body leaves a fill's write
+    /// pending at the tenure's device, free to run, keeps the device's
+    /// control in [`TENURE`] and, with `unwinds`, panics. The tenure's
+    /// device stands over the arena `loaded_over` owns, which that call
+    /// unmaps as it returns or unwinds; the unwind is caught as it leaves
+    /// `loaded_over`, so the relaunch goes on behind it.
+    fn relaunch_keeping(world: &mut Mixed<'_, '_, '_>, now: u64, unwinds: bool) -> u64 {
+        use crate::storage::device::sim::Stage;
+        use crate::storage::owner_fixture::{reserve, writes_logged_from};
+        use crate::storage::volume_fixture::receive_all;
+
+        use super::{
+            DEADLINE_READ, LOADED_OPEN, RELAUNCHED, SECOND_I64, SECOND_NS, UNRECORDED, bumped,
+            load_clock, loaded_over, premised, warm_state,
+        };
+
+        let first = load_clock(
+            world,
+            -(6 * SECOND_I64 / 10),
+            100 * SECOND_NS + SECOND_NS / 10,
+        );
+        let second = load_clock(world, -(5 * SECOND_I64 / 10), SUCCESSOR_TICK);
+        let (Some(first), Some(second)) = (first, second) else {
+            return premised(world, false, DEADLINE_READ);
+        };
+        let (Some(tenure), Some(successor)) = (bumped(world), bumped(world)) else {
+            return premised(world, false, RELAUNCHED);
+        };
+        let layout = warm_state(world).layout;
+        let named = (&successor.0, layout, successor.1);
+        let (loaded, ()) = world.relaunch_warm_after(now, (named, second), None, |media| {
+            let named = (&tenure.0, layout, tenure.1);
+            let load = || {
+                loaded_over(
+                    media,
+                    named,
+                    (Some(first), None),
+                    None,
+                    |storage, device| {
+                        let mut fill =
+                            reserve(storage, &super::key(3), 0, UNRECORDED.len()).expect("a fill");
+                        let from = device.control.logged();
+                        receive_all(
+                            &mut fill,
+                            &mut device.volume,
+                            &device.control,
+                            &UNRECORDED,
+                            4096,
+                        );
+                        let writes = writes_logged_from(&device.control, from);
+                        let ready = device.control.ready(Stage::Execute);
+                        assert!(
+                            !writes.is_empty() && writes.iter().all(|write| ready.contains(write)),
+                            "the fill's write is pending at the tenure's device and free to run"
+                        );
+                        let kept = (device.control.clone(), device.control.logged());
+                        TENURE.with(|cell| *cell.borrow_mut() = Some(kept));
+                        assert!(
+                            !unwinds,
+                            "a tenure body that unwinds with a write pending at its device"
+                        );
+                    },
+                )
+            };
+            let ran = crate::sim::unwind::caught(load);
+            assert_eq!(ran.is_err(), unwinds, "the tenure's body unwound: {ran:?}");
+        });
+        premised(
+            world,
+            loaded == crate::storage::MetadataOutcome::Open,
+            LOADED_OPEN,
+        )
+    }
+
+    fn relaunch_keeping_the_tenures_control(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_keeping(world, now, false)
+    }
+
+    fn relaunch_keeping_an_unwound_tenures_control(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_keeping(world, now, true)
+    }
+
+    /// The control of the device of a tenure between two incarnations,
+    /// kept past `loaded_over`, holds no pending command, whether the
+    /// tenure's body returned or unwound. `loaded_over` owns the arena the
+    /// tenure's device attaches over and unmaps it as it ends, ahead of the
+    /// next incarnation's attach: its own controls drop the device's
+    /// pending write first, running none.
+    #[test]
+    fn a_tenures_control_kept_past_its_load_holds_no_pending_command() {
+        use super::super::super::super::put_tests::dropped_unrun;
+        use super::super::tests::ended;
+        use super::{close_first, pass_ready, publish_pass, relaunchable, start_pass};
+
+        const fn keeping(relaunch: Step) -> [Step; 8] {
+            [
+                step("arm", always, arm_warm),
+                step("fill-2", always, fill_2),
+                step("publish-2", fill_written, publish_2),
+                step("start-pass", always, start_pass),
+                step("publish-pass", pass_ready, publish_pass),
+                step("close-owner", always, close_first),
+                relaunch,
+                JUDGE,
+            ]
+        }
+        const RETURNING: [Step; 8] = keeping(step(
+            "relaunch-keeping",
+            relaunchable,
+            relaunch_keeping_the_tenures_control,
+        ));
+        const UNWINDING: [Step; 8] = keeping(step(
+            "relaunch-unwound",
+            relaunchable,
+            relaunch_keeping_an_unwound_tenures_control,
+        ));
+        static RETURNS: History = warm_load(
+            "wl4-tenure-control-kept",
+            &RETURNING,
+            &[ADMITTED, KEY_2],
+            Expect::Pass,
+        );
+        static UNWINDS: History = warm_load(
+            "wl4-unwound-tenure-control-kept",
+            &UNWINDING,
+            &[ADMITTED, KEY_2],
+            Expect::Pass,
+        );
+        for history in [&RETURNS, &UNWINDS] {
+            TENURE.with(|cell| cell.borrow_mut().take());
+            let _ = ended(history, ROOTS[0]);
+            let kept = TENURE.with(|cell| cell.borrow_mut().take());
+            let kept = kept.expect("the tenure's load ended Open and its body kept the control");
+            dropped_unrun(&kept);
+        }
+    }
+
     /// The roots the seeded tests pin.
     const ROOTS: [u64; 3] = [1, 2, 4_302_617_955_180_736_441];
 
