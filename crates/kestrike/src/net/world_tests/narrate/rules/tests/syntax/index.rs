@@ -3607,8 +3607,14 @@ impl Index {
                             self.is_failure_impl,
                             in_import || after_use,
                         ) || definition && word == "Self" && self_violation(tail);
+                        // A `use` of the tokens can bind `include` under
+                        // the name that follows `as`.
+                        let renamed = matches!(tail, [TokenTree::Ident(keyword), rest @ ..]
+                            if keyword == "as"
+                                && !matches!(rest.first(), Some(TokenTree::Ident(alias)) if name(alias) == "include"));
                         if word == "include"
-                            && matches!(tail.first(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
+                            && (renamed
+                                || matches!(tail.first(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!'))
                         {
                             self.error(
                                 ident.span(),

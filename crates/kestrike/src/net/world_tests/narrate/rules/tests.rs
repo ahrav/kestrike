@@ -8041,6 +8041,27 @@ fn a_renamed_include_fails_the_scan() {
     }
 }
 
+#[test]
+fn a_macro_whose_tokens_rename_include_fails_the_scan() {
+    let hidden = ("hidden.rs", "{ Failure::Violation(0, \"uncataloged\"); }");
+    let scan = |definition: &str, prune: bool| {
+        let root = format!(
+            "{definition}\n#[cfg(any())] mod hidden;\npub fn run() {{ bind!(); inc!(\"hidden.rs\"); }}"
+        );
+        ast_fixture(&[("lib.rs", &root), hidden], prune).scan()
+    };
+    for definition in [
+        "macro_rules! bind { () => { use ::core::include as inc; }; }",
+        "macro_rules! bind { () => { use ::core::{include as inc}; }; }",
+    ] {
+        for prune in [false, true] {
+            assert_ast_refusal(&scan(definition, prune), "opaque bind can hide an include");
+        }
+    }
+    let other = "macro_rules! bind { () => { use ::core::concat as inc; }; }";
+    assert_ast_rules(scan(other, false), &[]);
+}
+
 /// A trait's default method stands in the trait, outside the module's free
 /// functions, so a bare call of its name beside it fails the scan.
 #[test]
