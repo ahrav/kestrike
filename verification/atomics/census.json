@@ -55,18 +55,24 @@
     {
       "surface": "native/env once-election",
       "path": "crates/kestrike/src/native/env.rs",
-      "operations": ["if steps.latch().swap(true, Ordering::AcqRel) { return Err(EnvError::AlreadyInitialized); }"],
+      "operations": [
+        "(!latch.swap(true, Ordering::AcqRel)).then(|| Self { latch })",
+        "self.latch.store(false, Ordering::Release);"
+      ],
       "writers": [
-        {"fn": "initialize_with", "actor": "every caller of Environment::initialize, on any thread", "evidence": "pub fn initialize(config: &EnvConfig<'_>) -> Result<Self, EnvError> { Self::initialize_with(config, &mut Native) }"}
+        {"fn": "take", "actor": "every caller of Environment::initialize, which reserves the latch itself, on any thread", "evidence": "pub fn initialize(config: &EnvConfig<'_>) -> Result<Self, EnvError> { Self::initialize_with(config, &mut Native, None, None) }"},
+        {"fn": "take", "actor": "every start of the bring-up, which reserves the latch ahead of its arena, on any thread", "evidence": "pub(crate) fn reserve() -> Option<Reservation<'static>> { Reservation::take(&INITIALIZED) }"},
+        {"fn": "drop", "actor": "the holder of a reservation that no initialization spent, on its own thread", "evidence": "impl Drop for Reservation<'_> { fn drop(&mut self) { self.latch.store(false, Ordering::Release); } }"}
       ],
       "writers_at_once": "many",
       "disposition": "covered",
       "checks": [
         "native::env::init_tests::concurrent_entrants_elect_one_native_initializer",
-        "native::env::init_tests::every_initialization_branch_latches_once_and_finalizes_in_reverse"
+        "native::env::init_tests::every_initialization_branch_latches_once_and_finalizes_in_reverse",
+        "native::env::init_tests::a_reservation_holds_the_latch_until_it_is_spent_or_dropped"
       ],
       "witness": {"check": "native::env::init_tests::concurrent_entrants_elect_one_native_initializer", "test": "native::env::init_tests::concurrent_entrants_elect_one_native_initializer", "kind": "state", "observes": "assert_eq!(winners.len(), 1, \"one entrant wins the latch\");"},
-      "argument": "One AcqRel swap elects the native initializer; every later or racing entrant refuses before any native step, and a failed initialization keeps the latch set. The concurrent test is a scheduling witness: eight entrants released by one barrier, so the swap's atomicity, not the schedule, carries the election claim. The latch records the election and publishes no completed initialization. Log capture is a separate surface."
+      "argument": "One AcqRel swap, taken by a reservation, elects the native initializer; every later or racing entrant refuses before any native step, and a failed initialization keeps the latch set. An initialization takes its reservation itself once its configuration checks pass and spends it at once; a start of the bring-up takes it ahead of its arena and hands it to the environment's stage, which spends it. The one clear is the drop of a reservation that no initialization spent: its holder alone can reach it, no native step ran under it, and while it lived the set latch refused every other entrant, so the clear returns the election to a process that started nothing. Every take holds the mutex LATCHING across its swap, so takes run one at a time: the concurrent test, eight entrants released by one barrier, shows the election among takes that mutex serializes and does not isolate the swap's atomicity. The clear in the reservation's drop is the one write outside that mutex, and it is sound because the swap is one atomic read-modify-write: a take the set latch refuses writes back the value it read, so it cannot undo a clear that lands beside it, and a take that reads the cleared latch is a new election. No listed check races a take against that clear, which rests on this argument alone. The latch records the election and publishes no completed initialization. Log capture is a separate surface."
     },
     {
       "surface": "native/registration issuance counter",

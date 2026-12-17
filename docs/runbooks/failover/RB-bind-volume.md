@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 9 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -416,7 +416,31 @@ What the read does not see:
   and this step again, with the same `--other-state-dir` arguments, once the other owner's operation has
   ended, as that owner's operator confirms when its `kestrike-bind` command returns. Where no bind or release
   of that owner was running, where its end is not confirmed within `{bind_wait}`, or where the refusal stays,
-  escalate to `{escalation_owner}` with the output. Any other refusal, or a failed driver
+  escalate to `{escalation_owner}` with the output.
+  `kestrike-bind: Lock(Kind(WouldBlock))`:
+  another holder has a lock the tool takes. The first is the lock of `{bind_state_dir}`, the file
+  `bind.lock` in that directory, which a bind and a release take ahead of their checks of the devices and
+  of every driver write: a bind or a release of
+  this owner that still runs holds it, and so does a hosted client started with this directory's mappings
+  file, which keeps the lock until its process exits. Read its holder:
+  `grep ":$(stat -c %i {bind_state_dir}/bind.lock) " /proc/locks` prints a line
+  `FLOCK  ADVISORY  WRITE <pid>` for each lock on a file of that inode number; where it prints more than
+  one, the lines differ in the device, the two hexadecimal numbers ahead of the inode. `<pid>` is the
+  process that took the lock, and an open file it passed to another process keeps the lock after it has
+  ended. Where the holder is a bind or a release, wait for its return; where it is a client, stop the
+  client by its unit; then run step 2 and this step again. Where the lock is held with no client up and no
+  bind or release running, do not remove or replace `bind.lock`: the next command would then lock a new
+  file while the holder keeps the old one. Escalate to `{escalation_owner}` with the line and the output of
+  `ls -ln {bind_state_dir}/bind.lock` and `ps -o pid,user,lstart,args -p <pid>`. Where the read prints no
+  line, the held lock is not this directory's: escalate to `{escalation_owner}` with the output.
+  `kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: <n>, directory: <m> } })`:
+  the file `bind.lock` of `{bind_state_dir}` belongs to user `<n>` and the directory to user `<m>`. The
+  tool takes only a lock file that its directory's owner owns, whoever runs it; it took no lock, and the
+  refusal comes ahead of the checks of the devices and of every driver write. Escalate to `{escalation_owner}` with the output of
+  `ls -lnd {bind_state_dir} {bind_state_dir}/bind.lock`.
+  The tool makes `bind.lock` with mode `0600`. A lock file that an earlier build left at a wider mode, as
+  `-rw-r--r--`, refuses nothing: the first bind, release or client start that takes the lock sets it to
+  `-rw-------` and goes on. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
   Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
   attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands:
@@ -452,5 +476,7 @@ What the read does not see:
   any restore, for the cause the Deviation states: run it again with the same `--other-state-dir` arguments
   once the other owner's operation has ended, as that owner's operator confirms when its `kestrike-bind`
   command returns. Where no bind or release of that owner was running, where its end is not confirmed within
-  `{bind_wait}`, or where the refusal stays, escalate to `{escalation_owner}` with the output.
+  `{bind_wait}`, or where the refusal stays, escalate to `{escalation_owner}` with the output. A release
+  that prints one of the two refusals the Deviation states for the lock of `{bind_state_dir}` refused ahead
+  of every restore, and follows what the Deviation says for it.
 - **Evidence:** the tool's output and exit status, and the `driver` link read after it.

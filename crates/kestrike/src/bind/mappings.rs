@@ -724,7 +724,21 @@ impl Mappings {
     /// `read_in` resolves `name` relative to the held directory even if its path now names a different
     /// directory.
     pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Self, MappingsError> {
-        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, |_| true)
+        Self::read_in_where(directory, name, |_| true)
+    }
+
+    /// [`read_in`](Self::read_in) where `accept` admits the metadata of the file the read opened: the bytes
+    /// decoded are those of the descriptor `accept` judged, whatever file the entry names by then.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`read_in`](Self::read_in), and `Io` of kind `InvalidData` for metadata `accept` refuses.
+    pub(crate) fn read_in_where(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, MappingsError> {
+        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, accept)
             .map_err(MappingsError::Io)?;
         Self::decoded(bytes)
     }

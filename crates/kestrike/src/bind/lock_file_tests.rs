@@ -1,0 +1,122 @@
+//! The owner lock's file is its directory's owner's alone, and a held lock refuses with one text.
+//!
+//! - LOCK-FILE: `OwnerLock::acquire` makes `bind.lock` with mode `0o600`, refuses on the descriptor it opened
+//!   a lock file whose owner is another user than the opened directory's, and sets the mode of a lock file it
+//!   holds to `0o600` where it reads another, so a lock file a wider mode was left on is taken and tightened.
+//! - A second `OwnerLock::acquire` of a directory whose lock is held ends with an error of the bare kind
+//!   `WouldBlock`, which `BindError::Lock` displays as `Lock(Kind(WouldBlock))`.
+//!
+//! Each case reads what `acquire` did into values, removes its scratch directory, and asserts afterwards. Each is
+//! a live member of the fixtures' count for as long as it runs, so no case of this process spawns a child
+//! meanwhile: a child holds the open lock file, and with it the lock, from its fork to its `exec`.
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use super::binder::BindError;
+use super::fixture::{Live, euid, temp_base};
+use super::lock::{LockOwnerRefusal, OwnerLock};
+
+fn scratch(name: &str) -> PathBuf {
+    crate::scratch::own_dir(&temp_base(), &format!("lock-file-{name}"), 0o700)
+}
+
+/// The permission bits of `dir`'s `bind.lock`.
+fn mode(dir: &Path) -> u32 {
+    fs::metadata(dir.join("bind.lock")).unwrap().mode() & 0o7777
+}
+
+/// A lock file an acquisition makes reads mode `0o600`, and keeps it over a second acquisition.
+#[test]
+fn a_new_lock_file_reads_mode_0600() {
+    let dir = scratch("new");
+    let _live = Live::enter();
+    let first = OwnerLock::acquire(&dir).map(drop).map(|()| mode(&dir));
+    let second = OwnerLock::acquire(&dir).map(drop).map(|()| mode(&dir));
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(first.unwrap(), 0o600, "the lock file as made");
+    assert_eq!(second.unwrap(), 0o600, "the lock file as found");
+}
+
+/// A lock file whose owner is another user than the one it is held to is refused with `LockOwnerRefusal`,
+/// which names both users, and the refused call takes no lock: the file's lock is free behind it. The lock
+/// file here is this user's, held to the next user ID. Where this user may give the file to that user, as
+/// root may, the case also does so and acquires as `acquire` does, against the directory's own owner.
+#[test]
+fn a_lock_file_of_another_owner_is_refused_with_its_own_error() {
+    let dir = scratch("owner");
+    let _live = Live::enter();
+    drop(OwnerLock::acquire(&dir).unwrap());
+    let own = euid();
+    let other = own.wrapping_add(1);
+    let refused = OwnerLock::acquire_expecting_owner(&dir, other).map(drop);
+    let refusal = refused.as_ref().err().and_then(LockOwnerRefusal::of);
+    let kind = refused.as_ref().err().map(io::Error::kind);
+    let free = OwnerLock::acquire(&dir).map(drop);
+    let given = std::os::unix::fs::chown(dir.join("bind.lock"), Some(other), None).is_ok();
+    let chowned = given.then(|| {
+        let refused = OwnerLock::acquire(&dir).map(drop);
+        refused.as_ref().err().and_then(LockOwnerRefusal::of)
+    });
+    let _ = fs::remove_dir_all(&dir);
+    let expected = LockOwnerRefusal {
+        owner: own,
+        directory: other,
+    };
+    assert_eq!(refusal, Some(expected), "{refused:?}");
+    assert_eq!(kind, Some(io::ErrorKind::PermissionDenied));
+    free.expect("the refused call left the lock free");
+    if let Some(chowned) = chowned {
+        let expected = LockOwnerRefusal {
+            owner: other,
+            directory: own,
+        };
+        assert_eq!(chowned, Some(expected), "a lock file given to another user");
+    }
+}
+
+/// While one acquisition holds a state directory's lock, a second is refused, and `BindError::Lock` over that
+/// refusal displays as `Lock(Kind(WouldBlock))`. `kestrike-bind` prints a refused bind or release as
+/// `kestrike-bind: ` and that display, so this is the text an operator matches for a held lock. The lock is
+/// free once its holder lets go.
+#[test]
+fn a_second_acquisition_of_a_held_lock_displays_as_the_bare_kind_would_block() {
+    let dir = scratch("held");
+    let _live = Live::enter();
+    let first = OwnerLock::acquire(&dir);
+    let second = OwnerLock::acquire(&dir).map(drop).map_err(BindError::Lock);
+    let held = first.map(drop);
+    let free = OwnerLock::acquire(&dir).map(drop);
+    let _ = fs::remove_dir_all(&dir);
+    held.expect("the premise: the first acquisition holds the lock");
+    let refused = second.expect_err("a held lock refuses a second acquisition");
+    assert_eq!(refused.to_string(), "Lock(Kind(WouldBlock))");
+    free.expect("the lock is free once its holder let go");
+}
+
+/// A lock file of the directory's owner that stands at a wider mode, here `0o644` and `0o666`, is taken, and
+/// reads `0o600` once the acquisition holds it.
+#[test]
+fn a_lock_file_left_at_a_wider_mode_is_taken_and_tightened() {
+    let dir = scratch("wider");
+    let _live = Live::enter();
+    let entry = dir.join("bind.lock");
+    let taken: Vec<_> = [0o644, 0o666]
+        .into_iter()
+        .map(|wide| {
+            let _ = fs::remove_file(&entry);
+            fs::write(&entry, b"").unwrap();
+            fs::set_permissions(&entry, fs::Permissions::from_mode(wide)).unwrap();
+            let stood = mode(&dir);
+            let held = OwnerLock::acquire(&dir).map(|lock| (mode(&dir), lock));
+            (wide, stood, held.map(|(tightened, _)| tightened))
+        })
+        .collect();
+    let _ = fs::remove_dir_all(&dir);
+    for (wide, stood, tightened) in taken {
+        assert_eq!(stood, wide, "the premise: the lock file stood at {wide:o}");
+        assert_eq!(tightened.unwrap(), 0o600, "a lock file left at {wide:o}");
+    }
+}
