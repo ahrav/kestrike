@@ -12,7 +12,7 @@ use kestrike_tools::text::Text;
 use self::fixture::{Fixture, Output, witness_lines};
 use crate::rust_lane::cancel::cancel;
 use crate::rust_lane::receipt::{credit, items, member, parsed, string, words};
-use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
+use crate::rust_lane_workflows::workflow::checkout_lane_commands;
 
 const LANES: [&str; 4] = ["long-run", "campaigns", "search", "search-nightly"];
 
@@ -242,7 +242,7 @@ fn a_qualified_lane_refuses_a_zero_selection_an_interruption_a_missing_summary_a
 
 #[test]
 fn a_cancelled_qualified_step_leaves_no_process_and_keeps_its_first_artifacts() {
-    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)));
+    let commands = checkout_lane_commands();
     for job in LANES {
         let fixture = Fixture::new(job);
         let lane = &fixture.lane;
