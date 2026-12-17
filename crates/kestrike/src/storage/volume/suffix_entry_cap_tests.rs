@@ -1619,10 +1619,12 @@ struct Placement {
     block: u64,
     /// Step 4: the durable prefix behind that service; every block of the tenure below it is durable.
     prefix: u64,
-    /// The write commands the device had accepted: at the suffix's open, ahead of the wait for its blocks to land,
-    /// at the close, behind step 4's slot service and at the crash.
+    /// The write commands the device had accepted: at the suffix's open, where the log holds no record and the
+    /// helper's wait for the suffix's blocks therefore ticks nothing, at the close, behind step 4's slot service and
+    /// at the crash.
     writes: [usize; 4],
-    /// Step 5: the extents the builder's sequence listed, first unit and unit count each.
+    /// Step 5: the extents the builder's sequence listed, first unit and unit count each. The helper holds their
+    /// units to the units that left the allocator's free set across the placement.
     placed: Vec<(u64, u32)>,
     /// Step 6: how the shard hold answered the placement, `Ok` for a grant, whose fill the history aborts.
     hold: Result<(), FillReserveError>,
@@ -1648,6 +1650,13 @@ fn listed(storage: &Storage<TestPlatform>, slot: usize) -> Vec<(u64, u32)> {
     listed
 }
 
+/// The units of the allocator's free set, read under one pool hold.
+fn free_set(storage: &Storage<TestPlatform>) -> std::collections::BTreeSet<u64> {
+    (crate::storage::boundary_tests::free_runs(storage).into_iter())
+        .flat_map(|(at, len)| at..at + len)
+        .collect()
+}
+
 /// The placement history, on the storage with a sequence arena. Its property is the closed case of
 /// EXCLUSION-BEFORE-REUSE of the `storage` module, for the one claim that the close does not refuse under the pool
 /// gate: after a pool-gate holder observes the close, service returns held slots, and no write of the tenure
@@ -1671,8 +1680,9 @@ fn listed(storage: &Storage<TestPlatform>, slot: usize) -> Vec<(u64, u32)> {
 /// 8. A successor loads warm over the same media and store double, on the storage with a sequence arena, and
 ///    looks the entry and the bystander up.
 ///
-/// The helper asserts the premises of steps 1 to 3, that step 5 places both extents, and the premises of the crash
-/// and of the successor's load, and returns the values the judgments of steps 4 to 8 read.
+/// The helper asserts the premises of steps 1 to 3, that step 5 places both extents and that the builder's sequence
+/// lists the units the placement took, and the premises of the crash and of the successor's load, and returns the
+/// values the judgments of steps 4 to 8 read.
 fn placement_behind_a_close(plant: bool) -> Placement {
     use crate::storage::attempt_tests::begin;
     use crate::storage::owner_fixture::units_free;
@@ -1763,7 +1773,7 @@ fn placement_behind_a_close(plant: bool) -> Placement {
         ((0, 0), 1, true, head, open),
         "premise: the suffix log holds no record ahead of the removal and one block with a record behind it, \
          its open block, the one open ahead of the removal, whose LSN the position word of the entry's slot \
-         names: queued {queued:?}"
+         names: queued {queued:?}, the removal's result {removed:?}"
     );
     let before = free_units();
     serve(&storage);
@@ -1812,17 +1822,25 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     let prefix = durable(&dev);
     let at_return = writes(&dev.control);
 
-    // Step 5. One call's budget funds both extents.
+    // Step 5. One call's budget funds both extents. The free set is read ahead of the placement and behind it,
+    // and the units that left it are the units the placement took.
+    let free_ahead = free_set(&storage);
     assert_eq!(
         placing.place(&mut budget()),
         Ok(true),
         "premise: behind the close the builder places both extents"
     );
     let placed = listed(&storage, slot);
+    let taken: Vec<u64> = (free_ahead.difference(&free_set(&storage)).copied()).collect();
+    let mut named: Vec<u64> = (placed.iter())
+        .flat_map(|&(at, len)| at..at + u64::from(len))
+        .collect();
+    named.sort_unstable();
     assert_eq!(
-        placed.len(),
-        2,
-        "premise: behind the close the builder's sequence lists both extents: {placed:?}"
+        (placed.len(), named),
+        (2, taken),
+        "premise: behind the close the builder's sequence lists two extents, and the units they name are, each \
+         once, the units the placement took from the allocator's free set: {placed:?}"
     );
 
     // Step 6. A granted fill is aborted, and the judge reports the grant.
@@ -1878,7 +1896,8 @@ fn placement_behind_a_close(plant: bool) -> Placement {
 /// nothing on the volume but the reads of its readiness word and of its durable prefix word, which stage and
 /// submit no command, so the device's count cannot move from there whatever the storage does: its two comparisons
 /// pin that schedule and show that the REMOVE's block reached no device. The first comparison starts at the
-/// suffix's open, so it also fails for a write command the device accepts during the wait for the suffix's blocks.
+/// suffix's open. The opened suffix holds no record, so the helper's wait for its blocks finds the log idle and
+/// ticks nothing, and the volume gets no turn between the count's sample at the open and the wait's end.
 /// Step 8 judges the bystander's bytes ahead of the entry's, and that the successor's lookup found the entry's key
 /// ahead of the entry's bytes, so the control, which expects the message of the entry's bytes, passes only where
 /// the bystander is served and the successor's index holds the entry.
