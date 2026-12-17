@@ -1838,3 +1838,38 @@ fn a_run_whose_pass_ended_early_states_both_texts_and_reads_judged_lines() {
     let stated = (&result["ok"], &result["reason_code"]);
     assert_eq!((exit, stated), (0, (&json!(false), &json!("judged:lines"))));
 }
+
+/// Only records with `exit == 0` and `arms.none.printed == true` require a top-level `samples_sha256` string.
+#[test]
+fn a_record_of_exit_0_with_a_printed_arm_none_beside_a_samples_sha256_that_is_no_text_is_refused() {
+    let dir = holding();
+    let state = dir.path();
+    let whole = whole();
+    let printed = &whole["arms"]["none"]["printed"];
+    assert_eq!((&whole["exit"], printed), (&json!(0), &json!(true)));
+    assert!(whole["samples_sha256"].is_string(), "{whole}");
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record");
+    let null = changed(state, &|record| record["samples_sha256"] = Value::Null);
+    assert_eq!(null, (1, None), "a digest of null");
+    let number = changed(state, &|record| record["samples_sha256"] = 7.into());
+    assert_eq!(number, (1, None), "a digest that is a number");
+    let unstated = changed(state, &|record| {
+        record.as_object_mut().unwrap().remove("samples_sha256");
+    });
+    assert_eq!(unstated, (1, None), "no digest");
+
+    let reads = |reason: &str| (0, Some((json!(false), json!(reason))));
+    let exit = changed(state, &|record| {
+        record["exit"] = 1.into();
+        record["samples_sha256"] = Value::Null;
+    });
+    assert_eq!(exit, reads("judged:cut"), "a record of exit 1");
+    let withheld = changed(state, &|record| {
+        record["samples_sha256"] = Value::Null;
+        record["arms"]["none"] = arm_stated(Some("lines"), &[], Some(&OWED_NONE));
+        record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
+    });
+    assert_eq!(withheld, reads("judged:lines"), "a withheld arm none");
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record once more");
+}

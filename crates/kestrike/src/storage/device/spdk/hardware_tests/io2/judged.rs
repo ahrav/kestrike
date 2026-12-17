@@ -109,6 +109,8 @@ fall short of the printed arm's rule.
 Exit 1 as well, at every exit, for a record whose capture states a pass.ended that is a text beside a cut of
 its own that is null, a pair no run writes, and at exit 0 for a capture arm stated as printed, or as withheld
 with the word share beside no cut of the record, whose capture states a pass.ended that is not null.
+Exit 1 as well for a record of exit 0 that states its arm none as printed beside a samples_sha256 of the
+record's own, outside capture, that is no text: that arm's judge reads a sealed copy of the samples alone.
 Exit 1 as well, at every exit, for a record whose seen contradicts its own members: a flag of true beside a
 targets_sha256 that is not null, beside a figure that is null, or with the id of its line, first-recovered-hit
 or refill-time behind the kind's word and a dot, absent from arms.none.targets; a flag of false beside a
@@ -212,7 +214,7 @@ fn arm<'r>(arms: &'r Value, name: &str) -> Result<Arm<'r>, String> {
     })
 }
 
-/// For exit 0, `consistent` requires null failure marks in [`MARKS`], a string `kernel_read`, and an unsigned integer `measures` at least as large as `max(printed, relayed)`. If `printed > 0`, `verdict` must be null. Under `gets_reported_from_draining`, each of the five phases must have 0 hits.
+/// For exit 0, `consistent` requires null failure marks in [`MARKS`], a string `kernel_read`, and an unsigned integer `measures` at least as large as `max(printed, relayed)`. If `printed > 0`, `verdict` must be null. Under `gets_reported_from_draining`, each of the five phases must have 0 hits. An arm "none" stated as printed requires a string `samples_sha256` at the record's top level.
 fn consistent(record: &Value, printed: u64, relayed: u64) -> Result<(), String> {
     for mark in MARKS {
         let value = match mark {
@@ -239,6 +241,14 @@ fn consistent(record: &Value, printed: u64, relayed: u64) -> Result<(), String> 
     // The cell's merge refuses an exit of 0 beside two more of the record's members: a null read of the kernel node behind the release, and a hit that a phase reported from draining.
     if !stated(record, "kernel_read")?.is_string() {
         return Err("the record states exit 0 with a kernel_read that is no text".to_owned());
+    }
+    // The judge of the arm "none" reads a sealed copy of the run's samples, and the record's top-level `samples_sha256` is that copy's digest.
+    let none = record["arms"]["none"]["printed"] == true;
+    if none && !stated(record, "samples_sha256")?.is_string() {
+        let digest = "a samples_sha256 that is no text";
+        return Err(format!(
+            "the record states exit 0 and its arm none as printed beside {digest}"
+        ));
     }
     let drained = stated(record, "gets_reported_from_draining")?;
     for phase in ["load", "steady", "saturation", "restart", "refill"] {
