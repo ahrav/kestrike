@@ -65,7 +65,7 @@ use crate::failover::records::{Layout, ShardRecord};
 use crate::index::KeyHasher;
 use crate::storage::device::sim::Media;
 use crate::storage::page_coverage::Coverage;
-use crate::storage::warm_sim::{LoadClock, warm_device};
+use crate::storage::warm_sim::LoadClock;
 use crate::storage::{MetadataOutcome, Session, Storage};
 
 use crate::storage::owner_fixture::{
@@ -77,7 +77,7 @@ use super::super::audit::Verdict;
 use super::super::client::Client;
 use super::super::link::{LinkEnd, Net};
 use super::super::owner::OwnerConfig;
-use super::super::put_tests::{SOURCES, Scene, unopened};
+use super::super::put_tests::{Controls, SOURCES, Scene, unopened};
 use super::super::restart::{Disposition, Fresh, Lifecycle, Links, incarnate};
 use super::{Geometry, LINK_TURN_US, Mixed};
 
@@ -201,7 +201,8 @@ impl Mixed<'_, '_, '_> {
     }
 
     /// [`relaunch`](Self::relaunch) whose next incarnation attaches warm
-    /// from the checkpoint `named` names, through [`warm_device`], and
+    /// from the checkpoint `named` names, through
+    /// [`warm_device`](crate::storage::warm_sim::warm_device), and
     /// returns the warm load's outcome, which the installed owner reads
     /// before any later poll. The successor storage's clock reads the
     /// relaunch's tick at the attach. The load checks restored entries
@@ -373,15 +374,18 @@ impl Mixed<'_, '_, '_> {
             let device = match warm {
                 Some((named, clock, coverage)) => {
                     set_clock(fresh.storage, &[Some(tick)]);
-                    let attach =
-                        || warm_device(fresh.storage, fresh.buffers, media, named, clock, coverage);
+                    let attach = || {
+                        fresh
+                            .buffers
+                            .device_warm(fresh.storage, media, named, clock, coverage)
+                    };
                     let device = match SUCCESSOR_PLANT.take() {
                         Some(plant) => planted(plant, attach),
                         None => attach(),
                     };
                     device.expect("a warm relaunch's record names a checkpoint its attach admits")
                 }
-                None => Device::over(fresh.storage, fresh.buffers, Rc::clone(media)),
+                None => fresh.buffers.device_over(fresh.storage, Rc::clone(media)),
             };
             started(device, fresh, config, now, tick)
         }) else {
@@ -400,7 +404,7 @@ impl Mixed<'_, '_, '_> {
     }
 
     /// The probe loads the checkpoint `named` names through
-    /// [`warm_device`]. The probe uses private storage, a
+    /// [`warm_device`](crate::storage::warm_sim::warm_device). The probe uses private storage, a
     /// private buffer arena, and a copy of the closed incarnation's media,
     /// so the world's media, incarnations and relaunches keep their state
     /// after a refused load. The probe queues `clock.monotonic_ns` when
@@ -444,7 +448,8 @@ impl Mixed<'_, '_, '_> {
     }
 }
 
-/// Loads `named` warm under `clock` through [`warm_device`] over `media`, on
+/// Loads `named` warm under `clock` through
+/// [`warm_device`](crate::storage::warm_sim::warm_device) over `media`, on
 /// a storage of the warm geometry and a buffer arena built for the load, and
 /// runs `open` over them after an `Open` load. The storage's index routes
 /// keys under `PRIVATE_PAIR`, so the load's routing is the same in every
@@ -452,7 +457,11 @@ impl Mixed<'_, '_, '_> {
 /// and queues the successor's monotonic sample ahead of the load.
 /// Returns `Some(Ok(open(..)))` after an `Open` load,
 /// `Some(Err(outcome))` after any other, and `None` when `warm_device`
-/// builds no device.
+/// builds no device. The load's device is made over the call's own arena,
+/// scoped by the call's own [`Controls`]. As the call ends, on return and
+/// on unwind, they drop the device's pending commands, running none, ahead
+/// of that arena: a control `open` keeps past the call then holds no
+/// pending command.
 pub(super) fn loaded_over<R>(
     media: &Media,
     named: Named<'_>,
@@ -472,7 +481,10 @@ pub(super) fn loaded_over<R>(
         set_clock(&storage, &[Some(tick)]);
     }
     let buffers = arena(8);
-    let mut device = warm_device(&storage, &buffers, media, named, clock, coverage)?;
+    // Declared behind the load's arena, so it drops the device's pending commands ahead of it.
+    let controls = Controls::default();
+    let scoped = controls.scope(&buffers);
+    let mut device = scoped.device_warm(&storage, media, named, clock, coverage)?;
     let outcome = device.volume.metadata_outcome();
     if outcome != MetadataOutcome::Open {
         return Some(Err(outcome));
