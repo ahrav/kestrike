@@ -212,7 +212,9 @@ pub(super) mod runtime;
 mod runtime_tests;
 
 pub use config::{Config, ConfigError, Dataplane};
-pub use handle::{Completion, Counters, Handle, Lent, Refusal, Refused, Submitted, Taken, Ticket};
+pub use handle::{
+    Completion, Counters, Handle, Lent, Outcome, Refusal, Refused, Submitted, Taken, Ticket,
+};
 pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, Runtime, Stage, StageRefusal, StartError, StopReport, start,
 };
