@@ -39,6 +39,22 @@
 //! - A create whose directory sync failed is followed by exact writes that sync the record's file alone.
 //!
 //! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset.
+//!
+//! A reset ends the cycle: no value read through an earlier client of the store is used behind it, since a
+//! record made behind a reset starts again at its first version. The client holds its lock's exclusive
+//! borrow for its life and the reset takes the lock exclusively, so a reset under a lock whose client still
+//! lives does not compile:
+//!
+//! ```compile_fail,E0499
+//! fn live(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
+//!     let host = kestrike::bind::Host::system();
+//!     let config = std::path::Path::new("owner.conf");
+//!     let (provision, _) = kestrike::host::lab::lab_provision(config, &host).unwrap();
+//!     let client = kestrike::host::lab::lab_client(&mut lock, nvme);
+//!     let removed = provision.reset(&mut lock);
+//!     drop((client, removed));
+//! }
+//! ```
 
 pub use super::config::LabListing;
 pub use super::provision::lab_provision;

@@ -862,7 +862,10 @@ impl LabProvision {
     /// the store's records, their watermark and the volume's local records go, the host's identity stays, and
     /// nothing is seeded, as [`emptied`] states it. The admitted places stand outside the store directory, so
     /// the reset removes neither the configuration nor its key file (PLACES-BEFORE-LOCK). The caller holds
-    /// the owner lock, so no owner process runs over the directory meanwhile. Returns the count of entries
+    /// the owner lock, so no owner process runs over the directory meanwhile, and holds it exclusively, so
+    /// no client of the store that borrows this lock lives across the reset: the lab door's documentation
+    /// holds that to a compile error. A reset ends the cycle, and no value read through an earlier client
+    /// of the store is used behind it. Returns the count of entries
     /// removed.
     ///
     /// # Errors
