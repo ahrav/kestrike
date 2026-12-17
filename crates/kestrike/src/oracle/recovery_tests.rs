@@ -422,7 +422,10 @@ fn a_cut_record_names_no_key_and_passes_the_ledger() {
 /// a recorded cut still owes each entry it captured and restores no entry
 /// it never captured. A record of another cut, a record after the
 /// activation, a record whose outcome carries no information and an earlier
-/// activation from the cut each record nothing.
+/// activation from the cut each record nothing. A provider witness on a
+/// publication of another key or of another label excuses no entry, and a
+/// second publication of an entry's label that may take hold without the
+/// witness keeps the entry required.
 #[test]
 fn retained_set_after_host_loss() {
     use super::tenure_golden::{
@@ -616,6 +619,16 @@ fn retained_set_after_host_loss() {
         ),
         (Retained::UnrecordedCut, Obligation::Restart, unrecorded),
         (Retained::RecordedCutLost, Obligation::Restart, lost),
+        (
+            Retained::WitnessOnOtherPublications,
+            Obligation::Restart,
+            lost,
+        ),
+        (
+            Retained::WitnessOnOneOfTwoLandings,
+            Obligation::Restart,
+            lost,
+        ),
     ] {
         assert_eq!(
             assert_violates(&retained(case), obligation),

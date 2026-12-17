@@ -52,6 +52,18 @@
 //! entry, so a restore retires row-unit damage only when that cut captured
 //! the entry on the damaged unit.
 //!
+//! A captured entry is live-only when one publication or more of its key and
+//! label may take hold and each of them carries the script's provider
+//! witness ([`UntrustedReading`](super::ids::UntrustedReading)): the
+//! provider the script gave the publishing tenure read untrusted there, so
+//! the publication stored no portable expiry and no load can honor its
+//! deadline. A live-only entry is in no activation's retained set, so its
+//! omission passes, and a restore of it in the activated tenure from the
+//! activated cut fails. A publication of the label that may take hold
+//! without the witness may be the one the cut captured, so it keeps the
+//! entry required. An entry that no witness names is judged by the rules
+//! above alone.
+//!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure records a use: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
 //! The retained set of an activation whose drop [`dropped_by`] counts is empty ([`retained_set`]): the drop releases that activation's tenure from restoring the dropped cut's entries.
@@ -383,6 +395,22 @@ fn required(live: &[&Row], log: &ActivationLog, activation: &Activation, entry: 
         })
     };
     candidates.iter().any(|&published| !removed(published))
+}
+
+/// Whether captured `entry` is live-only: a publication of its key and
+/// label that carries the provider witness may take hold, and none that
+/// lacks it may. `live` holds the rows [`required`] reads.
+fn live_only(live: &[&Row], log: &ActivationLog, entry: &Row) -> bool {
+    let holds = |witnessed: bool| {
+        live.iter().any(|row| {
+            matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
+                && row.key() == entry.key()
+                && row.label == entry.label
+                && row.provider.is_some() == witnessed
+                && segments(live, row, log).is_some()
+        })
+    };
+    holds(true) && !holds(false)
 }
 
 /// The response ordinal of the latest capture recorded before `activation`.
@@ -1700,7 +1728,8 @@ fn judge_revived(
 
 /// The retained set of `activation`: the labelled entries its cut captured
 /// before it that its tenure must restore. An activation naming no cut
-/// retains nothing.
+/// retains nothing, and no activation retains a live-only entry
+/// ([`live_only`]).
 /// A drop that [`dropped_by`] identifies within the activation's span releases the activating tenure from restoring the cut's entries.
 pub(super) fn retained_set<'r>(
     rows: &[&'r Row],
@@ -1729,7 +1758,11 @@ fn required_set<'r>(
         .collect();
     captured_in(rows, activation, cut)
         .into_iter()
-        .filter(|entry| entry.label.is_some() && required(&live, log, activation, entry))
+        .filter(|entry| {
+            entry.label.is_some()
+                && !live_only(&live, log, entry)
+                && required(&live, log, activation, entry)
+        })
         .collect()
 }
 
@@ -1847,7 +1880,9 @@ fn judge_cold_start(
 }
 
 /// Judges `captured`, the entries `cut` captured before `activation`,
-/// against the restores of `activation`'s tenure from `cut`.
+/// against the restores of `activation`'s tenure from `cut`: each entry of
+/// `retained` is restored or damaged, and no restore names an entry the cut
+/// never captured or a captured live-only entry ([`live_only`]).
 fn judge_cut(
     rows: &[&Row],
     log: &ActivationLog,
@@ -1900,6 +1935,20 @@ fn judge_cut(
             restore.op,
             "a recovery restored an entry its cut never captured",
         ));
+    }
+    let live: Vec<&Row> = rows
+        .iter()
+        .copied()
+        .filter(|row| !row.evidence.is_recovery())
+        .collect();
+    if let Some(restore) = restores.iter().find(|restore| {
+        captured.iter().any(|entry| {
+            entry.key() == restore.key()
+                && entry.label == restore.label
+                && live_only(&live, log, entry)
+        })
+    }) {
+        return Err(fail(restore.op, "a recovery restored a live-only entry"));
     }
     Ok(())
 }

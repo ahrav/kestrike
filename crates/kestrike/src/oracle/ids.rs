@@ -158,6 +158,14 @@ pub(crate) enum ClockSample {
     Unavailable,
 }
 
+/// The script's witness on one publication: the physical-clock provider the
+/// script gave the publishing tenure read untrusted at that publication, so
+/// the publication stored no portable expiry and no later load can honor its
+/// deadline. The script records it from the reading the test queued; no
+/// report, counter or stored pair of the cache feeds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct UntrustedReading;
+
 /// A tenure tag `(g, a)`: the storage instance a response came from, ordered
 /// lexicographically, so a later generation outranks every attachment of an
 /// earlier one. `INITIAL` is active from the history's first ordinal.

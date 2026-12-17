@@ -102,6 +102,7 @@ const ORACLE: &[&str] = &[
     "a recovered candidate was found without admission",
     "a recovered candidate was served without freshness, expiry, serving or replay authority",
     "a recovered expiry without portable expiry authority",
+    "a recovery restored a live-only entry",
     "a recovery restored an entry its cut never captured",
     "a recovery-safe exclusion was readmitted",
     "a recovery-safe exclusion was revived after restart",

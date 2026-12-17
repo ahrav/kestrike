@@ -12,7 +12,7 @@ use super::evidence::{Decision, DurableFact, Evidence};
 use super::history::History;
 use super::ids::{
     ClientId, ClockSample, CutId, Episode, Incarnation, KeyId, Label, OpId, ResourceId,
-    ResourceKind, SessionId, Subject, Tenure,
+    ResourceKind, SessionId, Subject, Tenure, UntrustedReading,
 };
 use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
@@ -73,6 +73,7 @@ pub(crate) struct Script {
     high_water: HashMap<ClientId, Tenure>,
     reject: bool,
     uninformed: bool,
+    untrusted: bool,
     observed: Option<Acceptance>,
 }
 
@@ -86,6 +87,7 @@ impl Script {
             high_water: HashMap::new(),
             reject: false,
             uninformed: false,
+            untrusted: false,
             observed: None,
         }
     }
@@ -133,6 +135,13 @@ impl Script {
     /// information, in place of the one its builder sets.
     pub(crate) fn without_information_next(&mut self) {
         self.uninformed = true;
+    }
+
+    /// The next publication or replacement the script opens carries the
+    /// witness that the provider the script gave its tenure read untrusted
+    /// there.
+    pub(crate) fn untrusted_next(&mut self) {
+        self.untrusted = true;
     }
 
     /// The current client rejects its next tagged answer, which leaves its
@@ -187,6 +196,11 @@ impl Script {
     ) -> Open {
         let mut row = Self::row(op, kind, key, label);
         self.stamp(&mut row);
+        if matches!(kind, ActionKind::Publish | ActionKind::Replace)
+            && std::mem::take(&mut self.untrusted)
+        {
+            row.provider = Some(UntrustedReading);
+        }
         row.invoked = Some(self.history.tick());
         Open(row)
     }
