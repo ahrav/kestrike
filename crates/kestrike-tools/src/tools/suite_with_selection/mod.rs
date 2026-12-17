@@ -226,10 +226,13 @@
 //! file ahead of the removal, or that finds a regular file of the tool's user with one name at that
 //! path, starts its program.
 //!
-//! A caller that has stopped reading does not hold a stop back. The tool writes to its two streams in
+//! A caller that has stopped reading does not hold a stop back where the stream is a pipe that the tool
+//! alone writes. The tool writes to its two streams in
 //! pieces of at most `PIPE_BUF` bytes, each once `poll` reports that the stream takes data, so a write to
-//! a pipe does not wait, and it looks for a stop signal ahead of each piece and every 20 ms while the
-//! stream takes none, through the crate's [`writable`](crate::stream::writable). A stop then gives up
+//! such a pipe does not wait, and it looks for a stop signal ahead of each piece and every 20 ms while the
+//! stream takes none, through the crate's [`writable`](crate::stream::writable). A pipe that another
+//! writer fills between the `poll` and the `write` can hold a piece's write until its reader drains it,
+//! and a stop signal that arrives during such a write is read when the write returns. A stop then gives up
 //! what is left to write: it reaches the commands that run as above, and where it arrives behind the last
 //! command it ends the tool the same way. The tool reads the stop record at three places alone: a
 //! pass over the commands that run, a write, and the wait behind a fault. A caller that has stopped
@@ -526,7 +529,10 @@ mod linux {
     /// Writes `data` to the descriptor `sink`, and returns [`End::Stop`] where a stop signal has arrived before
     /// the sink took all of it. A piece is at most `PIPE_BUF` bytes and is written once [`ready`] returns: a
     /// pipe that takes data takes that many bytes whole, so the write does not wait, and a stop that
-    /// arrives behind the look for one is seen ahead of the next piece.
+    /// arrives behind the look for one is seen ahead of the next piece. That holds for a pipe that the
+    /// tool alone writes. A pipe that another writer fills between the `poll` and the `write` can hold
+    /// the piece's write until its reader drains it, and a stop signal that arrives during such a write
+    /// is read when the write returns.
     fn put(sink: libc::c_int, data: &[u8]) -> Result<(), End> {
         let mut left = data;
         while !left.is_empty() {
@@ -988,7 +994,11 @@ mod linux {
 
     /// Writes `line` to standard error in pieces of at most `PIPE_BUF` bytes, each where the stream takes
     /// data at once, as [`put`] writes its pieces: a pipe that takes data takes such a piece whole, so no
-    /// write waits. Where the stream takes no data, or a write fails or moves no byte, the rest of the line
+    /// write waits. That holds for a pipe that the tool alone writes: a pipe that another writer fills
+    /// between the `poll` and the `write` can hold a piece's write until its reader drains it. `say`
+    /// looks for no stop signal, since the tool has its end when it writes this line: one that arrives
+    /// during such a write is read by no step behind it and leaves the tool's status as it is when the
+    /// write returns. Where the stream takes no data, or a write fails or moves no byte, the rest of the line
     /// is dropped.
     fn say(line: &str) {
         let mut left = line.as_bytes();
