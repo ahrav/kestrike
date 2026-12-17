@@ -27,8 +27,8 @@ use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, IDENTITY_ELSEWHERE,
     Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input, entered,
     finished_sealed, gate, identified, phased, probing, published_as, published_capture,
-    published_sealed, relayed, reread, resealed, reserved, reserved_input, retired_earlier,
-    saturated, sealed, shed_capture, stale, standing_of, stepped, targets_read,
+    published_sealed, relayed, reread, resealed, resealed_by, reserved, reserved_input,
+    retired_earlier, saturated, sealed, shed_capture, stale, standing_of, stepped, targets_read,
 };
 use super::relay::{CAPTURED, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
@@ -1364,12 +1364,12 @@ fn a_targets_file_of_another_kind_than_the_workload_s_is_refused_at_the_prefligh
 }
 
 /// [`resealed`], asked again for up to ten seconds while it takes no lock. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
-fn resealed_once_free(state: &Path, admitted: Option<(u64, u64)>) -> Option<OwnerLock> {
+fn resealed_once_free(state: &Path, admitted: &AdmittedDir) -> Option<OwnerLock> {
     resealed_free(state, admitted, true)
 }
 
 /// [`resealed_once_free`] for a run that retired an earlier run's files at its admission, or one whose retirement was refused, by `retired`.
-fn resealed_free(state: &Path, admitted: Option<(u64, u64)>, retired: bool) -> Option<OwnerLock> {
+fn resealed_free(state: &Path, admitted: &AdmittedDir, retired: bool) -> Option<OwnerLock> {
     let asked = std::time::Instant::now();
     loop {
         match resealed(state, admitted, retired) {
@@ -1381,7 +1381,7 @@ fn resealed_free(state: &Path, admitted: Option<(u64, u64)>, retired: bool) -> O
     }
 }
 
-/// Behind a tenure that released its lock, the run takes the owner lock again by the state directory's name only where that name still leads to the directory it was admitted in, which the run holds open: another private directory at the name, which a plain lock would take, is refused with no lock taken and no entry made in it. A directory made at the name behind the removal of the admitted one is refused the same way: the open directory keeps the admitted one's numbers from passing to it.
+/// Behind a tenure that released its lock, the run takes the owner lock again through the open descriptor of the directory it was admitted in, and keeps it only where the state directory's name still leads to that directory: another private directory at the name, which a lock by the name would take, gets no lock taken and no entry made in it, and the run is handed no lock. A directory made at the name behind the removal of the admitted one is refused the same way: the open directory keeps the admitted one's numbers from passing to it.
 #[test]
 fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1392,7 +1392,7 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     };
     let admitted = AdmittedDir::at(state.path()).unwrap();
     assert!(admitted.identity().is_some());
-    let again = resealed_once_free(state.path(), admitted.identity());
+    let again = resealed_once_free(state.path(), &admitted);
     assert_eq!(again.as_ref().and_then(identity), admitted.identity());
     drop(again);
 
@@ -1401,12 +1401,12 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     let moved = park.path().join("held");
     let pair = Restored::of(state.path(), second.path(), &moved);
     pair.swap();
-    let refused = resealed(state.path(), admitted.identity(), true).is_none();
+    let refused = resealed(state.path(), &admitted, true).is_none();
     let made = std::fs::read_dir(state.path()).unwrap().count();
     let plain = OwnerLock::acquire(state.path()).ok();
     let other = plain.as_ref().and_then(identity);
     drop(plain);
-    let refused_locked = resealed(state.path(), admitted.identity(), true).is_none();
+    let refused_locked = resealed(state.path(), &admitted, true).is_none();
     drop(pair);
     assert!(
         other.is_some() && other != admitted.identity(),
@@ -1418,7 +1418,7 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     );
     assert_eq!(made, 0, "no lock file is made in the other directory");
     assert!(
-        resealed_once_free(state.path(), admitted.identity()).is_some(),
+        resealed_once_free(state.path(), &admitted).is_some(),
         "the admitted directory, back at its name"
     );
 
@@ -1430,8 +1430,44 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
         admitted.identity().is_some() && numbers != admitted.identity(),
         "the admitted directory keeps its numbers while it is held open"
     );
-    assert!(resealed(state.path(), admitted.identity(), true).is_none());
+    assert!(resealed(state.path(), &admitted, true).is_none());
     assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 0);
+}
+
+/// If `state.path()` names a replacement directory during acquisition, `OwnerLock::acquire(held)` creates `bind.lock` in the admitted directory, the replacement directory stays empty, and `resealed_by` returns `None`.
+#[test]
+fn a_directory_put_at_the_state_s_name_inside_the_seal_gets_no_lock_and_no_lock_file() {
+    let state = Dir::new();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
+    assert!(admitted.identity().is_some(), "premise: the numbers");
+    let (park, second) = (Dir::new(), Dir::new());
+    let moved = park.path().join("held");
+    let pair = Restored::of(state.path(), second.path(), &moved);
+    let taken = Cell::new(None);
+    let swapped = |held: &Path| {
+        pair.swap();
+        let lock = OwnerLock::acquire(held);
+        taken.set(lock.as_ref().ok().map(identity));
+        lock
+    };
+    let sealed = resealed_by(state.path(), &admitted, true, swapped);
+    let refused = sealed.is_none();
+    drop(sealed);
+    let other = entries(state.path());
+    let parked: Vec<PathBuf> = (entries(&moved).into_iter().map(|entry| entry.0)).collect();
+    drop(pair);
+    assert_eq!(other, Vec::new(), "no lock file in the other directory");
+    assert_eq!(
+        taken.take(),
+        Some(admitted.identity()),
+        "the lock is taken, and in the admitted directory"
+    );
+    assert!(refused, "the name leads to another directory");
+    assert_eq!(parked, [PathBuf::from("bind.lock")], "the lock file");
+    assert!(
+        resealed_once_free(state.path(), &admitted).is_some(),
+        "the admitted directory, back at its name"
+    );
 }
 
 /// Under the lock taken again, the seal is refused where another run wrote in the admitted directory while this run held no owner lock. A run that retired an earlier run's files has published under none of their names, so an entry at the record's, the samples' or the capture samples' name, or a mappings record, is another's. For each of the four the lock is not handed over, the entry stays as it stands, and the lock is free behind the refusal: a run whose retirement was refused, which is not held to the names' absence, takes it at once. The clean directory seals as before.
@@ -1442,7 +1478,7 @@ fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_agai
     let state = Dir::new();
     let admitted = AdmittedDir::at(state.path()).unwrap();
     let numbers = admitted.identity();
-    let clean = resealed_once_free(state.path(), numbers);
+    let clean = resealed_once_free(state.path(), &admitted);
     assert_eq!(clean.as_ref().and_then(identity), numbers, "clean");
     assert!(numbers.is_some(), "premise: the directory's numbers");
     drop(clean);
@@ -1452,8 +1488,8 @@ fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_agai
     for entry in written {
         std::fs::write(&entry, "another run's\n").unwrap();
         let before = entries(state.path());
-        let refused = resealed(state.path(), numbers, true).is_none();
-        let unretired = resealed_free(state.path(), numbers, false);
+        let refused = resealed(state.path(), &admitted, true).is_none();
+        let unretired = resealed_free(state.path(), &admitted, false);
         assert!(refused, "{}", entry.display());
         assert!(unretired.is_some(), "unretired: {}", entry.display());
         drop(unretired);
@@ -1462,7 +1498,7 @@ fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_agai
         refusals += 1;
     }
     assert_eq!(refusals, 4, "each of the four entries");
-    let again = resealed_once_free(state.path(), numbers);
+    let again = resealed_once_free(state.path(), &admitted);
     assert!(again.is_some(), "the directory, clean again");
 }
 
@@ -1888,10 +1924,10 @@ fn a_run_reads_as_retired_where_the_sweep_ran_whole_whatever_refused_it_behind()
     assert_eq!(left(&state), [false; 3]);
     let named = state.path().join(RECORD);
     std::fs::write(&named, "another command's, published since\n").unwrap();
-    drop(resealed_free(state.path(), admitted.identity(), false).expect("the lock"));
+    drop(resealed_free(state.path(), &admitted, false).expect("the lock"));
     let before = entries(state.path());
-    assert!(resealed(state.path(), admitted.identity(), whole).is_none());
-    let lock = resealed_free(state.path(), admitted.identity(), false).expect("the lock");
+    assert!(resealed(state.path(), &admitted, whole).is_none());
+    let lock = resealed_free(state.path(), &admitted, false).expect("the lock");
     assert!(
         publishing(Some(&lock), whole).is_none(),
         "no lock to publish under"
@@ -2132,7 +2168,7 @@ fn a_writer_under_the_owner_lock_alone_in_the_gap_keeps_the_record_and_samples_i
     let numbers = admitted.identity();
     assert!(numbers.is_some(), "premise: the directory's numbers");
     // The gap: the run holds its guard and no owner lock. The writer takes the owner lock by the name, publishes under it and ends.
-    let writer = resealed_free(state.path(), numbers, false).expect("the writer's owner lock");
+    let writer = resealed_free(state.path(), &admitted, false).expect("the writer's owner lock");
     let samples = "the writer's samples\n";
     let digest = published_as(Some(&writer), SAMPLES, samples).expect("the writer's samples");
     let record = format!("{{\"samples_sha256\":\"{digest}\"}}\n");
@@ -2141,7 +2177,7 @@ fn a_writer_under_the_owner_lock_alone_in_the_gap_keeps_the_record_and_samples_i
     let before = entries(state.path());
 
     // The run's end, by the driver's steps: the lock taken again, the lock to publish under, both publications and the final seal.
-    let custody = resealed(state.path(), numbers, true);
+    let custody = resealed(state.path(), &admitted, true);
     let publishing = publishing(custody.as_ref(), true);
     let stored = published_sealed(publishing, SAMPLES, "the run's samples\n", &Pinned::of);
     let (mut whole, _) = played(&plan(), &device);
