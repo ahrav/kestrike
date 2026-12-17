@@ -1208,7 +1208,13 @@ fn overtaken(placed: Placed) -> Overtaken {
             child.set(report.get().and_then(reported));
         }
         let Some(began) = cut.get() else {
-            if placed.cause != Cause::Bound && mark.exists() {
+            if placed.cause == Cause::Bound {
+                let held_for_the_mark = Instant::now();
+                let prepared = report.get().is_some();
+                while prepared && !mark.exists() && held_for_the_mark.elapsed() < HANG {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            } else if mark.exists() {
                 begin();
                 interrupt.record(libc::SIGTERM);
                 if placed.cause == Cause::Pause {
@@ -1299,14 +1305,29 @@ fn overtaken(placed: Placed) -> Overtaken {
 const EXITS: &str = "': > \"$2\"; exit 7'";
 
 fn kernel_takes_the_group_flag() -> bool {
-    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease");
-    let release = release.expect("the kernel's release reads");
-    let mut numbers = release
-        .split(|byte: char| !byte.is_ascii_digit())
-        .map(|number| number.parse::<u32>().expect("a number of the release"));
-    let major = numbers.next().expect("the release's major number");
-    let minor = numbers.next().expect("the release's minor number");
-    (major, minor) >= (6, 9)
+    let mut child = leader("sleep", &["600"]);
+    let descriptor = process::pidfd(child.id()).expect("premise: the probe's descriptor opens");
+    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flag word by value and
+    // a zero word for the null `siginfo_t` pointer. `descriptor` stays open across the call.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            libc::c_long::from(descriptor.as_raw_fd()),
+            libc::c_long::from(libc::SIGKILL),
+            0 as libc::c_long,
+            libc::PIDFD_SIGNAL_PROCESS_GROUP as libc::c_long,
+            0 as libc::c_long,
+            0 as libc::c_long,
+        )
+    };
+    let refused = io::Error::last_os_error();
+    child.kill().expect("the probe's child gets its KILL");
+    child.wait().expect("the probe's child is reaped");
+    match (sent, refused.raw_os_error()) {
+        (0, _) => true,
+        (_, Some(libc::EINVAL)) => false,
+        _ => panic!("premise: the kernel takes the flagged call or answers EINVAL: {refused}"),
+    }
 }
 
 fn signals(left: &Overtaken) -> Vec<libc::c_int> {
