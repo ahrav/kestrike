@@ -100,7 +100,7 @@
 //! aliases with no newline and no backslash ahead of `altname`; names
 //! files that give each value one spelling; and mappings files that the
 //! bind tool alone writes. The host gate that admits a host to serve
-//! (`kestrike::host::HostGate`) establishes none of them.
+//! establishes none of them.
 //!
 //! A bind of a volume checks the volume twice, and each check reads the
 //! process table three times: once for open descriptors and, before and
