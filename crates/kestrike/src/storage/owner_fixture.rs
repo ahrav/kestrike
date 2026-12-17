@@ -856,7 +856,7 @@ pub(crate) fn with_duplicate_binding<R>(
     key: &Key,
     planted: impl FnOnce() -> R,
 ) -> R {
-    let (bucket, _) = key_bucket(storage, key);
+    let (bucket, _, _) = key_chain(storage, key);
     let identity = bucket.identities().next().expect("a bound bucket");
     with_planted(bucket, identity, planted)
 }
@@ -867,17 +867,31 @@ pub(crate) fn with_shadow_binding<R>(
     id: AllocationId,
     planted: impl FnOnce() -> R,
 ) -> R {
-    let (bucket, tag) = key_bucket(storage, key);
+    let (bucket, _, tag) = key_chain(storage, key);
     with_planted(bucket, Identity::new(tag, id), planted)
 }
 
-fn key_bucket<'s>(storage: &'s Storage<TestPlatform>, key: &Key) -> (&'s Bucket, u16) {
+/// `key`'s base bucket in `storage`'s index, the summary word of the chain that bucket heads, and the key's tag.
+pub(crate) fn key_chain<'s>(
+    storage: &'s Storage<TestPlatform>,
+    key: &Key,
+) -> (&'s Bucket, &'s std::sync::atomic::AtomicU64, u16) {
     let route = storage.route(key).expect("a route");
     let index = storage.index().expect("an index");
     let shard = index.image.shard(route.shard()).expect("a shard");
-    // SAFETY: the index mapping is owned and initialized while the storage is live, which `index` checked.
-    let bucket = &unsafe { shard.buckets(&index.mapping) }[route.bucket()];
-    (bucket, route.tag())
+    // SAFETY: the index mapping is owned and initialized while the storage is live, which `index` checked, and
+    // every shared field of a bucket and of a summary is an atomic.
+    let (buckets, summaries) = unsafe {
+        (
+            shard.buckets(&index.mapping),
+            shard.summaries(&index.mapping),
+        )
+    };
+    (
+        &buckets[route.bucket()],
+        &summaries[route.bucket()],
+        route.tag(),
+    )
 }
 
 fn with_planted<R>(bucket: &Bucket, identity: Identity, planted: impl FnOnce() -> R) -> R {
