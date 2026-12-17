@@ -99,7 +99,42 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use super::held_directory::HeldDirectory;
-use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf};
+use super::mappings::{
+    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep_owner, swept,
+};
+
+/// The owner-directory staging sweep uses these families to identify complete staged records eligible for
+/// removal: `mappings`, `authority`, `authority-refused-<digest>`, and `authority-unconfirmed-<digest>`, where
+/// `<digest>` matches `[0-9a-f]{64}`.
+const OWNER_RECORDS: [Family; 2] = [
+    Mappings::FAMILY,
+    Family {
+        names: authority_record,
+        bound: crate::failover::record::RECORD_BYTES as u64,
+        whole: whole_authority,
+    },
+];
+
+fn authority_record(name: &[u8]) -> bool {
+    let digest = [super::REFUSAL_PREFIX, super::UNCONFIRMED_PREFIX]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix.as_bytes()));
+    name == super::AUTHORITY_NAME.as_bytes()
+        || digest.is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .iter()
+                    .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+fn whole_authority(file: &File) -> bool {
+    let bound = crate::failover::record::RECORD_BYTES as u64;
+    let bytes = file
+        .try_clone()
+        .and_then(|file| Mappings::read_opened(file, bound, |_| true));
+    bytes.is_ok_and(|bytes| crate::failover::record::LocalRecord::decode(&bytes).is_ok())
+}
 
 pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 
@@ -150,6 +185,7 @@ pub struct OwnerLock {
     directory: HeldDirectory,
     state_dir: PathBuf,
     named: PathBuf,
+    kept: Vec<KeptStaging>,
     _one_thread: std::marker::PhantomData<std::cell::Cell<()>>,
 }
 
@@ -215,6 +251,9 @@ impl OwnerLock {
     /// `WouldBlock` has made it. A successful unlock ends the lock for each process that inherited the open file.
     /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
     /// file closes. A `bind.lock` entry the call created stays in the opened directory.
+    ///
+    /// After the checks pass, `acquire` sweeps staging entries in the held directory, and [`kept`](Self::kept)
+    /// reports what the sweep retained.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
         Self::acquire_for(state_dir, None)
     }
@@ -294,11 +333,16 @@ impl OwnerLock {
                 return Err(error);
             }
         };
+        let kept = match sweep_owner() {
+            Ok(user) => swept(&directory, user, &OWNER_RECORDS),
+            Err(error) => vec![KeptStaging::ownerless(error)],
+        };
         Ok(Self {
             _file: file,
             directory,
             state_dir: canonical,
             named,
+            kept,
             _one_thread: std::marker::PhantomData,
         })
     }
@@ -429,6 +473,16 @@ impl OwnerLock {
 
     pub(crate) fn directory(&self) -> &HeldDirectory {
         &self.directory
+    }
+
+    /// `kept` reports staging entries the acquisition sweep retained. If `sweep_owner` fails, `kept` reports that
+    /// error.
+    pub fn kept(&self) -> &[KeptStaging] {
+        &self.kept
+    }
+
+    pub(crate) fn take_kept(&mut self) -> Vec<KeptStaging> {
+        std::mem::take(&mut self.kept)
     }
 
     /// Reads the `mappings` entry of the directory the lock holds, through the lock's descriptor of that

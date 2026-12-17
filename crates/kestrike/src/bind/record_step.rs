@@ -17,9 +17,9 @@ use std::io::{self, Write};
 /// create.
 ///
 /// A mappings record's write ([`Mappings::write`](super::Mappings::write),
-/// [`Mappings::write_bytes_in`](super::Mappings::write_bytes_in)) unlinks a
-/// stale temporary file, best effort, creates the temporary file
-/// exclusively, writes it, syncs it, renames it onto the record's path, and
+/// [`Mappings::write_bytes_in`](super::Mappings::write_bytes_in)) opens an
+/// unnamed file in the record's directory (`Create`), writes it, syncs it,
+/// links it at the staging name, renames it onto the record's path, and
 /// opens and syncs the directory holding that path. Its removal
 /// ([`Mappings::remove_in`](super::Mappings::remove_in),
 /// [`Mappings::discard_in`](super::Mappings::discard_in)) unlinks the record,
@@ -37,10 +37,10 @@ use std::io::{self, Write};
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
-    TemporaryUnlink,
     Create,
     Write,
     FileSync,
+    Link,
     Rename,
     DirectoryOpen,
     DirectorySync,

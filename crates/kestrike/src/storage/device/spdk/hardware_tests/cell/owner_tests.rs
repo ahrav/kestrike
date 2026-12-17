@@ -1536,7 +1536,7 @@ fn a_publish_whose_exclusive_create_meets_another_file_at_the_staging_name_leave
     );
     assert_eq!(
         reached.last(),
-        Some(&(RecordStep::Create, None)),
+        Some(&(RecordStep::Link, None)),
         "{reached:?}"
     );
     assert!(planted.get().is_some(), "the premise: the file was planted");
@@ -1669,8 +1669,7 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
         let planted = std::rc::Rc::new(std::cell::Cell::new(None));
         let seen = std::rc::Rc::clone(&planted);
         let observe = Box::new(move |step| {
-            if step == RecordStep::FileSync && seen.get().is_none() {
-                std::fs::remove_file(&staging).unwrap();
+            if step == RecordStep::Link && seen.get().is_none() {
                 std::fs::write(&staging, b"another writer's file").unwrap();
                 seen.set(Some(std::fs::metadata(&staging).unwrap().ino()));
             }
@@ -1699,11 +1698,11 @@ fn a_publish_refused_for_another_file_at_the_staging_name_leaves_that_file() {
             state::foreign_staging(&error),
             state::replaced(&error)
         ),
-        (std::io::ErrorKind::InvalidData, true, false)
+        (std::io::ErrorKind::AlreadyExists, true, false)
     );
     assert_eq!(
         reached.last(),
-        Some(&(RecordStep::FileSync, None)),
+        Some(&(RecordStep::Link, None)),
         "{reached:?}"
     );
     assert!(planted.get().is_some(), "the premise: the file was planted");

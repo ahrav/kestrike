@@ -768,8 +768,27 @@ impl<K: Kernel> Binder<K> {
     /// its removal error outranks the refusal, which the next run
     /// reproduces. `Unrestored` keeps the record for `--release`.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
-        let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
+        self.bind_kept(request).0
+    }
+
+    /// `bind_kept` returns the staging entries the owner lock's sweep retained, even if the bind later fails.
+    pub fn bind_kept(
+        &self,
+        request: &BindRequest<'_>,
+    ) -> (Result<Mappings, BindError>, Vec<super::KeptStaging>) {
+        let mut kept = Vec::new();
+        let bound = self.bound(request, &mut kept);
+        (bound, kept)
+    }
+
+    fn bound(
+        &self,
+        request: &BindRequest<'_>,
+        kept: &mut Vec<super::KeptStaging>,
+    ) -> Result<Mappings, BindError> {
+        let mut lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
             .map_err(BindError::Lock)?;
+        *kept = lock.take_kept();
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
             match lock.directory().link_metadata(record) {
@@ -1517,8 +1536,27 @@ impl<K: Kernel> Binder<K> {
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
-        let lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
+        self.release_kept(others).0
+    }
+
+    /// `release_kept` returns the staging entries the owner lock's sweep retained, even if release later fails.
+    pub fn release_kept(
+        &self,
+        others: &[PathBuf],
+    ) -> (Result<(), BindError>, Vec<super::KeptStaging>) {
+        let mut kept = Vec::new();
+        let released = self.released(others, &mut kept);
+        (released, kept)
+    }
+
+    fn released(
+        &self,
+        others: &[PathBuf],
+        kept: &mut Vec<super::KeptStaging>,
+    ) -> Result<(), BindError> {
+        let mut lock = checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir))
             .map_err(BindError::Lock)?;
+        *kept = lock.take_kept();
         let mappings =
             checkpoint::step("readRecord", "", || lock.mappings()).map_err(BindError::Mappings)?;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;

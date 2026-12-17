@@ -153,6 +153,13 @@ impl HeldDirectory {
         self.0.metadata()
     }
 
+    /// The returned `Self` keeps the directory open after the caller closes `directory`.
+    pub(crate) fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
+        directory
+            .try_clone_to_owned()
+            .map(|owned| Self(File::from(owned)))
+    }
+
     /// The descriptor ties the file system check to the held directory even if its path changes. A failed read
     /// answers `false`.
     pub(crate) fn is_local(&self) -> bool {
@@ -228,6 +235,47 @@ impl HeldDirectory {
         }
         // SAFETY: a nonnegative result is a descriptor this process now owns.
         Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    /// `unnamed` opens an unnamed regular file for writing in the held directory. The caller's umask filters the
+    /// requested mode `0o600`. The flags `O_TMPFILE | O_WRONLY` leave the file linkable, so
+    /// [`link`](Self::link) can give it a directory entry.
+    ///
+    /// # Errors
+    ///
+    /// `unnamed` propagates `openat` errors, `EOPNOTSUPP` when the file system rejects `O_TMPFILE` and `EISDIR`
+    /// when the kernel predates `O_TMPFILE`.
+    pub(crate) fn unnamed(&self) -> io::Result<File> {
+        self.openat(c".", libc::O_TMPFILE | libc::O_WRONLY, 0o600)
+    }
+
+    /// `link` creates a hard link named `name` to `file` in the held directory. It calls `linkat` on the
+    /// descriptor's `/proc/thread-self/fd` path with `AT_SYMLINK_FOLLOW`. An existing entry at `name`, a dangling
+    /// symbolic link included, makes `linkat` fail with `EEXIST` and stays unchanged.
+    ///
+    /// # Errors
+    ///
+    /// `link` propagates the name-validation errors of [`component`] and the errors of `linkat`. An existing entry
+    /// yields `AlreadyExists`.
+    pub(crate) fn link(&self, file: &File, name: &OsStr) -> io::Result<()> {
+        let name = component(name)?;
+        let from = CString::new(format!("/proc/thread-self/fd/{}", file.as_raw_fd()))
+            .expect("a decimal descriptor path holds no NUL byte");
+        // SAFETY: both paths are NUL-terminated and outlive the call, the borrow of `file` keeps the descriptor
+        // the first path names open, and the borrow of `self` keeps the directory's descriptor open through it.
+        let linked = unsafe {
+            libc::linkat(
+                libc::AT_FDCWD,
+                from.as_ptr(),
+                self.0.as_raw_fd(),
+                name.as_ptr(),
+                libc::AT_SYMLINK_FOLLOW,
+            )
+        };
+        if linked != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     /// `link_metadata` returns the metadata of the entry itself: for a symbolic link, the link's own.

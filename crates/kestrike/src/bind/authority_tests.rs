@@ -892,10 +892,7 @@ fn refusal_marker_write_failures_at_fb_stop_activation_before_the_medium_write()
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::fresh::{Check, Refusals};
     use crate::storage::store_tests::{client, shard};
-    for step in WRITE
-        .into_iter()
-        .filter(|step| *step != RecordStep::TemporaryUnlink)
-    {
+    for step in WRITE {
         let setup = owner_setup();
         let store = tests::store(tests::shard_record(0), tests::volume_record());
         let log = Log::default();
@@ -1323,10 +1320,10 @@ fn reached(run: impl FnOnce()) -> Vec<RecordStep> {
 
 /// The durable replacement's steps, which a write of the local record takes.
 const WRITE: [RecordStep; 7] = [
-    RecordStep::TemporaryUnlink,
     RecordStep::Create,
     RecordStep::Write,
     RecordStep::FileSync,
+    RecordStep::Link,
     RecordStep::Rename,
     RecordStep::DirectoryOpen,
     RecordStep::DirectorySync,
@@ -2988,10 +2985,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     let path = hold_path(&setup, &own);
     let earlier = [0x5a; 64];
     for standing in [false, true] {
-        for step in WRITE
-            .into_iter()
-            .filter(|step| *step != RecordStep::TemporaryUnlink)
-        {
+        for step in WRITE {
             if standing {
                 local.hold(&own).unwrap();
                 fs::write(&path, earlier).unwrap();

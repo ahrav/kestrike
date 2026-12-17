@@ -2713,10 +2713,10 @@ fn identity_of(root: &Path) -> String {
 
 /// Store removal publishes the retirement marker, syncs the directory after renaming the store to staging, syncs it again after removing staging, then unlinks the marker and syncs the directory.
 const RETIREMENT: [RecordStep; 14] = [
-    RecordStep::TemporaryUnlink,
     RecordStep::Create,
     RecordStep::Write,
     RecordStep::FileSync,
+    RecordStep::Link,
     RecordStep::Rename,
     RecordStep::DirectoryOpen,
     RecordStep::DirectorySync,
@@ -2728,8 +2728,9 @@ const RETIREMENT: [RecordStep; 14] = [
     RecordStep::DirectoryOpen,
     RecordStep::DirectorySync,
 ];
-const MARKER_CREATE: usize = 1;
-const MARKER_FILE_SYNC: usize = 3;
+const MARKER_CREATE: usize = 0;
+const MARKER_FILE_SYNC: usize = 2;
+const MARKER_LINK: usize = 3;
 const MARKER_RENAME: usize = 4;
 const SYNC_BEHIND_MARKER: usize = 6;
 const SYNC_BEHIND_STAGING: usize = 8;
@@ -4058,9 +4059,9 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
     assert_eq!(retirement_steps(), RETIREMENT);
     let rows: [(usize, &'static [u8], &str); 3] = [
         (
-            MARKER_FILE_SYNC,
+            MARKER_LINK,
             b"another writer's file\n",
-            "soak-store InvalidData",
+            "soak-store AlreadyExists",
         ),
         (
             MARKER_RENAME,
@@ -4071,7 +4072,7 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
     ];
     for (place, foreign, refused) in rows {
         // At `MARKER_FILE_SYNC`, the start form reports `soak-store Other`; the row expects `soak-store InvalidData`.
-        if place == MARKER_FILE_SYNC
+        if place == MARKER_LINK
             && include_str!("binding.rs") == include_str!("binding_start.rs")
         {
             continue;
@@ -4087,7 +4088,9 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
         let published = inode();
         let at = staging.clone();
         let observe = at_steps(place..=place, move || {
-            std::fs::remove_file(&at).unwrap();
+            if place == MARKER_RENAME {
+                std::fs::remove_file(&at).unwrap();
+            }
             put(&at, foreign).unwrap();
         });
         let mut sessions = Sessions::new(&mut lock);
@@ -4097,7 +4100,7 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
         let installed = place == MARKER_RENAME;
         let through = match installed {
             true => SYNC_BEHIND_MARKER,
-            false => MARKER_FILE_SYNC,
+            false => MARKER_LINK,
         };
         assert_eq!(steps, RETIREMENT[..=through], "{case}");
         assert_eq!(identity_of(&live), marked, "{case}");
@@ -4113,6 +4116,10 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
             assert_eq!(inode(), published, "the marker's file: {case}");
             let staged = std::fs::read(&staging).unwrap();
             assert_eq!(staged, foreign, "the other writer's file: {case}");
+            let (kept, _) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
+            assert_eq!(kept, Err(Cut::new(refused)), "{case}");
+            assert_eq!(std::fs::read(&staging).unwrap(), foreign, "{case}");
+            std::fs::remove_file(&staging).unwrap();
         }
 
         let (next, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));

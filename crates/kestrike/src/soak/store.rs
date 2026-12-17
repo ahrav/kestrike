@@ -32,14 +32,17 @@
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::bind::{Mappings, NvmeBinding, OwnerLock, Place};
+use crate::bind::{
+    Family, HeldDirectory, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, canonical_number,
+    sweep_owner, swept,
+};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -77,6 +80,43 @@ const SLOT_HEAD: usize = 8 + 4 + 32;
 /// whose page and filesystem block are at most 64 KiB the two slots share no page or block, and a write to one leaves
 /// every byte of the other.
 const SECOND: u64 = (SLOT_HEAD + ITEM_LIMIT).next_multiple_of(64 << 10) as u64;
+
+const RECORD_LIMIT: u64 = SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64;
+
+const STORE_RECORDS: [Family; 1] = [Family {
+    names: store_record,
+    bound: RECORD_LIMIT,
+    whole: |file| matches!(read_slot(file, 0), Ok(Some(_))),
+}];
+
+fn store_record(name: &[u8]) -> bool {
+    let shard = |digits: &[u8]| canonical_number::<u32>(digits).is_some_and(|shard| shard != 0);
+    let page = |rest: &[u8]| {
+        let mut parts = rest.splitn(2, |&byte| byte == b'-');
+        let (Some(first), Some(second)) = (parts.next(), parts.next()) else {
+            return false;
+        };
+        shard(first) && canonical_number::<u16>(second).is_some()
+    };
+    let volume = |id: &[u8]| {
+        std::str::from_utf8(id)
+            .ok()
+            .and_then(VolumeId::new)
+            .is_some()
+    };
+    let forms: [(&[u8], &dyn Fn(&[u8]) -> bool); 5] = [
+        (b"shard-", &shard),
+        (b"volume-", &volume),
+        (b"page-", &page),
+        (b"standbys-", &|zone| {
+            canonical_number::<u16>(zone).is_some()
+        }),
+        (b"replacement-", &shard),
+    ];
+    forms
+        .iter()
+        .any(|(prefix, rest)| name.strip_prefix(*prefix).is_some_and(rest))
+}
 
 /// A directory held open by a path descriptor, which every clone shares. [`HeldDir::at`] names an entry through
 /// the descriptor, so the name resolves in the directory that was opened whatever its own name links to later.
@@ -144,7 +184,7 @@ impl LocalStore {
         };
         let meta = file.metadata()?;
         let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
-        if !meta.is_file() || !private || meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
+        if !meta.is_file() || !private || meta.len() > RECORD_LIMIT {
             return Err(io::ErrorKind::InvalidData.into());
         }
         match meta.nlink() {
@@ -356,7 +396,7 @@ const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzer
 /// the open admits a directory alone, not a symbolic link, and the opened descriptor must be owned by this
 /// process's user with no group or other permission bits. The state directory is synced, so the directory's entry
 /// is durable before any record write.
-fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
+fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32, Vec<KeptStaging>), String> {
     let failed = |error: io::Error| format!("soak store: {error}");
     let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
     let owner = lock
@@ -424,7 +464,12 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
         }
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;
-    Ok((dir, owner))
+    let kept = match (HeldDirectory::duplicate(dir.0.as_fd()), sweep_owner()) {
+        (Ok(held), Ok(user)) => swept(&held, user, &STORE_RECORDS),
+        (Err(error), _) => vec![KeptStaging::unlisted(error)],
+        (_, Err(error)) => vec![KeptStaging::ownerless(error)],
+    };
+    Ok((dir, owner, kept))
 }
 
 /// A step of [`store_dir`] behind which a test changes what the directories' names lead to: the owner lock's rule
@@ -476,6 +521,11 @@ impl HeldLog {
     ///
     /// [`FileLog::new`]'s.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
+        let kept = FileLog::swept(dir.0.as_fd());
+        if !kept.is_empty() {
+            let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+            return Err(io::Error::other(kept.join("; ")));
+        }
         let log = FileLog::new(dir.at("watermark"))?;
         let _dir = dir.clone();
         Ok(Self { log, _dir })
@@ -580,7 +630,7 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
 #[cfg(test)]
 fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opened, String> {
     let volume = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
-    let (dir, owner) = store_dir(lock)?;
+    let (dir, owner, _) = store_dir(lock)?;
     open_in(dir, owner, &volume, reach)
 }
 
@@ -625,7 +675,10 @@ impl Unopened {
 
 fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
     let volume = attachable(nvme).map_err(Unopened::other)?;
-    let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
+    let (dir, owner, kept) = store_dir(lock).map_err(Unopened::other)?;
+    for kept in &kept {
+        super::bound::complain(format_args!("kestrike-soak: soak store: {kept}"));
+    }
     open_typed(dir, owner, &volume, reach(nvme))
 }
 
@@ -757,7 +810,7 @@ pub(crate) fn gated_client(
     ),
     String,
 > {
-    let (dir, owner) = store_dir(lock)?;
+    let (dir, owner, _) = store_dir(lock)?;
     let mut log = HeldLog::in_dir(&dir).map_err(|error| format!("soak watermark: {error}"))?;
     let store = LocalStore { dir, owner };
     let shard = Shard::new(SHARD).expect("nonzero shard");
@@ -842,7 +895,7 @@ impl Draw {
                     return Err("soak store: the mappings changed since the draw".to_owned());
                 }
                 let volume = attachable(&nvme)?;
-                let (dir, owner) = store_dir(lock)?;
+                let (dir, owner, _) = store_dir(lock)?;
                 (open_in(dir, owner, &volume, reach(&nvme))?, own)
             }
         };

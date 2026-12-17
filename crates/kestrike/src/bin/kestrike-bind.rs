@@ -566,8 +566,17 @@ fn main() -> ExitCode {
         kernel: SysfsKernel,
         state_dir: arguments.state_dir.clone(),
     };
+    let report = |kept: Vec<kestrike::bind::KeptStaging>| {
+        for kept in kept {
+            eprintln!("kestrike-bind: owner lock: {kept}");
+        }
+    };
     let result = match &arguments.action {
-        Action::Release => (binder.release(&arguments.others)).map(|()| println!("released")),
+        Action::Release => {
+            let (released, kept) = binder.release_kept(&arguments.others);
+            report(kept);
+            released.map(|()| println!("released"))
+        }
         Action::Bind(manifest_path) => {
             let manifest = match WcManifest::read(manifest_path) {
                 Ok(manifest) => manifest,
@@ -622,9 +631,9 @@ fn main() -> ExitCode {
                 wc: &manifest,
                 others: &arguments.others,
             };
-            binder
-                .bind(&request)
-                .map(|mappings| println!("bound {mappings:?}"))
+            let (bound, kept) = binder.bind_kept(&request);
+            report(kept);
+            bound.map(|mappings| println!("bound {mappings:?}"))
         }
     };
     match result {

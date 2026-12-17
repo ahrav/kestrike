@@ -154,7 +154,7 @@ fn successive_soak_runs_take_increasing_sessions() {
     );
     let dir = fs::symlink_metadata(state.join("soak-store")).unwrap();
     assert!(dir.is_dir() && dir.mode() & 0o777 == 0o700);
-    let (dir, owner) = store_dir(&lock).unwrap();
+    let (dir, owner, _) = store_dir(&lock).unwrap();
     let mut store = LocalStore { dir, owner };
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let item = store.read(&key).unwrap().unwrap();
@@ -247,7 +247,7 @@ fn a_watermark_with_a_second_hard_link_names_the_link_and_runs_again_under_one_n
 fn a_seeded_watermark_with_a_second_hard_link_refuses_the_first_run_ahead_of_its_shard_create() {
     let state = state("watermark-linked-seeded");
     let mut lock = lock(&state);
-    let (dir, _) = store_dir(&lock).unwrap();
+    let (dir, _, _) = store_dir(&lock).unwrap();
     FileLog::new(dir.at("watermark"))
         .unwrap()
         .record(&Watermark::default())
@@ -376,7 +376,7 @@ fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> 
 }
 
 fn rewrite_shard(lock: &OwnerLock, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) {
-    let (dir, owner) = store_dir(lock).unwrap();
+    let (dir, owner, _) = store_dir(lock).unwrap();
     let mut store = LocalStore { dir, owner };
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let item = store.read(&key).unwrap().unwrap();
@@ -1131,7 +1131,7 @@ fn a_page_write_denied_for_a_second_name_withdraws_the_tenure_and_commits_no_sat
 fn a_seeded_watermark_without_a_shard_record_resumes_the_first_run() {
     let state = state("seeded");
     let mut lock = lock(&state);
-    let (dir, _) = store_dir(&lock).unwrap();
+    let (dir, _, _) = store_dir(&lock).unwrap();
     FileLog::new(dir.at("watermark"))
         .unwrap()
         .record(&Watermark::default())
@@ -1408,7 +1408,7 @@ fn a_store_directory_replaced_behind_its_check_redirects_no_open() {
     let mark = fs::File::open(store.join("watermark")).unwrap();
     let marked = fs::read(store.join("watermark")).unwrap();
 
-    let (dir, owner) = store_dir(&lock).unwrap();
+    let (dir, owner, _) = store_dir(&lock).unwrap();
     let planted = earlier.iter().map(|(name, held)| (&**name, &*held.2));
     let mut replaced = Replaced::of(&state, &planted.collect::<Vec<_>>());
     let volume = VolumeId::new("vol-0a").unwrap();
@@ -1478,7 +1478,7 @@ fn a_store_directory_replaced_behind_its_check_redirects_no_open() {
 fn a_first_run_whose_store_directory_is_replaced_behind_its_check_creates_nothing_under_the_name() {
     let state = state("replaced-first");
     let lock = lock(&state);
-    let (dir, owner) = store_dir(&lock).unwrap();
+    let (dir, owner, _) = store_dir(&lock).unwrap();
     let mut replaced = Replaced::of(&state, &[]);
     let volume = VolumeId::new("vol-0a").unwrap();
     let opened = open_in(dir, owner, &volume, Reach::Shared).map(|opened| opened.session);
@@ -1520,7 +1520,7 @@ fn a_marked_watermark_in_the_held_directory_refuses_whatever_watermark_stands_un
     let unmarked = Watermark::default().encode();
     assert_ne!(marked, unmarked, "premise: the two watermarks differ");
 
-    let (dir, owner) = store_dir(&lock).unwrap();
+    let (dir, owner, _) = store_dir(&lock).unwrap();
     let mut replaced = Replaced::of(&state, &[("watermark", &unmarked)]);
     let volume = VolumeId::new("vol-0a").unwrap();
     let refused = open_in(dir, owner, &volume, Reach::Shared).map(|opened| opened.session.get());
@@ -1813,7 +1813,7 @@ fn a_store_directory_replaced_behind_its_open_is_judged_as_opened() {
             Admission::Store,
             move || drop(set_aside(&named, placed)),
             || {
-                store_dir(&lock).map(|(dir, _)| {
+                store_dir(&lock).map(|(dir, _, _)| {
                     let meta = dir.0.metadata().unwrap();
                     (meta.dev(), meta.ino())
                 })
@@ -2171,7 +2171,7 @@ fn stores_behind_a_bind_of_the_state_directory_over_itself(root: &Path) -> Resul
     if lock.directory().shares_mount(&named.0).unwrap() {
         return Err(ONE_MOUNT);
     }
-    let (held, _) = store_dir(&lock).map_err(|_| SECOND_MOUNT_REFUSED)?;
+    let (held, _, _) = store_dir(&lock).map_err(|_| SECOND_MOUNT_REFUSED)?;
     if !lock.directory().shares_mount(&held.0).unwrap() {
         return Err(STORE_ON_THE_PATHS_MOUNT);
     }

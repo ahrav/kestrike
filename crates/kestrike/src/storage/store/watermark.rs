@@ -550,6 +550,27 @@ struct Table {
 }
 
 impl FileLog {
+    pub fn swept(directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
+        let family = crate::bind::Family {
+            names: |name| name == b"watermark",
+            bound: LOAD_LIMIT,
+            whole: |file| {
+                let bytes = file.try_clone().and_then(|file| {
+                    crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)
+                });
+                bytes.is_ok_and(|bytes| Watermark::decode(&bytes).is_ok())
+            },
+        };
+        let held = match crate::bind::HeldDirectory::duplicate(directory) {
+            Ok(held) => held,
+            Err(error) => return vec![crate::bind::KeptStaging::unlisted(error)],
+        };
+        match crate::bind::sweep_owner() {
+            Ok(owner) => crate::bind::swept(&held, owner, &[family]),
+            Err(error) => vec![crate::bind::KeptStaging::ownerless(error)],
+        }
+    }
+
     /// A log at `path`.
     ///
     /// # Errors

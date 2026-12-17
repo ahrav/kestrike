@@ -5,7 +5,7 @@
 //! The file's `format` field names its format, and a reader refuses a file
 //! with no `format` line naming [`FORMAT`] before it reads any other key.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
@@ -25,9 +25,9 @@ use crate::net::MAX_PEERS;
 
 pub(crate) const MAPPINGS_NAME: &str = "mappings";
 
-/// [`Mappings::write_kept`] writes a record's bytes at the record's path plus this suffix and renames that file over
-/// the record. [`check_record_name`] reserves each name that ends in the suffix, in any ASCII case, for staging, so
-/// a record's name differs from every record's staging name.
+/// [`Mappings::write_kept`] links the synced file at the record's path plus this suffix and renames it over the
+/// record. [`check_record_name`] reserves each name that ends in the suffix, in any ASCII case, for staging, so a
+/// record's name differs from every record's staging name.
 pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 
 /// A case-folding directory resolves every ASCII case variant of [`STAGING_SUFFIX`] to one entry, so
@@ -69,6 +69,191 @@ pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
              reserved for staging files"
         ),
     ))
+}
+
+/// `canonical_number` accepts `b"0"` or a sequence of ASCII digits starting with `1`–`9`, provided `T::from_str`
+/// accepts the spelling.
+pub(crate) fn canonical_number<T: std::str::FromStr>(digits: &[u8]) -> Option<T> {
+    let spelled = match digits {
+        [] => false,
+        [b'0', _, ..] => false,
+        _ => digits.iter().all(u8::is_ascii_digit),
+    };
+    spelled
+        .then(|| std::str::from_utf8(digits).ok()?.parse().ok())
+        .flatten()
+}
+
+/// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents.
+pub(crate) struct Family {
+    pub(crate) names: fn(&[u8]) -> bool,
+    /// The longest whole record, in bytes.
+    pub(crate) bound: u64,
+    pub(crate) whole: fn(&File) -> bool,
+}
+
+/// `sweep_owner` uses the UID of the process directory that `/proc/self` resolves to.
+pub(crate) fn sweep_owner() -> io::Result<u32> {
+    #[cfg(test)]
+    if let Some(owner) = SWEEP_OWNER.get() {
+        return Ok(owner);
+    }
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/proc/self").map(|meta| meta.uid())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SWEEP_OWNER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// `swept` lists `directory` once and acts on each name that [`staged_record`] maps to a record `families`
+/// recognize. It reports `Keeping::Spelling` unless stripping [`STAGING_SUFFIX`] from the name yields the exact
+/// record bytes; for an exact match it delegates removal to [`removed_staging`]. It reports each retained
+/// recognized entry and each failed listing, unlink or sync. One directory sync follows the last unlink.
+pub(crate) fn swept(
+    directory: &HeldDirectory,
+    owner: u32,
+    families: &[Family],
+) -> Vec<KeptStaging> {
+    let names = match directory.names() {
+        Ok(names) => names,
+        Err(error) => return vec![KeptStaging::unlisted(error)],
+    };
+    let mut kept = Vec::new();
+    let mut removed = false;
+    for name in names {
+        let Some(record) = staged_record(name.as_bytes()) else {
+            continue;
+        };
+        let Some(family) = families.iter().find(|family| (family.names)(record)) else {
+            continue;
+        };
+        let exact = name.as_bytes().strip_suffix(STAGING_SUFFIX.as_bytes()) == Some(record);
+        let judged = match exact {
+            true => removed_staging(directory, &name, owner, family),
+            false => Err(Keeping::Spelling),
+        };
+        match judged {
+            Ok(()) => removed = true,
+            Err(cause) => kept.push(KeptStaging {
+                name: Some(name),
+                cause,
+            }),
+        }
+    }
+    if removed && let Err(error) = Mappings::sync_in(directory) {
+        kept.push(KeptStaging::unnamed(Keeping::Unsynced(error)));
+    }
+    kept
+}
+
+/// `removed_staging` opens `name` once and attempts to unlink `name` when the opened file is a regular file of
+/// `owner`, holds at most `family.bound` bytes, is empty or passes `family.whole`, and `name` still links it.
+fn removed_staging(
+    directory: &HeldDirectory,
+    name: &OsStr,
+    owner: u32,
+    family: &Family,
+) -> Result<(), Keeping> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let file = directory
+        .entry(name, flags, 0)
+        .map_err(|error| match error.raw_os_error() {
+            Some(libc::ELOOP) => Keeping::Type("a symbolic link"),
+            _ => Keeping::Unopened(error),
+        })?;
+    let meta = file.metadata().map_err(Keeping::Unopened)?;
+    let kind = meta.file_type();
+    if kind.is_dir() {
+        return Err(Keeping::Type("a directory"));
+    }
+    if kind.is_fifo() {
+        return Err(Keeping::Type("a FIFO"));
+    }
+    if !kind.is_file() {
+        return Err(Keeping::Type("a special file"));
+    }
+    if meta.uid() != owner {
+        return Err(Keeping::User(meta.uid()));
+    }
+    if meta.len() > family.bound {
+        return Err(Keeping::Bound(meta.len()));
+    }
+    if meta.len() > 0 && !(family.whole)(&file) {
+        return Err(Keeping::Unproved);
+    }
+    match directory.links(name, &file) {
+        Ok(true) => step(RecordStep::Unlink, || directory.unlink(name)).map_err(Keeping::Unlinked),
+        Ok(false) => Err(Keeping::Replaced),
+        Err(error) => Err(Keeping::Unopened(error)),
+    }
+}
+
+/// The staging sweep reports either a recognized entry it kept or a sweep-level failure.
+#[derive(Debug)]
+pub struct KeptStaging {
+    name: Option<OsString>,
+    cause: Keeping,
+}
+
+#[derive(Debug)]
+enum Keeping {
+    Spelling,
+    Type(&'static str),
+    User(u32),
+    Bound(u64),
+    Unproved,
+    Replaced,
+    Unopened(io::Error),
+    Unlinked(io::Error),
+    Listing(io::Error),
+    Owner(io::Error),
+    Unsynced(io::Error),
+}
+
+impl KeptStaging {
+    fn unnamed(cause: Keeping) -> Self {
+        Self { name: None, cause }
+    }
+
+    pub(crate) fn ownerless(error: io::Error) -> Self {
+        Self::unnamed(Keeping::Owner(error))
+    }
+
+    pub(crate) fn unlisted(error: io::Error) -> Self {
+        Self::unnamed(Keeping::Listing(error))
+    }
+
+    /// `name()` returns `None` for a sweep-level failure.
+    pub fn name(&self) -> Option<&OsStr> {
+        self.name.as_deref()
+    }
+}
+
+impl std::fmt::Display for KeptStaging {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(name) = &self.name {
+            write!(f, "kept the staging entry {name:?}: ")?;
+        }
+        match &self.cause {
+            Keeping::Spelling => f.write_str("another spelling of a record's staging name"),
+            Keeping::Type(kind) => f.write_str(kind),
+            Keeping::User(user) => write!(f, "a file of user {user}"),
+            Keeping::Bound(bytes) => write!(f, "{bytes} bytes, past its record's bound"),
+            Keeping::Unproved => f.write_str("bytes its record's proof refuses"),
+            Keeping::Replaced => f.write_str("its name links another file than the one opened"),
+            Keeping::Unopened(error) => write!(f, "its read failed: {error}"),
+            Keeping::Unlinked(error) => write!(f, "its unlink failed: {error}"),
+            Keeping::Listing(error) => write!(f, "the staging sweep listed no entry: {error}"),
+            Keeping::Owner(error) => write!(f, "the staging sweep read no owner: {error}"),
+            Keeping::Unsynced(error) => write!(
+                f,
+                "the directory sync behind the staging sweep's unlinks failed: {error}"
+            ),
+        }
+    }
 }
 
 /// One NVMe controller bound to `vfio-pci`, as identified while it was on its kernel driver.
@@ -194,6 +379,22 @@ impl std::fmt::Display for Unsynced {
 }
 
 impl std::error::Error for Unsynced {}
+
+/// The record directory's file system must support `O_TMPFILE`.
+fn unnamed_refused(error: io::Error) -> io::Error {
+    let cause = match error.raw_os_error() {
+        Some(libc::EOPNOTSUPP) => "the file system refuses an O_TMPFILE open (EOPNOTSUPP)",
+        Some(libc::EISDIR) => "the kernel refuses an O_TMPFILE open (EISDIR)",
+        _ => return error,
+    };
+    io::Error::new(
+        error.kind(),
+        format!(
+            "the record's directory took no unnamed staging file: {cause}; a record directory stands on a file \
+             system that takes O_TMPFILE"
+        ),
+    )
+}
 
 /// The format version of the file this reader and writer understand.
 const FORMAT: &str = "4";
@@ -349,6 +550,35 @@ fn optional(field: Field<'_>) -> Result<Option<String>, MappingsError> {
 }
 
 impl Mappings {
+    /// The proof accepts a first line `format=<n>` with `n` from 1 to [`FORMAT_VERSION`]. At `FORMAT_VERSION` it
+    /// requires the entire file to be UTF-8 text that [`Self::parse`] accepts.
+    pub(crate) const FAMILY: Family = Family {
+        names: |name| name == MAPPINGS_NAME.as_bytes(),
+        bound: MAPPINGS_BYTES,
+        whole: Self::staged_whole,
+    };
+
+    fn staged_whole(file: &File) -> bool {
+        let read = file.try_clone();
+        let Ok(bytes) = read.and_then(|file| Self::read_opened(file, MAPPINGS_BYTES, |_| true))
+        else {
+            return false;
+        };
+        let Some(end) = bytes.iter().position(|&byte| byte == b'\n') else {
+            return false;
+        };
+        let version = bytes[..end]
+            .strip_prefix(b"format=")
+            .and_then(canonical_number::<u32>);
+        match version {
+            Some(FORMAT_VERSION) => {
+                std::str::from_utf8(&bytes).is_ok_and(|text| Self::parse(text).is_ok())
+            }
+            Some(version) => (1..FORMAT_VERSION).contains(&version),
+            None => false,
+        }
+    }
+
     /// The first recorded device's address: the controller's, else the ENI's.
     pub(crate) fn first_bdf(&self) -> &str {
         match (&self.nvme, &self.eni) {
@@ -435,18 +665,19 @@ impl Mappings {
     /// recording no device, a value that would forge a field, a record
     /// [`Mappings::read`] would refuse or read as another, or a `path`
     /// whose last name ends in `.tmp` in any ASCII case, the suffix of a
-    /// staging name. A failure
-    /// before the rename leaves `path` unchanged. If the write fails after
-    /// creating its staging file and before its rename call succeeds, the
-    /// writer compares the staging name's entry with the created file and,
-    /// on a match, unlinks the name in a second call and ignores the
-    /// unlink's error. If another entry takes the staging name between the
-    /// two calls, a successful unlink removes the entry occupying the
-    /// staging name at unlink time. A failed
-    /// directory open or sync after the rename leaves the
-    /// new file in place and visible, its durability unconfirmed. A failed
-    /// unlink of a stale temporary file is ignored, and the exclusive
-    /// creation then refuses a file that unlink left.
+    /// staging name. A failure before the rename leaves `path` unchanged.
+    /// The write stages the bytes in an unnamed file of `path`'s directory
+    /// and links that file at the staging name `path` plus `.tmp` once it
+    /// is synced. If any entry occupies the staging name, the link fails
+    /// with `AlreadyExists`. The error identifies the staging name; both
+    /// the entry and `path` remain unchanged. If the file system rejects
+    /// `O_TMPFILE`, the write fails with an error identifying `O_TMPFILE`
+    /// as the cause. On failure after the link, cleanup unlinks the
+    /// staging name if a second lookup still finds the write's file there.
+    /// If another entry takes the staging name between the lookup and the
+    /// unlink, cleanup removes that entry. A failed directory open or sync
+    /// after the rename leaves the new file in place and visible, its
+    /// durability unconfirmed.
     ///
     /// Between its steps the write compares two names with the file it
     /// wrote. Where the temporary file's name links another file ahead of
@@ -552,7 +783,8 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// `write_kept` returns `InvalidInput` ahead of its first step for a name [`check_record_name`] refuses.
+    /// If [`check_record_name`] rejects the name, `write_kept` returns `InvalidInput`. An entry at the staging name
+    /// causes `write_kept` to return `AlreadyExists` for that name.
     /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
     /// where the staging name links another file ahead of the rename, and one that carries
     /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
@@ -584,9 +816,9 @@ impl Mappings {
         Self::confirmed(installed, Self::sync_in(directory))
     }
 
-    /// Writes and syncs the staging file, matches the staging name to it through [`HeldDirectory::links`] and
-    /// renames it onto `name`. The match and the rename are two calls: an entry that takes the staging name
-    /// between them is installed by the rename, and the caller's look at `name` behind the rename refuses it.
+    /// `installed_in` syncs `file` before linking it, so the staging link it creates exposes the complete write
+    /// even after a crash. If another entry takes the staging name after the identity check, the rename installs
+    /// that entry at `name`.
     ///
     /// # Errors
     ///
@@ -597,19 +829,15 @@ impl Mappings {
         check_record_name(name)?;
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
-        // A fresh, unlinked-first temporary file gets this mode and follows no planted link.
-        let _ = step(RecordStep::TemporaryUnlink, || directory.unlink(&staging));
-        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
-        let file = step(RecordStep::Create, || {
-            directory.entry(&staging, flags, 0o600)
-        })?;
-        let renamed = StepWriter(&file)
-            .write_all(bytes)
-            .and_then(|()| step(RecordStep::FileSync, || file.sync_all()))
-            .and_then(|()| match directory.links(&staging, &file)? {
-                true => step(RecordStep::Rename, || directory.rename(&staging, name)),
-                false => Err(Unconfirmed::Staging.error()),
-            });
+        let file = step(RecordStep::Create, || directory.unnamed()).map_err(unnamed_refused)?;
+        StepWriter(&file).write_all(bytes)?;
+        step(RecordStep::FileSync, || file.sync_all())?;
+        Self::linked(directory, &staging, &file)?;
+        let renamed = match directory.links(&staging, &file) {
+            Ok(true) => step(RecordStep::Rename, || directory.rename(&staging, name)),
+            Ok(false) => Err(Unconfirmed::Staging.error()),
+            Err(error) => Err(error),
+        };
         if let Err(error) = renamed {
             if directory.links(&staging, &file).is_ok_and(|own| own) {
                 let _ = directory.unlink(&staging);
@@ -617,6 +845,29 @@ impl Mappings {
             return Err(error);
         }
         Ok(file)
+    }
+
+    /// A link error can follow a successful link. `linked` treats the link as made when `staging` names `file`.
+    ///
+    /// # Errors
+    ///
+    /// When the link returns `AlreadyExists` and the identity check returns `Ok(false)` or an error, `linked`
+    /// returns an `AlreadyExists` error naming `staging`. Every other failure returns the link's error.
+    fn linked(directory: &HeldDirectory, staging: &OsStr, file: &File) -> io::Result<()> {
+        let Err(error) = step(RecordStep::Link, || directory.link(file, staging)) else {
+            return Ok(());
+        };
+        match directory.links(staging, file) {
+            Ok(true) => Ok(()),
+            _ if error.kind() == io::ErrorKind::AlreadyExists => Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "the staging name {staging:?} holds an entry this write did not make; the write leaves that \
+                     entry and the record as they stand"
+                ),
+            )),
+            _ => Err(error),
+        }
     }
 
     /// The answer of a write whose rename ran: `installed` is the look at the record's name behind the rename,

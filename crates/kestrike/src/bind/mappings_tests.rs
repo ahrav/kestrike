@@ -557,18 +557,18 @@ fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_n
     let (earlier, written) = ("the earlier record", "the written record");
     let rows = [
         (
-            RecordStep::FileSync,
+            RecordStep::Link,
             9,
             Some(earlier),
             None,
-            RecordStep::FileSync,
+            RecordStep::Link,
         ),
         (
-            RecordStep::FileSync,
+            RecordStep::Link,
             18,
             Some(earlier),
             Some(written),
-            RecordStep::FileSync,
+            RecordStep::Link,
         ),
         (
             RecordStep::Rename,
@@ -804,10 +804,6 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Another file or a symbolic link takes the staging name behind the writer's last write, as its sync is reached.
-/// The writer matches the staging name to its own file between the sync and the rename, so the write refuses with
-/// `InvalidData` ahead of the rename step, the record keeps the bytes it held, and the entry at the staging name
-/// stays.
 #[test]
 fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_its_bytes() {
     use super::record_step::{RecordStep, SCRIPT, Script};
@@ -834,8 +830,7 @@ fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_
             outcomes: Vec::new(),
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if step == RecordStep::FileSync {
-                    fs::remove_file(&replace.0).unwrap();
+                if step == RecordStep::Link {
                     plant(&replace.0, &replace.1);
                 }
             }),
@@ -850,12 +845,12 @@ fn a_staging_name_replaced_ahead_of_the_install_is_refused_and_the_record_keeps_
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(
             reached.last(),
-            Some(&(RecordStep::FileSync, None)),
+            Some(&(RecordStep::Link, None)),
             "{row}: the write synced its file and reached no rename"
         );
         assert_eq!(
-            written.map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::InvalidData),
+            written.map_err(|error| (error.kind(), error.to_string().contains("\"record.tmp\""))),
+            Err((std::io::ErrorKind::AlreadyExists, true)),
             "{row}"
         );
         assert!(installed, "{row}: the record is a regular file");
@@ -1092,10 +1087,10 @@ fn a_failed_write_removes_the_staging_file_it_created_and_leaves_another_entry_a
         Mappings::write_bytes(&path, b"the earlier record").unwrap();
         let at = staging.clone();
         SCRIPT.set(Some(Script {
-            outcomes: vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))],
+            outcomes: vec![(RecordStep::Rename, Scripted::Errno(libc::EIO))],
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if replaced && step == RecordStep::FileSync {
+                if replaced && step == RecordStep::Rename {
                     fs::remove_file(&at).unwrap();
                     fs::write(&at, b"another writer's file").unwrap();
                 }

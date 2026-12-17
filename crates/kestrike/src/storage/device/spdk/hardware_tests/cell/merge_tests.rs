@@ -5340,6 +5340,9 @@ fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let samples = String::from_utf8(samples.to_vec()).unwrap();
     let stood = [text, samples.as_str(), "staged", "staged"].map(|text| Some(text.to_owned()));
     assert_eq!(kept, stood, "{name}");
+    for name in &staged {
+        std::fs::remove_file(run.join(name)).unwrap();
+    }
 }
 
 #[test]

@@ -15,7 +15,7 @@
 use std::fmt;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -43,6 +43,8 @@ pub enum StateError {
     /// that preceded the service, such as a file system root's `lost+found`, look alike, and an empty watermark
     /// could reset the one an earlier run raised.
     Used,
+    /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails.
+    Staging(Vec<kestrike::bind::KeptStaging>),
 }
 
 impl fmt::Display for StateError {
@@ -64,6 +66,14 @@ impl fmt::Display for StateError {
                  empty watermark only in a directory without such an entry; restore the watermark of a directory \
                  that has run before, and give a first initialization an empty directory",
             ),
+            Self::Staging(kept) => {
+                let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "{}; remove or restore each kept staging entry by hand, and open the directory again",
+                    kept.join("; ")
+                )
+            }
         }
     }
 }
@@ -120,6 +130,10 @@ impl State {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(StateError::Busy),
             Err(TryLockError::Error(error)) => return Err(StateError::Io(error)),
+        }
+        let kept = FileLog::swept(handle.as_fd());
+        if !kept.is_empty() {
+            return Err(StateError::Staging(kept));
         }
         Ok(Self {
             path: path.to_owned(),

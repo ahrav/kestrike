@@ -712,6 +712,9 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     let lock = OwnerLock::acquire(&state)
         .and_then(|lock| lock.reached_by(named))
         .map_err(|error| format!("owner lock: {error}"))?;
+    for kept in lock.kept() {
+        complain(format_args!("kestrike-soak: owner lock: {kept}"));
+    }
     lock.check_authority_directory()
         .map_err(|error| refused(&error))?;
     Ok(lock)
