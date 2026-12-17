@@ -596,6 +596,9 @@ pub(crate) use unverified_plant::AS_DEVICE as UNVERIFIED_AS_DEVICE;
 
 #[cfg(test)]
 thread_local! {
+    /// LISTED-STANDBY, a prototype: while true, `Zone::protected` is false for a named standby whose directory
+    /// instance the active volume's listing omits, and `Zone::assess` plans the attach step for that standby.
+    pub(crate) static LISTED_STANDBY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When true, QUORUM-PREMISE counts hosts that read `Lost` among the possible probers.
     pub(crate) static LOST_PROBERS_COUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When true, QUORUM-PREMISE reads a retired host read `Lost` as silent while [`HostView::down`] is false.
@@ -1026,12 +1029,27 @@ impl<'a> Zone<'a> {
     /// needs a live named standby attached to the active volume.
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
-        record.reach != Reach::Shared
-            || record.standby.is_some_and(|standby| {
-                self.verdict(standby) == HostEvidence::Live
-                    && !standbys::standby_ended(record, &records.active, standby)
-                    && !unfinished(records, standby)
-            })
+        let named = record.standby.is_some_and(|standby| {
+            self.verdict(standby) == HostEvidence::Live
+                && !standbys::standby_ended(record, &records.active, standby)
+                && !unfinished(records, standby)
+        });
+        #[cfg(test)]
+        let named = named && self.unlisted_standby(records).is_none();
+        record.reach != Reach::Shared || named
+    }
+
+    /// LISTED-STANDBY: the named standby of a `Shared` record that `Zone::protected` would count, where the active
+    /// volume's listing reads whole and omits that host's directory instance. `None` while the prototype is off.
+    #[cfg(test)]
+    fn unlisted_standby(&self, records: &ShardRecords) -> Option<Host> {
+        let record = &records.record;
+        let standby = record.standby.filter(|_| LISTED_STANDBY.get())?;
+        let counted = record.reach == Reach::Shared
+            && self.verdict(standby) == HostEvidence::Live
+            && !standbys::standby_ended(record, &records.active, standby)
+            && !unfinished(records, standby);
+        (counted && self.listed(records, standby) == Some(false)).then_some(standby)
     }
 
     /// SLOT-HOST: the host of the shard's census entry when the record names a live standby with a live attach of
@@ -1293,6 +1311,26 @@ impl<'a> Zone<'a> {
             Some(need) => need,
             None if self.displaced(records).is_some() => Need::Standby,
             None => {
+                #[cfg(test)]
+                if let Some(host) = self.unlisted_standby(records) {
+                    let need = Need::Standby;
+                    let step = Step::Attach {
+                        shard,
+                        host,
+                        target: Target::of(record),
+                    };
+                    let phase = EnrollPhase::Recorded;
+                    let plan = ShardPlan {
+                        shard,
+                        state: ShardState::Enrolling { need, phase, host },
+                        blocker: host_side,
+                        target,
+                        protected,
+                        closed: None,
+                        unit: Unit::Absent,
+                    };
+                    return (plan, Work::InFlight(need, step));
+                }
                 return match protected {
                     true => done(
                         ShardState::Protected,

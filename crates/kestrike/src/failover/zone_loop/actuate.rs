@@ -1835,6 +1835,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let seq = match requestable(read.value(), host, instance) {
             Ok(seq) => seq,
+            // LISTED-STANDBY: the request goes out again for an enrolled entry of the named standby.
+            #[cfg(test)]
+            Err(Unrequestable::Enrolled)
+                if crate::failover::zone_loop::plan::LISTED_STANDBY.get()
+                    && tenure.standby == Some(host) =>
+            {
+                match read.value().live(host) {
+                    Some(seq) => seq,
+                    None => return (Verdict::Wait(Reason::Moved), None),
+                }
+            }
             Err(refused) => return (refused.verdict(), None),
         };
         let listed = effects.attachments(&volume);
