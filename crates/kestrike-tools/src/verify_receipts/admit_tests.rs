@@ -425,8 +425,10 @@ fn each_citation_of_a_lane_that_runs_the_kernel_s_library_is_a_test_of_that_libr
             let resolved = required.resolved(&test, job);
             let placed = matches!(resolved, Resolved::Library(Some(krate)) if krate.to_str() == Some("kestrike"));
             assert!(placed, "{test:?}");
-            assert_eq!(catalog.unresolved(&test, resolved), Ok(None), "{test:?}");
-            let text = catalog.resolved_text(&test, lane, required.resolved(&test, job));
+            let builds = catalog.builds_of(lane);
+            let unresolved = catalog.unresolved(&test, resolved, builds);
+            assert_eq!(unresolved, Ok(None), "{test:?}");
+            let text = catalog.resolved_text(&test, lane, required.resolved(&test, job), builds);
             let text = text.unwrap().expect("the library gives a text");
             assert!(!text.is_empty(), "{test:?}");
             cited += 1;
@@ -466,7 +468,9 @@ fn each_citation_of_a_second_target_of_the_kernel_is_held_by_that_target_s_sourc
             };
             let target = format!("{:?}/{:?}", place.krate, place.target);
             let resolved = required.resolved(&test, job);
-            assert_eq!(catalog.unresolved(&test, resolved), Ok(None), "{test:?}");
+            let builds = catalog.builds_of(job.to_str().unwrap());
+            let unresolved = catalog.unresolved(&test, resolved, builds);
+            assert_eq!(unresolved, Ok(None), "{test:?}");
             *cited.entry(target).or_default() += 1;
         }
     }
@@ -479,5 +483,57 @@ fn each_citation_of_a_second_target_of_the_kernel_is_held_by_that_target_s_sourc
     ] {
         let place = format!("'kestrike'/'{target}'");
         assert!(cited.contains_key(&place), "{target}: {cited:?}");
+    }
+}
+
+/// No citation of the checkout's catalog is left to a search: each is placed in one target, by
+/// a holder, by a committed list, by the library of the lane that runs one crate's library or
+/// by the entry of its own lane, or it is a case of a checker's declaration. The library
+/// holder's citations are test functions of the library file its crate's manifest selects, and
+/// the citations that the entry of a lane places are held by that entry's target under the
+/// lane's own build: the `loom`, `asan` and `qemu` lanes and each qualified lane that names a
+/// crate and a target.
+#[test]
+fn each_citation_of_the_checkout_is_placed_in_one_target_or_is_a_checker_s_case() {
+    use std::collections::BTreeMap;
+
+    use crate::selector::cited_tests;
+    use crate::verify_receipts::checker::Checker;
+    use crate::verify_receipts::placement::{Required, Resolved};
+
+    let top = checkout();
+    let read = Checkout::read(&top).unwrap();
+    let required = Required::read(&read.inventory, &read.catalog, &read.fuzz).unwrap();
+    let mut catalog = read.catalog();
+    let mut placed: BTreeMap<&str, usize> = BTreeMap::new();
+    for record in records(&read.catalog) {
+        let Value::Object(fields) = record else {
+            continue;
+        };
+        let Some(Value::String(job)) = fields.get("job") else {
+            continue;
+        };
+        let word = job.to_str().unwrap();
+        let builds = catalog.builds_of(word);
+        for test in cited_tests(record) {
+            let kind = match required.resolved(&test, job) {
+                Resolved::Unplaced | Resolved::Shared(..) => panic!("{word}: {test:?}"),
+                Resolved::Case => {
+                    assert!(Checker::of(word).is_some(), "{word}: {test:?}");
+                    "case"
+                }
+                Resolved::Holder(_) => "holder",
+                Resolved::Library(_) => "library",
+                Resolved::Target(_) => "target",
+                Resolved::Lane(_) => "lane",
+            };
+            let resolved = required.resolved(&test, job);
+            let unresolved = catalog.unresolved(&test, resolved, builds);
+            assert_eq!(unresolved, Ok(None), "{word}: {test:?}");
+            *placed.entry(kind).or_default() += 1;
+        }
+    }
+    for kind in ["case", "holder", "library", "target", "lane"] {
+        assert!(placed.contains_key(kind), "{kind}: {placed:?}");
     }
 }

@@ -12,13 +12,13 @@ use regex::Regex;
 
 use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
-use super::lane::{Arch, Build};
+use super::lane::{Arch, Build, Mode};
 use super::placement::{Place, Required, Resolved};
 use super::quint_cases::Runner;
 use super::records::{keyed, malformed, records_of};
 use super::report::Refusal;
-use super::rooting::{Rooting, names_library, rooting};
-use super::shared::nonblank;
+use super::rooting::{Rooting, rooting};
+use super::shared::{nonblank, read_json, spelled};
 use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
 use super::workspace::{GATE, Job, structure_gaps};
@@ -28,6 +28,16 @@ use crate::json::{Integer, Object, Text, Value};
 use crate::selector::{self, custom_harnesses, selection_of};
 use crate::text::text;
 use crate::{python, tla_check};
+
+/// The checker job whose controls are read from Rust source: the harnesses of the package
+/// that the job's declaration names.
+const KANI: &str = "kani";
+
+/// The job whose test build sets `loom`.
+const LOOM: &str = "loom";
+
+/// The job whose test build runs under address sanitizer.
+const ASAN: &str = "asan";
 
 /// The enveloped domains, each credited from its own receipt and judged by its job's structure.
 pub(super) const ENVELOPED: [&str; 2] = ["asan", "qemu"];
@@ -205,8 +215,10 @@ pub(super) struct Catalog<'a> {
     texts: HashMap<Item, String>,
     tests: HashMap<Item, bool>,
     rooted: HashMap<(String, String), Rooting>,
-    harnesses: HashMap<String, BTreeSet<Text>>,
+    harnesses: HashMap<String, BTreeSet<String>>,
     cases: HashMap<(String, Origin), Result<Vec<String>, String>>,
+    /// The package the `kani` checker's declaration names, read once.
+    package: Option<Option<Text>>,
     reader: Reader<'a>,
 }
 
@@ -234,6 +246,7 @@ impl<'a> Catalog<'a> {
             rooted: HashMap::new(),
             harnesses: HashMap::new(),
             cases: HashMap::new(),
+            package: None,
             reader: Reader::new(top),
         }
     }
@@ -408,57 +421,85 @@ impl<'a> Catalog<'a> {
     }
 
     /// `item_text` returns the attributes, signature and body of the one `fn` that `test`'s
-    /// module path reaches in `krate`, `*` for any crate, from where `origin` names: each root
-    /// of the crate, its library root, its binary root, the root of one integration target, or the file of a target directly in `src`. An unmatched name
+    /// module path reaches in `krate` from the one root `origin` names: its library root, its
+    /// binary root, the root of one integration target, or the file of a target directly in
+    /// `src`. An unmatched name
     /// yields an empty string, and so does a name that holds a lone surrogate. Each answer is
-    /// read once. From one root the text is read for each build of [`Self::builds`], and it is
+    /// read once. The text is read for each build of `builds`, and it is
     /// the one text every build that holds the function gives: two builds that give two texts
     /// yield an empty string.
     ///
     /// # Errors
     ///
-    /// The fault of a source read. From one root, where no build gives a text, the first
-    /// build's fault.
-    fn item_text(&mut self, test: &Text, krate: &Text, origin: Origin) -> Result<Text, Fault> {
-        let Some(key) = item_key(test, krate, origin) else {
+    /// The fault of a source read. Where no build gives a text, the first build's fault.
+    fn item_text(
+        &mut self,
+        test: &Text,
+        krate: &Text,
+        origin: Origin,
+        builds: Builds,
+    ) -> Result<Text, Fault> {
+        let Some(key) = item_key(test, krate, origin, builds) else {
             return Ok(Text::default());
         };
         if let Some(text) = self.texts.get(&key) {
             return Ok(Text::from(text.clone()));
         }
         let (krate, start) = (OsStr::new(&key.1), key.2.start());
-        let text = if key.2 == Origin::Roots {
-            self.reader.control_text_from(&key.0, krate, start)?
-        } else {
-            let mut texts = Vec::new();
-            let mut refused = None;
-            for build in Self::builds(key.2 == Origin::Scoped) {
-                let gate = &mut |attributes: &str| build.compiles(attributes);
-                let name = build.name();
-                match self
-                    .reader
-                    .control_text_in(&key.0, krate, start, name, gate)
-                {
-                    Ok(text) if text.is_empty() => {}
-                    Ok(text) => texts.push(text),
-                    Err(error) => refused = refused.or(Some(error)),
-                }
+        let mut texts = Vec::new();
+        let mut refused = None;
+        for build in builds.each() {
+            let gate = &mut |attributes: &str| build.compiles(attributes);
+            let name = build.name();
+            match self
+                .reader
+                .control_text_in(&key.0, krate, start, name, gate)
+            {
+                Ok(text) if text.is_empty() => {}
+                Ok(text) => texts.push(text),
+                Err(error) => refused = refused.or(Some(error)),
             }
-            match (texts.pop(), refused) {
-                (None, Some(error)) => return Err(error.into()),
-                (None, None) => String::new(),
-                (Some(text), _) if texts.iter().all(|other| *other == text) => text,
-                (Some(_), _) => String::new(),
-            }
+        }
+        let text = match (texts.pop(), refused) {
+            (None, Some(error)) => return Err(error.into()),
+            (None, None) => String::new(),
+            (Some(text), _) if texts.iter().all(|other| *other == text) => text,
+            (Some(_), _) => String::new(),
         };
         self.texts.insert(key, text.clone());
         Ok(Text::from(text))
     }
 
-    /// The builds a read from one root asks, in the lane's order of architectures: the lane's
-    /// test build on each, under Miri where `miri` is set.
-    fn builds(miri: bool) -> [Build; 2] {
-        Arch::LANE.map(|arch| Build { arch, miri })
+    /// The builds a record of `job` is read for: the test build under Miri for the lanes that
+    /// run one crate's library under it, the `loom` lane's build, the build of the `kani`
+    /// lane's harnesses, the `asan` lane's build under address sanitizer, the one architecture that the entry of a qualified lane names as its
+    /// `arch`, and the workspace lane's test build on each architecture for every other job.
+    pub(super) fn builds_of(&self, job: &str) -> Builds {
+        if MIRI_SELECTIONS.iter().any(|(lane, _)| *lane == job) {
+            return Builds::Each(Mode::Miri);
+        }
+        if job == LOOM {
+            return Builds::Each(Mode::Loom);
+        }
+        if job == KANI {
+            return Builds::Each(Mode::Kani);
+        }
+        if job == ASAN {
+            return Builds::Each(Mode::Asan);
+        }
+        let entry = match self.inventory {
+            Value::Object(inventory) => match inventory.get("qualified") {
+                Some(Value::Object(qualified)) => qualified.get(job),
+                _ => None,
+            },
+            _ => None,
+        };
+        let arch = match entry {
+            Some(Value::Object(entry)) => text_of(entry.get("arch")),
+            _ => None,
+        };
+        let named = arch.and_then(|arch| Arch::LANE.into_iter().find(|one| *arch == one.name()));
+        named.map_or(Builds::Each(Mode::Plain), Builds::One)
     }
 
     /// Whether the manifest of `krate` declares `target` as a test target with
@@ -467,7 +508,7 @@ impl<'a> Catalog<'a> {
     /// # Errors
     ///
     /// The selector's refusal or fault for a manifest it cannot read.
-    fn custom(&mut self, krate: &str, target: &Text) -> Result<bool, Fault> {
+    fn custom(&mut self, krate: &str, target: &str) -> Result<bool, Fault> {
         if !self.harnesses.contains_key(krate) {
             let found =
                 custom_harnesses(self.top, &Text::from(krate)).map_err(|error| match error {
@@ -476,7 +517,9 @@ impl<'a> Catalog<'a> {
                     }
                     selector::Error::Fault(sentence) => Fault::new("RuntimeError", sentence),
                 })?;
-            self.harnesses.insert(krate.to_owned(), found);
+            let keys = found.iter().filter_map(|name| name.to_str());
+            let keys = keys.map(str::to_owned).collect();
+            self.harnesses.insert(krate.to_owned(), keys);
         }
         Ok(self.harnesses[krate].contains(target))
     }
@@ -558,67 +601,70 @@ impl<'a> Catalog<'a> {
     }
 
     /// `declares_test` returns whether `test` names a `#[test]` function where
-    /// [`Self::item_text`] reads its text for `krate` and `origin`. From one root that is
-    /// whether one build of [`Self::builds`] compiles the function with every module on its
+    /// [`Self::item_text`] reads its text for `krate`, `origin` and `builds`. That is
+    /// whether one build of `builds` compiles the function with every module on its
     /// way: the builds are asked in their order until one holds the test, each from the root
     /// through the function, so the attributes of a
     /// module and of the function below it are weighed for one and the same build.
     ///
     /// # Errors
     ///
-    /// The fault of a source read. From one root, where no build holds the test, the first
+    /// The fault of a source read. Where no build holds the test, the first
     /// build's fault: among them a module or a scope on the way under a condition the build's
     /// tables give no answer for, with the file's path.
-    fn declares_test(&mut self, test: &Text, krate: &Text, origin: Origin) -> Result<bool, Fault> {
-        let Some(key) = item_key(test, krate, origin) else {
+    fn declares_test(
+        &mut self,
+        test: &Text,
+        krate: &Text,
+        origin: Origin,
+        builds: Builds,
+    ) -> Result<bool, Fault> {
+        let Some(key) = item_key(test, krate, origin, builds) else {
             return Ok(false);
         };
         if let Some(&declared) = self.tests.get(&key) {
             return Ok(declared);
         }
         let (krate, start) = (OsStr::new(&key.1), key.2.start());
-        let declared = if key.2 == Origin::Roots {
-            self.reader.declares_test_from(&key.0, krate, start)?
-        } else {
-            let mut refused = None;
-            let mut declared = false;
-            for build in Self::builds(key.2 == Origin::Scoped) {
-                let gate = &mut |attributes: &str| build.compiles(attributes);
-                let name = build.name();
-                match self
-                    .reader
-                    .declares_test_in(&key.0, krate, start, name, gate)
-                {
-                    // One build that holds the test answers: no later build is asked.
-                    Ok(true) => {
-                        declared = true;
-                        break;
-                    }
-                    Ok(false) => {}
-                    Err(error) => refused = refused.or(Some(error)),
+        let mut refused = None;
+        let mut declared = false;
+        for build in builds.each() {
+            let gate = &mut |attributes: &str| build.compiles(attributes);
+            let name = build.name();
+            match self
+                .reader
+                .declares_test_in(&key.0, krate, start, name, gate)
+            {
+                // One build that holds the test answers: no later build is asked.
+                Ok(true) => {
+                    declared = true;
+                    break;
                 }
+                Ok(false) => {}
+                Err(error) => refused = refused.or(Some(error)),
             }
-            if let (false, Some(error)) = (declared, refused) {
-                return Err(error.into());
-            }
-            declared
-        };
+        }
+        if let (false, Some(error)) = (declared, refused) {
+            return Err(error.into());
+        }
         self.tests.insert(key, declared);
         Ok(declared)
     }
 
     /// `origin` returns where the sources of `place` are read from, by [`rooting`]: the one root
-    /// of its target, for a holder's place and for a place that a committed list of a target
-    /// that is no holder gives a test, of another crate or of the holder's own. That root is
+    /// of its target, for a holder's place, for a place that a committed list of a target
+    /// that is no holder gives a test, of another crate or of the holder's own, and for the
+    /// place that the entry of a lane names. That root is
     /// the crate's library file, its binary root, `tests/<target>.rs` where the manifest builds
     /// the target there, or the file directly in `src` that the target's table names. A target
     /// that is no holder and that the manifest declares with `harness = false` holds no test
     /// function under a cited id: its cited ids are case strings, and its root is asked for its
     /// table of cases ([`Read::Cases`]). Every other place is refused with
     /// [`Rooting::cited_refusal`]'s message.
-    /// A holder's place at its crate's library reads
-    /// each root of the crate directly. For every other place `origin` reads the crate's
-    /// manifest once. A lone surrogate in a place's crate or target makes the place
+    /// A holder's place at its crate's library is rooted as every other place is: by the
+    /// crate's manifest, at the library file that manifest selects, with no read of another
+    /// root of the crate. `origin` reads a crate's manifest once for a target. A lone
+    /// surrogate in a place's crate or target makes the place
     /// unresolvable before `origin` performs any reads.
     ///
     /// # Errors
@@ -630,9 +676,6 @@ impl<'a> Catalog<'a> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
             return Ok(Read::Nothing);
         };
-        if holder && names_library(krate, target) {
-            return Ok(Read::From(Origin::Roots));
-        }
         let key = (krate.to_owned(), target.to_owned());
         let rooting = match self.rooted.get(&key) {
             Some(rooting) => rooting.clone(),
@@ -644,7 +687,7 @@ impl<'a> Catalog<'a> {
         };
         // A target that runs its own harness lists cases by strings of its own and holds no
         // test function under a cited id, so its root is asked for its table of cases.
-        let custom = !holder && self.custom(krate, place.target)?;
+        let custom = !holder && self.custom(krate, target)?;
         let read = |origin| {
             if custom {
                 Read::Cases(origin)
@@ -681,14 +724,11 @@ enum Read {
     Refused(Text),
 }
 
-/// A [`Start`] as a cached answer's key holds it.
+/// A [`Start`] as a cached answer's key holds it: one root of one crate, and never each root
+/// of a crate or of every crate.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Origin {
-    Roots,
     Library,
-    /// The library of the crate that the lanes `miri` and `sweep` run, read for those lanes'
-    /// build: the lane's test build under Miri.
-    Scoped,
     Binary,
     Target(String),
     /// The root of a target at the file named, a file directly in `src` of its crate.
@@ -698,8 +738,7 @@ enum Origin {
 impl Origin {
     fn start(&self) -> Start<'_> {
         match self {
-            Self::Roots => Start::Roots,
-            Self::Library | Self::Scoped => Start::Library,
+            Self::Library => Start::Library,
             Self::Binary => Start::Binary,
             Self::Target(target) => Start::Target(target),
             Self::Source(file) => Start::Source(file),
@@ -707,16 +746,39 @@ impl Origin {
     }
 }
 
-/// The key of an item's cached answer: the test id, the crate and where the lookup starts.
-type Item = (String, String, Origin);
+/// The builds a read from one root asks for a record, by the lane that cites: the lane's
+/// build on each architecture of the lane's hosts, or on the one architecture its entry names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Builds {
+    Each(Mode),
+    One(Arch),
+}
 
-/// `item_key` returns the key of `test` in `krate` from `origin`, or `None` where the test or
-/// the crate holds a lone surrogate, which names no item.
-fn item_key(test: &Text, krate: &Text, origin: Origin) -> Option<Item> {
+impl Builds {
+    /// The builds, in the lane's order of architectures.
+    fn each(self) -> Vec<Build> {
+        match self {
+            Self::Each(mode) => Arch::LANE.map(|arch| Build { arch, mode }).to_vec(),
+            Self::One(arch) => vec![Build {
+                arch,
+                mode: Mode::Plain,
+            }],
+        }
+    }
+}
+
+/// The key of an item's cached answer: the test id, the crate, where the lookup starts and
+/// the builds it is read for.
+type Item = (String, String, Origin, Builds);
+
+/// `item_key` returns the key of `test` in `krate` from `origin` for `builds`, or `None` where
+/// the test or the crate holds a lone surrogate, which names no item.
+fn item_key(test: &Text, krate: &Text, origin: Origin, builds: Builds) -> Option<Item> {
     Some((
         test.to_str()?.to_owned(),
         krate.to_str()?.to_owned(),
         origin,
+        builds,
     ))
 }
 
@@ -822,8 +884,12 @@ type Jobs<'j> = (&'j [Text], &'j dyn Fn(&str) -> Option<&'j WorkflowJob>);
 
 impl Catalog<'_> {
     /// `unresolved` returns why the cited `test` names no one test function where `resolved`
-    /// places it, or `None` for a test that does and for one no rule places. A test whose
-    /// place, a holder's, another crate's or that of a target no holder answers for, is a
+    /// places it for a record read for `builds`, or `None` for a test that does and for a
+    /// case of a checker's declaration, which lists it. A test that no holder, no committed
+    /// list and no entry of its lane places is refused: no source answers for it, and none is
+    /// searched for. A test whose
+    /// place, a holder's, another crate's, that of a target no holder answers for or the one
+    /// its lane's entry names, is a
     /// target its manifest roots at a path no reader follows, or does not build, is refused
     /// with that reason. A test of a lane
     /// that runs one crate's library is asked of that crate's library file alone, under the
@@ -835,7 +901,7 @@ impl Catalog<'_> {
     /// # Errors
     ///
     /// `unresolved` propagates the faults of a source read and the faults of [`Self::origin`]
-    /// for the place of a test: for a target that is not its crate's library, among them a
+    /// for the place of a test, among them a
     /// crate without a manifest. A read of a tools package's `src/tools/mod.rs` or
     /// `tests/tools.rs` also returns the faults of the splice of the build script's module
     /// lists, each with the path it implicates: the listed directory for a listing that fails,
@@ -845,10 +911,16 @@ impl Catalog<'_> {
         &mut self,
         test: &Text,
         resolved: Resolved<'_>,
+        builds: Builds,
     ) -> Result<Option<Text>, Fault> {
         let head = || text!(*test, " is no #[test] fn under its module path in the ");
         let (place, holder) = match resolved {
-            Resolved::Unplaced => return Ok(None),
+            Resolved::Unplaced => {
+                let unplaced = " is placed by no required target and by no entry of the lane \
+                                that cites it, so no source answers for it";
+                return Ok(Some(text!(*test, unplaced)));
+            }
+            Resolved::Case => return Ok(None),
             Resolved::Library(None) => {
                 let lane = " is cited by a lane that runs one crate's library, and the \
                             inventory's miri entry names no crate";
@@ -859,13 +931,13 @@ impl Catalog<'_> {
                     let lane = text!(" is cited by a lane that runs the library of ", *krate);
                     return Ok(Some(text!(*test, lane, ", and ", reason)));
                 }
-                let declared = self.declares_test(test, krate, Origin::Scoped)?;
+                let declared = self.declares_test(test, krate, Origin::Library, builds)?;
                 return Ok(
                     (!declared).then(|| text!(head(), "library of the ", *krate, " sources"))
                 );
             }
             Resolved::Holder(place) => (place, true),
-            Resolved::Target(place) => (place, false),
+            Resolved::Target(place) | Resolved::Lane(place) => (place, false),
             Resolved::Shared(first, second) => {
                 let targets = text!(first.shown(), " and ", second.shown());
                 let listed = text!(*test, " is listed by the required targets ", targets);
@@ -887,55 +959,86 @@ impl Catalog<'_> {
                 return Ok(Some(text!(listed, ", and ", reason)));
             }
         };
-        // Reads across all crate roots identify a place by crate name, and a read of one
-        // root identifies it by target and crate.
-        let whole = match &origin {
-            Some(origin) => *origin == Origin::Roots,
-            None => holder,
-        };
         let declared = match origin {
-            Some(origin) => self.declares_test(test, place.krate, origin)?,
+            Some(origin) => self.declares_test(test, place.krate, origin, builds)?,
             None => false,
         };
+        // A read of one root names its place by target and crate.
         Ok((!declared).then(|| {
-            if whole {
-                text!(head(), *place.krate, " sources")
-            } else {
-                let target = text!("target ", place.target, " of the ", place.krate);
-                text!(head(), target, " sources")
-            }
+            let target = text!("target ", place.target, " of the ", place.krate);
+            text!(head(), target, " sources")
         }))
     }
 
-    /// `resolved_text` returns the text a control of `test` is judged against where `resolved`
-    /// places the test. For a `tlc` job that is the runner case's declared outcome, wherever the
-    /// test is placed and also where two targets share it, as [`Self::runner_text`] gives it; a
-    /// `quint` control and a tag comparison control are judged before a placement is asked. For
-    /// a job that reads Rust source it is the function of the test's own target for a test
-    /// another crate lists, the function a holder resolves for a holder's test (from each root
-    /// of its crate for a holder at its crate's library, and from the one root of its target
-    /// for every other holder), the function in the library file of the crate a lane
-    /// that runs one crate's library names, for a record of such a lane, and the one
-    /// definition among all crates for a test no rule places, and `None` for a test two targets
-    /// share, for which no one function stands, and for a test whose target or lane has no
-    /// root to read, which [`Self::unresolved`] refuses.
+    /// The package that the declaration of the `kani` checker names as the one its harnesses
+    /// are compiled in, or `None` where the declaration holds no `package` that is a string.
+    /// The declaration is read once.
     ///
     /// # Errors
     ///
-    /// The faults of [`Self::unresolved`], and the fault of a runner's listing.
+    /// The fault of the declaration's read.
+    fn kani_package(&mut self) -> Result<Option<Text>, Fault> {
+        if self.package.is_none() {
+            let checker = Checker::of(KANI).expect("kani is a checker's job");
+            let declared = read_json(&spelled(&self.top.join(checker.declaration())))?;
+            let package = match &declared {
+                Value::Object(members) => text_of(members.get("package")).cloned(),
+                _ => None,
+            };
+            self.package = Some(package);
+        }
+        Ok(self.package.clone().flatten())
+    }
+
+    /// `resolved_text` returns the text a control of `test` is judged against where `resolved`
+    /// places the test, read for `builds`. For a `tlc` job that is the runner case's declared
+    /// outcome, wherever the
+    /// test is placed and also where two targets share it, as [`Self::runner_text`] gives it; a
+    /// `quint` control and a tag comparison control are judged before a placement is asked. For
+    /// a job that reads Rust source it is the function of the test's own target for a test
+    /// that another crate lists or that the entry of its lane places, the function a holder
+    /// resolves for a holder's test, from the one root of the holder's target, the library
+    /// among them, the function in the library file of the crate a lane
+    /// that runs one crate's library names, for a record of such a lane, and the function of
+    /// the case's own path in the root of a target that runs its own harness, for a cited case
+    /// of that target. For a case of the `kani` checker it is the function of that path in the
+    /// library of the package the checker's declaration names, and the empty text where the
+    /// declaration names none or the package's manifest roots no library the reader takes;
+    /// for a case of every other checker with no runner it is the empty text, which holds no
+    /// violation. It is `None` for a test two targets
+    /// share, for which no one function stands, for a test that nothing places and for a test
+    /// whose target or lane has no root to read, each of which [`Self::unresolved`] refuses.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`Self::unresolved`], the fault of a runner's listing and the fault of
+    /// the read of the `kani` checker's declaration.
     pub(super) fn resolved_text(
         &mut self,
         test: &Text,
         job: &str,
         resolved: Resolved<'_>,
+        builds: Builds,
     ) -> Result<Option<Text>, Fault> {
         if let Some(outcome) = self.runner_text(test, job)? {
             return Ok(Some(outcome));
         }
         let (place, holder) = match resolved {
-            Resolved::Unplaced => {
+            Resolved::Unplaced => return Ok(None),
+            Resolved::Case => {
+                let package = if job == KANI {
+                    self.kani_package()?
+                } else {
+                    None
+                };
+                let Some(package) = package else {
+                    return Ok(Some(Text::default()));
+                };
+                if self.scoped(&package)?.is_some() {
+                    return Ok(Some(Text::default()));
+                }
                 return self
-                    .item_text(test, &Text::from("*"), Origin::Roots)
+                    .item_text(test, &package, Origin::Library, builds)
                     .map(Some);
             }
             Resolved::Library(None) => return Ok(None),
@@ -943,16 +1046,19 @@ impl Catalog<'_> {
                 if self.scoped(krate)?.is_some() {
                     return Ok(None);
                 }
-                return self.item_text(test, krate, Origin::Scoped).map(Some);
+                return self
+                    .item_text(test, krate, Origin::Library, builds)
+                    .map(Some);
             }
             Resolved::Holder(place) => (place, true),
-            Resolved::Target(place) => (place, false),
+            Resolved::Target(place) | Resolved::Lane(place) => (place, false),
             Resolved::Shared(..) => return Ok(None),
         };
         Ok(match self.origin(place, holder)? {
-            Read::From(origin) => Some(self.item_text(test, place.krate, origin)?),
+            Read::From(origin) | Read::Cases(origin) => {
+                Some(self.item_text(test, place.krate, origin, builds)?)
+            }
             Read::Nothing => Some(Text::default()),
-            Read::Cases(_) => Some(self.item_text(test, &Text::from("*"), Origin::Roots)?),
             Read::Refused(_) => None,
         })
     }
@@ -1013,6 +1119,7 @@ impl Catalog<'_> {
             }
         }
         let (declared, ignored) = self.known_tests(job, module)?;
+        let builds = self.builds_of(word);
         let controls = super::values::items(member(record, "controls")?, "controls")?;
         let cited = super::values::items(member(record, "tests")?, "tests")?
             .iter()
@@ -1028,7 +1135,9 @@ impl Catalog<'_> {
             } else if !declared.contains(test) {
                 let reason = text!(*test, " is not in the inventory for job ", *job);
                 refusals.push(refusal("nonexistent-test", named(), reason));
-            } else if let Some(reason) = self.unresolved(test, required.resolved(test, job))? {
+            } else if let Some(reason) =
+                self.unresolved(test, required.resolved(test, job), builds)?
+            {
                 refusals.push(refusal("nonexistent-test", named(), reason));
             }
         }
@@ -1061,7 +1170,7 @@ impl Catalog<'_> {
                     let resolved = required.resolved(&test, job);
                     // A citation that two targets share, or whose target has no root to read, is
                     // refused above and has no text.
-                    let Some(text) = self.resolved_text(&test, word, resolved)? else {
+                    let Some(text) = self.resolved_text(&test, word, resolved, builds)? else {
                         continue;
                     };
                     text.contains(written)

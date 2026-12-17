@@ -15,11 +15,18 @@
 //! a second target of the holder's own crate holds, belongs to the target whose committed list
 //! holds it, for a record of every job. A record of
 //! a lane that runs one crate's library, `miri` or `sweep`, is read from the library of the
-//! crate the inventory's `miri` entry names, whatever holder lists its test and where none does.
+//! lane's command runs, whatever holder lists its test and where none does. A test that no
+//! holder answers for and no committed list holds is placed by the entry of its own lane: the
+//! crate and target that the entry of a qualified lane or of `qemu` names, or the target whose
+//! list of the `loom` or `asan` entry holds the test, in the one ordinary crate that declares
+//! that target. A cited case of a checker's job is no test function of a Rust target: the
+//! checker's declaration lists it. A test that none of these places has no source to be read
+//! from, and the admission refuses its citation.
 
 use std::collections::{HashMap, HashSet};
 
 use super::catalog::MIRI_SELECTIONS;
+use super::checker::Checker;
 use super::fault::Fault;
 use super::shapes::check_shape;
 use super::values::{key, member, members};
@@ -44,12 +51,21 @@ impl Place<'_> {
 /// Where a record of one job resolves a test it cites.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Resolved<'a> {
-    /// No holder and no committed list places the test in a crate's sources. No test function
-    /// is asked of it, and the text of a control whose job reads Rust source is searched in
-    /// every crate. A `tlc` or `quint` control is compared with its runner's outcome and a tag
-    /// comparison control with its site's flags wherever its test is placed; a placed test of
-    /// any job is still asked for its test function in the sources of its place.
+    /// No holder, no committed list and no entry of the citing lane places the test in a
+    /// crate's sources: no source answers for it, and the admission refuses the citation. No
+    /// function is searched for among the crates in its place.
     Unplaced,
+    /// The citing job is a checker's, and no holder and no committed list places the cited
+    /// name: it is a case of the checker's declaration, which lists it, and no test function
+    /// of a Rust target. A `tlc` or `quint` control is compared with its runner's outcome and a
+    /// tag comparison control with its site's flags; a `kani` control is read from the library
+    /// of the package the checker's declaration names.
+    Case,
+    /// The entry of the citing lane places the test: the crate and target that a qualified
+    /// lane's entry or the `qemu` entry names, or the target whose list of the `loom` or
+    /// `asan` entry holds the test, in the one ordinary crate that declares that target. The
+    /// test is asked of that target's own source.
+    Lane(Place<'a>),
     /// A holder, named here, answers for the test: it lists the test, or it is the `workspace`
     /// holder and the committed list of a target of another crate took the test from it. A
     /// holder whose target is its crate's library resolves the test from each root of its
@@ -67,7 +83,8 @@ pub(super) enum Resolved<'a> {
     Target(Place<'a>),
     /// Two committed lists hold the test, the first of them of a target of another crate than
     /// the job's holder or both of targets no holder answers for, so the test belongs to
-    /// neither. The selector's declaration refuses
+    /// neither; or two lists of the citing lane's entry hold it for two targets. The selector's
+    /// declaration refuses
     /// such an inventory first; the admission refuses the citation where it is handed one.
     Shared(Place<'a>, Place<'a>),
 }
@@ -88,7 +105,17 @@ pub(super) struct Required<'a> {
     /// The crate whose library the lanes `miri` and `sweep` run, where the inventory's `miri`
     /// entry names one.
     lane: Option<&'a Text>,
+    /// The crate and target that the entry of a lane names for every test of the lane: each
+    /// qualified lane whose entry holds a `crate` and a `target`, and `qemu`.
+    lanes: HashMap<&'a str, Place<'a>>,
+    /// Each test that a list of the `loom` or the `asan` entry holds, by the lane and the test,
+    /// with the targets whose lists hold it, each in the one ordinary crate that declares it.
+    tested: HashMap<(&'static str, &'a Text), Vec<Place<'a>>>,
 }
+
+/// The lanes whose entry lists its tests target by target, with where each list stands: the
+/// modules of `loom`, each with a `target`, and the targets under `required` of `asan`.
+const LISTED_LANES: [&str; 2] = ["loom", "asan"];
 
 /// A holder as [`Required::read`] finds it: its place, the tests its declared list holds, the
 /// tests the records of its own job cite, whether that job is [`WORKSPACE`], and the tests its
@@ -254,6 +281,7 @@ impl<'a> Required<'a> {
         {
             lists.lane = Some(krate);
         }
+        lists.lane_entries(inventory);
         let taken = lists.taken(&holders);
         for (at, holder) in holders.iter().enumerate() {
             let krate = holder.place.krate;
@@ -305,6 +333,114 @@ impl<'a> Required<'a> {
         taken
     }
 
+    /// `lane_entries` reads where the entries of the lanes place their own tests. The entry of
+    /// a qualified lane, and the `qemu` entry, that holds a `crate` and a `target` names them
+    /// for each of its tests. Each module of `loom` names a `target` beside its `tests`, and
+    /// each member of `required` of `asan` is a target with its `tests`: such a target stands
+    /// in the one ordinary crate whose `targets` name it, and a target that no crate or more
+    /// than one declares places nothing. An entry of another shape places nothing: the
+    /// inventory's own check judges those shapes.
+    fn lane_entries(&mut self, inventory: &'a Value) {
+        let Value::Object(inventory) = inventory else {
+            return;
+        };
+        let place = |entry: &'a Value| -> Option<Place<'a>> {
+            let Value::Object(entry) = entry else {
+                return None;
+            };
+            match (entry.get("crate"), entry.get("target")) {
+                (Some(Value::String(krate)), Some(Value::String(target))) => {
+                    Some(Place { krate, target })
+                }
+                _ => None,
+            }
+        };
+        if let Some(Value::Object(qualified)) = inventory.get("qualified") {
+            for (lane, entry) in qualified.iter() {
+                if let (Some(lane), Some(place)) = (lane.to_str(), place(entry)) {
+                    self.lanes.insert(lane, place);
+                }
+            }
+        }
+        if let Some(place) = inventory.get("qemu").and_then(place) {
+            self.lanes.insert("qemu", place);
+        }
+        let mut owners: HashMap<&'a Text, Vec<&'a Text>> = HashMap::new();
+        if let Some(Value::Object(ordinary)) = inventory.get("ordinary") {
+            for (krate, declaration) in ordinary.iter() {
+                let Value::Object(declaration) = declaration else {
+                    continue;
+                };
+                let Some(Value::Array(targets)) = declaration.get("targets") else {
+                    continue;
+                };
+                for target in targets {
+                    if let Value::String(target) = target {
+                        owners.entry(target).or_default().push(krate);
+                    }
+                }
+            }
+        }
+        let mut list = |lane: &'static str, target: &'a Text, tests: Option<&'a Value>| {
+            let Some([krate]) = owners.get(target).map(Vec::as_slice) else {
+                return;
+            };
+            let place = Place { krate, target };
+            let Some(Value::Array(tests)) = tests else {
+                return;
+            };
+            for test in tests {
+                if let Value::String(test) = test {
+                    let places = self.tested.entry((lane, test)).or_default();
+                    if !places.contains(&place) {
+                        places.push(place);
+                    }
+                }
+            }
+        };
+        if let Some(Value::Object(loom)) = inventory.get(LISTED_LANES[0]) {
+            for (_, module) in loom.iter() {
+                if let Value::Object(module) = module
+                    && let Some(Value::String(target)) = module.get("target")
+                {
+                    list(LISTED_LANES[0], target, module.get("tests"));
+                }
+            }
+        }
+        if let Some(Value::Object(asan)) = inventory.get(LISTED_LANES[1])
+            && let Some(Value::Object(required)) = asan.get("required")
+        {
+            for (target, witnesses) in required.iter() {
+                if let Value::Object(witnesses) = witnesses {
+                    list(LISTED_LANES[1], target, witnesses.get("tests"));
+                }
+            }
+        }
+    }
+
+    /// `by_lane` places `test` for a record of `job` where no holder answers for it and no
+    /// committed list holds it. A cited name of a checker's job is a case of the checker's
+    /// declaration. Every other test is placed by the entry of its lane: one crate and target
+    /// for a lane whose entry names them, the one target whose list of the `loom` or `asan`
+    /// entry holds the test, neither of two such targets, and nothing where the entry places
+    /// no such test.
+    fn by_lane(&self, test: &Text, job: &Text) -> Resolved<'a> {
+        let word = job.to_str().unwrap_or_default();
+        if Checker::of(word).is_some() {
+            return Resolved::Case;
+        }
+        if let Some(place) = self.lanes.get(word) {
+            return Resolved::Lane(*place);
+        }
+        let listed = LISTED_LANES.iter().find(|lane| **lane == word);
+        let places = listed.and_then(|lane| self.tested.get(&(*lane, test)));
+        match places.map_or(&[][..], Vec::as_slice) {
+            [] => Resolved::Unplaced,
+            [place] => Resolved::Lane(*place),
+            [first, second, ..] => Resolved::Shared(*first, *second),
+        }
+    }
+
     /// `resolved` places `test` for a record of `job`. For the job [`WORKSPACE`], where the
     /// committed list of a target of another crate than the job's holder holds the test, the
     /// test belongs to that target if no second committed list holds it, and to no target if
@@ -312,7 +448,8 @@ impl<'a> Required<'a> {
     /// holder that answers for it: the job's own holder, else the last such holder of that
     /// holder's crate, else the last such holder of the inventory. A test no holder answers
     /// for is placed by the committed lists that hold it: one list gives it to its target, two
-    /// to neither, and none leaves it placed by no rule. A record of
+    /// to neither, and none leaves it to [`Self::by_lane`]: the entry of its own lane, or the
+    /// checker's declaration for a checker's job. A record of
     /// `miri` or `sweep` is placed by no holder: it reads the library of the crate those lanes
     /// run.
     pub(super) fn resolved(&self, test: &Text, job: &Text) -> Resolved<'a> {
@@ -335,7 +472,7 @@ impl<'a> Required<'a> {
                 Some(place) => Resolved::Holder(*place),
                 // No holder answers: the committed list that holds the test places it.
                 None => match listed {
-                    [] => Resolved::Unplaced,
+                    [] => self.by_lane(test, job),
                     [place] => Resolved::Target(*place),
                     [first, second, ..] => Resolved::Shared(*first, *second),
                 },

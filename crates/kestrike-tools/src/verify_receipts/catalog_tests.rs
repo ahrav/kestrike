@@ -3,12 +3,17 @@
 
 use std::fs;
 
-use super::catalog::{Catalog, workflow_jobs};
+use super::catalog::{Builds, Catalog, workflow_jobs};
 use super::fault::Fault;
+use super::lane::Mode;
 use super::placement::{Place, Resolved};
 use super::quint_cases_tests::{case, listing};
 use crate::json::{self, Integer, Text, Value};
 use crate::paths::tests::Scratch;
+
+/// The workspace lane's test build on each architecture, which a record of a job that names
+/// no build of its own is read for.
+const PLAIN: Builds = Builds::Each(Mode::Plain);
 
 const WORKFLOW: &str = "\
 name: checks
@@ -174,7 +179,7 @@ fn each_record_check_refuses_under_its_own_code_in_record_order() {
             (
                 "nonexistent-test",
                 "b",
-                "m::u is no #[test] fn under its module path in the k sources"
+                "m::u is no #[test] fn under its module path in the target k of the k sources"
             ),
             (
                 "missing-violation",
@@ -321,7 +326,7 @@ fn a_control_s_test_id_that_holds_a_lone_surrogate_names_no_item() {
     let undeclared = refused("nonexistent-test", &ids.join(" "));
     assert_eq!(undeclared.len(), 2, "{undeclared:?}");
     for (reason, test) in undeclared.iter().zip(ids) {
-        let tail = " is no #[test] fn under its module path in the k sources";
+        let tail = " is no #[test] fn under its module path in the target k of the k sources";
         assert!(reason.contains(tail) && reason.contains(test), "{reason}");
     }
 }
@@ -1540,15 +1545,20 @@ fn a_tlc_control_is_judged_against_its_case_s_outcome_wherever_its_test_is_place
         Resolved::Holder(place),
         Resolved::Library(Some(&krate)),
         Resolved::Shared(place, place),
+        Resolved::Lane(place),
+        Resolved::Case,
         Resolved::Unplaced,
     ];
     for resolved in placements {
-        let text = judge.resolved_text(&name, "tlc", resolved).unwrap();
+        let text = judge.resolved_text(&name, "tlc", resolved, PLAIN).unwrap();
         assert_eq!(text, outcome);
     }
     let shared = Resolved::Shared(place, place);
-    assert_eq!(judge.resolved_text(&name, "workspace", shared), Ok(None));
-    let text = judge.resolved_text(&name, "workspace", Resolved::Target(place));
+    assert_eq!(
+        judge.resolved_text(&name, "workspace", shared, PLAIN),
+        Ok(None)
+    );
+    let text = judge.resolved_text(&name, "workspace", Resolved::Target(place), PLAIN);
     let text = text.unwrap().unwrap();
     assert!(text.to_str().unwrap().contains("planted()"), "{text}");
     assert!(!case.expected.contains("planted()"));
@@ -1662,7 +1672,7 @@ fn a_record_of_another_lane_is_judged_in_the_holder_s_crate_though_another_crate
         .replace("AUX", "");
     let found = judged_in(&SCOPED_SOURCES, &json::parse(&given).unwrap(), &records);
     assert_eq!(of(&found, "r"), scoped);
-    let absent = "gone::t is no #[test] fn under its module path in the k sources";
+    let absent = "gone::t is no #[test] fn under its module path in the target k of the k sources";
     let absent = [("nonexistent-test".to_owned(), absent.to_owned())];
     assert_eq!(of(&found, "w"), absent);
     let listed = r#""required": {"aux": {"tests": ["dup::t", "gone::t"]}}, "#;
@@ -1948,7 +1958,7 @@ fn a_test_of_a_crate_that_requires_nothing_is_the_holder_s_and_is_asked_of_its_s
         .filter(|(record, ..)| ids.contains(record))
         .map(|(record, code, reason)| (json::line(&record), code, reason))
         .collect();
-    let absent = "words::holds is no #[test] fn under its module path in the kernel sources";
+    let absent = "words::holds is no #[test] fn under its module path in the target kernel of the kernel sources";
     let expected = [(
         "\"foreign\"".to_owned(),
         "nonexistent-test".to_owned(),
@@ -2269,4 +2279,297 @@ fn a_cited_case_of_a_custom_harness_target_is_asked_of_its_table_of_cases() {
         let refused = [("nonexistent-test".to_owned(), reason)];
         assert_eq!(kernel(&[case], &[]), refused, "{case}");
     }
+}
+
+/// The inventory of the cases on a holder at its crate's library: the holder `k` of the
+/// `workspace` job lists a test of its library, a test that the crate's binary root alone
+/// holds and a test of a module that two files stand for.
+const HOLDER: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace",
+                           "tests": ["m::t", "only::binary", "twice::t"]}},
+        "ignored": {}}}}"#;
+
+/// The manifest of the holder's crate in [`HOLDER`]'s cases: a library beside a binary of the
+/// package's name whose tests are off, so the library is the one target of the name.
+const HOLDER_MANIFEST: &str =
+    "[package]\nname = \"k\"\n\n[[bin]]\nname = \"k\"\npath = \"src/main.rs\"\ntest = false\n";
+
+/// The sources of [`HOLDER`] beside the manifest: the library holds `m::t`, and the binary
+/// root alone holds `only::binary`, which no test build compiles.
+const HOLDER_SOURCES: [(&str, &str); 2] = [
+    (
+        "crates/k/src/lib.rs",
+        "mod m {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n}\n",
+    ),
+    (
+        "crates/k/src/main.rs",
+        "mod only {\n    #[test]\n    fn binary() {\n        assert!(binary())\n    }\n}\nfn main() {}\n",
+    ),
+];
+
+/// The judgment of one workspace record that cites `tests` with `controls` under [`HOLDER`],
+/// in a checkout of `manifest`, [`HOLDER_SOURCES`] and `further`.
+fn held_by_the_library(
+    manifest: &str,
+    further: &[(&str, &str)],
+    tests: &[&str],
+    controls: &[String],
+) -> Result<Vec<(String, String)>, Fault> {
+    let mut sources = vec![("crates/k/Cargo.toml", manifest)];
+    sources.extend(HOLDER_SOURCES);
+    sources.extend(further.iter().copied());
+    let inventory = json::parse(HOLDER).unwrap();
+    let found = judging(&sources, &inventory, &[cites("a", tests, controls)])?;
+    Ok(of_record(&found, "a"))
+}
+
+/// A holder at its crate's library is read from the library file that the crate's manifest
+/// selects, and from no other root of the crate: the name query and the text query read that
+/// one root for the lane's build. A test of the library is admitted with its control. A test
+/// that the binary root alone holds is refused with its target and crate, and so is a control
+/// on it, where a walk over both roots of the package took it for the library's. A manifest
+/// that roots the library at another file refuses the citation with that file, where a read
+/// that asked no manifest took `src/lib.rs`. A module of the library that a flat file and a
+/// `mod.rs` both stand for ends the judgment with the flat file's path, where the walk over
+/// the package's roots took the flat file.
+#[test]
+fn a_holder_at_its_crate_s_library_is_read_from_the_library_its_manifest_selects_alone() {
+    let own = control("m::t", "assert!(library())");
+    let admitted = held_by_the_library(HOLDER_MANIFEST, &[], &["m::t"], &[own]);
+    assert_eq!(admitted, Ok(Vec::new()));
+    let binary = control("only::binary", "assert!(binary())");
+    let refused = held_by_the_library(HOLDER_MANIFEST, &[], &["only::binary"], &[binary]);
+    let absent =
+        "only::binary is no #[test] fn under its module path in the target k of the k sources";
+    let text = "'assert!(binary())' is absent from the attributes and body of only::binary";
+    let expected = [
+        ("nonexistent-test", absent),
+        ("nonexistent-test", absent),
+        ("missing-violation", text),
+    ];
+    let expected = expected.map(|(code, reason)| (code.to_owned(), reason.to_owned()));
+    assert_eq!(refused, Ok(expected.to_vec()));
+    let elsewhere = format!("{HOLDER_MANIFEST}\n[lib]\npath = \"src/actual.rs\"\n");
+    let refused = held_by_the_library(&elsewhere, &[], &["m::t"], &[]);
+    let rooted = "m::t is listed for the target k of crate k, and the manifest of k roots its \
+                  library at src/actual.rs";
+    let expected = [("nonexistent-test".to_owned(), rooted.to_owned())];
+    assert_eq!(refused, Ok(expected.to_vec()));
+    let both = [
+        ("crates/k/src/lib.rs", "mod twice;\n"),
+        ("crates/k/src/twice.rs", "#[test]\nfn t() {}\n"),
+        ("crates/k/src/twice/mod.rs", "#[test]\nfn t() {}\n"),
+    ];
+    let fault = held_by_the_library(HOLDER_MANIFEST, &both, &["twice::t"], &[]).unwrap_err();
+    let words = fault.to_string();
+    assert!(words.contains("crates/k/src/twice.rs"), "{words}");
+}
+
+/// An inventory with no holder and no committed list: each lane's own entry says where its
+/// tests stand. The `loom` module names the target `k`, the `asan` entry lists its tests for
+/// the target `k`, the `qemu` entry and the qualified lane `nightly` name a crate and a
+/// target, and the qualified lane `homeless` names neither.
+const LANES: &str = r#"{"baseline": "b1",
+  "loom": {"model": {"target": "k", "ignored": [],
+                     "tests": ["m::model::holds", "m::model::absent"]}},
+  "asan": {"targets": ["k"], "ignored": {},
+           "required": {"k": {"modules": ["m"], "tests": ["m::sanitized", "m::elsewhere"]}}},
+  "qemu": {"crate": "k", "target": "k", "tests": ["m::t", "m::elsewhere"]},
+  "qualified": {
+    "nightly": {"crate": "k", "target": "unit",
+                "rows": [{"tests": ["m::nightly", "m::elsewhere"]}]},
+    "homeless": {"rows": [{"tests": ["m::t"]}]}},
+  "ordinary": {"k": {"targets": ["k", "unit"], "ignored": {}},
+               "aux": {"targets": ["aux"], "ignored": {}}}}"#;
+
+/// The sources of [`LANES`]. The library of `k` holds `m::t`, a test under the `loom` lane's
+/// build alone and a test under the `asan` lane's build alone, and its target `unit` holds
+/// `m::nightly`. The library of `aux`, which no entry names, holds a test at each path that
+/// the lanes cite and `k` lacks, with the text their controls ask for.
+const LANES_SOURCES: [(&str, &str); 5] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        concat!(
+            "mod m {\n    #[test]\n    fn t() {\n        assert!(library())\n    }\n\n",
+            "    #[cfg(all(test, loom))]\n    mod model {\n        #[test]\n",
+            "        fn holds() {\n            assert!(model())\n        }\n    }\n\n",
+            "    #[cfg(kestrike_asan)]\n    #[test]\n    fn sanitized() {\n",
+            "        assert!(report())\n    }\n}\n",
+        ),
+    ),
+    (
+        "crates/k/tests/unit.rs",
+        "mod m {\n    #[test]\n    fn nightly() {\n        assert!(unit())\n    }\n}\n",
+    ),
+    ("crates/aux/Cargo.toml", "[package]\nname = \"aux\"\n"),
+    (
+        "crates/aux/src/lib.rs",
+        concat!(
+            "mod m {\n    #[test]\n    fn elsewhere() {\n        assert!(decoy())\n    }\n\n",
+            "    mod model {\n        #[test]\n        fn absent() {\n",
+            "            assert!(decoy())\n        }\n    }\n}\n",
+        ),
+    ),
+];
+
+/// The refusals of the record `id` of `job` that cites `tests` with `controls` under [`LANES`],
+/// by their codes of a test and of a violation: the job's module is `model` for `loom`.
+fn by_its_lane(job: &str, tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
+    let cited: Vec<String> = tests.iter().map(|test| format!("\"{test}\"")).collect();
+    let (cited, controls) = (cited.join(", "), controls.join(", "));
+    let mut record = record(
+        "a",
+        job,
+        &format!("[{cited}]"),
+        &format!("[{controls}]"),
+        "r",
+    );
+    if job == "loom" {
+        record = record.replacen('{', "{\"module\": \"model\", ", 1);
+    }
+    let top = Scratch::new("catalog-lanes");
+    for (name, text) in LANES_SOURCES {
+        let path = top.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let inventory = json::parse(LANES).unwrap();
+    let catalog = format!(r#"{{"baseline": "b1", "records": [{record}]}}"#);
+    let quint = listing(&top, "[]");
+    let qualified = [Text::from("nightly"), Text::from("homeless")];
+    let mut judge = Catalog::new(&top.0, &quint, &inventory, &[], &qualified);
+    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
+    let kept = refusals.unwrap().into_iter().filter(|refusal| {
+        ["nonexistent-test", "missing-violation"].contains(&refusal.code)
+            && refusal.record == Value::String(Text::from("a"))
+    });
+    kept.map(|refusal| (refusal.code.to_owned(), refusal.reason.to_string()))
+        .collect()
+}
+
+/// A citation that no holder answers for and no committed list holds is read from the target
+/// that the entry of its own lane names, under that lane's build, or it is refused: no
+/// function is left unasked and no text is searched among the crates. A test of the `loom`
+/// module's target under `cfg(all(test, loom))`, a test of the `asan` target under the
+/// sanitizer's `cfg`, the `qemu` entry's test and the qualified lane's test in its own target
+/// are admitted with their controls. A name that the lane's entry lists and its target does
+/// not declare is refused with the target and the crate, and a control on it has no text,
+/// though the library of a crate that no entry names holds a test of that path with the
+/// control's violation. A lane whose entry names no crate and no target has no source to
+/// read: its citation is refused.
+#[test]
+fn a_citation_that_no_list_places_is_read_from_the_target_its_lane_s_entry_names_or_refused() {
+    let absent = [
+        ("loom", "m::model::absent", "k"),
+        ("asan", "m::elsewhere", "k"),
+        ("qemu", "m::elsewhere", "k"),
+        ("nightly", "m::elsewhere", "unit"),
+    ];
+    for (job, test, target) in absent {
+        let place = "is no #[test] fn under its module path in the target";
+        let name = format!("{test} {place} {target} of the k sources");
+        let text = format!("'assert!(decoy())' is absent from the attributes and body of {test}");
+        let expected = [
+            ("nonexistent-test".to_owned(), name.clone()),
+            ("nonexistent-test".to_owned(), name),
+            ("missing-violation".to_owned(), text),
+        ];
+        let found = by_its_lane(job, &[test], &[control(test, "assert!(decoy())")]);
+        assert_eq!(found, expected, "{job}");
+    }
+    let held = [
+        ("loom", "m::model::holds", "assert!(model())"),
+        ("asan", "m::sanitized", "assert!(report())"),
+        ("qemu", "m::t", "assert!(library())"),
+        ("nightly", "m::nightly", "assert!(unit())"),
+    ];
+    for (job, test, violation) in held {
+        let found = by_its_lane(job, &[test], &[control(test, violation)]);
+        assert_eq!(found, [], "{job}");
+    }
+    let unplaced = "m::t is placed by no required target and by no entry of the lane that cites \
+                    it, so no source answers for it";
+    let expected = [
+        ("nonexistent-test".to_owned(), unplaced.to_owned()),
+        ("nonexistent-test".to_owned(), unplaced.to_owned()),
+    ];
+    let found = by_its_lane(
+        "homeless",
+        &["m::t"],
+        &[control("m::t", "assert!(library())")],
+    );
+    assert_eq!(found, expected);
+}
+
+/// The inventory of the cases on a target that runs its own harness: the holder's crate `k`
+/// lists cases for its targets `probe` and `pro_be`.
+const HARNESSES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["own::t"]},
+                     "probe": {"tests": ["m::t", "held::runs"]},
+                     "pro_be": {"tests": ["held::keeps", "held::absent"]}},
+        "ignored": {}}}}"#;
+
+/// The root of the target `probe` of [`HARNESSES`], which runs its own harness: its table of
+/// cases names `m::t`, whose function holds no violation, and `held::runs`, whose function
+/// holds one.
+const HARNESS_ROOT: &str = concat!(
+    "const CASES: [(&str, fn()); 2] = [(\"m::t\", m::t), (\"held::runs\", held::runs)];\n",
+    "mod m {\n    pub fn t() {\n        quiet()\n    }\n}\n",
+    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\nfn main() {}\n",
+);
+
+/// The root of the target `pro_be` of [`HARNESSES`]: its table of cases names `held::keeps`.
+const HYPHENATED_ROOT: &str = concat!(
+    "const CASES: [(&str, fn()); 1] = [(\"held::keeps\", held::keeps)];\n",
+    "mod held {\n    pub fn keeps() {\n        assert!(probe())\n    }\n}\nfn main() {}\n",
+);
+
+/// The sources of [`HARNESSES`]: the manifest of `k` declares the test targets `probe` and
+/// `pro-be` with `harness = false`, the second by a name with a hyphen, whose executable key
+/// is `pro_be`. The library of `aux`, a crate no list names, holds a plain function at
+/// `m::t` with a violation that the case's own function lacks.
+const HARNESS_SOURCES: [(&str, &str); 6] = [
+    (
+        "crates/k/Cargo.toml",
+        concat!(
+            "[package]\nname = \"k\"\n\n",
+            "[[test]]\nname = \"probe\"\npath = \"tests/probe.rs\"\nharness = false\n\n",
+            "[[test]]\nname = \"pro-be\"\npath = \"tests/pro_be.rs\"\nharness = false\n",
+        ),
+    ),
+    (
+        "crates/k/src/lib.rs",
+        "mod own {\n    #[test]\n    fn t() {}\n}\n",
+    ),
+    ("crates/k/tests/probe.rs", HARNESS_ROOT),
+    ("crates/k/tests/pro_be.rs", HYPHENATED_ROOT),
+    ("crates/aux/Cargo.toml", "[package]\nname = \"aux\"\n"),
+    (
+        "crates/aux/src/lib.rs",
+        "mod m {\n    fn t() {\n        assert!(wide())\n    }\n}\n",
+    ),
+];
+
+/// The refusals of one workspace record under [`HARNESSES`] that cites `tests` with `controls`.
+fn harnessed(tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
+    let inventory = json::parse(HARNESSES).unwrap();
+    let records = [cites("a", tests, controls)];
+    of_record(&judged_in(&HARNESS_SOURCES, &inventory, &records), "a")
+}
+
+/// The text of a control on a case of a target that runs its own harness is the function of
+/// the case's own path in that target's root. A control whose violation the case's function
+/// holds is admitted. A control whose violation that function lacks is refused, though the
+/// library of another crate holds a plain function of the same path with the violation: no
+/// crate is searched for the text.
+#[test]
+fn a_control_on_a_case_of_a_custom_harness_target_is_read_from_that_target_s_own_root() {
+    let wide = control("m::t", "assert!(wide())");
+    let text = "'assert!(wide())' is absent from the attributes and body of m::t";
+    let expected = [("missing-violation".to_owned(), text.to_owned())];
+    assert_eq!(harnessed(&["m::t"], &[wide]), expected);
+    let own = control("held::runs", "assert!(probe())");
+    assert_eq!(harnessed(&["m::t", "held::runs"], &[own]), []);
 }

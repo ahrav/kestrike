@@ -331,12 +331,30 @@ pub const WITNESS_SCOPES: usize = 1 << 16;
 
 type Read = Result<Rc<ScopeViews>, Fault>;
 
-/// One build a placed read of the admission asks: the lane's test build on a host of `arch`,
-/// under Miri where `miri` is set, as the lanes `miri` and `sweep` run it.
+/// One build a placed read of the admission asks: the test build on a host of `arch` that the
+/// citing lane runs, as `mode` names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Build {
     pub arch: Arch,
-    pub miri: bool,
+    pub mode: Mode,
+}
+
+/// The kind of build a lane's command compiles its tests in. Each sets the options of
+/// [`LANE_OPTIONS`] as the workspace lane has them, but for the one option it is named for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Mode {
+    /// The workspace lane's test build, which the lanes that name no build of their own run.
+    Plain,
+    /// The test build under Miri, as the lanes `miri` and `sweep` run it: `miri` is set.
+    Miri,
+    /// The test build of the `loom` lane: `loom` is set.
+    Loom,
+    /// The build of the `kani` lane's harnesses: `kani` is set and `test` is not, since the
+    /// lane compiles the package's library and no test target.
+    Kani,
+    /// The test build of the `asan` lane, under address sanitizer: the kernel's build script
+    /// sets `kestrike_asan` for such a build.
+    Asan,
 }
 
 /// One attribute of a run in masked code, inner or outer, with blanks around the `!`.
@@ -354,19 +372,32 @@ static GATE_CLOSE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A\){S
 impl Build {
     /// The name a reader keeps this build's scopes under.
     pub(super) fn name(self) -> &'static str {
-        match (self.arch, self.miri) {
-            (Arch::X86_64, false) => "x86_64",
-            (Arch::Aarch64, false) => "aarch64",
-            (Arch::X86_64, true) => "x86_64 under miri",
-            (Arch::Aarch64, true) => "aarch64 under miri",
+        match (self.arch, self.mode) {
+            (Arch::X86_64, Mode::Plain) => "x86_64",
+            (Arch::Aarch64, Mode::Plain) => "aarch64",
+            (Arch::X86_64, Mode::Miri) => "x86_64 under miri",
+            (Arch::Aarch64, Mode::Miri) => "aarch64 under miri",
+            (Arch::X86_64, Mode::Loom) => "x86_64 under loom",
+            (Arch::Aarch64, Mode::Loom) => "aarch64 under loom",
+            (Arch::X86_64, Mode::Kani) => "x86_64 under kani",
+            (Arch::Aarch64, Mode::Kani) => "aarch64 under kani",
+            (Arch::X86_64, Mode::Asan) => "x86_64 under asan",
+            (Arch::Aarch64, Mode::Asan) => "aarch64 under asan",
         }
     }
 
-    /// What this build holds for one option: the lane's tables, with `miri` as the build has
-    /// it, and `None` for an option the tables declare no value for.
+    /// What this build holds for one option: the lane's tables, with `miri`, `loom`, `kani`,
+    /// `kestrike_asan` and `test` as the build's mode has them, and `None` for an option the
+    /// tables declare no value for. `kani` and `kestrike_asan` have a value under the build
+    /// of their own lane alone, so every other build leaves a predicate on them undecided, as
+    /// before those lanes were read.
     fn held(self, name: &str, value: Option<&str>) -> Option<bool> {
         match value {
-            None if name == "miri" => Some(self.miri),
+            None if name == "miri" => Some(self.mode == Mode::Miri),
+            None if name == "loom" => Some(self.mode == Mode::Loom),
+            None if name == "kani" => (self.mode == Mode::Kani).then_some(true),
+            None if name == "kestrike_asan" => (self.mode == Mode::Asan).then_some(true),
+            None if name == "test" => Some(self.mode != Mode::Kani),
             None => {
                 let found = LANE_OPTIONS.iter().find(|(option, _)| *option == name);
                 found.map(|&(_, held)| held)
