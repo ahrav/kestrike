@@ -93,8 +93,8 @@ fn micros(record: &Value, member: &str) -> Result<Option<u64>, String> {
     }
 }
 
-/// The restart's open of the record's `opens`, the second one, which follows the run's clean stop: its word, its reason code and its format version, or `None` where the record holds fewer than two opens.
-fn restart(record: &Value) -> Result<Option<(&str, &str, &Value)>, String> {
+/// The restart's open of the record's `opens`, the second one, which follows the run's clean stop: its word, its reason code and its format version, a `u16` as the cell's `check` prints one, or `None` where the record holds fewer than two opens.
+fn restart(record: &Value) -> Result<Option<(&str, &str, u16)>, String> {
     let unread = || "the record's opens are no list of opens".to_owned();
     let opens = stated(record, "opens")?.as_array().ok_or_else(unread)?;
     let Some(open) = opens.get(1) else {
@@ -103,8 +103,11 @@ fn restart(record: &Value) -> Result<Option<(&str, &str, &Value)>, String> {
     let words = [Opened::Warm, Opened::Cold, Opened::Refused].map(Opened::word);
     let word = (stated(open, "open")?.as_str()).filter(|word| words.contains(word));
     let code = stated(open, "reason_code")?.as_str();
+    let version = (stated(open, "format_version")?.as_u64())
+        .and_then(|version| u16::try_from(version).ok())
+        .ok_or("the record's second open states no format version of 16 bits")?;
     match (word, code) {
-        (Some(word), Some(code)) => Ok(Some((word, code, stated(open, "format_version")?))),
+        (Some(word), Some(code)) => Ok(Some((word, code, version))),
         _ => Err(unread()),
     }
 }

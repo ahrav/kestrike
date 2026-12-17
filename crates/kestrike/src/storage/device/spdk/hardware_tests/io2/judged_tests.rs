@@ -266,6 +266,48 @@ fn the_result_states_the_word_of_the_record_s_second_open_or_null() {
     assert_eq!(resulted(&versioned).unwrap()["format_version"], 7);
 }
 
+/// The checker requires `opens[1].format_version` to be a `u16`, the type the cell's `check` prints. If the member is missing or is no `u16`, the checker exits with status 1 and prints no `RESULT` line.
+#[test]
+fn a_second_open_whose_format_version_is_no_u16_is_refused() {
+    let run = Run::new(None);
+    let state = run.state.path();
+    let inputs = inputs(state, false);
+    judge(&inputs, 0);
+    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let versioned = |version: Option<Value>| {
+        let mut record = record.clone();
+        let open = record["opens"][1].as_object_mut().unwrap();
+        match version {
+            Some(version) => open.insert("format_version".to_owned(), version),
+            None => open.remove("format_version"),
+        };
+        std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+        let read = resulted(&record.to_string(), ("made-run-1", 1), "made");
+        (read, checked(state))
+    };
+    for version in [0, 7, u16::MAX] {
+        let (read, (exit, result)) = versioned(Some(version.into()));
+        assert_eq!(read.unwrap()["format_version"], version);
+        let result = result.expect("a RESULT line");
+        assert_eq!((exit, &result["format_version"]), (0, &json!(version)));
+    }
+    let refused = [
+        Some(json!("7")),
+        Some(Value::Null),
+        Some(json!(-1)),
+        Some(json!(7.5)),
+        Some(json!(7.0)),
+        Some(json!(65536)),
+        Some(json!({})),
+        None,
+    ];
+    for version in refused {
+        let (read, checked) = versioned(version.clone());
+        assert!(read.is_err(), "{version:?}: {read:?}");
+        assert_eq!(checked, (1, None), "{version:?}");
+    }
+}
+
 /// The reasons stand in one order, read from records of a whole run with one member changed: a cut with exit 0 reads `judged:cut`, beside the word `share` as well, and so does an exit other than 0 beside that word; the arm "none" withheld with exit 0 reads `judged:lines`, whatever its word, as the capture arm does; and the word `share` of the capture arm beside a withheld arm "none" reads `judged:capture-withheld`.
 #[test]
 fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_line() {
