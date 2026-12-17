@@ -1413,6 +1413,67 @@ fn cut(text: &str, mut cuts: Vec<Cut>) -> String {
     text
 }
 
+/// The layout of an end of the tool that lists cases, named for the writer of the tools crate
+/// that the tool gives such an end its text with.
+#[derive(Clone, Copy)]
+enum Layout {
+    /// A report, a receipt or a pair of both on one line, as the tool prints it by
+    /// [`json::line_sorted`].
+    Line,
+    /// A report or a receipt as the tool writes its file, by [`json::indented_by_nonfinite`] with
+    /// two spaces a level, and the number of objects that stand around a list of cases in it.
+    Indented(usize),
+    /// The output of `pins`, which writes each entry's name and value by [`json::line`].
+    Entries,
+}
+
+impl Layout {
+    /// The layout of a list that stands one object deeper.
+    fn below(self) -> Self {
+        match self {
+            Layout::Indented(around) => Layout::Indented(around + 1),
+            flat => flat,
+        }
+    }
+
+    /// `written` returns the text that the layout's writer gives `list` at the layout's depth.
+    fn written(self, list: Value) -> String {
+        match self {
+            Layout::Line => json::line_sorted(&list),
+            Layout::Entries => json::line(&list),
+            Layout::Indented(around) => {
+                let mut held = list;
+                for _ in 0..around {
+                    let mut outer = Object::new();
+                    outer.insert("", held);
+                    held = Value::Object(outer);
+                }
+                json::indented_by_nonfinite(&held, 2)
+            }
+        }
+    }
+
+    /// `apart` returns the text that the layout's writer gives one item of a list with the one
+    /// separator that parts it from its neighbor. `frame` is a list of the neighbor alone, which
+    /// holds the text `beside`, the neighbor's name, first and last, and `whole` is that list
+    /// with the item ahead of the neighbor where `follows`, and behind it otherwise.
+    fn apart(self, whole: Value, frame: Value, beside: &Value, follows: bool) -> String {
+        let (whole, frame) = (self.written(whole), self.written(frame));
+        let quoted = json::line(beside);
+        let at = if follows {
+            frame.find(&quoted)
+        } else {
+            frame.rfind(&quoted).map(|at| at + quoted.len())
+        };
+        let (head, tail) = frame.split_at(at.expect("the writer names the neighbor"));
+        let own = whole
+            .strip_prefix(head)
+            .and_then(|rest| rest.strip_suffix(tail));
+        own.unwrap_or_else(|| panic!("the writer frames a list of {quoted} in two ways"))
+            .to_owned()
+    }
+}
+
 /// One case that [`completed`] gives a made result.
 struct Completion {
     name: String,
@@ -1424,10 +1485,13 @@ struct Completion {
     constants: Object,
 }
 
-/// A fixture completed with a made result of each case that the checkout's registry declares and
-/// the fixture lacks. The replay builds a made result itself, so no start recorded it and the
-/// recorded document holds nothing of it; it shows nothing about the case's model or its test.
-struct Completed {
+/// A fixture completed, for one row, with a made result of each case that the checkout's registry
+/// declares and the fixture lacks. The replay builds a made result itself, so no start recorded
+/// it and the recorded document holds nothing of it; it shows nothing about the case's model or
+/// its test.
+struct Completed<'a> {
+    /// The row whose files the fixture completes.
+    row: &'a Row,
     fixture: Fixture,
     made: Vec<Completion>,
     /// For each shard a made case joins: the digest of the shard's logs with the count of its
@@ -1436,19 +1500,33 @@ struct Completed {
 }
 
 /// `completed` returns `fixture` with a made result of each case that the registry declares and
-/// `fixture` lacks, so that the judge finds a result, a log and the retained inputs of every case
-/// it asks for, and each shard's recorded command names the shard's cases.
+/// `fixture` lacks, for the row `row`, whose files are `files`. A file of the row then holds the
+/// made case wherever it holds the cases of its selection: the case's result in a results
+/// record, its directory with its log and its input texts, and its name in a shard's command.
+/// What a row omits, replaces or cuts short by its `first` stays as the row states it.
 ///
-/// A made result takes its command from the runner's argv of the case, its shard from the judge's
-/// selection and its input texts from the runner's listing, as every case's do. Its log and its
-/// counts take the form of the fixture's first passing replay of committed traces, with the trace
-/// and action counts the runner's judge holds the case's log to in their place.
+/// A made result states by value what the checkout declares of the case: its name, its command
+/// from the runner's argv, its shard from the judge's selection, its outcome and exit status from
+/// the declared outcome, the digests of its input texts from the runner's listing, and the trace
+/// and action counts of the runner's steps. It states no port. Its `seconds` is the constant 1.0
+/// that [`Fixture::entry`] writes into every case's result, and no measured time.
+///
+/// Its log and the members behind its inputs are text of the fixture's first case that the
+/// runner declares a passing replay of committed traces, with the two counts changed, and
+/// `completed` does not read whether that log passed a judge.
+///
+/// By value, `completed` asserts that each case it makes is declared a passing replay of
+/// committed traces, that a shard selects it, and that no `first` of the row holds it. By text,
+/// it asserts that the log and the members it takes hold each count of their own case once. It
+/// cuts nothing.
 ///
 /// # Panics
 ///
 /// `completed` panics, naming the case, for a declared case that the fixture lacks and that is no
-/// passing replay of committed traces: it derives no log for another kind of case.
-fn completed(fixture: &Fixture) -> Completed {
+/// passing replay of committed traces: it derives no log for another kind of case. It panics as
+/// [`outside_first`] does, naming the case and the row, for a made case that a row's `first`
+/// would hold.
+fn completed<'a>(fixture: &Fixture, row: &'a Row, files: &[Value]) -> Completed<'a> {
     let declared = declared();
     let listed = declared.loaded.cases();
     let held: BTreeSet<&str> = fixture
@@ -1556,30 +1634,99 @@ fn completed(fixture: &Fixture) -> Completed {
         .into_iter()
         .map(|shard| [of(fixture, shard), of(&whole, shard)])
         .collect();
+    outside_first(&whole, &made, &row.name, files);
     Completed {
+        row,
         fixture: whole,
         made,
         shards,
     }
 }
 
+/// `outside_first` holds each `cases` entry of `files`, the files of the row `row`, that states a
+/// `first` to the cases `made`. `whole` is the fixture as completed, of which [`cases`] makes the
+/// first `first` cases of the entry's selection, every case or one shard's, in name order.
+///
+/// # Panics
+///
+/// `outside_first` panics, naming the made case and the row, where a made case stands among those
+/// first cases: the row's count would then hold the made case in the place of a case that the
+/// recorded start held.
+fn outside_first(whole: &Fixture, made: &[Completion], row: &str, files: &[Value]) {
+    let of = "a file of a row";
+    for entry in files {
+        let entry = object_of(entry, of).expect(of);
+        let (Some(Value::String(kind)), Some(first)) = (entry.get("kind"), entry.get("first"))
+        else {
+            continue;
+        };
+        if kind.to_str() != Some("cases") {
+            continue;
+        }
+        let first = count_of(first, of).expect(of);
+        let mut selected = whole.selected(entry.get("select").expect(of));
+        selected.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        for case in selected.into_iter().take(first) {
+            assert!(
+                made.iter().all(|made| made.name != case.name),
+                "the completed case {} sorts into the first {first} cases, in name order, of the \
+                 selection that the row {row} makes, and the replay completes no case that a \
+                 row's count holds",
+                case.name
+            );
+        }
+    }
+}
+
 impl Completion {
     /// `taken` takes the made case's entry out of a listing of cases: it pushes onto `cuts` the
-    /// range of `text` that holds the entry with one separator. `members` are the listing's
-    /// members by name with the range of each value, and `pin` tells a listing of the registry's
-    /// entries from one of credited bounds. A listing without the case [`Completion::like`] holds
-    /// no made case and gives no cut.
+    /// range of `text` that holds the entry with the one separator that parts it from its
+    /// neighbor, the entry behind it or else the entry ahead. `members` are the listing's members
+    /// by name with the range of each value, `layout` is the listing's, and `row` is the row
+    /// whose end holds it. A listing that holds neither the case [`Completion::like`] nor the
+    /// made case gives no cut.
+    ///
+    /// By value, `taken` asserts the entry's place: the listing holds the made case once, between
+    /// the names that order around its own. By text, it asserts every byte of the cut, before
+    /// the cut is made.
+    ///
+    /// In a report and in a receipt's bounds the range equals the text that the tool's writer of
+    /// `layout` gives the asserted entry beside its neighbor: the name, the `: `, the value and
+    /// the separator ([`Layout::apart`]). The asserted entry is the like case's bounds as the
+    /// listing holds them, with the made case's constants and stated counts in their place. The
+    /// `seconds` of those bounds are therefore the like case's, the constant 1.0 that
+    /// [`Fixture::entry`] writes into every case's result.
+    ///
+    /// In the output of `pins` the asserted entry is the registry's entry of the case, and its
+    /// name, its `: ` and its value equal the text that [`json::line`] gives them. The separator
+    /// is compared with the listing's own text, since `pins` writes it from words of its own
+    /// that no writer gives for a value: it equals the separator that stays beside the cut, the
+    /// one ahead of the removed one or else the one behind it. [`normalized`] stands ahead of
+    /// the take-out, and `taken` reads both separators behind it. The separator that stays is
+    /// held to the recording by length and digest: a row that holds its standard output so
+    /// compares the length and the SHA-256 of the whole text with the recorded pair
+    /// ([`unequal`]). The comparison rests on that separator staying, which holds for one made
+    /// case in a listing, so [`Completed::taken_out`] stops ahead of any cut where an output of
+    /// `pins` holds more than one.
     ///
     /// # Panics
     ///
-    /// `taken` panics unless a listing that holds the like case holds the made case once, between
-    /// the names that order around its own, with its whole value: the registry's entry of the
-    /// case, or the like case's bounds with the made case's constants and stated counts.
+    /// `taken` panics for a listing that holds the made case without the like case, and unless
+    /// a listing that holds the like case holds the made case once, in its place by name and
+    /// beside a neighbor, in the text that the writer gives the asserted entry.
+    ///
+    /// For the output of `pins`, two stops name the made case and the row. Both apply where a
+    /// made entry stands to be removed, in a listing that holds the like case: the listing
+    /// holds no second separator, or the row holds its standard output as text, which
+    /// [`unequal`] compares behind [`incidental`]. A listing of one entry holds no separator and
+    /// reaches neither stop: `taken` cuts nothing from it and compares no frame where its entry
+    /// is neither case's, and panics as above where it is the made case's or the like case's.
     fn taken(
         &self,
         text: &str,
         members: &[(String, Range<usize>)],
-        pin: bool,
+        layout: Layout,
+        row: &Row,
         cuts: &mut Vec<Cut>,
     ) {
         let name = self.name.as_str();
@@ -1603,7 +1750,7 @@ impl Completion {
                     .is_none_or(|next| name < next.0.as_str()),
             "{name} stands out of its place by name"
         );
-        let expected = if pin {
+        let expected = if matches!(layout, Layout::Entries) {
             declared().pins.get(name).cloned()
         } else {
             let Value::Object(like) = value(like) else {
@@ -1619,16 +1766,82 @@ impl Completion {
             }
             Some(Value::Object(bounds))
         };
+        let expected = expected.unwrap_or_else(|| panic!("the registry holds no entry of {name}"));
         let range = &members[at].1;
+        let follows = text[range.end..].starts_with(',');
+        let beside = if follows {
+            members.get(at + 1)
+        } else {
+            at.checked_sub(1).map(|ahead| &members[ahead])
+        };
+        let Some((beside, _)) = beside else {
+            panic!("{name} stands alone in its listing");
+        };
+        let listed = |members: Vec<(&str, &Value)>| {
+            let mut list = Object::new();
+            for (member, value) in members {
+                list.insert(member, value.clone());
+            }
+            Value::Object(list)
+        };
+        let neighbor = Value::String(beside.as_str().into());
+        let (own, other) = ((name, &expected), (beside.as_str(), &neighbor));
+        let own = if matches!(layout, Layout::Entries) {
+            let entry = layout.written(listed(vec![own]));
+            let entry = entry.strip_prefix('{').and_then(|it| it.strip_suffix('}'));
+            let entry = entry.expect("the writer gives an object its braces");
+            let between = |ahead: usize| {
+                let end = members.get(ahead).filter(|_| ahead + 1 < members.len())?;
+                let rest = text[end.1.end..].strip_prefix(',')?;
+                Some(&text[end.1.end..text.len() - rest.trim_start().len()])
+            };
+            let removed = if follows { at } else { at - 1 };
+            let stays = removed
+                .checked_sub(1)
+                .map_or_else(|| between(removed + 1), between);
+            let Some(stays) = stays else {
+                panic!(
+                    "the row {} lists the completed case {name} beside one entry, and its \
+                     listing holds no second separator to compare the removed one with",
+                    row.name
+                );
+            };
+            assert!(
+                matches!(row.stdout, Held::Digest { .. }),
+                "the row {} holds its standard output as text, which compares behind \
+                 `incidental`, and the replay takes the completed case {name} out of a listing \
+                 that a row holds by its length and digest alone",
+                row.name
+            );
+            assert_eq!(
+                between(removed),
+                Some(stays),
+                "the listing parts {name} from its neighbor otherwise than the entries that stay"
+            );
+            if follows {
+                format!("{entry}{stays}")
+            } else {
+                format!("{stays}{entry}")
+            }
+        } else {
+            let both = if follows {
+                vec![own, other]
+            } else {
+                vec![other, own]
+            };
+            layout.apart(listed(both), listed(vec![other]), &neighbor, follows)
+        };
+        let to = if follows {
+            text.len() - text[range.end + 1..].trim_start().len()
+        } else {
+            range.end
+        };
+        let from = to.saturating_sub(own.len());
         assert_eq!(
-            Some(json::line_sorted(&value(range))),
-            expected.as_ref().map(json::line_sorted),
-            "the tool's end holds another entry of {name}"
+            text.get(from..to),
+            Some(own.as_str()),
+            "the tool's end holds the entry of {name} in another text than its writer gives it"
         );
-        let lead = format!("\"{name}\": ");
-        let from = range.start - lead.len();
-        assert_eq!(&text[from..range.start], lead, "{name}");
-        let (from, to) = parted(text, from, range.end);
         cuts.push((from, to, String::new()));
     }
 }
@@ -1641,7 +1854,7 @@ fn spans(text: &str, open: usize) -> Option<Vec<(String, Range<usize>)>> {
     Some(members.into_iter().map(named).collect())
 }
 
-impl Completed {
+impl Completed<'_> {
     /// `shard` reads the object at `open` of `text` as an entry of a shard manifest and pushes
     /// onto `cuts` the change of its `case_logs_sha256` and of its `cases`: for `written`, from
     /// the digest and the count of a shard of the fixture as given to those of the completed
@@ -1702,14 +1915,21 @@ impl Completed {
     /// object that holds one, and pushes onto `cuts` what the made cases add to it: each made
     /// case's entry in a `cases` object, by [`Completion::taken`]; in a receipt each made case's
     /// name in `executed` with their number in `executions`; and the digest and the count of a
-    /// manifest's entry of a completed shard, by [`Completed::shard`].
+    /// manifest's entry of a completed shard, by [`Completed::shard`]. `layout` is the layout of
+    /// a list of cases that the object holds.
+    ///
+    /// By value, `places` asserts a made case's place in `executed`. By text, it asserts every
+    /// byte it cuts there: the name with the one separator that parts it from its neighbor equals
+    /// the text that the tool's writer of `layout` gives them, and the receipt's `executions`
+    /// are the list's length in decimal digits before they are lowered.
     ///
     /// # Panics
     ///
-    /// `places` panics for an `executed` list that holds a like case and lacks its made case,
-    /// holds the made case out of its place by name or more than once, or whose length the
+    /// `places` panics for an `executed` list that holds a made case without its like case, that
+    /// holds a like case and lacks its made case, that holds the made case out of its place by
+    /// name, more than once or in another text than the writer gives it, or whose length the
     /// receipt's `executions` do not state.
-    fn places(&self, text: &str, open: usize, cuts: &mut Vec<Cut>) {
+    fn places(&self, text: &str, open: usize, layout: Layout, cuts: &mut Vec<Cut>) {
         let Some(members) = spans(text, open) else {
             return;
         };
@@ -1719,10 +1939,12 @@ impl Completed {
                 "cases" => {
                     let listing = spans(text, at.start).expect("the cases are an object");
                     for made in &self.made {
-                        made.taken(text, &listing, false, cuts);
+                        made.taken(text, &listing, layout, self.row, cuts);
                     }
                 }
-                "bounds" | "receipt" | "report" | "shards" => self.places(text, at.start, cuts),
+                "bounds" | "receipt" | "report" | "shards" => {
+                    self.places(text, at.start, layout.below(), cuts);
+                }
                 _ => self.shard(text, at.start, false, cuts),
             }
         }
@@ -1754,9 +1976,29 @@ impl Completed {
                 (at == 0 || before(at - 1, at)) && (at + 1 == executed.len() || before(at, at + 1)),
                 "{name} stands out of its place by name among the executed cases"
             );
-            let item = format!("\"{name}\"");
+            let own = Value::String(name.into());
+            let item = json::line(&own);
             let from = list.start + sole(&text[list.clone()], &item);
+            let follows = text[from + item.len()..].starts_with(',');
+            let beside = if follows {
+                executed.get(at + 1)
+            } else {
+                at.checked_sub(1).map(|ahead| &executed[ahead])
+            };
+            let beside = beside.unwrap_or_else(|| panic!("{name} ran alone"));
+            let both = if follows {
+                vec![own, beside.clone()]
+            } else {
+                vec![beside.clone(), own]
+            };
+            let frame = Value::Array(vec![beside.clone()]);
+            let own = layout.apart(Value::Array(both), frame, beside, follows);
             let (from, to) = parted(text, from, from + item.len());
+            assert_eq!(
+                &text[from..to],
+                own,
+                "the receipt lists the run of {name} in another text than its writer gives it"
+            );
             cuts.push((from, to, String::new()));
             taken += 1;
         }
@@ -1773,28 +2015,66 @@ impl Completed {
 
     /// `taken_out` returns `text`, a stream or a file of the tool's end on the completed
     /// evidence, without what the made cases add to it, so that the rest compares with the end
-    /// recorded on evidence that lacks them. It reaches each addition by its place and takes it
-    /// out by its whole text: a made case's entry in the `cases` of a report or of a receipt's
-    /// bounds, its name in a receipt's `executed` with one from the receipt's `executions`, and
-    /// its entry in a listing of the registry's entries, the output of `pins`. In a shard
-    /// manifest's entry that holds the digest of the completed shard's logs it puts back the
-    /// digest and the count of the shard as given. A text that holds none of these places, or a
-    /// listing without cases, returns as it stands.
+    /// recorded on evidence that lacks them. A text that opens with a brace alone on its line is
+    /// read in the layout of the tool's files, another text that opens with a brace in the layout
+    /// of the tool's printed line, and any other text as the output of `pins`.
+    ///
+    /// What `taken_out` cuts, and what it asserts of each cut before it makes any:
+    ///
+    /// - A made case's entry in the `cases` of a report or of a receipt's bounds, and its entry
+    ///   in the output of `pins`, each with one separator. [`Completion::taken`] asserts the
+    ///   entry's place by value and every byte of the cut by text. In a report and in a
+    ///   receipt's bounds the tool's writer of that layout gives the text of the asserted entry
+    ///   and of its separator. In the output of `pins` the writer gives the text of the asserted
+    ///   entry alone, and the separator that stays in the listing gives the removed one's.
+    /// - A made case's name in the `executed` of a receipt that holds its `executions` as well,
+    ///   with one separator, and that many from the `executions`. [`Completed::places`] asserts
+    ///   the name's place by value, the cut by text against the writer's, and the count by text
+    ///   before it lowers it.
+    /// - In a shard manifest's entry that holds the digest of the completed shard's logs, the
+    ///   digest and the count, in whose place it puts those of the shard as given.
+    ///   [`Completed::shard`] asserts both by text before it changes them.
+    ///
+    /// An asserted entry of bounds holds the like case's `seconds`, the constant 1.0 that
+    /// [`Fixture::entry`] writes into every case's result; no cut removes a measured time. A text
+    /// that holds none of these places returns as it stands, and so does a listing or an
+    /// `executed` list that holds neither a made case nor its like case.
     ///
     /// # Panics
     ///
     /// `taken_out` panics as [`Completion::taken`], [`Completed::places`] and
-    /// [`Completed::shard`] do.
+    /// [`Completed::shard`] do; a listing or an `executed` list that holds a made case without
+    /// its like case is among their stops. It panics, naming the row and each made case, for an
+    /// output of `pins` that holds more than one made case.
     fn taken_out(&self, text: &str) -> String {
         let mut cuts = Vec::new();
         if text.starts_with('{') {
-            self.places(text, 0, &mut cuts);
+            let layout = if text.starts_with("{\n") {
+                Layout::Indented(1)
+            } else {
+                Layout::Line
+            };
+            self.places(text, 0, layout, &mut cuts);
             return cut(text, cuts);
         }
         let listing = format!("{{{text}}}");
         if let Some(members) = spans(&listing, 0) {
+            let held = |made: &&Completion| members.iter().any(|(key, _)| *key == made.name);
+            let listed: Vec<&str> = self
+                .made
+                .iter()
+                .filter(held)
+                .map(|made| &*made.name)
+                .collect();
+            assert!(
+                listed.len() < 2,
+                "the row {} lists the completed cases {} in one output, and the replay compares \
+                 a removed separator with one that stays for one completed case alone",
+                self.row.name,
+                listed.join(", ")
+            );
             for made in &self.made {
-                made.taken(&listing, &members, true, &mut cuts);
+                made.taken(&listing, &members, Layout::Entries, self.row, &mut cuts);
             }
         }
         let listing = cut(&listing, cuts);
@@ -1809,7 +2089,7 @@ impl Completed {
 /// gave returns as [`Completed::taken_out`] leaves it, without that case's entries and counts.
 fn started(row: &Row, document: &Document) -> Given {
     let fixture = &document.fixture;
-    let completed = completed(fixture);
+    let completed = completed(fixture, row, &document.files[&row.name]);
     let fixture = &completed.fixture;
     let root = scratch_root()
         .canonicalize()
