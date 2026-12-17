@@ -877,6 +877,17 @@ fn cases() -> Vec<(String, Full)> {
         &[("tick", 1), ("8ms", 8_000_000)],
         &[("none", 0, 4), ("each4", 8, 4), ("each40", 8, 40)],
     ));
+    cases.extend(keeping(
+        "x10",
+        (17, 360),
+        &[
+            ("2ms", 2_000_000),
+            ("4ms", 4_000_000),
+            ("6ms", 6_000_000),
+            ("20ms", 20_000_000),
+        ],
+        &[("none", 0, 4), ("each40", 8, 40)],
+    ));
     let carried: Vec<(String, Full)> = (cases.iter())
         .filter(|(name, _)| name.contains("-tick-") || name.contains("-10ms-"))
         .map(|(name, shape)| {

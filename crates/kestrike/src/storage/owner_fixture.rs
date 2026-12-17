@@ -510,13 +510,10 @@ pub(crate) fn eviction_queue(storage: &Storage<TestPlatform>) -> (Vec<QueueMembe
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
     let hand = tables.domain.hand;
-    let members = tables.queue().members();
-    let listed = members
+    let marked = tables.queue().marked();
+    let listed = marked
         .into_iter()
-        .map(|slot| {
-            let visited = tables.word(slot) & super::word::VISITED != 0;
-            (slot, *tables.key(slot), visited)
-        })
+        .map(|(slot, visited)| (slot, *tables.key(slot), visited))
         .collect();
     let hand = (hand != super::policy::POLICY_NONE).then_some(hand as usize);
     (listed, hand)
