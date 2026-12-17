@@ -1,6 +1,6 @@
 use kestrike_tools::python::hexdigest;
 
-use super::fixture::{ARCHIVES, Fixture, success};
+use super::fixture::{ARCHIVES, Fixture, source_pins, success};
 use super::*;
 use crate::pre_push_checks::push::Run;
 
@@ -108,6 +108,58 @@ fn preflight_records_the_selected_install_and_refuses_an_unrecorded_one() {
         &fx.lane.read("evidence/failure.txt"),
         "flags open with -include, not its include root",
     );
+}
+
+#[test]
+fn preflight_passes_each_record_with_the_committed_lineage_under_the_workflow_s_commits() {
+    let committed = file(top().join(GENERATED).join("installs").join(BUILT));
+    let lineage: String = committed
+        .lines()
+        .filter(|line| line.starts_with("Source: ") || line.starts_with("Patches: "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let [(_, spdk), (_, dpdk)] = source_pins();
+    let source = format!("Source: SPDK {spdk} DPDK {dpdk}\nPatches: ");
+    assert!(lineage.starts_with(&source), "{committed}");
+    assert_eq!(lineage.lines().count(), 2, "{committed}");
+    for (march, sanitized, selected) in [
+        ("x86-64-v2", false, PORTABLE),
+        ("x86-64-v2", true, "x86_64-unknown-linux-gnu-x86-64-v2-asan"),
+        ("native", false, "x86_64-unknown-linux-gnu-native"),
+        ("native", true, "x86_64-unknown-linux-gnu-native-asan"),
+    ] {
+        let fx = Fixture::new();
+        fx.native_with(march, &ARCHIVES, sanitized, sanitized, None);
+        let record = fx.root.join(GENERATED).join("installs").join(selected);
+        let mut recorded = file(&record);
+        if !recorded.contains("\nSource: ") {
+            recorded.push_str(&lineage);
+            std::fs::write(&record, &recorded)
+                .unwrap_or_else(|error| panic!("{}: {error}", record.display()));
+        }
+        let step = preflight(&fx, None);
+        let native = fx.lane.read("evidence/native.txt");
+        let line = format!(
+            "- install record lineage {}",
+            hexdigest(recorded.as_bytes())
+        );
+        assert!(
+            native.contains(&line),
+            "{selected}: {native}{}",
+            step.stderr
+        );
+        let mut command = fx.command(&["preflight"]);
+        command
+            .env("STUB_EXIT", "0")
+            .env_remove("GITHUB_OUTPUT")
+            .env("SPDK_COMMIT", "0".repeat(40));
+        let step = fx.lane.run_within(command, TWO_MINUTES);
+        assert_eq!(step.code, Some(1), "{selected}: {step:?}");
+        contains(
+            &fx.lane.read("evidence/failure.txt"),
+            "records a lineage this install does not measure",
+        );
+    }
 }
 
 #[test]

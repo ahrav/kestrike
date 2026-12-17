@@ -897,13 +897,21 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     tree.retain(|(path, _)| !test_source(path));
     let read = tree.iter().find(|(path, _)| path == "owner.rs");
     assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
-    let mut starts = 0;
+    let forward = "fngated(&mutself,rig:&mutR)->Result<R::Disk,Refused>{self.inner.gated(rig)}";
+    let (mut starts, mut forwards) = (0, 0);
     for (path, source) in &tree {
         assert!(!calls(source, "driver"), "{path}");
         assert!(!calls(source, "canary"), "{path}");
-        starts += tokens(source).concat().matches("fngated(").count();
+        let text = tokens(source).concat();
+        starts += text.matches("fngated(").count();
+        forwards += text.matches(forward).count();
     }
-    assert_eq!(starts, 2, "the trait's method and the device adapter's");
+    assert_eq!(
+        (starts, forwards),
+        (4, 2),
+        "the trait's method, the device adapter's, and the recording and the reading adapters', which \
+         hand on their inner adapter's"
+    );
     let direct = body(
         owner,
         "\nimpl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {\n",
