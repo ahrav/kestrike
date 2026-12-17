@@ -1,7 +1,8 @@
 //! Replay compares each case directory with the recorded file inventory.
 
 use std::os::unix::fs::PermissionsExt;
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use super::super::super::run::Runner;
 use super::*;
@@ -105,16 +106,48 @@ fn observed_files(directory: &Path, mask: &impl Fn(&str) -> String) -> Object {
     }
     files
 }
-fn signal_when_ready(log: &Path, interrupt: &Interrupt, signal: i32) -> bool {
-    let bound = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < bound {
-        if fs::read_to_string(log).is_ok_and(|found| found.lines().any(|l| l == "signal-ready")) {
-            interrupt.record(signal);
-            return true;
+
+fn signal_at_marker(
+    log: &Path,
+    interrupt: &Interrupt,
+    signal: i32,
+    run: &mpsc::Receiver<()>,
+) -> Result<(), String> {
+    let ready = |held: Vec<u8>| {
+        held.split(|&byte| byte == b'\n')
+            .any(|line| line == b"signal-ready")
+    };
+    loop {
+        match crate::process_support::marker(log).map(ready) {
+            Ok(true) => {
+                interrupt.record(signal);
+                return Ok(());
+            }
+            Ok(false) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("the log is no readable marker: {error}")),
         }
-        std::thread::sleep(Duration::from_millis(2));
+        if run.recv_timeout(Duration::from_millis(2)) != Err(mpsc::RecvTimeoutError::Timeout) {
+            return Err("the run ended with no ready line in its log".into());
+        }
     }
-    false
+}
+
+pub(super) fn signaled_at_marker<T>(
+    log: &Path,
+    interrupt: &Interrupt,
+    signal: Option<i32>,
+    call: impl FnOnce() -> T,
+) -> (T, Result<(), String>) {
+    std::thread::scope(|scope| {
+        let (running, run) = mpsc::channel::<()>();
+        let waiter = signal
+            .map(|signal| scope.spawn(move || signal_at_marker(log, interrupt, signal, &run)));
+        let returned = call();
+        drop(running);
+        let signaled = waiter.map_or(Ok(()), |waiter| waiter.join().unwrap());
+        (returned, signaled)
+    })
 }
 
 fn actual(
@@ -143,40 +176,35 @@ fn actual(
     let loaded = substitute.as_ref().unwrap_or(loaded);
     let fault = text(row.get("fault").unwrap());
     let source = dispatch_fixture::fault_source(&case, fault, top, &root.0).unwrap_or(source);
-    let mut runner = Runner::new(&env, &interrupt, &mut stdout).with_bounds(
-        if probe == "deadline" { 1 } else { 10 },
-        Duration::from_secs(1),
-    );
+    let signal = match probe {
+        "signal-TERM" => Some(libc::SIGTERM),
+        "signal-INT" => Some(libc::SIGINT),
+        _ => None,
+    };
+    let seconds = match (probe, signal) {
+        ("deadline", _) => 1,
+        (_, Some(_)) => 600,
+        _ => 10,
+    };
+    let mut runner =
+        Runner::new(&env, &interrupt, &mut stdout).with_bounds(seconds, Duration::from_secs(1));
     let run_case: &mut RunCase<'_> = &mut |loaded, case, source, output, quint, workers| {
         runner.run_case(loaded, case, source, output, quint, workers)
     };
     let log = directory.join("quint.log");
-    let end = std::thread::scope(|scope| {
-        let waiter = match probe {
-            "signal-TERM" => Some(libc::SIGTERM),
-            "signal-INT" => Some(libc::SIGINT),
-            _ => None,
-        }
-        .map(|signal| {
-            let (log, interrupt) = (&log, &interrupt);
-            scope.spawn(move || signal_when_ready(log, interrupt, signal))
-        });
-        let end = run_case(
+    let (end, signaled) = signaled_at_marker(&log, &interrupt, signal, || {
+        run_case(
             loaded,
             &case,
             &source,
             &output,
             binary.as_os_str(),
             &2u64.into(),
-        );
-        if let Some(waiter) = waiter {
-            assert!(
-                waiter.join().unwrap(),
-                "the command reached its signal marker"
-            );
-        }
-        end
+        )
     });
+    if let Err(reason) = signaled {
+        panic!("{}: {reason}", text(row.get("label").unwrap()));
+    }
     let mask = |content: &str| mask(content, &root.0, top);
     let made = directory.exists();
     let mut files = if made {
@@ -312,4 +340,41 @@ fn live_case_replay_rejects_a_changed_child_status() {
         Err("result differs".into())
     );
     compare_evidence(&row, actual).unwrap();
+}
+
+#[test]
+fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
+    let scratch = Scratch::new("quint-run-live-marker");
+    let log = scratch.0.join("quint.log");
+    let ended = || {
+        let (running, run) = mpsc::channel::<()>();
+        drop(running);
+        run
+    };
+    let quiet = Interrupt::new();
+    let waited = |run: &mpsc::Receiver<()>| signal_at_marker(&log, &quiet, libc::SIGTERM, run);
+    let absent = Err("the run ended with no ready line in its log".to_owned());
+    assert_eq!(waited(&ended()), absent, "no log stands");
+    fs::write(&log, "probe=signal-ready\nsignal-ready and more\n").unwrap();
+    assert_eq!(waited(&ended()), absent, "no line equals the marker");
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    let unread = waited(&ended()).expect_err("a directory is no marker");
+    assert!(
+        unread.starts_with("the log is no readable marker: "),
+        "{unread}"
+    );
+    assert_eq!(quiet.recorded(), None);
+    fs::remove_dir(&log).unwrap();
+    let interrupt = Interrupt::new();
+    let (running, run) = mpsc::channel::<()>();
+    let signaled = std::thread::scope(|scope| {
+        let (log, interrupt) = (&log, &interrupt);
+        let waiter = scope.spawn(move || signal_at_marker(log, interrupt, libc::SIGINT, &run));
+        fs::write(log, "arg=session.qnt\nsignal-ready\n").unwrap();
+        waiter.join().unwrap()
+    });
+    assert_eq!(signaled, Ok(()), "the wait lasts while its run is running");
+    assert_eq!(interrupt.recorded(), Some(libc::SIGINT));
+    drop(running);
 }
