@@ -62,7 +62,8 @@
 //! omission passes, and a restore of it in the activated tenure from the
 //! activated cut fails. A publication of the label that may take hold below
 //! the activated tenure without the witness may be the one the cut
-//! captured, so it keeps the entry required. A publication that takes hold
+//! captured, so it keeps the entry under the rules above, which require it
+//! unless an effect removes it. A publication that takes hold
 //! in the activated tenure or above it is not the one that cut captured, so
 //! it counts on neither side. Two shapes follow. A witnessed publication
 //! that takes hold in the activated tenure excuses no entry the cut captured

@@ -413,7 +413,7 @@ fn a_cut_record_names_no_key_and_passes_the_ledger() {
 /// recovery-time eviction or visibility end before any restore cannot stand
 /// in for one recorded before the loss, damage recorded after the tenure
 /// serves excuses nothing, a restore of an entry the cut never captured
-/// fails while one the retained set leaves unrequired passes, an effect
+/// fails while one of an entry that a removal leaves unrequired passes, an effect
 /// bound to a later tenure excuses nothing in an earlier recovery, and a
 /// cold start, or an activation naming a cut no capture recorded, replaces
 /// a captured cut only after whole-volume damage before the first lookup.

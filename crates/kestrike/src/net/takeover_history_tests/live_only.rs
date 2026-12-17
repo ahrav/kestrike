@@ -5,9 +5,9 @@
 //! retention module states: a captured entry is live-only at an activation when one publication or more of its key
 //! and label may take hold below the activated tenure and each of them carries the script's provider witness. No
 //! load can honor the deadline of such an entry, since its publication stored no portable expiry, and the warm
-//! load's rule RETAINED-OR-REFUSED omits it at every reading. The oracle leaves a live-only entry out of the set a
-//! successor must restore, passes its omission, and fails a successor that restores it by the rule "a recovery
-//! restored a live-only entry".
+//! load's rule RETAINED-OR-REFUSED omits it at every reading the load accepts. The oracle leaves a live-only entry
+//! out of the set a successor must restore, passes its omission, and fails a successor that restores it by the rule
+//! "a recovery restored a live-only entry".
 //!
 //! The history. Tenure A publishes objects 1 to 3 under a trusted reading of its scripted provider and object 4, a
 //! millisecond of its monotonic clock later, under one untrusted reading, captures the four and writes its
@@ -44,6 +44,16 @@ struct Seen {
 /// The objects A published under the trusted reading, each with the bytes its label names.
 fn trusted() -> Vec<(u8, Vec<u8>)> {
     (1..LIVE_ONLY).map(|n| (n, content(n, first(n)))).collect()
+}
+
+/// Disarms the plant `RETAIN_ABSENT` of its thread when dropped, so a bring-up that unwinds leaves no later load
+/// of the thread planted.
+struct Disarm;
+
+impl Drop for Disarm {
+    fn drop(&mut self) {
+        RETAIN_ABSENT.with(|armed| armed.set(false));
+    }
 }
 
 /// Runs the module's history: with the witness in the history when `witness`, and with the warm load's plant
@@ -89,6 +99,7 @@ fn run(witness: bool, plant: bool) -> Seen {
     let (taken, _) = world.takeover(c_host());
     let taken = taken.expect("premise: C's takeover");
     RETAIN_ABSENT.with(|armed| armed.set(plant));
+    let _disarm = Disarm;
     let load = serve(
         &mut world,
         taken,
@@ -162,8 +173,9 @@ fn a_takeover_omits_a_live_only_member_and_serves_the_trusted_publications_exact
 
 /// Control: a successor that serves the live-only member fails the restart obligation. The same run with the
 /// standing test-only plant `RETAIN_ABSENT` armed around the successor's bring-up, under which the load restores
-/// an entry whose pair is absent as a member that never expires. The successor serves object 4, which shows that
-/// its load read the plant, and the oracle fails the restore of the object by its rule for a live-only entry.
+/// an entry whose pair is absent as a member whose deadline lies far past every reading of the run. The successor
+/// serves object 4, which shows that its load read the plant, and the oracle fails the restore of the object by
+/// its rule for a live-only entry.
 #[test]
 fn control_a_successor_that_serves_a_live_only_member_fails_the_restart_obligation() {
     let seen = run(true, true);
@@ -179,18 +191,25 @@ fn control_a_successor_that_serves_a_live_only_member_fails_the_restart_obligati
 }
 
 /// Control: an omission with no witness fails as lost. The same run with the witness left out of the history, so
-/// the oracle holds object 4 to the rules of every other captured entry: the successor omits it and the restart
+/// the oracle holds object 4 to the rules of every other captured entry: the successor restores and serves objects
+/// 1 to 3 as in the passing run and omits object 4, the one captured entry it leaves out, and the restart
 /// obligation fails. The failure is the plain loss text and not the text of a stale refusal standing in for a
 /// recorded eviction, since the history records no eviction and no visibility end of the object in the successor's
 /// tenure.
 #[test]
 fn control_an_omitted_member_with_no_witness_fails_as_lost_on_host_loss() {
     let seen = run(false, false);
-    assert!(
-        seen.missed && !seen.restored.contains(&LIVE_ONLY),
-        "the successor omits the object as in the passing run: {:?}",
-        seen.restored
+    let published: Vec<u8> = trusted().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(
+        seen.restored, published,
+        "the successor restores the trusted publications, as in the passing run"
     );
+    assert_eq!(
+        seen.hits,
+        trusted(),
+        "each trusted publication is served its exact bytes, so object 4 is the one captured entry left out"
+    );
+    assert!(seen.missed, "the object with no witness answers missing");
     assert_eq!(
         violated(seen.judged),
         (
