@@ -1292,7 +1292,7 @@ fn a_header_of_a_32_byte_kind_reads_at_4096_bytes_and_is_refused_at_4097() {
 #[test]
 fn a_get_in_load_or_refill_is_refused_with_its_number() {
     for phase in [0, 4] {
-        for outcome in ["hit", "miss", "refused", "error"] {
+        for outcome in ["hit", "miss", "refused", "error", "mismatched"] {
             let line = row_line(phase, 0);
             let get = Fields {
                 op: "get".to_owned(),
@@ -1372,7 +1372,7 @@ fn a_command_us_before_begin_us_is_refused_in_refill_as_in_restart() {
 #[test]
 fn a_fill_whose_matching_get_did_not_miss_is_refused_at_its_line() {
     let ((miss_line, miss), (line, _)) = answered(1);
-    for outcome in ["hit", "refused", "error"] {
+    for outcome in ["hit", "refused", "error", "mismatched"] {
         let other = Fields {
             outcome: outcome.to_owned(),
             ..miss.clone()

@@ -46,7 +46,7 @@ pub(crate) struct Plan {
     pub(crate) samples_limit: u64,
 }
 
-/// A `cut` of `None` means no step ended the run early; a row in `samples` can still read `refused` or `error`.
+/// When `cut` is `None`, the run reached its planned end; rows in `samples` can still read `refused`, `error` or `mismatched`.
 pub(crate) struct Ran {
     pub(crate) samples: Samples,
     pub(crate) opens: Vec<OpenRecord>,

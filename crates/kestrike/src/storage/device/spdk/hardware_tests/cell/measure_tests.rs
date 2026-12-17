@@ -784,6 +784,8 @@ pub(crate) fn whole(scratch: &Scratch) -> Ran {
     ran(&plan(), scratch).0
 }
 
+const GETS_OF_LOAD: &str = r#"GETS {"phase": "load", "gets": 0, "refused": 0, "error": 0}"#;
+
 /// A whole run whose judge exits 0 ends with exit 0, the judge's line and a record holding the commit it was given, both digests, the compiler's version, the load figures with their source and the composition's words; a candidate run whose judge prints no line ends with exit 0 and the verdict `none`.
 #[test]
 fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
@@ -801,10 +803,25 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         "while [ $# -gt 1 ]; do [ \"$1\" = --samples ] && cat \"$2\" > {}; shift; done",
         shell_word(&seen)
     );
-    stand_in(
-        &inputs,
-        &format!("{copied}; echo '{}'; echo '{}'", lines[0], lines[1]),
+    let gets: String = [
+        ("load", 0),
+        ("steady", 3),
+        ("saturation", 2),
+        ("restart", 1),
+        ("refill", 0),
+    ]
+    .iter()
+    .map(|(phase, gets)| {
+        format!("GETS {{\"phase\": \"{phase}\", \"gets\": {gets}, \"refused\": 0, \"error\": 0}}\n")
+    })
+    .collect();
+    let flagged =
+        "gets=; for word; do [ \"$word\" = --gets ] && gets=1; done; [ -n \"$gets\" ] || exit 3";
+    let body = format!(
+        "{flagged}; {copied}; echo '{}'; echo '{}'; printf '%s' '{gets}'",
+        lines[0], lines[1]
     );
+    stand_in(&inputs, &body);
     let samples = scratch.path().join("cell-samples");
     let judge = || {
         judged(
@@ -941,7 +958,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert_eq!(command.matches("targets_sha256").count(), 1);
     let words = logged(&scratch.path().join("words"));
     let handed = format!(
-        "measure-judge samples --workload {} --samples {}",
+        "measure-judge samples --workload {} --samples {} --gets",
         inputs.workload.display(),
         samples.display()
     );
@@ -950,6 +967,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end, true, &mut printed), 0);
     let printed = String::from_utf8(printed).unwrap();
+    assert!(!printed.contains("GETS"), "{printed}");
     let (_, last) = printed.split_once("\nRECORD ").unwrap();
     let saved = state::read(scratch.path(), "cell-record").unwrap().unwrap();
     assert_eq!(saved, last);
@@ -959,7 +977,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let mut candidate = inputs.clone();
     candidate.class = "candidate".to_owned();
     candidate.targets = Some(scratch.path().join("targets.json"));
-    stand_in(&candidate, "exit 0");
+    stand_in(&candidate, &format!("{flagged}; printf '%s' '{gets}'"));
     let judge = || {
         judged(
             (&candidate, &sh()),
@@ -1102,8 +1120,10 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         "a phase was cut, generator is null or of another form behind five uncut phases (the cut generator),",
         "a step of the teardown failed or left a driver or the environment standing,",
         "Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no MEASURE line and a RECORD whose measures is 0 and whose verdict is none.",
-        "Behind its MEASURE lines the judge prints one GETS line for each phase, the phase's gets and those of them that ended refused and error. The command holds each to the judge's form and prints none of them: a reader takes them from the judge's own run over the published samples file.",
-        "A samples file in which a get ended mismatched, a read that completed with other bytes than its key's, is one the judge refuses: it exits 1 and the command ends with exit 1 and no MEASURE line.",
+        "The command passes the judge its flag --gets. Behind its MEASURE lines the judge then prints one GETS line for each phase, the phase's gets and those of them that ended refused and error. The command holds each to the judge's form, with 0 gets for load and refill, and prints none of them: a reader takes them from the judge's own run over the published samples file. A judge that takes no --gets exits 2, and the command ends with exit 1.",
+        "A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's, whether the read then completed or failed; its read completed under another key than the one asked; it completed under another version than its first chunk's; it completed with another split of metadata and body than its class's; it completed with another count of bytes than its class's. A read that did not complete and handed off the pattern's bytes alone, or none, ends error.",
+        "A samples file in which a get ended mismatched is one the judge refuses: it exits 1 and the command ends with exit 1 and no MEASURE line.",
+        "a build with both `measure-tape tape` and `measure-judge samples --gets`;",
         "the command's clock read at or past the limit, or its reading failed,",
         "at the reading behind the samples file's publication step, which each run that reaches its record takes,",
         "or at the reading behind the judging step, which a run takes where its samples file was published and none of the ends named ahead of it stands,",
@@ -1731,6 +1751,8 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
         format!("echo '{line} x'"),
         format!("echo '{line}'; echo '{line}'"),
         format!("echo '{line}'; head -c 65536 /dev/zero"),
+        format!("echo '{line}'; echo '{}'", GETS_OF_LOAD),
+        format!("echo '{}'; echo '{line}'", GETS_OF_LOAD),
     ] {
         stand_in(&inputs, &body);
         let judge = || {
@@ -3120,6 +3142,7 @@ fn a_span_counts_the_gets_that_hit_alone_and_states_no_compared_bytes_where_a_hi
         (Op::Get, Outcome::Miss, 8192),
         (Op::Get, Outcome::Refused, 8192),
         (Op::Get, Outcome::Error, 8192),
+        (Op::Get, Outcome::Mismatched, 8192),
         (Op::Fill, Outcome::Acked, 8192),
         (Op::Get, Outcome::Hit, 4096),
     ];
@@ -3153,12 +3176,12 @@ fn a_span_counts_the_gets_that_hit_alone_and_states_no_compared_bytes_where_a_hi
         (&figures["hit_bytes"], &figures["compared_bytes"]),
         (&8192.into(), &8320.into())
     );
-    for missed in 1..5 {
+    for missed in 1..6 {
         let (sums, figures) = spanned(Some(missed));
         assert_eq!(sums, (8192, Some(8320)), "{missed}");
         assert!(!figures.is_null(), "{missed}");
     }
-    for hit in [0, 5] {
+    for hit in [0, 6] {
         let (sums, figures) = spanned(Some(hit));
         assert_eq!(sums, (8192, None), "{hit}");
         assert!(figures.is_null(), "{hit}");
@@ -3979,7 +4002,7 @@ fn the_usage_text_states_the_count_s_key_and_the_cut_of_a_hit_reported_from_the_
 drained. RECORD counts such gets under {key} for each of the five phases, as hit and
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `{form}`: exit 1 and no MEASURE line. A get
-that ended in error that way counts under other and cuts nothing.\n"
+that ended in error or mismatched that way counts under other and cuts nothing.\n"
     );
     assert_eq!(USAGE.matches(&sentence).count(), 1, "{sentence}");
 }

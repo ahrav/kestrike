@@ -86,7 +86,7 @@ impl Publication {
     };
 }
 
-const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]
+const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]
        measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE]
        measure-judge fio-run --workload FILE --device PATH --fio PATH --job FILE --output FILE
                              --receipt FILE
@@ -433,16 +433,24 @@ timed job outside the run-time bounds of measure-judge fio. It takes no --target
 measure-judge fio does, reads the shape and devices files up to 1 MiB, and exits 1 for what
 measure-tape fio-shape-job refuses, a table_depth - read_commands below 1, and a workload whose
 raw_flush is true among them.
-measure-judge samples prints, behind its MEASURE lines, one line for each of the five phases, in
-the phases' order:
+With --gets, measure-judge samples prints, behind its MEASURE lines, one line for each of the five
+phases, in the phases' order:
   GETS {\"phase\": \"PHASE\", \"gets\": N, \"refused\": N, \"error\": N}
 gets counts the GET rows of the phase, of every outcome, and refused and error count those of them
-that ended refused and error. No MEASURE line reads a refused or an error GET, so their share of a
-phase's GETs is read from these lines. load and refill hold fills alone and read 0 three times. The
-five lines are printed with or without --targets, which selects MEASURE lines alone. A samples file
-in which a GET ended mismatched, a read that completed with a key, a version, a split or bytes
-other than its key's, is refused with exit 1 and no line: the refusal names the first phase that
-holds such a GET and the count of them in it.
+that ended refused and error. No MEASURE value counts a refused or an error GET, so their share of a
+phase's GETs is read from these lines. A row that ends inside the restart span, such a GET included,
+makes origin-load a line: it reads 0 where the span holds no fill, and a refused or an error fill
+inside the span counts in it. load and refill hold fills alone and read 0 three times. The five
+lines are printed with or without --targets, which selects MEASURE lines alone. Without --gets the
+standard output holds MEASURE lines alone, so a caller that takes every line as a MEASURE line
+reads it as it did; --gets stands in a flag's place, once, with samples alone.
+A samples file in which a GET ended mismatched is refused with exit 1 and no line, with or without
+--gets: the refusal names the first phase that holds such a GET and the count of them in it. A
+mismatched GET is a read that handed its caller a key, a version, a split or bytes other than its
+key's, whether the read then completed or failed. An error GET is a read that did not complete and
+handed off no such byte. A samples file of a writer older than the word mismatched holds error for
+both ends: there an error GET may be a completed read of other bytes, the header does not tell the
+two writers apart, and the judge reads such a file as it did, with those GETs under error.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1. So is a
 file that yields more bytes than the length it reported, whether it grew or its file system reports
@@ -470,6 +478,7 @@ struct Paths {
     workload: PathBuf,
     input: PathBuf,
     targets: Option<PathBuf>,
+    gets: bool,
 }
 
 pub struct FioRun {
@@ -535,7 +544,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     for note in verdict.notes() {
         let _ = writeln!(err, "{NAME}: {note}");
     }
-    let text = verdict.text();
+    let mut text = verdict.text();
+    if paths.gets {
+        text.push_str(&verdict.gets_text());
+    }
     let written = io::stdout()
         .as_fd()
         .try_clone_to_owned()
@@ -654,6 +666,7 @@ fn arguments(args: &[OsString]) -> Result<Invoked, String> {
                 workload: required(workload, "--workload")?,
                 input: required(output, "--output")?,
                 targets: targets.map(PathBuf::from),
+                gets: false,
             }
         }
         Some("fio-shape") => {
@@ -667,21 +680,39 @@ fn arguments(args: &[OsString]) -> Result<Invoked, String> {
                 workload: required(workload, "--workload")?,
                 input: required(output, "--output")?,
                 targets: None,
+                gets: false,
             }
         }
         Some("samples") => {
+            let (gets, rest) = switched(rest, "--gets")?;
             let names = ["--workload", "--samples", "--targets"];
-            let [workload, samples, targets] = input::flags(rest, names)?;
+            let [workload, samples, targets] = input::flags(&rest, names)?;
             Paths {
                 word: Word::Samples,
                 workload: required(workload, "--workload")?,
                 input: required(samples, "--samples")?,
                 targets: targets.map(PathBuf::from),
+                gets,
             }
         }
         _ => return Err(format!("unknown word {word:?}")),
     };
     Ok(Invoked::Judge(judged))
+}
+
+/// `switched` removes `switch` from the flag positions of `args` and returns whether it stood there with the remaining words in order. A repeated `switch` yields `Err`. A `switch` in a value position stays among the words.
+fn switched(args: &[OsString], switch: &str) -> Result<(bool, Vec<OsString>), String> {
+    let (mut found, mut others) = (false, Vec::with_capacity(args.len()));
+    let mut words = args.iter();
+    while let Some(flag) = words.next() {
+        if flag != switch {
+            others.push(flag.clone());
+            others.extend(words.next().cloned());
+        } else if std::mem::replace(&mut found, true) {
+            return Err(format!("{flag:?} repeats"));
+        }
+    }
+    Ok((found, others))
 }
 
 const RECEIPT_KEYS: [&str; 7] = [

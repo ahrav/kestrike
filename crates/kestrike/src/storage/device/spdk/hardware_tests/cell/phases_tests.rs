@@ -457,7 +457,7 @@ pub(crate) fn form(text: &str) -> (String, Vec<String>, Vec<Phase>) {
                     "{line}"
                 );
                 let words = match row.op.as_str() {
-                    "get" => ["hit", "miss", "refused", "error"].as_slice(),
+                    "get" => ["hit", "miss", "refused", "error", "mismatched"].as_slice(),
                     "fill" => ["acked", "refused", "error"].as_slice(),
                     _ => panic!("{line}"),
                 };
@@ -480,6 +480,45 @@ pub(crate) fn form(text: &str) -> (String, Vec<String>, Vec<Phase>) {
         );
     }
     (first, templates, phases)
+}
+
+#[test]
+fn the_reader_of_the_samples_form_keeps_a_mismatched_get_in_its_phase_and_refuses_a_mismatched_fill()
+ {
+    use super::ops::{Op, Outcome};
+    let header = Header {
+        kind: "made".to_owned(),
+        seed: 6,
+        workload_sha256: "ab".to_owned(),
+    };
+    let sample = |number: u64, outcome| Sample {
+        intended_us: number,
+        start_us: number,
+        end_us: number,
+        op: Op::Get,
+        key: number,
+        bytes: number,
+        outcome,
+    };
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    samples.header(&header, "r").unwrap();
+    samples.begin("steady", 1, None).unwrap();
+    samples.take(sample(7, Outcome::Hit)).unwrap();
+    samples.take(sample(8, Outcome::Mismatched)).unwrap();
+    samples.end(9).unwrap();
+    let text = samples.text().to_owned();
+    let (_, _, phases) = form(&text);
+    let [steady] = phases.as_slice() else {
+        panic!("{text}");
+    };
+    let mismatched: Vec<u64> = (steady.of("get", "mismatched").iter())
+        .map(|row| row.key)
+        .collect();
+    assert_eq!((steady.rows.len(), mismatched), (2, vec![8]), "{text}");
+    let row = "\"get\",8,8,\"mismatched\"]";
+    assert_eq!(text.matches(row).count(), 1, "{text}");
+    let filled = text.replace(row, "\"fill\",8,8,\"mismatched\"]");
+    assert!(std::panic::catch_unwind(|| form(&filled)).is_err());
 }
 
 fn acked(phase: &Phase) -> Vec<u64> {
@@ -558,7 +597,8 @@ fn five_phases_write_a_samples_file_of_the_golden_form() {
     let body = plan.shape.classes[1].body as u64;
     for phase in &phases {
         assert!(phase.rows.iter().all(|row| row.bytes == body), "{text}");
-        let unserved = |row: &&Row| row.outcome == "refused" || row.outcome == "error";
+        let unserved =
+            |row: &&Row| matches!(row.outcome.as_str(), "refused" | "error" | "mismatched");
         assert_eq!(phase.rows.iter().filter(unserved).count(), 0, "{text}");
     }
 

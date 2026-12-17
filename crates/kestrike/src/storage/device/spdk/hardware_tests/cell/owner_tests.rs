@@ -4460,6 +4460,56 @@ fn a_get_whose_first_chunk_differs_reads_mismatched_though_every_later_chunk_mat
 }
 
 #[test]
+fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of_matching_bytes_error()
+ {
+    use crate::storage::device::sim::{Fault, Stage};
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let Class { metadata, body } = classes[1];
+    assert!(
+        metadata + body > 2 * BUFFER_BYTES as usize,
+        "several chunks"
+    );
+    let fill = [request(Op::Fill, 1)];
+    let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
+    assert_eq!(acked, [Outcome::Acked]);
+    let control = rig.control().unwrap().clone();
+    for (seed, outcome) in [(SEED ^ 1, Outcome::Mismatched), (SEED, Outcome::Error)] {
+        let mut ops = Local::new(&mut rig, &mut tenure, seed, &classes).unwrap();
+        assert_eq!(ops.start(0, request(Op::Get, 1)), None);
+        let first = control.ready(Stage::Execute);
+        assert_eq!(first.len(), 1, "the get's first command");
+        let mut later = 0;
+        let ended = drained(&mut ops, || {
+            for token in control.ready(Stage::Execute) {
+                if token != first[0] {
+                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    later += 1;
+                }
+            }
+        });
+        assert!(later > 0, "seed {seed}: a command behind the first failed");
+        assert_eq!(ended, [(0, outcome)], "seed {seed}");
+    }
+    let hit = drive(
+        &mut rig,
+        scratch.path(),
+        &mut tenure,
+        &[request(Op::Get, 1)],
+    );
+    assert_eq!(
+        hit,
+        [Outcome::Hit],
+        "the record stands behind both failures"
+    );
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
 fn a_pending_operation_is_acknowledged_only_while_the_metadata_is_open() {
     use super::ops::settled;
     use crate::storage::MetadataOutcome;

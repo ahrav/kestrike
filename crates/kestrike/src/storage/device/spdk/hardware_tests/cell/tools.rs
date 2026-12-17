@@ -835,7 +835,7 @@ fn decimal(text: &str) -> Option<(u128, usize)> {
     Some((scaled, fraction.len()))
 }
 
-/// `gets` returns the phase from a judge line matching `GETS {"phase": "<phase>", "gets": N, "refused": N, "error": N}` with the spacing and key order shown. The phase must be one of [`PHASES`], and the numbers whole with `refused + error <= gets`.
+/// `gets` returns the phase from a judge line matching `GETS {"phase": "<phase>", "gets": N, "refused": N, "error": N}` with the spacing and key order shown. `<phase>` must belong to [`PHASES`]. All counts must be whole numbers satisfying `refused + error <= gets`. For `load` and `refill`, `gets` must equal 0.
 fn gets(line: &str) -> Option<&'static str> {
     let rest = line.strip_prefix("GETS {\"phase\": \"")?;
     let (phase, rest) = rest.split_once("\", \"gets\": ")?;
@@ -846,6 +846,9 @@ fn gets(line: &str) -> Option<&'static str> {
     let count =
         |text: &str| decimal(text).and_then(|(count, places)| (places == 0).then_some(count));
     let (gets, refused, error) = (count(gets)?, count(refused)?, count(error)?);
+    if matches!(phase, "load" | "refill") && gets != 0 {
+        return None;
+    }
     (refused.checked_add(error)? <= gets).then_some(phase)
 }
 
@@ -896,6 +899,7 @@ pub(crate) fn judged(
         inputs.workload.as_os_str(),
         "--samples".as_ref(),
         samples.as_os_str(),
+        "--gets".as_ref(),
     ];
     if let Some(targets) = &inputs.targets {
         words.extend(["--targets".as_ref(), targets.as_os_str()]);

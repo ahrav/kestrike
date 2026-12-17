@@ -370,8 +370,11 @@ impl Boundary<'_> {
         })
     }
 
+    /// `late` reports whether, after exclusion, the former owner acknowledged an operation or ended an `Op::Get` as `Hit` or `Mismatched`.
     pub(crate) fn late(&self) -> bool {
-        (self.replies.iter()).any(|(_, outcome)| matches!(outcome, Outcome::Acked | Outcome::Hit))
+        (self.replies.iter()).any(|(_, outcome)| {
+            matches!(outcome, Outcome::Acked | Outcome::Hit | Outcome::Mismatched)
+        })
     }
 }
 
@@ -382,7 +385,7 @@ pub(crate) enum Six {
     Peer,
     /// Rule 6 requires a takeover boundary to judge the former owner's acts.
     BoundaryAbsent,
-    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or returns a hit for `Op::Get`.
+    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or ends an `Op::Get` as a hit or a mismatched read.
     Late,
     /// Rule 6 requires former line sessions below the successor's open session, successor line sessions above the former's open session and every former line's session, and hits answered by the successor's cell alone.
     Sessions,

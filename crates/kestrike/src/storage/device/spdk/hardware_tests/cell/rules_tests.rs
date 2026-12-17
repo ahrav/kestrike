@@ -606,6 +606,7 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
         &[(Op::Fill, Outcome::Acked)][..],
         &[(Op::Invalidate, Outcome::Acked)],
         &[(Op::Get, Outcome::Hit)],
+        &[(Op::Get, Outcome::Mismatched)],
     ] {
         let record = takeover(named, Some(KEYS), replies);
         let answered = Scene {
@@ -620,6 +621,21 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
             late,
             "{replies:?}, from the former's cell"
         );
+    }
+
+    for replies in [
+        &[(Op::Get, Outcome::Error)][..],
+        &[(Op::Get, Outcome::Refused)],
+        &[(Op::Get, Outcome::Miss)],
+    ] {
+        let record = takeover(named, Some(KEYS), replies);
+        let unanswered = Scene {
+            boundary: Some(record.boundary(B).unwrap()),
+            ..ahead
+        };
+        assert_eq!(unanswered.verdict(&misses()), None, "{replies:?}");
+        assert_eq!(case(&unanswered), Ok(()), "{replies:?}");
+        assert_eq!(turned(&unanswered, record), (None, Ok(())), "{replies:?}");
     }
 
     let absent = Scene {
@@ -2920,7 +2936,6 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
         (Op::Get, Outcome::Miss),
         (Op::Get, Outcome::Refused),
         (Op::Get, Outcome::Error),
-        (Op::Get, Outcome::Mismatched),
         (Op::Fill, Outcome::Refused),
         (Op::Fill, Outcome::Error),
         (Op::Invalidate, Outcome::Refused),
@@ -2931,6 +2946,7 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
     }
     let answered = [
         (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Mismatched),
         (Op::Fill, Outcome::Acked),
         (Op::Invalidate, Outcome::Acked),
     ];
@@ -2965,6 +2981,10 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
     assert!(
         late((Op::Fill, Outcome::Hit)) && late((Op::Invalidate, Outcome::Hit)),
         "a hit counts as late under whatever operation it is filed"
+    );
+    assert!(
+        late((Op::Fill, Outcome::Mismatched)) && late((Op::Invalidate, Outcome::Mismatched)),
+        "a mismatched read counts as late under whatever operation it is filed"
     );
     assert!(late((Op::Get, Outcome::Acked)));
 }

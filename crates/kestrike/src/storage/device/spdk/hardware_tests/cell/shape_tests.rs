@@ -230,7 +230,9 @@ fn five_phases_over_the_simulated_rig_at_a_read_ahead_of_2_and_6_read_commands_e
             hits.filter(|row| row[5].as_u64() >= Some(body)).count() > 0,
             "{samples}"
         );
-        let short = |row: &&serde_json::Value| row[6] == "refused" || row[6] == "error";
+        let short = |row: &&serde_json::Value| {
+            row[6] == "refused" || row[6] == "error" || row[6] == "mismatched"
+        };
         let named = |row: &serde_json::Value| (row[3].clone(), row[4].clone(), row[6].clone());
         let short: Vec<_> = rows.iter().filter(short).map(named).collect();
         let refused = [(json!("fill"), json!(9), json!("refused"))];

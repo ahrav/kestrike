@@ -22,7 +22,7 @@ pub(crate) enum Op {
     Invalidate,
 }
 
-/// `Mismatched` ends a get whose read completed with a key, a version, a split or bytes other than the pattern's. `Error` ends an operation that did not complete.
+/// `Mismatched` ends a get whose read handed off a chunk that differs from the pattern, or completed with another key, version, split or length. `Error` ends any other operation that did not complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Hit,
@@ -257,7 +257,7 @@ impl Reading {
     }
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key; a `Done { Complete }` with another key, version, split or bytes reads `Mismatched`, and every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. A `Done` of any status behind a chunk that differs from the pattern reads `Mismatched`, as does a `Done { Complete }` with another key, version, split or length. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -602,8 +602,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// A read that ended with no verified info or a status other than `Complete` is `Error`. A complete read is `Hit` under the requested key with the pattern's version, the class's split and every byte of the pattern, and `Mismatched` otherwise.
+/// `judge` returns `Mismatched` for a read whose handed-off chunks differ from the pattern, whatever its status. Otherwise, a read that ended with no verified info or a status other than `Complete` is `Error`. A complete read is `Hit` under the requested key with the pattern's version, the class's split and every byte of the pattern, and `Mismatched` otherwise.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
+    if !reading.matched {
+        return Outcome::Mismatched;
+    }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
         return Outcome::Error;
     };
@@ -612,7 +615,7 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
     let Class { metadata, body } = reading.class;
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
-    let whole = reading.matched && split && reading.seen == metadata + body;
+    let whole = split && reading.seen == metadata + body;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {

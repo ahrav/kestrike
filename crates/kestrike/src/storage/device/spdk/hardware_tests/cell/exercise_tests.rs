@@ -2109,7 +2109,7 @@ fn a_refilled_key_that_misses_on_the_read_after_its_refill_leaves_refill_s_null(
 #[test]
 fn a_read_the_owner_refuses_or_fails_ends_check_with_an_error_that_names_its_key_ahead_of_any_refill()
  {
-    for answer in [Replied::Refused, Replied::Error] {
+    for answer in [Replied::Refused, Replied::Error, Replied::Mismatched] {
         let (cycle, arena) = (Cycle::new(), arena());
         let mut rig = rig(&arena);
         dropped_then_admitted(&cycle, &mut rig);

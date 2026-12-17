@@ -1,7 +1,6 @@
 //! [`judge`] computes the `MEASURE` lines of a measured run from its workload file and samples
-//! file, and beside them one `GETS` line for each phase: the phase's GET rows of every outcome
-//! and those of them that ended `refused` and `error`, which no `MEASURE` line reads. A file in
-//! which a GET ended `mismatched` is refused and gives no line.
+//! file. [`Verdict::gets_text`] emits one `GETS` line per `gets` entry, in entry order.
+//! [`judge`] refuses a file in which a GET ended `mismatched`.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -127,14 +126,18 @@ impl Verdict {
         }
     }
 
-    /// The text of standard output: the `MEASURE` lines, then the `GETS` lines.
+    /// `text` returns the line-feed-terminated `MEASURE` lines.
     pub fn text(&self) -> String {
-        let measures = self.lines.iter().map(|line| line.render(&self.kind));
-        let gets = self.gets.iter().map(Gets::render);
-        measures
-            .chain(gets)
-            .map(|line| format!("{line}\n"))
+        let lines = self.lines.iter();
+        lines
+            .map(|line| format!("{}\n", line.render(&self.kind)))
             .collect()
+    }
+
+    /// `gets_text` returns one line-feed-terminated `GETS` line per `gets` entry, in entry order.
+    pub fn gets_text(&self) -> String {
+        let lines = self.gets.iter();
+        lines.map(|gets| format!("{}\n", gets.render())).collect()
     }
 
     /// `select` keeps the lines the targets name and notes each measure they leave out.
@@ -187,8 +190,8 @@ impl fmt::Display for Refusal {
             Refusal::Mismatched { phase, count } => {
                 write!(
                     f,
-                    "{count} of the gets of phase {} ended mismatched: a read that completed \
-                     with a key, a version, a split or bytes other than its key's",
+                    "{count} of the gets of phase {} ended mismatched: a read that handed its \
+                     caller a key, a version, a split or bytes other than its key's",
                     phase.word()
                 )
             }

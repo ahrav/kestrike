@@ -2449,14 +2449,44 @@ fn the_judges_gets_lines_are_taken_and_left_out_of_the_relayed_lines() {
     let counted = [
         gets("load", "0", "0", "0"),
         gets("steady", "802", "1", "0"),
-        gets("saturation", "15", "1", "2"),
+        gets("saturation", most, most, "0"),
         gets("restart", "8", "8", "0"),
-        gets("refill", most, most, "0"),
+        gets("refill", "0", "0", "0"),
     ];
     let both = format!("{}{}", text(&measures), text(&counted));
     assert_eq!(relayed(&both, "made"), Ok(measures.to_vec()));
     assert_eq!(relayed(&text(&counted), "made"), Ok(Vec::new()));
     assert_eq!(relayed(&text(&measures), "made"), Ok(measures.to_vec()));
+}
+
+#[test]
+fn a_gets_line_of_load_or_refill_with_a_count_above_0_is_refused() {
+    let measure = line("made.origin-load", "2", "1", "3");
+    let phases = ["load", "steady", "saturation", "restart", "refill"];
+    let counted = |named: &str, counts: [&str; 3]| {
+        let lines: Vec<String> = (phases.iter())
+            .map(|&phase| match phase == named {
+                true => gets(phase, counts[0], counts[1], counts[2]),
+                false => gets(phase, "0", "0", "0"),
+            })
+            .collect();
+        format!("{measure}\n{}", text(&lines))
+    };
+    for phase in phases {
+        let zeros = relayed(&counted(phase, ["0", "0", "0"]), "made");
+        assert_eq!(zeros, Ok(vec![measure.clone()]), "{phase}");
+        let fills_alone = matches!(phase, "load" | "refill");
+        for counts in [["1", "0", "0"], ["1", "1", "0"], ["2", "1", "1"]] {
+            let taken = relayed(&counted(phase, counts), "made");
+            let named = format!("{phase} {counts:?}: {taken:?}");
+            assert_eq!(taken.is_err(), fills_alone, "{named}");
+            assert_eq!(
+                taken.is_ok_and(|lines| lines == [measure.clone()]),
+                !fills_alone,
+                "{named}"
+            );
+        }
+    }
 }
 
 fn text(lines: &[String]) -> String {

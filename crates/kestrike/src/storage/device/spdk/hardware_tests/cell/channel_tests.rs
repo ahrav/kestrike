@@ -1305,9 +1305,8 @@ fn the_session_check_s_request_and_answer_keep_their_bytes() {
     assert!(adopted.is_ok(), "{:?}", adopted.err());
 }
 
-/// A get that ended `Mismatched` is told as one that ended `Error` is, byte for byte: with the version and bytes where the owner kept them, and with neither otherwise.
 #[test]
-fn a_get_that_ended_mismatched_is_told_as_error_with_the_bytes_the_owner_kept() {
+fn a_get_that_ended_mismatched_is_told_error_with_the_owners_bytes_and_mismatched_with_none() {
     let read = request_line(3, "run", 4, asked(Op::Get, 1, 0));
     let told = |outcome: Outcome, kept: bool| {
         let mut desk = Desk::new("run", 4, 9);
@@ -1319,21 +1318,69 @@ fn a_get_that_ended_mismatched_is_told_as_error_with_the_bytes_the_owner_kept() 
         });
         desk.ended(outcome, verified, Some(STAMP))
     };
-    for kept in [false, true] {
-        let mismatched = told(Outcome::Mismatched, kept);
-        assert_eq!(mismatched, told(Outcome::Error, kept), "kept {kept}");
-        let replied = parse_reply(mismatched.trim_end(), 3).unwrap().replied;
-        let expected = match kept {
-            true => Replied::Hit {
-                version: 2,
-                bytes: vec![1, 2],
-                at_us: Some(7),
-                judged_error: true,
-            },
-            false => Replied::Error,
-        };
-        assert_eq!(replied, expected, "kept {kept}");
+    let kept = told(Outcome::Mismatched, true);
+    assert_eq!(kept, told(Outcome::Error, true));
+    let judged = Replied::Hit {
+        version: 2,
+        bytes: vec![1, 2],
+        at_us: Some(7),
+        judged_error: true,
+    };
+    assert_eq!(parse_reply(kept.trim_end(), 3).unwrap().replied, judged);
+    let line = r#"{"form":1,"id":3,"session":9,"outcome":"mismatched","version":null,"at_us":null,"host_time":null,"bytes":null}"#;
+    assert_eq!(told(Outcome::Mismatched, false), format!("{line}\n"));
+    assert_eq!(parse_reply(line, 3).unwrap().replied, Replied::Mismatched);
+    let failed = line.replace("\"mismatched\"", "\"error\"");
+    assert_eq!(told(Outcome::Error, false), format!("{failed}\n"));
+    assert_eq!(parse_reply(&failed, 3).unwrap().replied, Replied::Error);
+    let versioned = line.replace("\"version\":null", "\"version\":2");
+    for refused in [
+        versioned.clone(),
+        line.replace("\"bytes\":null", "\"bytes\":\"0102\""),
+        versioned.replace("\"bytes\":null", "\"bytes\":\"0102\""),
+        line.replace("\"at_us\":null", "\"at_us\":7"),
+        line.replace("\"host_time\":null", "\"host_time\":true"),
+    ] {
+        assert_ne!(refused, line);
+        assert!(parse_reply(&refused, 3).is_err(), "{refused}");
     }
+}
+
+#[test]
+fn a_get_the_owner_judged_mismatched_ends_mismatched_at_the_remote_with_or_without_its_bytes() {
+    let scratch = Scratch::new();
+    let read = request_line(0, "run", 4, asked(Op::Get, 1, 0));
+    let told = |outcome: Outcome, verified: Option<Verified>| {
+        let mut desk = Desk::new("run", 4, 9);
+        let mut held = Held(None, Vec::new());
+        assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
+        desk.ended(outcome, verified, None).into_bytes()
+    };
+    let kept = |bytes: &[u8]| {
+        Some(Verified {
+            version: 2,
+            bytes: bytes.to_vec(),
+        })
+    };
+    let cases = [
+        (Outcome::Mismatched, None, Outcome::Mismatched),
+        (Outcome::Mismatched, kept(&[]), Outcome::Mismatched),
+        (Outcome::Mismatched, kept(&[1, 2]), Outcome::Mismatched),
+        (Outcome::Error, None, Outcome::Error),
+        (Outcome::Hit, kept(&[1, 2]), Outcome::Hit),
+    ];
+    let replies = (cases.iter())
+        .map(|(outcome, verified, _)| told(*outcome, verified.clone()))
+        .collect();
+    let peer = peer(scratch.path(), replies);
+    for (judged, verified, settled) in &cases {
+        let mut asking = remote(scratch.path());
+        assert_eq!(asking.start(5, asked(Op::Get, 1, 0)), None);
+        let mut ended = Vec::new();
+        asking.step(&mut ended);
+        assert_eq!(ended, [(5, *settled)], "{judged:?} {verified:?}");
+    }
+    peer.join().unwrap();
 }
 
 #[test]
@@ -1740,32 +1787,36 @@ fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
 }
 
 #[test]
-fn a_hit_with_no_bytes_reads_error_through_ops_one_with_bytes_hit_and_a_judged_error_mismatched() {
+fn each_reply_to_a_get_and_to_a_write_ends_through_ops_by_its_outcome_version_and_bytes() {
     let scratch = Scratch::new();
     let read = |outcome: &str, bytes: &str| {
         let line = told(0, 9, outcome).replace('}', "");
         format!("{line},\"version\":1,\"bytes\":\"{bytes}\"}}\n").into_bytes()
     };
-    let judged_error = read("error", "0a");
-    let replies = vec![
-        read("hit", ""),
-        read("hit", "0a"),
-        judged_error.clone(),
-        judged_error,
+    let bare = |outcome: &str| format!("{}\n", told(0, 9, outcome)).into_bytes();
+    let cases = [
+        (Op::Get, read("hit", ""), Outcome::Error),
+        (Op::Get, read("hit", "0a"), Outcome::Hit),
+        (Op::Get, read("error", "0a"), Outcome::Mismatched),
+        (Op::Get, read("error", ""), Outcome::Mismatched),
+        (Op::Get, bare("mismatched"), Outcome::Mismatched),
+        (Op::Get, bare("error"), Outcome::Error),
+        (Op::Fill, read("error", "0a"), Outcome::Error),
+        (Op::Invalidate, read("error", "0a"), Outcome::Error),
+        (Op::Fill, bare("mismatched"), Outcome::Error),
+        (Op::Invalidate, bare("mismatched"), Outcome::Error),
     ];
+    let mut replies: Vec<Vec<u8>> = cases.iter().map(|(_, reply, _)| reply.clone()).collect();
+    replies.push(read("error", "0a"));
     let peer = peer(scratch.path(), replies);
-    let mut ended = Vec::new();
-    for _ in 0..3 {
-        let mut read = remote(scratch.path());
-        assert_eq!(read.start(0, asked(Op::Get, 1, 0)), None);
-        read.step(&mut ended);
+    for (op, reply, outcome) in &cases {
+        let mut asking = remote(scratch.path());
+        assert_eq!(asking.start(0, asked(*op, 1, 1)), None);
+        let mut ended = Vec::new();
+        asking.step(&mut ended);
+        let reply = String::from_utf8_lossy(reply);
+        assert_eq!(ended, [(0, *outcome)], "{op:?} {reply}");
     }
-    let mismatched = (0, Outcome::Mismatched);
-    assert_eq!(
-        ended,
-        [(0, Outcome::Error), (0, Outcome::Hit), mismatched],
-        "a hit with no bytes, a hit with one byte, an error with that byte"
-    );
     let completed = remote(scratch.path()).call(asked(Op::Get, 1, 0));
     let judged = Replied::Hit {
         version: 1,

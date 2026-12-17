@@ -11,10 +11,11 @@
 //! most [`LINE_MAX_BYTES`] bytes ahead of its line feed, white space counted; the reader refuses a
 //! longer line at its number before parsing it.
 //!
-//! The `outcome` of a `get` is `hit`, `miss`, `refused`, `error` or `mismatched`, and that of a
-//! `fill` is `acked`, `refused` or `error`. A `mismatched` get is a read that completed with a
-//! key, a version, a split or bytes other than those of the row's key, and an `error` get is a
-//! read that did not complete.
+//! A `get` has outcome `hit`, `miss`, `refused`, `error` or `mismatched`. A `fill` has outcome
+//! `acked`, `refused` or `error`. A `get` has outcome `mismatched` when its read returns a key,
+//! version, split or bytes that differ from those for the row's key. A `get` has outcome `error`
+//! when its read fails to complete. A file from a writer that predates `mismatched` can hold
+//! `error` for a completed read of other bytes.
 //!
 //! All timestamps use the same monotonic clock. Each phase present in an accepted file appears
 //! once and closes with `previous.end_us <= begin_us <= end_us`. A commanded phase satisfies
@@ -101,8 +102,10 @@ pub enum Op {
 }
 
 /// A `get` reads `Hit`, `Miss`, `Refused`, `Error` or `Mismatched`; a `fill` reads `Acked`,
-/// `Refused` or `Error`. `Mismatched` is a read that completed with a key, a version, a split or
-/// bytes other than those of the row's key, and `Error` an operation that did not complete.
+/// `Refused` or `Error`. A `get` reads `Mismatched` when its read returns a key, version, split
+/// or bytes that differ from those for the row's key. A `get` reads `Error` when its read fails
+/// to complete. A file from a writer that predates `Mismatched` can hold `Error` for a completed
+/// read of other bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Hit,
