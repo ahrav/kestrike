@@ -5005,16 +5005,19 @@ fn a_fill_with_no_instant_refuses_an_answer_to_its_ask_under_another_session_and
         let (dir, name) = (cycle.dir(), record_name("instant", 1));
         let mut record = held_record(super::instants::ASKED, (0, 0), &[]);
         (record.ask, record.session) = (Some(1), SESSION + u64::from(foreign));
-        let mut readings = 0;
-        let mut clock = || {
-            readings += 1;
-            if readings == 2 {
-                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
-            }
-            Some(readings)
+        // The clock is read alone and time passes in the one pause, which publishes the answer: a fill that
+        // took no answer on its next read would pause again, and the case ends there.
+        let now = Cell::new(0_u64);
+        let mut clock = || Some(now.get());
+        let mut pauses = 0;
+        let mut pause = |wait: Duration| {
+            assert_eq!(pauses, 0, "one pause between the two reads: {wait:?}");
+            pauses += 1;
+            state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+            now.set(now.get() + wait.as_micros() as u64);
         };
         let at = (dir, cycle.base(), 1);
-        let settled = settled(at, (4, SESSION), (&mut clock, &mut |_| {}));
+        let settled = settled(at, (4, SESSION), (&mut clock, &mut pause));
         if !foreign {
             assert_eq!(
                 settled,
@@ -6453,25 +6456,32 @@ fn a_fill_with_no_instant_publishes_no_ask_behind_its_limit() {
     let (dir, name) = (cycle.dir(), record_name("instant", 1));
     let mut record = held_record(super::instants::ASKED, (0, 0), &[]);
     (record.ask, record.owed) = (Some(1), 3);
-    let (now, mut readings) = (Cell::new(0), 0);
-    let mut clock = || {
-        readings += 1;
-        if readings == 2 {
-            state::publish(dir, &name, line(&record).as_bytes()).unwrap();
-        }
-        now.set(now.get() + 1);
-        Some(now.get())
-    };
-    // The 100 ms retry pause advances the test clock past `limit_us` before the next ask is due.
+    // The clock is read alone and time passes in the pauses. The first, of 10 ms between two reads for the
+    // answer, publishes it. The second, the 100 ms ahead of the next ask, passes the limit, and a third ends
+    // the case.
+    let now = Cell::new(0_u64);
+    let mut clock = || Some(now.get());
+    let mut pauses = Vec::new();
     let mut pause = |wait: Duration| {
-        if wait == Duration::from_millis(100) {
-            now.set(now.get() + 200_000_000);
+        match pauses.len() {
+            0 => {
+                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+                now.set(now.get() + wait.as_micros() as u64);
+            }
+            1 => now.set(now.get() + 200_000_000),
+            _ => panic!("a third pause: {wait:?}"),
         }
+        pauses.push(wait);
     };
     let at = (dir, cycle.base(), 1);
     let late = settled(at, (4, SESSION), (&mut clock, &mut pause))
         .expect_err("a record that counts 3 of 4 acts as owed at the limit");
     assert!(late.contains("counts 3 of 4"), "{late}");
+    assert_eq!(
+        pauses,
+        [Duration::from_millis(10), Duration::from_millis(100)],
+        "one wait for the answer and one ahead of an ask that the limit forestalls"
+    );
     let ask = state::read(dir, &record_name("ask", 1)).unwrap().unwrap();
     assert!(
         ask.contains("\"ask\":1"),
