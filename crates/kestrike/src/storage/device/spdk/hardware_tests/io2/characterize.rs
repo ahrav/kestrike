@@ -100,8 +100,10 @@ and no other, so with no KESTRIKE_CELL_TARGETS, and with
 The shared input check runs whole, so a shape or a CPU set it refuses for the cache is refused here as well.
 KESTRIKE_CELL_LIMIT_S is refused below the seconds of the raw run's five timed sections, three of
 durations.steady_s and two of durations.saturation_s; the job that fills the span ahead of them takes its own
-time on top, so set the limit well above that sum. fio-run is started only where the limit still leaves that
-sum: a run with less left ends with exit 1 and has written nothing.
+time on top, so set the limit well above that sum. Ahead of fio-run the limit is read once: a run that has
+less than that sum left at that reading starts no tool, ends with exit 1 and has written no byte of the
+volume. The reading holds for its moment alone: it is no promise that the sum is left when the tool starts,
+or that the run ends inside its limit.
 KESTRIKE_CELL_DEVICE is the volume's kernel node. The run is refused where the state directory records a
 binding of the volume, bound or stale: the cell's stop, or its pass that empties the state directory, comes
 first. It is refused by KESTRIKE_CELL_BYTES where the volume holds no block of 4096 bytes behind that span,
@@ -150,9 +152,11 @@ The two reads stand around the run of fio-run and do not pin the image that ran:
 back between them is not seen. The operator keeps fio's path and its bytes unchanged from the input check
 until the run ends. RECORD's digest of fio is the input check's; only a run that reached and passed the
 read behind fio-run read the file a second time and found it equal.
-Behind fio-run this entry reads O and R once, through the directory its lock holds, and seals what it
-read: P and Q are those sealed copies. The receipt is held to the digests of W and of P ahead of the judge,
-and to the names of F, D, J and O as this entry handed them to fio-run, so a receipt of another run or
+Behind fio-run this entry reads J, O and R once, through the directory its lock holds, and seals what it
+read of O and R: P and Q are those sealed copies. The receipt is held to the digests of W, of P and of the
+saved job text J ahead of the judge; J is hashed for that comparison alone, and neither sealed, handed to
+the judge nor stated in RECORD by a digest.
+The receipt is held as well to the names of F, D, J and O as this entry handed them to fio-run, so a receipt of another run or
 cycle gives no line; equal names authenticate no receipt. The judge is handed P and Q, and RECORD states their digests, so the lines are of the bytes the digests
 name. A change of O or R behind that read reaches neither the judge nor RECORD.
 Ahead of fio-run this entry writes cell-unstopped in the state directory, the cell's mark of an unproven
@@ -486,7 +490,7 @@ pub(super) struct Raw<'r> {
     /// The owner lock of the state directory, which the run holds to its end; `None` in a case that takes none.
     pub(super) sealing: Option<&'r OwnerLock>,
     pub(super) limit_us: u64,
-    /// The microseconds of the raw run's five timed sections, which the limit has to leave at this case's one reading of the clock ahead of `fio-run`: a run with less left at that reading starts no tool and writes no byte of the volume. A run that passes the check can still be ended by the limit, in the job that fills the span ahead of the timed jobs, which has no stated length, or behind a delay ahead of the tool's start, and such a run has written the volume.
+    /// The microseconds of the raw run's five timed sections, which the limit has to leave at this case's one reading of the clock ahead of `fio-run`: a run with less left at that reading starts no tool and writes no byte of the volume. A run that passes the check can still be ended by the limit: behind a delay ahead of the tool's start that uses the whole limit up, where the runner refuses the late start and no byte of the volume was written, or once the tool has started, in the job that fills the span ahead of the timed jobs, which has no stated length, or in a timed job where a delay left less than their sum at the tool's start. Only a run whose tool started has written the volume.
     pub(super) timed_us: u64,
     /// The sums over the kind's classes that bring a raw rate to a rate row's unit.
     pub(super) sums: Sums,
@@ -642,7 +646,7 @@ impl Raw<'_> {
             Err(refused) => return Err(format!("{refused}, behind fio-run").into()),
         }
         self.fio_unchanged(&mut *clock)?;
-        // One read of each file is sealed, held to the receipt, handed to the judge and named in `RECORD`: a file changed at its name behind this read is not read again.
+        // One read of the output and of the receipt is sealed, held to the receipt, handed to the judge and named in `RECORD`: a file changed at its name behind this read is not read again. The job text is read once and hashed against the receipt's digest alone: it is not sealed, not handed to the judge and not named in `RECORD` by a digest.
         let sealed = |name: &str| {
             let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
             Pinned::of(&self.read(name)?).map_err(failed)
@@ -967,7 +971,7 @@ struct Admission {
     lock: OwnerLock,
 }
 
-/// Whether the directory the run holds takes a characterization: it is a directory of mode 0700 that root owns, by the cell's own rule of a state directory, read through the lock's descriptor, so the job text, the output and the receipt stand where no other user reads them; it holds no owner file; and it holds no identity record. The raw run writes the volume and retires nothing, so an owner file that stands there would authorize a warm open of a volume whose bytes are fio's: the cell's pass that empties the state directory comes first. An identity record is the claim of a run of the cell, which can have passed its probe, and with it the probe's read of the mark, and not yet bound the volume: the mark this run installs would not refuse it, so the directory is refused while the claim stands. Only an entry that is not there reads as absent. An owner file of another state directory is not read.
+/// Whether the directory the run holds takes a characterization: it is a directory of mode 0700 that root owns, by the cell's own rule of a state directory, read through the lock's descriptor, so the job text, the output and the receipt stand where no other user reads them while the state path leads to this directory: `fio-run` makes them by that path's name, so a path moved behind this check receives them elsewhere, and the operator keeps the state path and its ancestors unchanged until the run ends; it holds no owner file; and it holds no identity record. The raw run writes the volume and retires nothing, so an owner file that stands there would authorize a warm open of a volume whose bytes are fio's: the cell's pass that empties the state directory comes first. An identity record is the claim of a run of the cell, which can have passed its probe, and with it the probe's read of the mark, and not yet bound the volume: the mark this run installs would not refuse it, so the directory is refused while the claim stands. Only an entry that is not there reads as absent. An owner file of another state directory is not read.
 pub(super) fn held_admitted(held: &Path, owner: u32) -> Result<(), String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
     state_rule(&held.join("."), owner).map_err(stated)?;

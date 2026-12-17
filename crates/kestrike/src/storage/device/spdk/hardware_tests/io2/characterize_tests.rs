@@ -1654,7 +1654,7 @@ fn fio_s_recheck_tells_the_limit_from_a_changed_file() {
     );
 }
 
-/// `fio-run` is started only where the limit still leaves the seconds of the raw run's timed jobs: with less left the run starts no tool, ends with exit 1 and those words, leaves no mark and states no limit passed; with exactly those seconds left it runs whole.
+/// The limit is read once ahead of `fio-run`, against the seconds of the raw run's timed jobs: with less left at that reading the run starts no tool, ends with exit 1 and those words, leaves no mark and states no limit passed; with exactly those seconds left at it the stand-in runs whole under the case's fixed clock. The reading is no promise of those seconds at the tool's own start.
 #[test]
 fn a_limit_that_leaves_less_than_the_timed_jobs_starts_no_tool() {
     let state = Dir::new();
