@@ -5873,6 +5873,93 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
     );
 }
 
+/// A pass of `reuse` ends at the first hit with other bytes and at the refill that covers its last range, so no
+/// record of a pass states both. A record that states every one of a positive count of ranges covered beside a
+/// key with other bytes, or beside a read beyond its exact hits and misses, is refused as one that no `reuse`
+/// writes, and its cycle is no result: it reads no `check:1`. The tally of a pass that ended at the refill of the
+/// last range, and of one that ended at a hit with other bytes, is admitted as before.
+#[test]
+fn a_reuse_record_that_states_every_range_covered_beside_other_bytes_or_a_further_read_is_refused()
+{
+    let (payload, range) = ("payload-write-outstanding", [[4096, 8192]]);
+    let held = Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: Some(armed(payload, None)),
+        record: Some(held_record(payload, (1, 0), &range)),
+    };
+    let counts = |read: u64, other: &[u64], covered: u64| {
+        let mut record = reuse_record(1, covered);
+        (record.read, record.exact, record.other) = (read, 1, other.to_vec());
+        record
+    };
+    let written = [
+        (
+            counts(1, &[], 1),
+            "a pass that ended at the refill of the last range",
+        ),
+        (
+            counts(2, &[3], 0),
+            "a pass that ended at a hit with other bytes",
+        ),
+        (counts(2, &[], 0), "a pass that ended on a read's own error"),
+    ];
+    for (record, row) in &written {
+        let admitted = super::crash::admitted(&held, Some(record));
+        assert_eq!(admitted, Ok(Some(record)), "{row}");
+    }
+    let unwritten = [
+        (
+            counts(2, &[3], 1),
+            "the one range covered beside a key with other bytes",
+        ),
+        (
+            counts(2, &[], 1),
+            "the one range covered beside a read beyond the exact hit",
+        ),
+    ];
+    for (record, row) in &unwritten {
+        let refusal = super::crash::admitted(&held, Some(record));
+        let refusal = refusal.expect_err(row);
+        assert!(
+            refusal.contains("which no reuse writes"),
+            "{row}: {refusal}"
+        );
+    }
+    // Through the judgment: the refused tally names no hit, so its cycle is no result and reads no `check:1`,
+    // where the tally of a pass that ended at the hit fails the cycle.
+    let ledger = rows_of(&[(Op::Fill, 0, 1, SESSION); 4]);
+    let stream = Stream {
+        acts: 4,
+        refilled: 1,
+        written: 4,
+    };
+    let rule = |reused: &Reused| {
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let read = (&ledger, stream, None);
+        let held = std::slice::from_ref(&held);
+        let (report, verdict) = ruled(
+            (held, &opens_of(held, read.0)),
+            Some(reused),
+            read,
+            &BTreeSet::new(),
+            (result, report),
+        );
+        (
+            verdict.map(|result| result["reason_code"].clone()),
+            result_of(&report).is_null(),
+        )
+    };
+    assert_eq!(rule(&counts(2, &[3], 0)), (Ok(json!("check:1")), false));
+    let (verdict, void) = rule(&counts(2, &[3], 1));
+    let refusal = verdict.expect_err("every range covered beside a key with other bytes");
+    assert!(
+        refusal.contains("which no reuse writes") && void,
+        "{refusal}"
+    );
+}
+
 #[test]
 fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions_each_keeps_its_debt()
  {

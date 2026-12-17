@@ -1153,7 +1153,11 @@ impl<C: Call> Call for Tap<'_, C> {
 /// counts in neither, and takes the owner's count of covered ranges only behind a refill, which follows a hit
 /// with exact bytes. So the record names at most one key with other bytes; its count of keys read is the misses
 /// and the exact hits and one more beside such a key; with no such key it is that sum, or one more where the
-/// reuse ended on a read's own error; and it states a range covered only beside an exact hit.
+/// reuse ended on a read's own error; and it states a range covered only beside an exact hit. A pass with ranges
+/// to cover ends at the refill behind which the owner states the last of them covered, so it meets no hit with
+/// other bytes and no read's error behind that refill, and a pass that ended at either had a range left: a
+/// record that states every one of a positive count of ranges covered names no key with other bytes and counts
+/// no read beyond its exact hits and misses.
 ///
 /// # Errors
 ///
@@ -1179,6 +1183,15 @@ fn written(reused: &Reused) -> Result<(), String> {
         return Err(format!(
             "the reuse record states {} ranges covered behind no hit with exact bytes, which no reuse writes",
             reused.covered
+        ));
+    }
+    let whole = reused.ranges > 0 && reused.covered >= reused.ranges;
+    if whole && (other > 0 || judged != Some(reused.read)) {
+        return Err(format!(
+            "the reuse record states each of its {} ranges covered beside {other} hits with other bytes and \
+             {} keys read over {exact} hits with exact bytes and {missed} misses, which no reuse writes: a \
+             pass ends at the refill that covers its last range",
+            reused.ranges, reused.read
         ));
     }
     Ok(())
