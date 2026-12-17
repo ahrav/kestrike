@@ -97,20 +97,20 @@ whose lines failed to arrive where the measure's process
 ended between the record's publication and the last line's delivery, and where the measure's
 amendment of the record and its removal both failed, which the measure reports on its error stream.
 Exit 1 as well for a record of exit 0 that states its capture arm as printed beside a capture that does not
-agree: no capture, a cut or a judge there that is not null, a samples_sha256 that is no text, a pass.intact
+agree: no capture, a cut or a judge there that is not null, a samples_sha256 that is no digest, a pass.intact
 that is not true, or other spans than steady and saturation, in that order, each with a length_us above 0, a
 released_us of 0 and an in_flight_us of 95 percent of its length_us or more. This rule reads the capture of
-a printed capture arm alone.
+a printed capture arm alone. A digest is a text of 64 lowercase hexadecimal digits.
 Exit 1 as well for a record of exit 0 and no cut that states its capture arm as withheld with the word share
 beside a capture that does not agree: no capture, a cut or a judge there that is not null, a samples_sha256
-that is no text, a pass.intact that is not true, or other spans than steady and saturation, in that order and
+that is no digest, a pass.intact that is not true, or other spans than steady and saturation, in that order and
 each with its length_us, in_flight_us and released_us as unsigned whole numbers, of which one span or both
 fall short of the printed arm's rule.
 Exit 1 as well, at every exit, for a record whose capture states a pass.ended that is a text beside a cut of
 its own that is null, a pair no run writes, and at exit 0 for a capture arm stated as printed, or as withheld
 with the word share beside no cut of the record, whose capture states a pass.ended that is not null.
 Exit 1 as well for a record of exit 0 that states its arm none as printed beside a samples_sha256 of the
-record's own, outside capture, that is no text: that arm's judge reads a sealed copy of the samples alone.
+record's own, outside capture, that is no digest: that arm's judge reads a sealed copy of the samples alone.
 Exit 1 as well, at every exit, for a record whose seen contradicts its own members: a flag of true beside a
 targets_sha256 that is not null, beside a figure that is null, or with the id of its line, first-recovered-hit
 or refill-time behind the kind's word and a dot, absent from arms.none.targets; a flag of false beside a
@@ -214,7 +214,14 @@ fn arm<'r>(arms: &'r Value, name: &str) -> Result<Arm<'r>, String> {
     })
 }
 
-/// For exit 0, `consistent` requires null failure marks in [`MARKS`], a string `kernel_read`, and an unsigned integer `measures` at least as large as `max(printed, relayed)`. If `printed > 0`, `verdict` must be null. Under `gets_reported_from_draining`, each of the five phases must have 0 hits. An arm "none" stated as printed requires a string `samples_sha256` at the record's top level.
+/// Whether `value` is a text that spells a SHA-256 as the cell's records do: 64 lowercase hexadecimal digits.
+fn digest(value: &Value) -> bool {
+    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    let formed = |text: &str| text.len() == 64 && text.bytes().all(hex);
+    value.as_str().is_some_and(formed)
+}
+
+/// For exit 0, `consistent` requires null failure marks in [`MARKS`], a string `kernel_read`, and an unsigned integer `measures` at least as large as `max(printed, relayed)`. If `printed > 0`, `verdict` must be null. Under `gets_reported_from_draining`, each of the five phases must have 0 hits. An arm "none" stated as printed requires at the record's top level a `samples_sha256` that [`digest`] takes.
 fn consistent(record: &Value, printed: u64, relayed: u64) -> Result<(), String> {
     for mark in MARKS {
         let value = match mark {
@@ -244,8 +251,8 @@ fn consistent(record: &Value, printed: u64, relayed: u64) -> Result<(), String> 
     }
     // The judge of the arm "none" reads a sealed copy of the run's samples, and the record's top-level `samples_sha256` is that copy's digest.
     let none = record["arms"]["none"]["printed"] == true;
-    if none && !stated(record, "samples_sha256")?.is_string() {
-        let digest = "a samples_sha256 that is no text";
+    if none && !digest(stated(record, "samples_sha256")?) {
+        let digest = "a samples_sha256 that is no digest";
         return Err(format!(
             "the record states exit 0 and its arm none as printed beside {digest}"
         ));
@@ -304,7 +311,7 @@ fn spans_held(capture: &Value) -> Option<bool> {
     }
 }
 
-/// For exit 0, `capture_stands` validates a capture arm stated as printed and, when the record's top-level `cut` is null (`cut` is false), an arm withheld as `share`. Both require a `capture` object with null `cut`, `judge` and `pass.ended`, a string `samples_sha256` and `pass.intact` set to true: [`capture_withheld`](super::relay::capture_withheld) gives `cut`, `pass` and `samples` precedence over `share`, and the measure case runs the capture judge only for an arm that stands. [`spans_held`] must return `Some(true)` for a printed arm and `Some(false)` for `share`. The check returns `Ok` for an arm withheld with another word, whose `capture` states what kept its lines back, and for `share` beside a top-level cut, where `resulted` reports [`CUT`].
+/// For exit 0, `capture_stands` validates a capture arm stated as printed and, when the record's top-level `cut` is null (`cut` is false), an arm withheld as `share`. Both require a `capture` object with null `cut`, `judge` and `pass.ended`, a `samples_sha256` that [`digest`] takes and `pass.intact` set to true: [`capture_withheld`](super::relay::capture_withheld) gives `cut`, `pass` and `samples` precedence over `share`, and the measure case runs the capture judge only for an arm that stands. [`spans_held`] must return `Some(true)` for a printed arm and `Some(false)` for `share`. The check returns `Ok` for an arm withheld with another word, whose `capture` states what kept its lines back, and for `share` beside a top-level cut, where `resulted` reports [`CUT`].
 fn capture_stands(record: &Value, cut: bool) -> Result<(), String> {
     let arm = &record["arms"]["capture"];
     let (held, stated) = match (arm["printed"] == true, arm["withheld"] == "share") {
@@ -328,7 +335,7 @@ fn capture_stands(record: &Value, cut: bool) -> Result<(), String> {
     if capture["pass"].get("ended") != Some(&Value::Null) {
         return refused("a capture.pass.ended that is not null");
     }
-    if !capture["samples_sha256"].is_string() {
+    if !digest(&capture["samples_sha256"]) {
         return refused("no digest of its samples");
     }
     if capture["pass"]["intact"] != true {
@@ -395,7 +402,7 @@ fn restart(record: &Value) -> Result<Option<(&str, &str, u16)>, String> {
     }
 }
 
-/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, a relayed line of every row it owes, and both arms printed one line or more, whatever they owe: an arm withheld with the word `lines` beside an empty `owed`, whose sealed copy of the targets file holds no row, reads [`LINES`]. The record states under `arms`, for each arm, the target ids it relayed and the ids it owes. A record of exit 0 that [`consistent`] refuses is refused here. The record's `undelivered` is held to null or a text: a run whose write of a line or of `RECORD` returned an error states the error's kind there beside an exit of 1, which reads [`CUT`], where its second publication of the record succeeded, and a text there beside exit 0 is refused with the other marks. `ok` reads the published record alone: the measure publishes it ahead of its lines, so `ok` shows neither a normal exit of the measure nor a delivery of its lines. A record of exit 0 can stand for a measure whose lines failed to arrive where the measure's process ended between the record's publication and the last line's delivery, and where the measure's amendment of the record and its removal both failed, which the measure reports on its error stream. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm and for an arm that relayed no line of a row it owes. Where `ok` is true, `reason_code` is the restart open's own code. For a record with no second open, `open` and `format_version` are null, and so is `reason_code` where `ok` is true. `first_hit_ms` restates the record's `first_recovered_hit`, which reads the restart span where no hit was recovered inside it, and `refill_s` its `refill_time`, the refill phase's time from its cold-start command to its last acknowledged fill: `first_hit_ms` is null unless the record states the recovered hit as seen, under `seen`, and `refill_s` is null unless it states the refill as seen; a hit that ends exactly at the span's end reads as not seen; and neither figure is the event that the cell's `check` prints under the same name. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order. A record of exit 0 that states its capture arm as printed, or as withheld with the word `share` beside no cut of the record, is checked against its own `capture` member by [`capture_stands`] and refused where the two disagree, and one that states its arm "none" as printed is refused by [`consistent`] where its own `samples_sha256` is no text. At every exit, [`ended_stands`] refuses a record whose `capture.pass.ended` is a text beside a `capture.cut` of null. At every exit, [`seen_stands`] checks each flag of `seen` against the record's `targets_sha256`, its figure and the ids of `arms.none.targets` ahead of the restating, and a record whose flag contradicts them is refused. The record read is the one that stands at the name, whichever measure of the run and cycle published it: `run` and `cycle` name no attempt, and a measure that ended ahead of the retirement of an earlier run's files, or that retired none, leaves an earlier record in place, and one that retired it and then ended ahead of its own publication leaves none, so the object is a measure's result only for a caller that saw that measure exit 0 and captured its lines.
+/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and, for each arm, a relayed line of every row it owes, and both arms printed one line or more, whatever they owe: an arm withheld with the word `lines` beside an empty `owed`, whose sealed copy of the targets file holds no row, reads [`LINES`]. The record states under `arms`, for each arm, the target ids it relayed and the ids it owes. A record of exit 0 that [`consistent`] refuses is refused here. The record's `undelivered` is held to null or a text: a run whose write of a line or of `RECORD` returned an error states the error's kind there beside an exit of 1, which reads [`CUT`], where its second publication of the record succeeded, and a text there beside exit 0 is refused with the other marks. `ok` reads the published record alone: the measure publishes it ahead of its lines, so `ok` shows neither a normal exit of the measure nor a delivery of its lines. A record of exit 0 can stand for a measure whose lines failed to arrive where the measure's process ended between the record's publication and the last line's delivery, and where the measure's amendment of the record and its removal both failed, which the measure reports on its error stream. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm and for an arm that relayed no line of a row it owes. Where `ok` is true, `reason_code` is the restart open's own code. For a record with no second open, `open` and `format_version` are null, and so is `reason_code` where `ok` is true. `first_hit_ms` restates the record's `first_recovered_hit`, which reads the restart span where no hit was recovered inside it, and `refill_s` its `refill_time`, the refill phase's time from its cold-start command to its last acknowledged fill: `first_hit_ms` is null unless the record states the recovered hit as seen, under `seen`, and `refill_s` is null unless it states the refill as seen; a hit that ends exactly at the span's end reads as not seen; and neither figure is the event that the cell's `check` prints under the same name. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order. A record of exit 0 that states its capture arm as printed, or as withheld with the word `share` beside no cut of the record, is checked against its own `capture` member by [`capture_stands`] and refused where the two disagree, and one that states its arm "none" as printed is refused by [`consistent`] where its own `samples_sha256` is no text of 64 lowercase hexadecimal digits. At every exit, [`ended_stands`] refuses a record whose `capture.pass.ended` is a text beside a `capture.cut` of null. At every exit, [`seen_stands`] checks each flag of `seen` against the record's `targets_sha256`, its figure and the ids of `arms.none.targets` ahead of the restating, and a record whose flag contradicts them is refused. The record read is the one that stands at the name, whichever measure of the run and cycle published it: `run` and `cycle` name no attempt, and a measure that ended ahead of the retirement of an earlier run's files, or that retired none, leaves an earlier record in place, and one that retired it and then ended ahead of its own publication leaves none, so the object is a measure's result only for a caller that saw that measure exit 0 and captured its lines.
 pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;

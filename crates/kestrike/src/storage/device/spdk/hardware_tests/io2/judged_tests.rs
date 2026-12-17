@@ -1237,7 +1237,10 @@ fn a_record_of_exit_0_with_a_printed_capture_arm_beside_a_capture_that_could_not
     let unstated = |capture: &mut Value, member: &str| {
         capture.as_object_mut().unwrap().remove(member);
     };
-    let refused: [(&str, Change); 15] = [
+    let refused: [(&str, Change); 16] = [
+        ("a digest of 63 digits", &|capture: &mut Value| {
+            capture["samples_sha256"] = "5".repeat(63).into()
+        }),
         ("a refusal of its judge", &|capture: &mut Value| {
             capture["judge"] = "made: refused".into()
         }),
@@ -1662,11 +1665,13 @@ fn a_capture_arm_withheld_as_share_beside_a_pass_that_did_not_end_intact_is_refu
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
-/// A record that states the word `share` beside a `capture.samples_sha256` of null is refused: such an arm states the word `samples`.
+/// A record that states the word `share` beside a `capture.samples_sha256` of null is refused: such an arm states the word `samples`. A text of 63 digits there is refused as well.
 #[test]
 fn a_capture_arm_withheld_as_share_beside_a_capture_digest_of_null_is_refused() {
     let digest = shared(&|record| record["capture"]["samples_sha256"] = Value::Null);
     assert_eq!(digest, (1, None));
+    let short = shared(&|record| record["capture"]["samples_sha256"] = "5".repeat(63).into());
+    assert_eq!(short, (1, None), "a digest of 63 digits");
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
@@ -1850,7 +1855,7 @@ fn a_run_whose_pass_ended_early_states_both_texts_and_reads_judged_lines() {
     assert_eq!((exit, stated), (0, (&json!(false), &json!("judged:lines"))));
 }
 
-/// Only records with `exit == 0` and `arms.none.printed == true` require a top-level `samples_sha256` string.
+/// Only records with `exit == 0` and `arms.none.printed == true` require a top-level `samples_sha256`, and it must hold 64 lowercase hexadecimal digits: an empty text, 62 digits, uppercase digits and a letter past `f` are refused.
 #[test]
 fn a_record_of_exit_0_with_a_printed_arm_none_beside_a_samples_sha256_that_is_no_text_is_refused() {
     let dir = holding();
@@ -1869,6 +1874,18 @@ fn a_record_of_exit_0_with_a_printed_arm_none_beside_a_samples_sha256_that_is_no
         record.as_object_mut().unwrap().remove("samples_sha256");
     });
     assert_eq!(unstated, (1, None), "no digest");
+    let texts = [
+        String::new(),
+        "5a".repeat(31),
+        "5A".repeat(32),
+        "5g".repeat(32),
+    ];
+    for text in &texts {
+        let read = changed(state, &|record| {
+            record["samples_sha256"] = text.as_str().into()
+        });
+        assert_eq!(read, (1, None), "a text that is no digest: {text:?}");
+    }
 
     let reads = |reason: &str| (0, Some((json!(false), json!(reason))));
     let exit = changed(state, &|record| {

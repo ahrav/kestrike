@@ -806,7 +806,8 @@ fn each_arm_states_the_id_of_a_printed_line_whose_bound_lies_past_64_bits() {
     let judged = tools::relayed(&text, "io2").expect("the cell's grammar takes each line");
     let capture = Ok(renamed(&judged, "io2", (&CAPTURED[..], SUFFIX)));
     let whole = held();
-    let arm = Some((&whole, Some("5a")));
+    let digest = "5a".repeat(32);
+    let arm = Some((&whole, Some(digest.as_str())));
     let run = amended(ended(0, &given), arm, Some(&capture), driven(None, 16));
 
     assert_eq!(run.measures[..5], none[..], "the judge's lines as printed");
