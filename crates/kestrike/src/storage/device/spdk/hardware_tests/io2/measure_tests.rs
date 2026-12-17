@@ -26,14 +26,14 @@ use super::admission::Io2;
 use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, IDENTITY_ELSEWHERE,
     Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input, entered,
-    finished_sealed, gate, identified, published_as, published_capture, published_sealed, relayed,
-    reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture,
-    stale, standing_of, stepped, targets_read,
+    finished_sealed, gate, identified, probing, published_as, published_capture, published_sealed,
+    relayed, reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed,
+    shed_capture, stale, standing_of, stepped, targets_read,
 };
 use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
 use super::tenure_tests::{
-    Dir, FIRST_US, Restored, STEP_US, TAPE, clocked, entries, hooked, plan, played,
+    Dir, Entry, FIRST_US, Restored, STEP_US, TAPE, clocked, entries, hooked, plan, played,
 };
 use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;
@@ -923,7 +923,7 @@ fn each_input_variable_at_the_capture_samples_name_is_refused_by_its_name() {
 /// A run holds its inputs against the admitted directory by the cell's own check of the names its run writes there, through the owner lock's descriptor. An input at the cell's samples name in the directory the lock holds is refused by its variable's name, where the state is given by the lock's descriptor and the input by the directory's name; the targets path is the variable's and not the sealed copy's; and inputs at other names of that directory are free. With the locked directory parked under another name and another directory at its own, an input at the samples name of the parked directory is refused and one at that name of the other directory is free.
 #[test]
 fn an_input_at_a_name_the_cell_s_run_writes_in_the_held_directory_is_refused() {
-    use super::super::cell::record::SAMPLES;
+    use super::super::cell::record::{RECORD, SAMPLES};
     let state = Dir::new();
     let lock = OwnerLock::acquire(state.path()).unwrap();
     let held = super::super::cell::binding::held_state(&lock).join(".");
@@ -932,6 +932,20 @@ fn an_input_at_a_name_the_cell_s_run_writes_in_the_held_directory_is_refused() {
         ..inputs(state.path(), true)
     };
     assert_eq!(colliding_input(&unset, &free), None);
+    // An input file at the record's name, the samples' or the soak store's is refused by its variable's name, and the check leaves its bytes as they stand.
+    for name in [RECORD, SAMPLES, crate::soak::STORE_DIR] {
+        let at = state.path().join(name);
+        std::fs::write(&at, "an input's bytes\n").unwrap();
+        let given = Inputs {
+            workload: at.clone(),
+            ..free.clone()
+        };
+        let refused = colliding_input(&unset, &given);
+        assert_eq!(refused, Some("KESTRIKE_CELL_WORKLOAD"), "{name}");
+        let bytes = std::fs::read_to_string(&at).unwrap();
+        assert_eq!(bytes, "an input's bytes\n", "{name}");
+        std::fs::remove_file(&at).unwrap();
+    }
     let at = state.path().join(SAMPLES);
     let given = Inputs {
         workload: at.clone(),
@@ -1012,7 +1026,7 @@ fn an_earlier_run_s_capture_samples_go_only_behind_the_cell_s_retirement() {
     };
     let retired = |state: &Dir, unsynced: Option<&str>| {
         let unsynced = unsynced.map(str::to_owned);
-        retired_earlier(state.path(), BOOT, unsynced, Standing::Stale)
+        retired_earlier(state.path(), BOOT, unsynced, Standing::Stale).1
     };
     let refused = |why: String| Err((why, Standing::Stale));
 
@@ -1084,9 +1098,10 @@ fn the_final_seal_leaves_an_entry_at_the_record_s_name_that_the_retirement_refus
             "a link" => std::os::unix::fs::symlink(&target, &named).unwrap(),
             _ => std::fs::create_dir(&named).unwrap(),
         }
-        let refused = retired_earlier(state.path(), BOOT, None, Standing::None);
+        let (whole, refused) = retired_earlier(state.path(), BOOT, None, Standing::None);
         let no_file = format!("{RECORD}: no regular file");
         assert_eq!(refused, Err((no_file, Standing::None)), "{kind}");
+        assert!(!whole, "{kind}: a sweep that was refused");
         let (exit, printed, kept) = sealed(&state);
         assert!(kept, "{kind}: the entry and every other stay");
         assert_eq!(exit, 1, "{kind}");
@@ -1196,19 +1211,18 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     assert_eq!(again.as_ref().and_then(identity), admitted.identity());
     drop(again);
 
-    // The admitted directory is parked at a name of a directory this case made, which no other entry can hold.
-    let park = Dir::new();
+    // The admitted directory is parked at a name of a directory this case made, which no other entry can hold, with another private directory put at its name. The pair's drop takes both moves back, on an unwind as on a return.
+    let (park, second) = (Dir::new(), Dir::new());
     let moved = park.path().join("held");
-    std::fs::rename(state.path(), &moved).unwrap();
-    private(state.path());
+    let pair = Restored::of(state.path(), second.path(), &moved);
+    pair.swap();
     let refused = resealed(state.path(), admitted.identity(), true).is_none();
     let made = std::fs::read_dir(state.path()).unwrap().count();
     let plain = OwnerLock::acquire(state.path()).ok();
     let other = plain.as_ref().and_then(identity);
     drop(plain);
     let refused_locked = resealed(state.path(), admitted.identity(), true).is_none();
-    std::fs::remove_dir_all(state.path()).unwrap();
-    std::fs::rename(&moved, state.path()).unwrap();
+    drop(pair);
     assert!(
         other.is_some() && other != admitted.identity(),
         "premise: the plain lock takes the other directory"
@@ -1468,6 +1482,278 @@ fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone
         driver.matches("admit").count(),
         driver.matches("admitted").count()
     );
+}
+
+/// The driver holds its inputs against the admitted directory inside the admission's probe and once more ahead of the retirement of an earlier run's files, by its source: the probe handed to the one admission is [`probing`] over the run's inputs, a refusal it kept ends the run by the input's variable, and the check of the inputs through the admission's lock stands once behind the admission, ahead of the one call of the retirement. No device-free case can run the driver, so its text is held.
+#[test]
+fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retirement() {
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let probed = "let probe = probing(var, &inputs, &held_refused, |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let entry = entered(&inputs.base(), 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
+    let check =
+        "if let Some(name) = held_input(var, &inputs, &lock) {\n        return usage(name);\n    }";
+    let retirement = "= retired_earlier(&held, ";
+    for text in [probed, check, retirement] {
+        assert_eq!(driver.matches(text).count(), 1, "{text}");
+    }
+    assert_eq!(driver.matches("retired_earlier(").count(), 1);
+    assert_eq!(driver.matches("entered(").count(), 1, "one admission");
+    let at = |text: &str| driver.find(text).expect("counted above");
+    assert!(at(probed) < at(check) && at(check) < at(retirement));
+}
+
+/// The run's inputs are held against the directory the admission's owner lock holds inside the admission's probe, ahead of every change the admission makes there. An input at the name of the cell's claim mark in the locked directory, which the cell's admission removes as a stale mark, refuses the run by its variable's name: the device is not read, the cell's admission is refused at its probe, and the input keeps its bytes, with every other entry of the directory. With no such input the probe reads the device and the run is admitted.
+#[test]
+fn an_input_at_a_name_of_the_locked_directory_refuses_the_run_inside_the_admission_s_probe() {
+    let state = Dir::new();
+    let free = inputs(state.path(), false);
+    let user = owner(state.path());
+    let mark = state.path().join("cell-identity.tmp");
+    std::fs::write(&mark, "an operator's input\n").unwrap();
+    let given = Inputs {
+        workload: mark.clone(),
+        ..free.clone()
+    };
+    let before = entries(state.path());
+    let (refused, read) = (Cell::new(None), Cell::new(0u32));
+    let device = |_: &OwnerLock| {
+        read.set(read.get() + 1);
+        Ok(probed(&free))
+    };
+    let entry = admitted_held(
+        &given.base(),
+        user,
+        probing(&unset, &given, &refused, device),
+    );
+    assert!(entry.is_err(), "the admission is refused at its probe");
+    assert_eq!(refused.get(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(read.get(), 0, "the device is not read");
+    let kept = std::fs::read_to_string(&mark).unwrap();
+    assert_eq!(
+        kept, "an operator's input\n",
+        "the input at the mark's name"
+    );
+    let after = entries(state.path());
+    let names = |all: &[Entry]| -> Vec<std::path::PathBuf> {
+        all.iter()
+            .map(|(name, ..)| name.clone())
+            .filter(|name| !name.to_string_lossy().contains("lock"))
+            .collect()
+    };
+    assert_eq!(names(&after), names(&before), "no entry made or removed");
+
+    std::fs::remove_file(&mark).unwrap();
+    let refused = Cell::new(None);
+    let entry = admitted_held(&free.base(), user, probing(&unset, &free, &refused, device));
+    assert!(entry.is_ok(), "{:?}", entry.err());
+    assert_eq!(
+        (refused.get(), read.get()),
+        (None, 1),
+        "the device is read once"
+    );
+}
+
+/// The admission compares its owner lock's directory with one read of the guard's numbers, by its source: the guard is read once, ahead of the admission, and the lock's numbers are held to that reading, so an unread guard and an unread lock each refuse and two reads that both fail do not compare equal.
+#[test]
+fn the_admission_holds_its_lock_to_one_read_of_the_guard_s_numbers() {
+    let source = include_str!("measure.rs");
+    let admitting = source.split("\n    pub(super) fn admitting(").nth(1);
+    let admitting = admitting.expect("the admission under the guard");
+    let admitting = admitting.split("\n    }\n").next().unwrap();
+    assert_eq!(admitting.matches("self.identity()").count(), 1);
+    let read = "let guarded = self.identity();\n        let admitted = admitted_held(base, owner, probe)?;";
+    let held = "match guarded.is_some() && identity(&admitted.lock) == guarded {";
+    assert_eq!(
+        admitting.matches(read).count(),
+        1,
+        "read ahead of the admission"
+    );
+    assert_eq!(
+        admitting.matches(held).count(),
+        1,
+        "the lock held to that reading"
+    );
+}
+
+/// A run reads as one that retired an earlier run's files wherever the sweep of them ran whole, whatever refuses the run behind it. With the identity record left unsynced the run is refused, and it has removed the earlier run's record, samples and capture samples all the same: it reads as retired, so under the owner lock taken again a record that another command published since leaves it no lock to seal or publish under, and that record stands. A retirement that was refused ahead of every removal reads as not retired, and a whole sweep with nothing left unsynced as retired.
+#[test]
+fn a_run_reads_as_retired_where_the_sweep_ran_whole_whatever_refused_it_behind() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::publishing;
+    const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    let names = [RECORD, SAMPLES, CAPTURE_SAMPLES];
+    let left = |state: &Dir| names.map(|name| state.path().join(name).exists());
+    let earlier = |state: &Dir| {
+        for name in names {
+            std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
+        }
+    };
+    let state = Dir::new();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
+    earlier(&state);
+    let unsynced = Some("the directory's sync".to_owned());
+    let (whole, ended) = retired_earlier(state.path(), BOOT, unsynced, Standing::Stale);
+    assert!(ended.is_err(), "the unsynced identity refuses the run");
+    assert!(whole, "the sweep ran whole");
+    assert_eq!(left(&state), [false; 3]);
+    let named = state.path().join(RECORD);
+    std::fs::write(&named, "another command's, published since\n").unwrap();
+    drop(resealed_free(state.path(), admitted.identity(), false).expect("the lock"));
+    let before = entries(state.path());
+    assert!(resealed(state.path(), admitted.identity(), whole).is_none());
+    let lock = resealed_free(state.path(), admitted.identity(), false).expect("the lock");
+    assert!(
+        publishing(Some(&lock), whole).is_none(),
+        "no lock to publish under"
+    );
+    drop(lock);
+    assert_eq!(entries(state.path()), before, "the record published since");
+    std::fs::remove_file(&named).unwrap();
+
+    earlier(&state);
+    assert_eq!(
+        retired_earlier(state.path(), BOOT, None, Standing::Stale),
+        (true, Ok(()))
+    );
+    earlier(&state);
+    std::fs::remove_file(state.path().join(CAPTURE_SAMPLES)).unwrap();
+    std::fs::create_dir(state.path().join(CAPTURE_SAMPLES)).unwrap();
+    let (whole, ended) = retired_earlier(state.path(), BOOT, None, Standing::Stale);
+    assert!(!whole && ended.is_err(), "refused ahead of every removal");
+    assert_eq!(left(&state), [true; 3]);
+}
+
+/// The final seal runs as locked only where the record's name is read as a regular file or as free. A name that cannot be read counts as standing, as in every other check of the run's names: where the state path leads to an entry that is no directory, so the lookup of the record's name fails with another error than a missing entry, the seal runs as one that holds no lock, and the printed record states the end as unsynced in that seal's word.
+#[test]
+fn the_final_seal_takes_a_record_name_it_cannot_read_as_standing() {
+    let (state, elsewhere) = (Dir::new(), Dir::new());
+    let file = elsewhere.path().join("no-directory");
+    std::fs::write(&file, "a file at the state path\n").unwrap();
+    let unread = Inputs {
+        state: file.clone(),
+        ..inputs(state.path(), false)
+    };
+    let lookup = std::fs::symlink_metadata(file.join("cell-record")).unwrap_err();
+    assert_ne!(lookup.kind(), std::io::ErrorKind::NotFound, "premise");
+    let failed = Ended {
+        exit: 1,
+        measures: Vec::new(),
+        record: json!({"cut": "a run that ended early", "exit": 1}),
+    };
+    let mut out = Vec::new();
+    let exit = finished_sealed(&unread, failed, true, &mut out, || ());
+    let printed = String::from_utf8(out).unwrap();
+    assert_eq!(exit, 1);
+    assert!(printed.contains("\"unsynced\":\"WouldBlock\""), "{printed}");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(kept, "a file at the state path\n");
+}
+
+/// The driver publishes its samples and its capture samples, and seals its record, under the lock of `publishing` alone, by its source: each of the three is called once in the driver, the samples under the lock that `publishing` gave, the capture samples with what it gave, and the final seal as locked only where it gave one. No device-free case can run the driver, so its text is held.
+#[test]
+fn the_driver_publishes_and_seals_under_the_lock_of_publishing_alone() {
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let once = [
+        "let publishing = publishing_as(sealing.as_ref(), retired, &line);",
+        "let copy = match (&ran, publishing) {\n        (Ok(ran), Some(lock)) => {\n            published_sealed(Some(lock), SAMPLES, ran.samples.text(), &Pinned::of)\n        }\n        _ => None,\n    };",
+        "shed_capture(publishing, captured, &Pinned::of)",
+        "let locked = publishing.is_some();",
+        "finished_sealed(&sealed_in, ended, locked, &mut Printed, hold)",
+    ];
+    for text in once {
+        assert_eq!(driver.matches(text).count(), 1, "{text}");
+    }
+    for call in ["published_sealed(", "shed_capture(", "finished_sealed("] {
+        assert_eq!(driver.matches(call).count(), 1, "{call}");
+    }
+    for other in ["published_as(", "published_capture(", "finished_held("] {
+        assert_eq!(driver.matches(other).count(), 0, "{other}");
+    }
+}
+
+/// A writer that holds the owner lock alone publishes in the gap. The cell's own measure takes the owner lock by the state directory's name and never the run's guard, so it can publish a record and samples in the admitted directory while a run of this entry holds no owner lock. A run that retired those names at its admission then takes no lock to seal under and writes nothing: neither its samples nor its capture samples are published, its final seal writes and removes nothing, and the writer's record and samples stand byte for byte, the samples with the digest the writer's record states.
+#[test]
+fn a_writer_under_the_owner_lock_alone_in_the_gap_keeps_the_record_and_samples_it_published() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::publishing;
+    let (state, device) = (Dir::new(), Dir::new());
+    let admitted = AdmittedDir::at(state.path()).unwrap();
+    let numbers = admitted.identity();
+    assert!(numbers.is_some(), "premise: the directory's numbers");
+    // The gap: the run holds its guard and no owner lock. The writer takes the owner lock by the name, publishes under it and ends.
+    let writer = resealed_free(state.path(), numbers, false).expect("the writer's owner lock");
+    let samples = "the writer's samples\n";
+    let digest = published_as(Some(&writer), SAMPLES, samples).expect("the writer's samples");
+    let record = format!("{{\"samples_sha256\":\"{digest}\"}}\n");
+    std::fs::write(state.path().join(RECORD), &record).unwrap();
+    drop(writer);
+    let before = entries(state.path());
+
+    // The run's end, by the driver's steps: the lock taken again, the lock to publish under, both publications and the final seal.
+    let custody = resealed(state.path(), numbers, true);
+    let publishing = publishing(custody.as_ref(), true);
+    let stored = published_sealed(publishing, SAMPLES, "the run's samples\n", &Pinned::of);
+    let (mut whole, _) = played(&plan(), &device);
+    assert!(whole.samples.whole(), "premise: capture samples to publish");
+    let captured = shed_capture(publishing, &mut whole, &Pinned::of);
+    let sealed_in = sealing_inputs(&inputs(state.path(), false), custody.as_ref());
+    let ended = Ended {
+        exit: 1,
+        measures: Vec::new(),
+        record: json!({"exit": 1}),
+    };
+    let mut out = Vec::new();
+    let exit = finished_sealed(&sealed_in, ended, publishing.is_some(), &mut out, || ());
+    assert!(custody.is_none(), "no lock to seal under");
+    assert!(stored.is_none() && captured.is_none(), "nothing published");
+    assert_eq!(exit, 1);
+    assert_eq!(entries(state.path()), before, "every entry of the writer's");
+    let kept = std::fs::read(state.path().join(SAMPLES)).unwrap();
+    assert_eq!(sha256_of(&kept), digest, "the samples the record states");
+    let stated = std::fs::read_to_string(state.path().join(RECORD)).unwrap();
+    assert_eq!(stated, record, "the writer's record");
+}
+
+/// A run publishes and seals only in a directory that still states the run. Under the lock it ends with, the identity record of the directory that lock holds is read again: with the run's own line there the lock is the one to publish under, and with no record, with another run's line, or with an entry that is no regular file, the run publishes under no lock, retired or not, and leaves every entry as it stands. A directory that a command of the cell cleared and claimed for another run while this run held no owner lock reads so: its numbers are the admitted ones and none of the retired names stands in it.
+#[test]
+fn a_run_publishes_only_where_the_locked_directory_still_states_the_run() {
+    use super::super::cell::record::{IDENTITY, identity as stated};
+    use super::measure::publishing_as;
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let device = probed(&inputs);
+    let line = stated(&inputs.base(), &device.serial, &device.namespace);
+    let elsewhere = Inputs {
+        run: "another-run-1".to_owned(),
+        ..inputs.clone()
+    };
+    let another = stated(&elsewhere.base(), &device.serial, &device.namespace);
+    assert!(another != line, "premise: two runs");
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let named = state.path().join(IDENTITY);
+    assert!(
+        publishing_as(Some(&lock), true, &line).is_none(),
+        "no record"
+    );
+    std::fs::write(&named, &line).unwrap();
+    assert!(
+        publishing_as(Some(&lock), true, &line).is_some(),
+        "the run's own"
+    );
+    assert!(publishing_as(None, true, &line).is_none(), "no lock");
+    std::fs::write(&named, &another).unwrap();
+    let before = entries(state.path());
+    for retired in [true, false] {
+        let refused = publishing_as(Some(&lock), retired, &line).is_none();
+        assert!(refused, "another run's record, retired: {retired}");
+    }
+    assert_eq!(entries(state.path()), before, "the other run's record");
+    std::fs::remove_file(&named).unwrap();
+    std::fs::create_dir(&named).unwrap();
+    assert!(publishing_as(Some(&lock), true, &line).is_none(), "no file");
 }
 
 /// A run publishes under the lock it ends with only where none of the names it retired stands, whichever way it came by the lock: a lock in custody was taken again behind the bind's release, as the lock taken again behind a tenure was. An entry at the record's, the samples' or the capture samples' name leaves a run that retired them no lock to publish under; a run whose retirement was refused publishes under it, and so does a run under a mappings record alone, which under a lock in custody is its own bind.
