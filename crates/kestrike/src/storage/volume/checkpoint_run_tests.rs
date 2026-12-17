@@ -147,6 +147,21 @@ fn a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order() {
         );
     }
     assert!(stage.verified(), "every unit of the run reads back equal");
+    dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
+    assert_eq!(
+        dev.volume
+            .stage_unit_run(&possible, &mut stage, (1, RUN - 1)),
+        Err(UnitRefused::Busy)
+    );
+    assert_eq!(
+        finish_for(&mut dev, &mut stage),
+        UnitDone::Read { slot, unit: 0 }
+    );
+    assert!(
+        stage.verified(),
+        "a run refused Busy records no unit written"
+    );
+    assert_eq!(slot_writes(&dev, slot), [(slot_start(slot), JOIN)]);
 }
 
 /// With `write_join` set to 0, a two-unit run returns `Err(UnitRefused::Range)`. A one-unit run and a unit write
@@ -260,21 +275,25 @@ fn a_failed_run_fails_whole_and_its_retry_rewrites_every_unit() {
     let slot = stage.slot();
     let start = slot_start(slot) as usize;
     let before = dev.control.device(start, JOIN as usize);
+    assert!(
+        before != joined(&stage, 0..4),
+        "premise: the slot holds other bytes"
+    );
     dev.volume
         .stage_unit_run(&possible, &mut stage, (0, RUN))
         .unwrap();
     poll(&mut dev);
     let (token, at) = *submitted(&dev.control, Operation::Write).last().unwrap();
     assert_eq!(at, start as u64, "premise: the run's write");
-    dev.control
-        .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+    dev.control.fault(token, Fault::Short { units: 2 });
     let failed = UnitDone::Failed {
         slot,
         unit: 0,
         count: RUN,
     };
     assert_eq!(finish(&mut dev), failed);
-    assert!(dev.control.device(start, JOIN as usize) == before);
+    let landed = dev.control.device(start, JOIN as usize);
+    assert!(landed[..8192] == joined(&stage, 0..2) && landed[8192..] == before[8192..]);
     dev.volume
         .stage_unit_run(&possible, &mut stage, (0, RUN))
         .unwrap();
@@ -390,9 +409,8 @@ fn read_slot(
     reader.load()
 }
 
-/// Capture 1 holds the named slot while capture 2's run remains outstanding after the seeded `UnqualifiedLanding`.
 /// Returns the units of capture 2 whose device bytes differ from its retained bytes.
-fn torn_run(write: BlockWrite, seed: u64) -> Vec<u32> {
+fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
     let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(BlockWrite::Sealed));
     let storage = storage(JOIN);
     let buffers = arena_maintaining(2, JOIN);
@@ -428,7 +446,7 @@ fn torn_run(write: BlockWrite, seed: u64) -> Vec<u32> {
         unit: 0,
         count: RUN,
     };
-    assert_eq!(finish(&mut dev), written, "{write:?} {seed:#x}");
+    assert_eq!(finish(&mut dev), written, "{write:?} {landing:?}");
     for unit in 0..RUN {
         dev.volume.stage_unit_read(&possible, (slot, unit)).unwrap();
         finish_for(&mut dev, &mut first);
@@ -465,24 +483,36 @@ fn torn_run(write: BlockWrite, seed: u64) -> Vec<u32> {
         exposed, slot,
         "the next stage reserves around the named slot"
     );
+    let mut other = PossiblyNamed::new((shard(), SESSION), layout, None);
+    let older = joined(&staged(&mut other, (write, 7), &entries), 0..4);
+    if landing.is_none() {
+        dev.control
+            .write_device(slot_start(exposed) as usize, &older);
+    }
     dev.volume
         .stage_unit_run(&possible, &mut next, (0, RUN))
         .unwrap();
     poll(&mut dev);
     let (token, at) = *submitted(&dev.control, Operation::Write).last().unwrap();
     assert_eq!(at, slot_start(exposed), "premise: the run's write");
-    dev.control.fault(token, Fault::UnqualifiedLanding { seed });
-    for _ in 0..64 {
-        step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
-        assert_eq!(dev.volume.take_unit_for(&mut next), None);
+    let mut ended = Vec::new();
+    match landing {
+        Some(seed) => {
+            dev.control.fault(token, Fault::UnqualifiedLanding { seed });
+            for _ in 0..64 {
+                step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
+                assert_eq!(dev.volume.take_unit_for(&mut next), None);
+            }
+            let landed = Event::Landed { token, seed };
+            assert!(dev.control.events().contains(&landed));
+        }
+        None => {
+            dev.control.fault(token, Fault::TornWrite { sectors: 20 });
+            ended.push(finish(&mut dev));
+        }
     }
-    assert!(
-        dev.control
-            .events()
-            .contains(&Event::Landed { token, seed })
-    );
     dev.control.set_quiesce(QuiesceMode::Reset);
-    let (mut ended, mut progress) = (Vec::new(), dev.volume.close());
+    let mut progress = dev.volume.close();
     for _ in 0..4 {
         poll(&mut dev);
         ended.extend(dev.volume.take_unit_for(&mut next));
@@ -497,7 +527,7 @@ fn torn_run(write: BlockWrite, seed: u64) -> Vec<u32> {
         unit: 0,
         count: RUN,
     };
-    assert_eq!(ended, [failed], "{write:?} {seed:#x}");
+    assert_eq!(ended, [failed], "{write:?} {landing:?}");
     let torn = next.named();
     let retained: Vec<Vec<u8>> = (next.units().iter()).map(|unit| unit.to_vec()).collect();
     next.abandon(&mut possible);
@@ -509,7 +539,7 @@ fn torn_run(write: BlockWrite, seed: u64) -> Vec<u32> {
     let named_start = slot_start(slot) as usize;
     assert!(prefix[named_start..named_start + JOIN as usize] == named_bytes);
     let load = read_slot(write, &prefix, named, entries.len());
-    assert_eq!(load.damage, None, "{write:?} {seed:#x}: the named slot");
+    assert_eq!(load.damage, None, "{write:?} {landing:?}: the named slot");
     assert_eq!(load.load(), GuardedLoad::Warm(entries.clone()));
     let start = slot_start(exposed) as usize;
     let damaged: Vec<u32> = (0..RUN)
@@ -524,7 +554,7 @@ fn torn_run(write: BlockWrite, seed: u64) -> Vec<u32> {
     assert_eq!(
         (failed, unread),
         (damaged.clone(), Vec::new()),
-        "{write:?} {seed:#x}"
+        "{write:?} {landing:?}"
     );
     assert_eq!(loaded(load.load()), outside_units(&entries, &damaged));
     damaged
@@ -532,12 +562,20 @@ fn torn_run(write: BlockWrite, seed: u64) -> Vec<u32> {
 
 #[test]
 fn a_torn_run_leaves_the_named_checkpoint_whole_and_its_own_damaged_units_refused_one_by_one() {
-    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+    for (write, cut) in [
+        (BlockWrite::Atomic, &[3][..]),
+        (BlockWrite::Sealed, &[2, 3]),
+    ] {
         let torn = SEEDS
             .iter()
-            .filter(|&&seed| !torn_run(write, seed).is_empty())
+            .filter(|&&seed| !torn_run(write, Some(seed)).is_empty())
             .count();
         assert!(torn > 0, "{write:?}: some landing damages a unit");
+        assert_eq!(
+            torn_run(write, None),
+            cut,
+            "{write:?}: a run torn at sector 20"
+        );
     }
 }
 
@@ -567,6 +605,14 @@ fn attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason()
             );
         }
     }
+    let refused = AttachError::WriteJoin {
+        write_join: 2 * JOIN,
+        write_max: JOIN,
+    };
+    assert_eq!(
+        attached_run(&storage(2 * JOIN), JOIN, 2 * JOIN),
+        Err(refused)
+    );
 }
 
 #[test]
@@ -588,10 +634,66 @@ fn the_checkpoint_run_is_the_least_of_its_four_bounds() {
         interval: 1 << 20,
         owners: 1,
     };
-    let small = prefixed_storage_with(|volume| {
-        volume.metadata_commands = 2;
-        volume.write_join = JOIN;
-        volume.recovery.io = share;
-    });
-    assert_eq!(attached_run(&small, JOIN, JOIN), Ok(2));
+    let small = || {
+        prefixed_storage_with(|volume| {
+            volume.metadata_commands = 2;
+            volume.write_join = JOIN;
+            volume.recovery.io = share;
+        })
+    };
+    assert_eq!(attached_run(&small(), JOIN, JOIN), Ok(2));
+    let small = small();
+    let buffers = arena_maintaining(2, JOIN);
+    let mut dev = Device::new(&small, &buffers);
+    published(&small, &mut dev, 1..=3);
+    let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+    let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
+    let slot = stage.slot();
+    dev.volume
+        .stage_unit_run(&possible, &mut stage, (0, 2))
+        .unwrap();
+    let written = UnitDone::Written {
+        slot,
+        unit: 0,
+        count: 2,
+    };
+    assert_eq!(finish(&mut dev), written);
+    let peak = dev.volume.recovery_report().io_peak_bytes;
+    assert_eq!(
+        peak,
+        2 * UNIT_LEN as u64,
+        "the share charges the run's bytes"
+    );
+}
+
+#[test]
+fn a_run_past_a_shorter_stage_inside_its_slot_is_refused_with_nothing_staged() {
+    let storage = storage(JOIN);
+    let buffers = arena_maintaining(2, JOIN);
+    let mut dev = Device::new(&storage, &buffers);
+    published(&storage, &mut dev, 1..=3);
+    let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+    let (shard, session) = dev.pair();
+    let checkpoint = Checkpoint {
+        shard,
+        session,
+        capture: 2,
+    };
+    let units = vec![Box::new([0x5A; UNIT_LEN]); 3];
+    let mut stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, 0, units);
+    dev.control.clear_capture();
+    for run in [(2, 2), (3, 1)] {
+        assert_eq!(
+            dev.volume.stage_unit_run(&possible, &mut stage, run),
+            Err(UnitRefused::Range),
+            "{run:?}"
+        );
+        assert!(dev.volume.metadata.commands[JOURNAL].is_none(), "{run:?}");
+    }
+    for _ in 0..8 {
+        poll(&mut dev);
+    }
+    assert_eq!(slot_writes(&dev, 0), []);
+    stage.abandon(&mut possible);
+    assert_eq!(possible.quarantined(), [] as [u32; 0]);
 }

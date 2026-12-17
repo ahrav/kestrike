@@ -561,13 +561,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(UnitRefused::Layout);
         }
         let prefix = layout.prefix_unit(slot, unit).ok_or(UnitRefused::Range)?;
-        let count = bytes.map_or(1, <[_]>::len) as u32;
-        for at in 0..count {
-            let unit = unit.checked_add(at).ok_or(UnitRefused::Range)?;
-            let prefix = layout.prefix_unit(slot, unit).ok_or(UnitRefused::Range)?;
-            (self.metadata.area.unit_range(prefix)).ok_or(UnitRefused::Range)?;
-        }
         let start = (self.metadata.area.unit_range(prefix)).ok_or(UnitRefused::Range)?;
+        let count = bytes.map_or(1, <[_]>::len) as u32;
+        for at in 1..count {
+            let next = unit.checked_add(at).and_then(|next| layout.prefix_unit(slot, next));
+            (next.and_then(|next| self.metadata.area.unit_range(next))).ok_or(UnitRefused::Range)?;
+        }
+        // The units of one slot have consecutive prefix units, and prefix unit `p` lies at byte `p * UNIT_LEN`, so
+        // `range` spans exactly the checked unit ranges.
         let len = count * UNIT_LEN as u32;
         let range = DeviceRange::new(start.start(), len).map_err(|_| UnitRefused::Range)?;
         let mut buffer = self

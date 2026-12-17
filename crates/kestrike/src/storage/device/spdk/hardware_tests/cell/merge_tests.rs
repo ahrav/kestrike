@@ -3190,11 +3190,13 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
     let stated =
         "records take more than 268435456 bytes or whose backing takes more than 34359738368 bytes";
     assert!(usage.contains(stated));
-    let outside: [(&[(&str, u64)], &str); 16] = [
+    let outside: [(&[(&str, u64)], &str); 18] = [
         (
             &[("table_depth", burst - 1), ("read_commands", 1)],
             "BurstAboveDepth",
         ),
+        (&[("write_join", unit + unit / 2)], "WriteJoin"),
+        (&[("write_join", 8 * unit)], "WriteJoin"),
         (&[("table_depth", 193)], "Table"),
         (&[("buffer_bytes", 1)], length),
         (&[("buffer_bytes", unit / 2)], length),
@@ -3234,8 +3236,9 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
         assert!(refusal.ends_with(&stated), "{changes:?}: {refusal}");
     }
     let commands: [(&str, u64); 2] = [("read_commands", 1), ("metadata_commands", 3)];
-    let inside: [&[(&str, u64)]; 8] = [
+    let inside: [&[(&str, u64)]; 9] = [
         &[("table_depth", burst), ("read_commands", 4)],
+        &[("write_join", 4 * unit)],
         &[("table_depth", 16), ("read_commands", 12)],
         &[("table_depth", 192)],
         &[("read_commands", 3), ("metadata_commands", 2)],

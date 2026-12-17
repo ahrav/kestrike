@@ -141,8 +141,8 @@ whose counts pass 32 bits, pools whose records take more than 268435456 bytes or
 take more than the 268435456 bytes of an attach's budget, a
 table_depth below 8 or above the 192 commands that the driver's default I/O queue of 256 entries holds,
 read_commands of 0, read_commands, metadata_commands and the rig's 2 reservation commands that together reach
-table_depth, a read_ahead above the build's limit, or a buffer_bytes that is no power of two from 8192 to
-2097152; a samples file longer than 8 GiB; a
+table_depth, a read_ahead above the build's limit, a buffer_bytes that is no power of two from 8192 to
+2097152, or a write_join that is no multiple of 4096 or above buffer_bytes; a samples file longer than 8 GiB; a
 samples file whose SHA-256 is not its record's samples_sha256, or that lacks its record's header or the five
 phases in order, or holds a line above 4096 bytes, a get under load or refill, a fill under load that is not
 acknowledged, a load with no fill or a row of more than 536870912 bytes, the object limit; a generator of null,
@@ -163,7 +163,7 @@ measured them. It also refuses:
 a run where the merge's read of its own executable fails, where no cell-record that lists a unit stands in the
 run's directory;
 units that differ in form, run,
-cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the six members of shape,
+cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -1164,6 +1164,8 @@ impl Shaped {
             && table
             && shares
             && self.read_ahead <= MAX_READ_AHEAD
+            && self.write_join.is_multiple_of(IO_UNIT as u32)
+            && self.write_join <= self.buffer_bytes
     }
 
     pub(crate) fn charged(&self) -> Result<u64, String> {

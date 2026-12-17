@@ -283,6 +283,7 @@ impl<'v> Field<'v> {
         keys: [&str; N],
         optional: [&str; M],
     ) -> Result<([Self; N], [Option<Self>; M]), String> {
+        debug_assert!(optional.iter().all(|key| !keys.contains(key)));
         let Value::Object(members) = self.value else {
             return Err(self.refuse("is not an object"));
         };

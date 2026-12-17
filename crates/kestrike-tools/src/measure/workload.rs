@@ -27,6 +27,9 @@ pub const SHAPE_MEMBERS: [&str; 6] = [
     "metadata_commands",
 ];
 
+/// `Shape::read` admits each of these members at most once, and an absent one reads 0.
+pub const SHAPE_OPTIONAL: [&str; 1] = ["write_join"];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
     Unreadable(Fault),
@@ -267,8 +270,9 @@ struct Field<'v> {
     path: String,
 }
 
-/// `Shape` holds a shape record: one JSON object with exactly the members of `SHAPE_MEMBERS`, each
-/// an integer in the range of its field's type. `sha256` is the SHA-256 of the record's bytes.
+/// `Shape` holds a shape record: one JSON object with exactly the members of `SHAPE_MEMBERS` and
+/// at most the members of `SHAPE_OPTIONAL`, each an integer in the range of its field's type.
+/// `sha256` is the SHA-256 of the record's bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shape {
     sha256: String,
@@ -278,16 +282,18 @@ pub struct Shape {
     buffer_bytes: u32,
     table_depth: u16,
     metadata_commands: u32,
+    write_join: u32,
 }
 
 impl Shape {
     accessors! { copied {
         read_ops: u32, read_commands: u32, read_ahead: u8, buffer_bytes: u32, table_depth: u16,
-        metadata_commands: u32,
+        metadata_commands: u32, write_join: u32,
     } borrowed { sha256: str } }
 
-    /// `read` requires a single JSON object whose members are exactly those in `SHAPE_MEMBERS`,
-    /// each appearing once with an integer value in its field's type range.
+    /// `read` requires a single JSON object whose members are exactly those in `SHAPE_MEMBERS`
+    /// and at most those in `SHAPE_OPTIONAL`, each appearing once with an integer value in its
+    /// field's type range.
     pub fn read(bytes: &[u8]) -> Result<Shape, Refusal> {
         let root = reader::parse(bytes).map_err(|fault| Refusal {
             path: String::new(),
@@ -297,7 +303,8 @@ impl Shape {
             value: &root,
             path: String::new(),
         };
-        let [ops, commands, ahead, buffer, table, metadata] = root.members(SHAPE_MEMBERS)?;
+        let ([ops, commands, ahead, buffer, table, metadata], [join]) =
+            root.members_with(SHAPE_MEMBERS, SHAPE_OPTIONAL)?;
         Ok(Shape {
             sha256: sha256::hex(bytes),
             read_ops: ops.whole(u32::MAX)?,
@@ -306,6 +313,7 @@ impl Shape {
             buffer_bytes: buffer.whole(u32::MAX)?,
             table_depth: table.whole(u16::MAX)?,
             metadata_commands: metadata.whole(u32::MAX)?,
+            write_join: join.map_or(Ok(0), |join| join.whole(u32::MAX))?,
         })
     }
 }
@@ -319,6 +327,18 @@ impl<'v> Field<'v> {
     }
 
     fn members<const N: usize>(&self, keys: [&str; N]) -> Result<[Field<'v>; N], Refusal> {
+        self.members_with(keys, []).map(|(fields, [])| fields)
+    }
+
+    /// `members_with` returns the members of `keys` in their order and one `Option` per key of
+    /// `optional` in its order. It refuses a value of another type, then the first member whose key
+    /// is in neither list, then the first of `keys` the object lacks.
+    fn members_with<const N: usize, const M: usize>(
+        &self,
+        keys: [&str; N],
+        optional: [&str; M],
+    ) -> Result<([Field<'v>; N], [Option<Field<'v>>; M]), Refusal> {
+        debug_assert!(optional.iter().all(|key| !keys.contains(key)));
         let Value::Object(members) = self.value else {
             return Err(self.refuse(Problem::Type("an object")));
         };
@@ -329,10 +349,8 @@ impl<'v> Field<'v> {
         let plain = |key: &str| {
             !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         };
-        if let Some((key, _)) = members
-            .iter()
-            .find(|(key, _)| !keys.contains(&key.as_str()))
-        {
+        let known = |key: &str| keys.contains(&key) || optional.contains(&key);
+        if let Some((key, _)) = members.iter().find(|(key, _)| !known(key)) {
             return Err(Refusal {
                 path: child(&if plain(key) {
                     key.clone()
@@ -353,9 +371,15 @@ impl<'v> Field<'v> {
             };
             fields.push(Field { value, path });
         }
-        Ok(fields
+        let optional = optional.map(|key| {
+            let path = child(key);
+            let found = members.iter().find(|(name, _)| name == key);
+            found.map(|(_, value)| Field { value, path })
+        });
+        let fields: [Field<'v>; N] = fields
             .try_into()
-            .unwrap_or_else(|_| unreachable!("one field per key")))
+            .unwrap_or_else(|_| unreachable!("one field per key"));
+        Ok((fields, optional))
     }
 
     fn items(&self) -> Result<impl Iterator<Item = Field<'v>> + '_, Refusal> {

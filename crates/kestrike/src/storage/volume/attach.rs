@@ -96,7 +96,7 @@ struct Plan {
     /// The owner's recovery I/O share, admitting the largest recovery read plus one suffix block.
     io: super::super::recovery::IoShare,
     /// Units one checkpoint-unit write carries at most.
-    run: u32,
+    checkpoint_run: u32,
 }
 
 /// The read path's shape, as [`Volume::read_shape`] reports it.
@@ -263,8 +263,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_windows: u32,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
-    /// Units one checkpoint-unit write carries at most: 1 at `write_join` 0, else `min(write_join, maintenance
-    /// buffer length, max_transfer, the recovery I/O share's bulk room) / UNIT_LEN`, at least 1.
+    /// `checkpoint_run` caps each checkpoint-unit write at 1 unit when `write_join` is 0; otherwise the cap is
+    /// `max(1, min(write_join, maintenance buffer length, recovery I/O share's bulk room) / UNIT_LEN)` units.
     pub(super) checkpoint_run: u32,
     /// The most chunks a header whose lengths fill at most `max_units` units can name: each read slot's share of `crcs`.
     pub(super) max_chunks: u32,
@@ -395,7 +395,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             mut charged,
             warm,
             io,
-            run,
+            checkpoint_run,
         } = match checked() {
             Ok(plan) => plan,
             Err(error) => return Err((error, disk)),
@@ -469,7 +469,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             tick,
             read_windows,
             write_max,
-            checkpoint_run: run,
+            checkpoint_run,
             max_chunks,
             max_units,
             header_max,
@@ -700,7 +700,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }),
             cells(storage.metadata_commands)
                 .saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
-            super::super::recovery::checkpoint::UNIT_LEN,
+            UNIT_LEN,
             size_of::<super::metadata::Copies>(),
             root_area_len(&area, authority.label),
             storage
@@ -740,6 +740,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(AttachError::AuthorityBounds);
         }
         let read_windows = read.windows();
+        // The warm read length and layout unit size determine `bulk_max` for the recovery I/O share. The resulting
+        // bulk room bounds each checkpoint run's charge.
         let bulk_max = warm
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
@@ -749,11 +751,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             },
         )?;
         // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit write.
-        let run = match write_join {
+        let checkpoint_run = match write_join {
             0 => 1,
             join => {
                 let maintenance = pools.pool(PoolKind::Maintenance).buffer_len;
-                let bytes = u64::from(join.min(maintenance).min(geometry.max_transfer()));
+                let bytes = u64::from(join.min(maintenance));
                 (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32
             }
         };
@@ -768,7 +770,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             charged,
             warm,
             io,
-            run,
+            checkpoint_run,
         })
     }
 
