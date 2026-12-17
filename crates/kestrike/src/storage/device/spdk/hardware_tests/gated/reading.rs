@@ -1108,7 +1108,9 @@ pub(crate) fn launched(dir: &Path, ordinal: u64) -> Option<String> {
 }
 
 /// A reading whose report does not stand as published: why its publish did not happen or failed, and what
-/// the removal of the report's name behind it gave. The name is away where `removed` is `Ok`.
+/// the removal of the report's name behind it gave. The name is away, by a removal the directory's sync
+/// confirmed, where `removed` is `Ok`; every error of the removal, a `NotFound` of the directory's open or
+/// sync among them, is a removal that failed.
 #[derive(Debug)]
 pub(crate) struct Unpublished {
     pub(crate) publish: io::Error,
@@ -1213,11 +1215,10 @@ pub(crate) fn taken(
     if let Err(publish) = published {
         // A report passes the check only where it was synced ahead of the cache's open, so behind a publish that
         // failed none may stand: not the new one, and not an earlier one in its place. The removal can fail
-        // as the publish did, and its outcome is the caller's to tell.
-        let removed = match state::remove(dir, READING) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            removed => removed,
-        };
+        // as the publish did, and its outcome is the caller's to tell. The cell's removal counts an absent
+        // entry as removed by itself, behind the directory's sync, so a `NotFound` it returns is that
+        // directory's open or sync failing behind the unlink: a removal no sync confirmed, and no removal done.
+        let removed = state::remove(dir, READING);
         return Err(Unpublished { publish, removed });
     }
     Ok(report)
@@ -1259,8 +1260,8 @@ fn told_of(taken: &Result<Report, Unpublished>) {
             removed: Err(removal),
         }) => told(format_args!(
             "{READING} did not publish: {publish}; the removal of its name failed too: {:?}; an entry may \
-             stand there, this reading's with its directory unsynced or an earlier reading's, and check \
-             judges what stands",
+             stand there, this reading's with its directory unsynced or an earlier reading's, or come back \
+             where the removal's own sync did not return, and check judges what stands",
             removal.kind()
         )),
     }

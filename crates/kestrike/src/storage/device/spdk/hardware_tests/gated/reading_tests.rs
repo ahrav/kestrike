@@ -1911,6 +1911,44 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
     assert_eq!(standing(&dir), Ok(Some(whole.unwrap())));
 }
 
+/// A removal of the report's name counts as done only behind the sync of its directory. The publish here
+/// fails at its directory's sync, with the report renamed into place, and the removal behind it unlinks the
+/// entry and then fails its own sync of the directory with the error of an absent entry. That error is no
+/// removal done: the reading's error holds it as the failed removal it is, so its told line claims none.
+#[test]
+fn a_removal_whose_directory_sync_fails_is_a_failed_removal_whatever_its_error() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_path_buf();
+    tenured(&dir, 1);
+    started(&dir, 2);
+    let bytes = piece(3);
+    let lines = [write(0, 0, &bytes), completed(0, true)];
+    std::fs::write(dir.join(WRITES), record(&lines)).unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![
+            (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+            (RecordStep::DirectorySync, Scripted::Errno(libc::ENOENT)),
+        ],
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let read = |settled: &[Judged]| observed(&mut Stored::of(&bytes), settled);
+    let taken = taken(&dir, &start(2), Road::Kernel, read);
+    let script = SCRIPT.take().expect("the script");
+    let syncs = (script.reached.iter())
+        .filter(|(step, outcome)| *step == RecordStep::DirectorySync && outcome.is_some());
+    assert_eq!(syncs.count(), 2, "the publish's sync and the removal's");
+    let unlinked = (script.reached.iter()).any(|(step, _)| *step == RecordStep::Unlink);
+    assert!(unlinked, "the removal unlinked the entry ahead of its sync");
+    let unpublished = taken.expect_err("the directory's sync failed");
+    let removed = unpublished.removed.as_ref().map_err(io::Error::kind);
+    assert_eq!(
+        removed,
+        Err(io::ErrorKind::NotFound),
+        "a removal no sync confirmed is no removal done: {unpublished:?}"
+    );
+}
+
 /// A report that its readers cannot read back is none. The start's owner and the check read `cell-reading`
 /// through the cell's reader of a record's text, which takes 1 MiB; the report repeats each attach's profile,
 /// so a record of many attaches gives a longer line. The reading publishes no such report: its error names the

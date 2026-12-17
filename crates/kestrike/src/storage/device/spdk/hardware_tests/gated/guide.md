@@ -372,7 +372,9 @@ reading whose publish fails at any of those steps removes `cell-reading`, so nei
 may be unsynced nor the report of an earlier reading stands, and `check` reads `check:reading`: a report
 passes only where it was synced ahead of the cache's open. An entry stays at the name only where that
 removal fails as well: this reading's report with its directory unsynced, or an earlier reading's where the
-publish failed ahead of its rename. The reading then tells both failures, and `check` judges the entry that
+publish failed ahead of its rename. A removal counts as done only behind the sync of the directory: where
+that sync or the directory's open fails behind the unlink, with whatever error, the removal failed, the
+reading tells it as failed, and the entry can come back. The reading then tells both failures, and `check` judges the entry that
 stands by its own facts. A report whose line would pass the 1 MiB that its readers take is not
 published: the reading tells the two counts and removes `cell-reading`, and `check` reads `check:reading`.
 
