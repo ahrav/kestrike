@@ -142,9 +142,10 @@ pub enum SpdkAttachError {
     Capture,
     /// Attach returns the acceptance record when SPDK fails to allocate the I/O qpair.
     Qpair(Box<DeviceAcceptance>),
-    /// Get Features read a host identifier other than the one the controller was connected with.
+    /// Get Features read a host identifier other than the one the controller was connected with or, at an install
+    /// on a withheld attachment, other than the one the install set.
     HostIdMismatch,
-    /// Get Features left the host identifier unconfirmed; `HostIdFailure` records the cause.
+    /// A Host Identifier command left the host identifier unconfirmed; `HostIdFailure` records the cause.
     HostIdUnconfirmed(HostIdFailure),
     /// Attachment requires the recorded address's driver link to resolve to `vfio-pci`.
     KernelBinding,
@@ -173,7 +174,8 @@ impl std::fmt::Display for SpdkAttachError {
     }
 }
 
-/// Why the attach-time Get Features left the host identifier unconfirmed.
+/// Why a Host Identifier command left the host identifier unconfirmed: the attach-time Get Features, or the Set
+/// Features or the Get Features of an install on a withheld attachment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostIdFailure {
     /// SPDK refused the submit with this result.

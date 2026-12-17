@@ -39,7 +39,9 @@
 //!   it to `Stopped` within its patience and takes the stop proof; [`Stopped::detach`] takes the proof of the
 //!   registration's undo. A stop that stays unproven parks nothing and returns what it held ([`Unproven`]):
 //!   the caller keeps it, and the buffers of an outstanding table with it, for the process's life, since the
-//!   controller may still write them.
+//!   controller may still write them. A sequence that refuses ahead of its first device call drops its connect
+//!   closure uncalled, so a connect closure takes the handle out of a place its stage owns and does not own the
+//!   handle itself: the handle of an unused connect is then still the stage's, for its stop.
 //!
 //! Limit: the controller keeps the identifier an install set until its reset, and SPDK sends none again behind a
 //! reset where the connect's options held none. The driver resets a controller at its stop alone (`Disk::quiesce`

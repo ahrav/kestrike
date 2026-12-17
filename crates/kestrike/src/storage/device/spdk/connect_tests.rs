@@ -235,7 +235,7 @@ fn bound_observing(bdf: &str, delete_on_termination: Option<bool>) -> Setup {
     bound_as(bdf, delete_on_termination, None)
 }
 
-fn bound_as(
+pub(super) fn bound_as(
     bdf: &str,
     delete_on_termination: Option<bool>,
     identity: Option<(crate::bind::DeviceKind, (u16, u16))>,

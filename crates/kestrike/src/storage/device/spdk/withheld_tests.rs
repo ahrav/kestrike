@@ -826,40 +826,47 @@ fn a_fresh_volume_attached_with_no_local_record_is_promoted_behind_its_acknowled
     assert!(!attached().contains("0000:ac:17.0"));
 }
 
-/// The rejected compare-and-swap: a fresh sequence whose bump the store refuses never runs its connect. The
-/// handle stays with the stage, no identifier reaches the controller, and the unused connect ends through the
-/// proven release.
+/// The rejected compare-and-swap, and the one of unknown outcome: a fresh sequence whose bump the store refuses,
+/// or answers with a timeout behind a commit, never runs its connect. The handle stays with the stage, no
+/// identifier reaches the controller, and the unused connect ends through the proven release.
 #[test]
 fn a_fresh_sequence_whose_bump_is_refused_never_installs_and_leaves_the_handle_for_its_stop() {
     use crate::failover::fresh::Check;
     use crate::failover::fresh::tests::{shard_now, shard_record, store, volume_record};
     use crate::host::fencer::Release;
     use crate::storage::store::sim::Arm;
-    let rig = rig("0000:ac:18.0");
-    std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
-    let store = store(shard_record(0), volume_record());
-    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent] {
-        store.schedule(arm);
+    let bumps = [
+        ("0000:ac:18.0", Arm::Unsent, 0),
+        ("0000:ad:01.0", Arm::Timeout { commit: true }, 1),
+    ];
+    for (bdf, bump, attempts) in bumps {
+        let rig = rig(bdf);
+        std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
+        let store = store(shard_record(0), volume_record());
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, bump] {
+            store.schedule(arm);
+        }
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
+        let clock = Ticking::default();
+        let (refused, released_by) =
+            fresh_through(&rig, &clock, &store, &slot, &registration, false);
+        let refused = refused.expect_err("the bump was refused or its outcome is unknown");
+        assert!(
+            matches!(refused.check, Check::Bump(_)),
+            "{:?}",
+            refused.check
+        );
+        assert_eq!(shard_now(&store).attempts, attempts, "{bdf}");
+        assert!(matches!(released_by, Release::Unconnected));
+        assert!(!commanded(), "no identifier and no reservation command");
+        let pending = slot
+            .borrow_mut()
+            .take()
+            .expect("the handle stayed with the stage");
+        released(Handed::Pending(pending), registration);
+        assert!(!attached().contains(bdf));
     }
-    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
-    let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
-    let clock = Ticking::default();
-    let (refused, released_by) = fresh_through(&rig, &clock, &store, &slot, &registration, false);
-    let refused = refused.expect_err("the bump was refused");
-    assert!(
-        matches!(refused.check, Check::Bump(_)),
-        "{:?}",
-        refused.check
-    );
-    assert_eq!(shard_now(&store).attempts, 0);
-    assert!(matches!(released_by, Release::Unconnected));
-    assert!(!commanded(), "no identifier and no reservation command");
-    let pending = slot
-        .borrow_mut()
-        .take()
-        .expect("the handle stayed with the stage");
-    released(Handed::Pending(pending), registration);
-    assert!(!attached().contains("0000:ac:18.0"));
 }
 
 /// A fencer's table that still owns a command is handed back as it is: its stop quiesces the table, proves the
@@ -885,41 +892,61 @@ fn a_table_that_owns_a_command_is_handed_back_and_its_stop_is_proven() {
     assert!(!attached().contains("0000:ac:19.0"));
 }
 
-/// The withheld attach is for a kind whose ownership mechanism is NVMe reservations: an entry of another kind
-/// refuses ahead of every lock and native call, and so does an inventory that differs from the locked file.
+/// The withheld attach is for a kind whose ownership mechanism is NVMe reservations. A locked mappings file that
+/// records a device of another kind, read as it stands, refuses ahead of every lock and native call: no
+/// controller is connected, no lease is taken and the device lock stays free.
 #[test]
-fn the_withheld_attach_refuses_a_kind_that_does_not_reserve_and_an_inventory_the_locked_file_differs_from()
- {
-    let rig = rig("0000:ac:1a.0");
+fn the_withheld_attach_refuses_a_kind_that_does_not_reserve_ahead_of_every_lock_and_native_call() {
+    let local = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    let rig = Rig {
+        setup: super::connect_tests::bound_as("0000:ac:1a.0", Some(false), Some(local)),
+        env: Environment::detached(),
+        arena: crate::storage::gate_fixture::arena(),
+    };
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let refused = rig.attach(&mut registration).map(|_| ());
+    assert_eq!(
+        refused,
+        Err(SpdkAttachError::Authority(AdmissionError::Binding))
+    );
+    assert!(calls().is_empty(), "the refusal precedes every native call");
+    assert_eq!(registration.devices(), 0, "a refused attach leases nothing");
+    assert!(!attached().contains("0000:ac:1a.0"));
+    let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
+    assert!(
+        super::disk::DeviceClaim::acquire(rig.setup.host(), &entry).is_ok(),
+        "the refusal precedes the device lock"
+    );
+}
+
+/// The checked inventory: an inventory that differs from the locked mappings file, in its boot or in its device
+/// entry, refuses by the check the standing connect runs, and one that records no device entry refuses as a
+/// record with none, each ahead of every native call. The inventory the file holds then attaches.
+#[test]
+fn the_withheld_attach_refuses_an_inventory_the_locked_file_differs_from() {
+    let rig = rig("0000:ac:1f.0");
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let host = rig.setup.host();
     let attach = |registration: &mut ArenaRegistration<'_>, inventory: &crate::bind::Mappings| {
-        Pending::<Scripted>::attach(
-            host,
-            &rig.setup.lock,
-            registration,
-            CONFIG,
-            inventory,
-            limits(),
-        )
-        .map(|_| ())
+        let lock = &rig.setup.lock;
+        Pending::<Scripted>::attach(host, lock, registration, CONFIG, inventory, limits())
+            .map(|_| ())
     };
     let held = rig.setup.lock.mappings().unwrap();
-    let mut local = held.clone();
-    let nvme = local.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    let mut moved = held.clone();
+    moved.nvme.as_mut().unwrap().capacity += 1 << 20;
     let mut stale = held.clone();
     stale.boot = "6f2a9a1c-0000-4000-8000-000000000002".into();
     let mut absent = held.clone();
     absent.nvme = None;
     let binding = SpdkAttachError::Authority(AdmissionError::Binding);
     let record = SpdkAttachError::Identity(crate::storage::IdentityPart::Record);
-    for (inventory, expected) in [(&local, &binding), (&stale, &binding), (&absent, &record)] {
+    for (inventory, expected) in [(&moved, &binding), (&stale, &binding), (&absent, &record)] {
         assert_eq!(attach(&mut registration, inventory).as_ref(), Err(expected));
         assert!(calls().is_empty(), "the refusal precedes every native call");
         assert_eq!(registration.devices(), 0, "a refused attach leases nothing");
     }
-    assert!(!attached().contains("0000:ac:1a.0"));
+    assert!(!attached().contains("0000:ac:1f.0"));
     let pending = rig.checked(&mut registration);
     released(Handed::Pending(pending), registration);
 }
