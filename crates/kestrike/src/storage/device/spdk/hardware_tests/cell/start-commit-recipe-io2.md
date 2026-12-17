@@ -148,17 +148,20 @@ ln -T -- "$staged" "$copy" || refused "$copy cannot be published: the name stand
 test ! -L "$copy" && test "$copy" -ef "$staged" || refused "$copy is not the staged file"
 rm -f -- "$staged"
 trap - EXIT
-echo "measure-io2-$start-$head sha256 $digest codegen-units=1 $(rustc --version)"
+printf '%q sha256 %s codegen-units=1 %s\n' "$copy" "$digest" "$(rustc --version)"
 )
 ```
 
 ## What the block holds and what it leaves
 
-- A pass prints one line: the copy's name, with the start commit and `head`, its SHA-256, the codegen unit
-  count the block read from the compiler's line, and the compiler's version. The digest is the staged
-  file's, and the copy is that file under its published name. Whoever starts a measured run records that
-  line beside the run; a run counts where its `RECORD`'s `executable_sha256` equals the printed digest and
-  its `warm.install_run` reads 1048576.
+- A pass prints one line: the copy's path, which holds `into` and the copy's name with the start commit and
+  `head`, its SHA-256, the codegen unit count the block read from the compiler's line, and the compiler's
+  version. The block prints the path as bash's `printf '%q'` quotes it, so the line stays one line where
+  `into` holds white space, and two builds of the same two commits made into two directories print two
+  lines that differ, also where their bytes and digests are equal. The digest is the staged file's, and the
+  copy is that file under its published name. Whoever starts a measured run records beside the run the line
+  of the copy that run launches; a run counts where its `RECORD`'s `executable_sha256` equals the printed
+  digest and its `warm.install_run` reads 1048576.
 - The copy is the executable a measured run of the baseline starts, by the ignored case
   `storage::device::spdk::hardware_tests::io2::measure::measure`. The cases `characterize` and `judged` of
   the module are in the same executable. A characterization at whose end the stop of `fio-run` is unproven,
