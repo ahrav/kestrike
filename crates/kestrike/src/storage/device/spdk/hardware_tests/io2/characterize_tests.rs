@@ -7,9 +7,7 @@ use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 
-use super::super::cell::binding::{
-    BOOT, Check, Host, INSTANCE, OwnerLock, Record, Recorded, Resolved, controller_of,
-};
+use super::super::cell::binding::{BOOT, Host, INSTANCE, OwnerLock};
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::{Reads, clock_us};
 use super::super::cell::record::{Binding, Ended};
@@ -309,7 +307,7 @@ fn the_raw_lines_of_a_recorded_output_stand_under_the_eight_target_ids_with_the_
 
 /// Under a rate row's id the raw rate is printed in body bytes a second: fio's whole-block bytes a second times the classes' bodies over their whole-block lengths, at the kind's weights. A raw rate of exactly a number of commands a second times the whole-block mean prints that number times the mean body, the value a rate row's limit states for it, and not more. A class table with one class changed moves both sums and the printed figure. A latency line is printed as the judge printed it, whatever the sums, and the record's part states the two sums with fio's own figures and the printed ones.
 #[test]
-fn a_raw_rate_is_printed_in_bodies_and_a_raw_latency_as_the_judge_printed_it() {
+fn a_raw_rate_is_printed_in_body_bytes_a_second_and_a_raw_latency_as_the_judge_printed_it() {
     let kind = Sums::of(&KIND_CLASSES).unwrap();
     assert_eq!(kind.both(), (273_022, 274_432));
     let commands = 16_000_u64;
@@ -337,10 +335,10 @@ fn a_raw_rate_is_printed_in_bodies_and_a_raw_latency_as_the_judge_printed_it() {
             .to_owned()
     };
     let member = r#", "members": {"warm_install_run": 1048576}}"#;
-    let in_bodies =
+    let in_body_bytes =
         format!(r#""value": 1092088000, "low": 1092083925, "high": 1092092074{member}"#);
-    assert_eq!(printed("hit-throughput"), in_bodies);
-    assert_eq!(printed("hit-throughput-capture"), in_bodies);
+    assert_eq!(printed("hit-throughput"), in_body_bytes);
+    assert_eq!(printed("hit-throughput-capture"), in_body_bytes);
     let write = r#""value": 654467933, "low": 645425026, "high": 667640663"#;
     assert_eq!(printed("fill-throughput"), format!("{write}{member}"));
     let (golden_lines, _) = under_targets(&raw, "made", golden(), 1 << 20).unwrap();
@@ -506,15 +504,22 @@ fn the_flags_the_receipt_s_members_and_the_refused_names_are_the_tools_own() {
         ),
         (
             members,
-            &[r#""workload_sha256""#, r#""device""#, r#""output_sha256""#],
+            &[
+                r#""workload_sha256""#,
+                r#""job_sha256""#,
+                r#""arguments""#,
+                r#""device""#,
+                r#""output_sha256""#,
+            ],
         ),
-        (device, &[r#""rdev""#, r#""type""#]),
+        (device, &[r#""path""#, r#""rdev""#, r#""type""#]),
         (absent, &["fs::symlink_metadata(path)", "Ok(_) => Err("]),
         (
             source,
             &[
                 r#"pub const NAME: &str = "measure-judge";"#,
                 r#"DeviceFileType::Block => "block","#,
+                r#"format!("--output={output}"),"#,
                 r#"part.push(".part");"#,
                 "let names = [&run.job, &run.output, &run.receipt, &part];",
                 "absent(name)?;",
@@ -848,7 +853,7 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
     );
     assert_eq!(read(MARK), None, "the mark left: fio-run ended by itself");
 
-    // `fio-run` rejects a run if an existing entry, including a dangling symlink, occupies the job, output, receipt, or receipt `.part` path.
+    // This entry refuses a run if an existing entry, including a dangling symlink, occupies the job, output, receipt, or receipt `.part` path: by the cycle's variable, ahead of its mark and of every tool, with the entry left as it stood.
     let listed = |state: &Path| {
         let mut entries: Vec<_> = (std::fs::read_dir(state).unwrap())
             .map(|entry| {
@@ -882,12 +887,23 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
         let limit_us = clock_us().unwrap() + 600_000_000;
         let (tools, digest) = (tools(), fio_sha256());
         let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
-        let ended = run
+        let refused = run
             .marked(&stated(), &mut clock_us, &loaded)
-            .expect("the mark");
-        assert_eq!(ended.exit, 1, "{name}, a link: {link}");
-        unprinted(&ended, "measure-judge fio-run exited 1");
-        assert_eq!(words(state.path()).len(), 1, "{name}: no judge started");
+            .err()
+            .unwrap_or_else(|| panic!("{name}: a run over a name that stands"));
+        assert_eq!(
+            refused,
+            format!(
+                "KESTRIKE_CELL_CYCLE: {name}: it stands in the state directory, and fio-run takes new names"
+            ),
+            "a link: {link}"
+        );
+        assert_eq!(words(state.path()).len(), 0, "{name}: no tool started");
+        let mark = std::fs::symlink_metadata(state.path().join(MARK)).map(drop);
+        assert!(
+            mark.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+            "{name}: no mark was written"
+        );
         match link {
             true => assert_eq!(
                 std::fs::read_link(&stood).unwrap(),
@@ -955,6 +971,20 @@ fn a_run_at_or_past_its_limit_prints_no_line_and_states_the_limit() {
     assert_eq!(late.record["load_end"], Value::Null);
     assert!(late.record["limit"].is_string(), "{}", late.record);
     assert_eq!(late.record["fio_left"], Value::Null);
+    // A mark that stays beside two tool runs that held prints no line: the lines stand only where the mark left.
+    let note = "the end of fio-run is unproven: a note of a mark that stays";
+    let kept = run.concluded(
+        &stated(),
+        Ok(collected()),
+        (false, Some("0.40 0.50 0.60".to_owned())),
+        Ok(Some(note.to_owned())),
+    );
+    assert_eq!((kept.exit, kept.measures.len()), (1, 0));
+    assert_eq!(kept.record["cut"], json!(note));
+    assert_eq!(kept.record["unstopped"], json!(note));
+    assert_eq!(kept.record["raw"]["rates"], Value::Null);
+    assert_eq!(kept.record["raw"]["lines"], json!(raw_lines()));
+    assert_eq!(kept.record["limit"], Value::Null);
 }
 
 /// The read-write open succeeds before a reader connects. If the returned file holds the last write end, dropping it on return or unwind gives blocked readers EOF.
@@ -1115,6 +1145,11 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
     assert_eq!(words(state.path()).len(), 2, "no tool started under it");
     assert_eq!(read(&mark), boot, "the mark stands as it stood");
     std::fs::remove_file(&mark).unwrap();
+    // The first run's three files are taken away, as a second run of one run and cycle needs them: a name that stands refuses the run ahead of its mark.
+    for name in [JOB, OUTPUT, RECEIPT] {
+        let stood = state.path().join(format!("{name}.made-run-1.1"));
+        std::fs::remove_file(stood).unwrap();
+    }
 
     let parked = aside.path().join("parked");
     let unparked = Unparked {
@@ -1850,7 +1885,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "fio_of(var, &inputs.state, (&mut now, plan.limit_us))?;",
         "AdmittedDir::at(&inputs.state)?;",
         "OwnerLock::acquire(&inputs.state)",
-        "identity(&lock) != guard.identity()",
+        "identity(&lock) != guarded",
         "held_admitted(&binding::held_state(&lock), 0)?;",
         "reserved_input(var, &held_inputs).or_else(|| colliding_input(var, &held_inputs));",
         "fio_placed(&held_inputs.state, &fio)?;",
@@ -1866,6 +1901,11 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         from = at;
     }
     assert_eq!(driver.matches("usage(&reason)").count(), 2, "{driver}");
+    assert_eq!(
+        admission.matches("guard.identity()").count(),
+        1,
+        "the guard's numbers are read once, so two reads that fail never compare equal"
+    );
     for held in [
         "match admission(var) {",
         "sealing: Some(&admission.lock),",
@@ -1933,24 +1973,6 @@ fn a_shared_input_at_a_capture_samples_name_is_refused_by_its_own_variable() {
     ] {
         assert_eq!(reserved_input(&unset, inputs), name);
         assert_eq!(reserved_input(&unset, &held(inputs)), name, "held");
-    }
-}
-
-/// A host's view that resolves every serial to the cell's sample controller, whose namespace is `nvme1n1`.
-struct Shown(Host);
-
-impl Reads for Shown {
-    fn host(&self) -> &Host {
-        &self.0
-    }
-
-    fn held(&self, _: &OwnerLock, _: (&str, &str)) -> Result<Option<(Recorded, bool)>, String> {
-        Ok(None)
-    }
-
-    fn resolved(&self, _: &str) -> Result<Resolved, String> {
-        let (recorded, _) = Record::sample().standing(Check::Current)?;
-        Ok(controller_of(&recorded, (1, 1 << 40)))
     }
 }
 
