@@ -383,11 +383,11 @@ fn the_held_host_keeps_the_shard_it_owned_since_boot_where_its_agent_syncs_insid
     for root in ROOTS {
         for lead in WARM {
             for cell in [0, 1] {
-                // At a lead of 40 a period of 48 syncs 8 and 56 rounds behind the loss, which is no sync inside
-                // the window; at the other leads one of its syncs falls inside.
-                let wide = (lead == 40).then_some(Some(48));
-                let periods = [Some(1), Some(VIEW), Some(12), Some(36), None];
-                for sync in periods.into_iter().chain(wide) {
+                // A period of 48 syncs 28 rounds behind the loss at a lead of 20, which is inside the window, and
+                // outside it at the other leads: 8 and 56 rounds behind at 40, 16 and 64 rounds behind at 80.
+                let wide = Some(48);
+                let periods = [Some(1), Some(VIEW), Some(12), Some(36), wide, None];
+                for sync in periods {
                     let case = Case {
                         sync,
                         ..case_of(cell, 3, true, lead)
@@ -402,8 +402,9 @@ fn the_held_host_keeps_the_shard_it_owned_since_boot_where_its_agent_syncs_insid
                     assert_eq!(case.flips, flips);
                     assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
                     // The shard the host owned since boot moves only where no sync falls between the second
-                    // host's takeover and the naming of that shard's next standby.
-                    let late = sync.is_none_or(|rounds| rounds > 36);
+                    // host's takeover, 18 rounds behind the loss, and its own, 56 rounds behind; a sync 52 rounds
+                    // behind the loss still keeps it.
+                    let late = sync.is_none() || (sync == wide && lead != 20);
                     let (changes, dark, torn) = match late {
                         true => (MOVED, [34, 35, 21, 16, 0, 0], 2),
                         false => ([2, 2, 1, 0, 0, 0], [34, 35, 21, 0, 0, 0], 1),
