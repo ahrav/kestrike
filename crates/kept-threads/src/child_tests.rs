@@ -1513,18 +1513,40 @@ fn a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_pro
     });
 }
 
+/// The refused-sleep cleanup case waits for each held child's entry report
+/// before starting cleanup, and the child writes that report after both
+/// sleeps. When cleanup begins before an entry report, the first sleep
+/// widens the window for cleanup to drop the supervisor before the shell
+/// writes `late`, and the second widens the window for the reader that
+/// ends at `late` to close its pipe before the shell runs `exec "$@"`. The
+/// test program then starts with the read end of its standard output
+/// closed. The harness's first write fails, and the child exits before
+/// release.
+const LATE: &str = "sleep 0.2; echo late; sleep 0.2; exec \"$@\"";
+
 #[test]
 fn a_cleanup_whose_sleeps_are_refused_keeps_the_child_that_stands_behind_a_refused_kill() {
     let id = "child::tests::a_cleanup_whose_sleeps_are_refused_keeps_the_child_that_stands_behind_a_refused_kill";
     run(id, DEADLINE, || {
         let held_child = || {
-            let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+            let late = ["-c", LATE, "sh"];
+            let env = [(SCENARIO, "release")];
+            let child = ExactChild::spawn_under_through(held, "/bin/sh", &late, CONTROL, &env)
                 .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
             let release = HELD.take().expect("the start made the child's pipe");
             (child, release)
         };
-        let (killed, release) = held_child();
-        let (finished, held_past) = held_child();
+        let (mut killed, release) = held_child();
+        let (mut finished, held_past) = held_child();
+        let until = Instant::now() + REAP;
+        for child in [&mut killed, &mut finished] {
+            assert_eq!(
+                child.next_report(until),
+                Some(entered(CONTROL)),
+                "premise: child {} reports its entry, its last write until its release, ahead of its cleanup",
+                child.id()
+            );
+        }
         let pids = [killed.id(), finished.id()];
         let sent = signals_sent();
         let cleanups = std::thread::spawn(move || {
