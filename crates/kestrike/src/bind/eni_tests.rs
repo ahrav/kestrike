@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
 use super::fixture::{
-    ENI, ENI_BDF, ENS6_LINK, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER, hold_readers,
-    make_fifo, neighbor_entry, net_dev_line, rename_listed, tmpfs_or_temp_dir,
+    ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER,
+    hold_readers, make_fifo, neighbor_entry, net_dev_line, rename_listed, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
@@ -3628,7 +3628,7 @@ fn host_with(other: &str, stacked: bool) -> (Fixture, FakeKernel) {
         "ip -4 -o route show table all".into(),
         Some(format!(
             "10.0.1.0/24 dev ens6 proto kernel scope link src 10.0.1.5 metric 1003\n\
-             10.9.0.0/24 dev {other} proto kernel scope link src 10.9.0.2\n"
+             10.9.0.0/24 dev {other} proto kernel scope link src 10.9.0.2\n{ENS6_LOCAL}"
         )),
     );
     (fixture, kernel)
@@ -3904,15 +3904,18 @@ fn the_capture_admits_a_gateway_whose_lookup_returns_a_unicast_route() {
 }
 
 /// The state captured for `ens6` when `ip -4 -o` prints each of `listings`,
-/// a command's words and its output.
+/// a command's words and its output. Behind the output of the complete
+/// route listing stands the local-table entry of the ENI's address, as a
+/// listing of every table holds it.
 fn captured_state(listings: &[(&str, &str)]) -> Result<NetState, EniError> {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     for (command, output) in listings {
-        kernel
-            .outputs
-            .borrow_mut()
-            .insert(format!("ip -4 -o {command}"), Some((*output).into()));
+        let local = if *command == COMPLETE { ENS6_LOCAL } else { "" };
+        kernel.outputs.borrow_mut().insert(
+            format!("ip -4 -o {command}"),
+            Some(format!("{output}{local}")),
+        );
     }
     let host: &Host = &fixture.host;
     host.net_state(&kernel, "ens6")
@@ -3921,6 +3924,63 @@ fn captured_state(listings: &[(&str, &str)]) -> Result<NetState, EniError> {
 /// `routes` as the capture records them, one per listed line.
 fn listed(routes: &str) -> Vec<String> {
     routes.lines().map(str::to_owned).collect()
+}
+
+/// `ip` looks the word `all` of `table all` up among the host's table
+/// names before it reads it as every table, and on a host whose names file
+/// gives a table that name both IPv4 route listings of a capture hold that
+/// one table: the ENI's routes of the main and local tables are left out,
+/// and so is another device's route under a key of the ENI's, and no line
+/// lists a `table`. A listing of every table prints the `table` word on
+/// each route outside the main table, so the capture takes its listings as
+/// of every table only where one route of either, with no encapsulation
+/// block, lists a `table`, and refuses with `tables` where none does: beside
+/// the named table's route alone, beside it and a route whose
+/// encapsulation block lists a `table`, and beside two empty listings, as
+/// a network namespace with no route outside the main table prints them.
+/// The controls hold one route that lists its table: a local-table entry
+/// of another device in the complete listing, the local-table entry of the
+/// ENI's address in its own listing, and a `blackhole` route of table 7.
+#[test]
+fn the_capture_refuses_route_listings_in_which_no_route_lists_a_table() {
+    const NAMED: &str = "10.200.0.0/16 via 10.2.64.1 dev ens5\n";
+    const ENCAP: &str =
+        "10.201.0.0/16  encap seg6local action End.T table 100 dev ens5 scope link\n";
+    const OTHER_LOCAL: &str =
+        "local 10.2.64.5 dev ens5 table local proto kernel scope host src 10.2.64.5\n";
+    const OWN_LOCAL: &str = "local 10.0.1.5 table local proto kernel scope host src 10.0.1.5\n";
+    let captured = |own: &str, complete: &str| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        let mut outputs = kernel.outputs.borrow_mut();
+        outputs.insert(format!("ip -4 -o {ROUTES}"), Some(own.to_owned()));
+        outputs.insert(format!("ip -4 -o {COMPLETE}"), Some(complete.to_owned()));
+        drop(outputs);
+        let host: &Host = &fixture.host;
+        host.net_state(&kernel, "ens6").map(|state| state.routes)
+    };
+    let refused = || Err(EniError::Unverifiable("tables"));
+    assert_eq!(
+        [
+            captured("", NAMED),
+            captured("", &format!("{NAMED}{ENCAP}")),
+            captured("", ""),
+            captured("", &format!("{NAMED}{OTHER_LOCAL}")),
+            captured(OWN_LOCAL, NAMED),
+            captured("", "blackhole 10.99.0.0/16 table 7\n"),
+        ],
+        [
+            refused(),
+            refused(),
+            refused(),
+            Ok(vec![]),
+            Ok(vec![]),
+            Ok(vec![]),
+        ],
+        "(the routes recorded, or the refusal) beside the named table's route, beside it and a route whose \
+         encapsulation lists a table, beside empty listings; beside a local-table entry of another \
+         device, beside the ENI's own local-table entry, and beside a blackhole route of table 7"
+    );
 }
 
 /// Three addresses of one network, listed in falling order: the primary

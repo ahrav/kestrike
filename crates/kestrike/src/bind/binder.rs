@@ -1256,6 +1256,13 @@ impl<K: Kernel> Binder<K> {
     /// read `ip` flags, ahead of every route command. Both are listing
     /// runs ([`Kernel::list`]); the batches that write are not, and no
     /// sentence on their standard error fails them.
+    ///
+    /// `ip` looks the word `all` up among the host's table names before it
+    /// reads it as every table, and the route listings of a host that
+    /// names a table `all` hold that one table. A read whose listings no
+    /// route shows to be of every table ([`HostRoutes::of_every_table`])
+    /// fails the step ahead of every route command, unless the record
+    /// holds no route.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",
@@ -1322,6 +1329,10 @@ impl<K: Kernel> Binder<K> {
             .list_within("ip", &IP_SHOW, &shows, HostRoutes::STDOUT)
             .map_err(failed)?;
         let host = HostRoutes::read(&shown, index).map_err(failed)?;
+        // A record with no route runs no route command and asks nothing of the listings.
+        if !ordered.is_empty() {
+            host.of_every_table().map_err(failed)?;
+        }
         let routes = ordered.iter().filter_map(|route| {
             // A recorded route that stands on the device beside another route of its key gets no command.
             let verb = host.verb(route)?;

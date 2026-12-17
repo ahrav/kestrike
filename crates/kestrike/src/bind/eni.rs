@@ -54,7 +54,18 @@
 //! the main table, and for a rule listing in which no rule reads the main
 //! table for that gateway (see `Reach`). An address or route line with
 //! whitespace outside ASCII refuses, since `ip` reads that whitespace as
-//! part of a word. The capture drops what the kernel derives: the `secondary` and `dynamic`
+//! part of a word. `ip` looks the word `all` of `table all` up among the
+//! host's table names before it reads it as every table, and on a host
+//! whose names file gives a table that name it lists that one table, with
+//! no `table` word on any route. A listing of every table prints the
+//! `table` word on each route outside the main table, so the capture takes
+//! its IPv4 route listings as of every table only where one route of
+//! either, with no `encap` block, lists a `table`, as the local-table
+//! entries of an address do, and refuses with `"tables"` where none does,
+//! behind every refusal of what the listings hold. The IPv6 listings get no
+//! such judgment: their `ip` run looks the word up in the same names files
+//! at the same capture, and a host whose interfaces have IPv6 disabled
+//! lists no IPv6 route that could show it. The capture drops what the kernel derives: the `secondary` and `dynamic`
 //! flags, the `valid_lft` and `preferred_lft` lifetimes, which replay renews
 //! to forever, the `linkdown` and `dead` route flags, the local table's
 //! `proto kernel` entries of the device's local and broadcast addresses, and
@@ -359,7 +370,9 @@ pub enum EniError {
     /// the complete listing that names no device, a route line with
     /// whitespace outside ASCII, or an IPv6 route of the device other than
     /// the kernel's
-    /// link-local entries (`"routes"`), an IPv4 rule naming the device, one of its
+    /// link-local entries (`"routes"`), IPv4 route listings in which no
+    /// route without an `encap` block lists a `table`, as `ip` prints the
+    /// one table a host names `all` (`"tables"`), an IPv4 rule naming the device, one of its
     /// altnames or one of its IPv4 addresses, or an IPv6 rule naming the
     /// device, one of its altnames or its link-local address (`"rules"`),
     /// an IPv6 address beyond one link-local address (`"ipv6"`), a master
@@ -945,7 +958,8 @@ impl Host {
     /// address or route holds a word `ip -batch` cannot replay unchanged, two
     /// routes share one replace key, the device has a master or carries a device of its network namespace
     /// stacked on it, its state lies outside the restoration domain,
-    /// with the detail [`EniError::Unverifiable`] names, or the host's uevent
+    /// with the detail [`EniError::Unverifiable`] names, no route of the
+    /// IPv4 route listings shows them to be of every table (`"tables"`), or the host's uevent
     /// counter is unreadable, is not a number or moved while the state was
     /// read (`"name"`).
     pub fn net_state(&self, kernel: &dyn Kernel, netdev: &str) -> Result<NetState, EniError> {
@@ -1111,6 +1125,8 @@ impl Host {
         // What the kernel derives each address's local-table entries from.
         let mut assigned = Vec::new();
         let (mut admitted, mut host_routes) = (Vec::new(), Vec::new());
+        // Whether a route of either IPv4 listing shows the listings to be of every table.
+        let mut witnessed = false;
         // Whether the link line has passed, so the line belongs to the complete listing.
         let mut complete = false;
         // The words of the route line being read. One buffer serves every line.
@@ -1170,6 +1186,7 @@ impl Host {
             if route.annotated {
                 return Err(EniError::Unverifiable("routes"));
             }
+            witnessed |= route.witnesses();
             // A route of these types belongs to no device, so the capture records none. The bind removes one
             // all the same when its nexthop object is on the device, which the listing shows only by naming
             // another device. Each other one stays, a host route.
@@ -1289,6 +1306,13 @@ impl Host {
         }
         if batch(admitted.iter().map(|route| route.words.iter().copied())).is_none() {
             return Err(EniError::Unverifiable("routes"));
+        }
+        // `ip` looks the word `all` up among the host's table names ahead of reading it as every table, and
+        // then lists the one table of that name, with no `table` word on any route. Neither listing then
+        // shows what the capture judges, and no route in them shows otherwise: this judgment stands last,
+        // behind every refusal of what the listings do hold.
+        if !witnessed {
+            return Err(EniError::Unverifiable("tables"));
         }
         Ok(NetState {
             mtu,
@@ -2223,6 +2247,16 @@ impl<'r> RouteWords<'r> {
         Some(route)
     }
 
+    /// Whether this route shows that its listing is of every table: it
+    /// lists a `table` word and holds no `encap` block. `ip route show
+    /// table all` prints the `table` word on each route outside the main
+    /// table, and on no route where it listed one table, as it does on a
+    /// host whose names file gives a table the name `all`. A route with an
+    /// `encap` block shows nothing: the `table` it lists can be the block's.
+    fn witnesses(&self) -> bool {
+        self.table.is_some() && !self.encap
+    }
+
     /// Whether `ip route replace` of this strictly read main-table route's
     /// words writes the same route to the main table. `ip` writes a `local`,
     /// `broadcast` or `anycast` route without a table word to table local.
@@ -2892,11 +2926,15 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   ([`DUMP_INTERRUPTED`](super::tool::DUMP_INTERRUPTED)): the release
 ///   fails at its `network` step with the record kept, and its rerun
 ///   lists again.
-/// - A table names file of the host that names a routing table `all`
-///   narrows the read. Both route listings, and a bind's capture, ask for
-///   `table all`; `ip` looks the word up among the table names first, and
-///   the listings then hold that one table. The deployment names no table
-///   `all`.
+/// - The read's route listings are taken as listings of every table only
+///   where a route shows it ([`of_every_table`](Self::of_every_table)).
+///   `ip` looks the word `all` of `table all` up among the host's table
+///   names before it reads it as every table, and on a host whose names
+///   file gives a table that name both route listings, and a bind's
+///   capture, hold that one table. A release whose record holds a route
+///   then fails at its `network` step with the record kept, ahead of every
+///   route command, and so it does in a network namespace whose route
+///   listings hold no route outside the main table.
 /// - A recorded route is one a capture wrote. A record another hand wrote,
 ///   with a `table` word or a type of service in another spelling than `ip`
 ///   lists, is outside what the read compares.
@@ -2920,6 +2958,11 @@ pub(crate) struct HostRoutes<'o> {
     /// another device, of a device-less type, with an `encap` block, with a
     /// next hop on another device or on none, or naming no device.
     others: Vec<RouteWords<'o>>,
+    /// The interface index the read was made for.
+    index: u32,
+    /// Whether a route of either listing shows the listings to be of every
+    /// table ([`RouteWords::witnesses`]).
+    witnessed: bool,
 }
 
 impl<'o> HostRoutes<'o> {
@@ -3024,6 +3067,7 @@ impl<'o> HostRoutes<'o> {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('@'))
         };
         let (mut own, mut others) = (Vec::new(), Vec::new());
+        let mut witnessed = false;
         // The second word of the ENI's link line, once it has passed, and of every other link line.
         let mut link: Option<&str> = None;
         let mut links: Vec<&str> = Vec::new();
@@ -3090,14 +3134,17 @@ impl<'o> HostRoutes<'o> {
             let annotated = || unreadable("a route with a program's annotation", line);
             if section == Section::Own {
                 match RouteWords::read(&listed, true) {
-                    Some(route) => own.push(route.words),
+                    Some(route) => {
+                        witnessed |= route.witnesses();
+                        own.push(route.words);
+                    }
                     None => match RouteWords::read(&listed, false) {
                         // An annotation's newline can end the line ahead of the program's name, where
                         // the reader has no route to mark, and the words behind the newline then read
                         // as a route of the device.
                         None => return Err(unreadable("a line of the device's own listing", line)),
                         Some(route) if route.annotated => return Err(annotated()),
-                        Some(_) => {}
+                        Some(route) => witnessed |= route.witnesses(),
                     },
                 }
                 continue;
@@ -3108,6 +3155,7 @@ impl<'o> HostRoutes<'o> {
             if route.annotated {
                 return Err(annotated());
             }
+            witnessed |= route.witnesses();
             // A route of a device-less type is no device's, whatever device its line names, and a route
             // with an `encap` block lists the block's words beside its own, some of which read as the
             // route's. A next hop that names no
@@ -3135,7 +3183,43 @@ impl<'o> HostRoutes<'o> {
                 "",
             ));
         }
-        Ok(Self { own, others })
+        Ok(Self {
+            own,
+            others,
+            index,
+            witnessed,
+        })
+    }
+
+    /// Whether the read's route listings are of every table, which a
+    /// release needs before it writes a recorded route. `ip` looks the
+    /// word `all` of `table all` up among the host's table names before it
+    /// reads it as every table: where a names file gives a table that
+    /// name, both listings hold that one table, and a main-table route of
+    /// another device under a recorded key is left out. A listing of every
+    /// table prints the `table` word on each route outside the main table,
+    /// so the listings count as of every table where one route of either,
+    /// with no `encap` block, lists a `table` of its own, as the
+    /// local-table entries of an interface's address do.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData`, naming both listings, where no such route stands in
+    /// either: on a host whose word `all` names one table, and in a network
+    /// namespace whose route listings hold no route outside the main table.
+    pub(crate) fn of_every_table(&self) -> io::Result<()> {
+        if self.witnessed {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "the route read of interface index {}: neither the device's own listing nor the \
+                 complete listing holds a route that lists a table, so `table all` may have listed \
+                 one table",
+                self.index
+            ),
+        ))
     }
 
     /// The `ip route` verb that writes the recorded route `route` beside

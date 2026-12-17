@@ -15,7 +15,7 @@ use std::net::Ipv4Addr;
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, untouched};
 use super::eni::EniError;
-use super::fixture::{FakeKernel, FakeMetadata, Fixture, ROUTE_READ};
+use super::fixture::{ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ};
 use super::mappings::Mappings;
 
 const ADDRESSES: &str = "ip -4 -o addr show dev ens6";
@@ -377,7 +377,9 @@ fn released_batch(address_lines: &str, route_lines: &str) -> Option<Vec<String>>
 
 /// As [`released_batch`], on a host whose complete route listing holds
 /// `host_lines`: the routes of other devices and of no device, each as `ip`
-/// lists it outside a listing by device.
+/// lists it outside a listing by device. Behind them the listing holds the
+/// local-table entry of the ENI's address, as a listing of every table
+/// does.
 fn released_beside(
     address_lines: &str,
     route_lines: &str,
@@ -387,11 +389,10 @@ fn released_beside(
     let binder = new_binder(&fixture);
     let state = State::listed(route_lines);
     install(&binder.kernel, &state, address_lines.to_owned());
-    binder
-        .kernel
-        .outputs
-        .borrow_mut()
-        .insert(HOST_ROUTES.to_owned(), Some(host_lines.to_owned()));
+    binder.kernel.outputs.borrow_mut().insert(
+        HOST_ROUTES.to_owned(),
+        Some(format!("{host_lines}{ENS6_LOCAL}")),
+    );
     match bind_eni(&binder, None, &FakeMetadata::new()) {
         Err(BindError::Eni(EniError::Unverifiable(detail))) => {
             assert_eq!(detail, "routes", "the refusal's detail");

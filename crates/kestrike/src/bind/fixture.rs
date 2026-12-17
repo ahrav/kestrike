@@ -1092,6 +1092,12 @@ pub(super) const ROUTE_READ: [&str; 3] = [
     "ip -4 -o route show table all",
 ];
 
+/// The local-table entry the kernel derives from the ENI's address, as the
+/// complete listing of the host's IPv4 routes prints it. The fake kernel
+/// prints it for that listing until a case scripts the listing.
+pub(super) const ENS6_LOCAL: &str =
+    "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n";
+
 /// A change another actor makes to the fixture host.
 pub(super) type Action = Box<dyn FnOnce()>;
 
@@ -1222,6 +1228,12 @@ impl FakeKernel {
             (
                 "ip -4 -o route show table all dev ens6".to_owned(),
                 Some("10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n".to_owned()),
+            ),
+            // The local-table entry of the ENI's address, as the listing of every table prints it: a
+            // route outside the main table lists its table.
+            (
+                ROUTE_READ[2].to_owned(),
+                Some(ENS6_LOCAL.to_owned()),
             ),
             (
                 "ip -4 -o link show dev ens6".to_owned(),

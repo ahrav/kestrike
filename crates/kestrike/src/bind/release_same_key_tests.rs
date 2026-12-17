@@ -23,9 +23,9 @@
 use std::collections::HashMap;
 
 use super::binder::{BindError, mappings_path};
-use super::binder_tests::{bind_eni, new_binder, observed, with_secondary};
+use super::binder_tests::{bind_eni, new_binder, observed, untouched, with_secondary};
 use super::eni::HostRoutes;
-use super::fixture::{ENI_BDF, ROUTE_READ};
+use super::fixture::{ENI_BDF, ENS6_LOCAL, ROUTE_READ};
 use super::replay_control::lists;
 use super::tool::LIMITS;
 
@@ -482,7 +482,7 @@ fn a_rerun_behind_a_committed_append_and_a_refused_route_reads_again_and_appends
         )),
     );
     bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
-    let prefix = format!("{PREFIX_ROUTE} \n");
+    let prefix = format!("{PREFIX_ROUTE} \n{OWN_LOCAL}");
     let appended = format!("{prefix}{GATEWAY_ROUTE} \n");
     (binder.kernel.outputs.borrow_mut()).insert(
         HOST_ROUTES.into(),
@@ -545,7 +545,7 @@ fn a_rerun_behind_a_committed_append_and_a_refused_route_reads_again_and_appends
 #[test]
 fn the_route_read_alone_runs_within_twice_the_bound_of_a_tool_run() {
     let seen = released_beside(
-        &format!("{PREFIX_ROUTE} \n"),
+        &format!("{PREFIX_ROUTE} \n{OWN_LOCAL}"),
         &format!("{OTHER_PREFIX}{OWN_PREFIX}"),
         &[],
     );
@@ -746,6 +746,145 @@ fn a_route_read_whose_link_line_of_the_eni_holds_an_at_sign_or_an_undecoded_byte
         "{:?} behind {:?}",
         seen.answer,
         seen.runs
+    );
+}
+
+/// The one route of the table a host names `all`, as a listing narrowed to
+/// that table prints it: no line of such a listing lists a `table`.
+const NAMED_TABLE_ROUTE: &str = "10.200.0.0/16 via 10.0.2.1 dev ens7 \n";
+/// A route of that table with an encapsulation block that lists a `table`
+/// of its own.
+const NAMED_TABLE_ENCAP: &str =
+    "10.201.0.0/16  encap seg6local action End.T table 100 dev ens7 scope link \n";
+/// The local-table entry of the second interface's address, as a listing
+/// of every table prints it.
+const OTHER_LOCAL: &str =
+    "local 10.0.1.7 dev ens7 table local proto kernel scope host src 10.0.1.7 \n";
+
+/// `ip` looks the word `all` of `table all` up among the host's table
+/// names before it reads it as every table. On a host whose names file
+/// gives a table that name, both route listings of a release's read hold
+/// that one table and no line of them lists a `table`: the second
+/// interface's main-table route under the recorded key is left out, and
+/// the replace of the recorded route would write over it. A listing of
+/// every table prints the `table` word on each route outside the main
+/// table, so the read takes its listings as of every table only where one
+/// route of either, with no encapsulation block, lists a `table`. Here the
+/// ENI's own listing is empty and the complete listing holds the named
+/// table's route, alone and beside a route whose encapsulation block
+/// lists a `table`: the release fails at its `network` step behind the
+/// addresses and ahead of every route command, with the record kept, and
+/// its error names the two listings. The controls hold one route that
+/// lists its table, in the complete listing and in the ENI's own: the
+/// release replaces the recorded route and removes the record.
+#[test]
+fn a_release_beside_route_listings_with_no_table_word_fails_ahead_of_every_route_command() {
+    let released = |own: &str, host: &str| {
+        let seen = released_recording("", own, host, &[]);
+        let named = (seen.answer.as_ref()).is_err_and(|error| {
+            error.contains("InvalidData")
+                && error.contains("neither the device's own listing nor the complete listing")
+        });
+        (
+            seen.failed_ahead_of_the_routes() && named,
+            seen.answer.is_ok() && !seen.kept,
+            seen.route_commands().len(),
+        )
+    };
+    let both = format!("{NAMED_TABLE_ROUTE}{NAMED_TABLE_ENCAP}");
+    assert_eq!(
+        [
+            released("", NAMED_TABLE_ROUTE),
+            released("", &both),
+            released("", &format!("{NAMED_TABLE_ROUTE}{OTHER_LOCAL}")),
+            released(OWN_LOCAL, NAMED_TABLE_ROUTE),
+        ],
+        [
+            (true, false, 0),
+            (true, false, 0),
+            (false, true, 1),
+            (false, true, 1)
+        ],
+        "(failed at the network step ahead of the routes with the record kept and the listings named, \
+         ended Ok with the record removed, the route commands) beside the named table's route, beside it \
+         and a route whose encapsulation lists a table, beside it and a local-table entry of another \
+         device, and beside it with the ENI's local-table entries in its own listing"
+    );
+}
+
+/// A record with no route gets no route command, so its release asks
+/// nothing of the route listings: beside the listings of the case above,
+/// in which no route lists a `table`, it reads the routes, runs no route
+/// command, ends `Ok` and removes the record. The bind's capture lists the
+/// local-table entries of the ENI's address and no main-table route.
+#[test]
+fn a_release_whose_record_holds_no_route_succeeds_beside_route_listings_with_no_table_word() {
+    let (fixture, metadata) = with_secondary();
+    let binder = new_binder(&fixture);
+    (binder.kernel.outputs.borrow_mut()).insert(CAPTURED_ROUTES.into(), Some(OWN_LOCAL.into()));
+    let bound = bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
+    let recorded = bound.eni.map(|eni| eni.net.routes);
+    let mut outputs = binder.kernel.outputs.borrow_mut();
+    outputs.insert(OWN_ROUTES.into(), Some(String::new()));
+    outputs.insert(HOST_ROUTES.into(), Some(NAMED_TABLE_ROUTE.into()));
+    drop(outputs);
+    binder.kernel.runs.borrow_mut().clear();
+    let answer = binder.release(&[]).map_err(|error| format!("{error:?}"));
+    let runs = binder.kernel.runs.borrow();
+    let routes = (runs.iter())
+        .filter(|run| run.starts_with("ip route ") && !lists(run))
+        .count();
+    assert_eq!(
+        (
+            recorded,
+            answer,
+            mappings_path(&fixture.state_dir()).exists(),
+            routes,
+            runs.iter().any(|run| run == HOST_ROUTES),
+        ),
+        (Some(vec![]), Ok(()), false, 0, true),
+        "(the recorded routes, the release's answer, the record kept, the route commands, the complete \
+         listing read) behind {runs:?}"
+    );
+}
+
+/// A capture admits a bind by what its route listings hold, and listings
+/// of the one table a host names `all` hold neither the ENI's routes of
+/// another table nor another device's route under a key of the ENI's. A
+/// bind whose IPv4 listings no route shows to be of every table is
+/// refused with `tables`, before any driver write and with no record:
+/// here the ENI's own listing is empty and the complete listing holds the
+/// named table's route. The control lists the same route beside the
+/// local-table entry of the second interface's address, and binds.
+#[test]
+fn a_bind_beside_route_listings_with_no_table_word_is_refused_before_any_driver_write() {
+    let bound = |host: &str| {
+        let (fixture, metadata) = with_secondary();
+        let binder = new_binder(&fixture);
+        let mut outputs = binder.kernel.outputs.borrow_mut();
+        outputs.insert(CAPTURED_ROUTES.into(), Some(String::new()));
+        outputs.insert(HOST_ROUTES.into(), Some(host.to_owned()));
+        drop(outputs);
+        let answer = bind_eni(&binder, None, &metadata)
+            .map(|bound| bound.eni.map(|eni| eni.net.routes))
+            .map_err(|error| format!("{error:?}"));
+        (
+            answer,
+            untouched(&binder),
+            mappings_path(&fixture.state_dir()).exists(),
+        )
+    };
+    assert_eq!(
+        [
+            bound(NAMED_TABLE_ROUTE),
+            bound(&format!("{NAMED_TABLE_ROUTE}{OTHER_LOCAL}")),
+        ],
+        [
+            (Err("Eni(Unverifiable(\"tables\"))".to_owned()), true, false),
+            (Ok(Some(vec![])), false, true),
+        ],
+        "(the bind's answer with the routes it recorded, no driver write, a record) beside the named \
+         table's route alone and beside it with a local-table entry"
     );
 }
 
@@ -1385,10 +1524,11 @@ fn a_failed_bind_s_rollback_restores_beside_another_device_s_route() {
 
     let (fixture, metadata) = with_secondary();
     let binder = new_binder(&fixture);
-    // The bind's captures read the complete listing `captures` times, each with no route of another device.
+    // The bind's captures read the complete listing `captures` times, each with no route of another device
+    // beside the local-table entry of the ENI's address.
     binder.kernel.queued.borrow_mut().insert(
         HOST_ROUTES.into(),
-        std::iter::repeat_n(Some(String::new()), captures).collect(),
+        std::iter::repeat_n(Some(ENS6_LOCAL.to_owned()), captures).collect(),
     );
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(

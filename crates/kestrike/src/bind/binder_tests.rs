@@ -5971,7 +5971,8 @@ fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_o
     let [first, second] = TWO_PREFIX_ROUTES;
     let processes = released_processes_beside(
         &format!("{first}\n10.0.2.0/24 proto 250 scope link\n{second}\n"),
-        "10.0.2.0/24 dev ens7 proto static scope link \n",
+        "10.0.2.0/24 dev ens7 proto static scope link \n\
+         local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n",
     );
     let written: Vec<Vec<&String>> = processes
         .iter()

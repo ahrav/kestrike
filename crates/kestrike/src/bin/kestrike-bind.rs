@@ -27,7 +27,7 @@
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
 //!
-//! For an ENI the host and the deployment must hold five more things,
+//! For an ENI the host and the deployment must hold four more things,
 //! which a release reads and cannot check. The host's `ip` is iproute2 5.5
 //! or newer: from that release its link listing prints each device's
 //! alternative names. From the bind to the release the deployment keeps the
@@ -45,10 +45,19 @@
 //! reads as that alternative name, since `ip` prints the alias's backslash
 //! as it prints its own separator: the release then fails at its `network`
 //! step with the mappings file kept, while the alias stands; the ENI's own
-//! alias fails no release. The host's
-//! table names file names no routing table `all`: a bind and a release ask
-//! `ip` for the routes of `table all`, `ip` looks the word up among the
-//! table names first, and the listings then hold that one table. The
+//! alias fails no release. A bind and a release ask
+//! `ip` for the routes of `table all`, and `ip` looks the word up among the
+//! host's table names before it reads it as every table: where the table
+//! names file names a table `all`, the listings hold that one table, with
+//! no `table` word on any route. A listing of every table prints that word
+//! on each route outside the main table, so a bind and a release take
+//! their IPv4 route listings as of every table only where one route of
+//! them, with no tunnel encapsulation, lists a `table`, as the local-table
+//! routes of an address do. Where none does, a bind refuses with `tables`,
+//! and a release whose mappings file holds a route fails at its `network`
+//! step before any route command, with the mappings file kept: on a host
+//! that names a table `all`, and in a network namespace whose route
+//! listings hold no route outside the main table. The
 //! mappings file holds each
 //! route as a bind wrote it: a route another hand wrote into it, with a
 //! `table` word or a type of service in another spelling than `ip` lists,
