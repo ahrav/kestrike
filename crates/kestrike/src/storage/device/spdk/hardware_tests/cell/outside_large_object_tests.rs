@@ -1,4 +1,4 @@
-//! Probe cases for an object above one extent, and a replay of a recorded request stream. Each large-object run pairs a set count of the workload's small objects with large objects of one size, held either as one key whose record spans several extents or as one key for each extent. A replay takes each request's key and response size from a file, in the file's order.
+//! Probe cases for an object above one extent, and a replay of a recorded request stream. Each large-object run pairs a set count of the workload's small objects with large objects of one size, held either as one key whose record spans several extents or as one key for each extent. A replay takes each request's key and response size from a file, in the file's order. It holds each key whose first response spans at most a set count of extents, as one record under its key.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -8,7 +8,7 @@ use super::ops::{
 };
 use super::outside_full_pool_tests::{Front, Listed};
 use super::outside_probe_tests::{SEED, asked, classes};
-use super::owner::{BUDGET, CHUNK_LEN, GUARD, HEADROOM, Opened, Shape, Storages, open};
+use super::owner::{BUDGET, CHUNK_LEN, ENTRIES, GUARD, HEADROOM, Opened, Shape, Storages, open};
 use super::owner_tests::Scratch;
 use super::shape::Record;
 use super::sim::Sim;
@@ -20,8 +20,8 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::header_bytes;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
-    EXTENT_PAYLOAD, IO_UNIT, MaintainStage, Maintained, Operation, PoolLedger, Storage,
-    StorageCharges, WorkBudget,
+    DomainReport, EXTENT_PAYLOAD, IO_UNIT, MaintainStage, Maintained, Operation, PoolLedger,
+    Storage, StorageCharges, WorkBudget,
 };
 
 /// The shape record of 262,144-byte commands with no command read ahead.
@@ -263,6 +263,9 @@ struct Run<'s> {
     /// The storage clock's reading for the request in hand; 0 while no fill carries a deadline.
     now: u64,
     work: usize,
+    /// The domain's reading in the last maintenance call that examined it, and that call's evictions, its headroom visits and whether it left work.
+    domain: Option<DomainReport>,
+    last: (usize, usize, bool),
 }
 
 struct Flying {
@@ -288,6 +291,8 @@ impl Run<'_> {
         self.window.maintain_nanos += start.elapsed().as_nanos() as u64;
         match maintained {
             Ok(Maintained::Open(report)) => {
+                self.domain = report.domain.or(self.domain);
+                self.last = (report.evicted, report.headroom.visited, report.more_work);
                 self.window.evicted += report.evicted as u64;
                 self.window.hand_visits += report.headroom.visited as u64;
                 self.window.most_visits =
@@ -515,6 +520,7 @@ impl Run<'_> {
             crate::storage::extent::SPAN_LOG.with(|log| std::mem::take(&mut *log.borrow_mut()));
         let breaks: u64 = window.read.iter().map(|laid| laid.breaks).sum();
         let jump: u64 = window.read.iter().map(|laid| laid.jump).sum();
+        let counts = crate::storage::outside_order::take();
         let reading = Reading {
             requests: window.requests,
             whole: window.whole,
@@ -594,7 +600,6 @@ impl Run<'_> {
             ledger.slots.resident,
             ledger.index_drops,
         );
-        let counts = crate::storage::outside_order::take();
         println!(
             "LO {name} order hand_visits={} most_visits={} maintain_nanos={} payload_writes={} adjacent_writes={} write_gap_units={} live_requests={} live_hits={} moves={} promoted={} at_hand={} at_tail={} refused_victims={} once_requests={} once_fills={}",
             window.hand_visits,
@@ -800,6 +805,8 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         last_end: None,
         now: 0,
         work,
+        domain: None,
+        last: (0, 0, false),
     };
     let mut flights = Flights {
         limit: flight,
@@ -1629,16 +1636,20 @@ fn outside_probe_half_of_the_keys_reads_a_recency_orders_hits_and_the_present_or
 const REPLAY_POOLS: [u64; 10] = [
     256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131_072,
 ];
-/// The upper bounds of the unit groups of [`Law::sized`].
-const SIZED: [u64; 7] = [1, 2, 4, 8, 16, 32, 64];
+/// The upper bounds of the unit groups of [`Law::sized`]: the units of one extent by doubling, then 4, 17 and 66 extents and every count above.
+const SIZED: [u64; 11] = [1, 2, 4, 8, 16, 32, 63, 252, 1071, 4158, u64::MAX];
 
-/// Counts of one span of a recorded stream. A key takes the size of its first response in the span, and a key whose record passes one extent is counted in `above` alone.
+/// Counts of one span of a recorded stream. A key takes the size of its first response in the span, and a key whose record passes the replay's cap of extents is counted in `above` and `above_units` alone.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Law {
     lines: u64,
     bytes: u64,
-    /// The keys above one extent, their requests and those requests' bytes.
+    /// The keys above the cap, their requests and those requests' bytes.
     above: (u64, u64, u64),
+    /// The units the requests above the cap would charge.
+    above_units: u64,
+    /// The held keys above one extent, their requests, the units those requests ask for, the units those keys charge, the keys among them asked for once, and the requests among theirs whose response differs in size from the key's first.
+    spanning: (u64, u64, u64, u64, u64, u64),
     /// The requests whose response differs in size from their key's first.
     resized: u64,
     keys: u64,
@@ -1646,13 +1657,13 @@ struct Law {
     request_units: u64,
     /// The keys by their requests in the span (1, 2, 3 to 4, and on by doubling to 65 or more), and the requests of the keys of each group.
     asked: [(u64, u64); BUCKETS],
-    /// The requests by the units their key charges, grouped by [`SIZED`].
-    sized: [u64; 7],
+    /// The requests by the units their key charges, grouped by [`SIZED`], and the units of each group's requests.
+    sized: [(u64, u64); 11],
 }
 
 /// The requests of one span of a recorded stream in file order, each a key and its class index, with the span's counts.
 struct Recorded {
-    requests: Vec<(u64, u8)>,
+    requests: Vec<(u64, u16)>,
     law: Law,
 }
 
@@ -1661,20 +1672,30 @@ fn extent_units(payload: u64) -> u64 {
     (header_bytes(payload, u64::from(CHUNK_LEN)) + payload).div_ceil(IO_UNIT as u64)
 }
 
-/// The units a response of `bytes` charges as one record with the workload's metadata, or `None` for a record above one extent.
-fn units_of(bytes: u64) -> Option<u64> {
+/// The extents and the units a response of `bytes` charges as one record with the workload's metadata: each extent but the last carries a full payload, and the last charges its own header and what is left.
+fn charge_of(bytes: u64) -> (u64, u64) {
     let payload = bytes.saturating_add(METADATA as u64);
-    (payload <= EXTENT_PAYLOAD).then(|| extent_units(payload))
+    let extents = payload.div_ceil(EXTENT_PAYLOAD).max(1);
+    let tail = payload - (extents - 1) * EXTENT_PAYLOAD;
+    let full = extent_units(EXTENT_PAYLOAD);
+    (extents, (extents - 1) * full + extent_units(tail))
 }
 
-/// Reads `count` lines of the file at `path` behind its first `skip` lines. Each line holds a key as a signed decimal and a response size in bytes, with one space between them.
-fn recorded(path: &std::path::Path, skip: u64, count: u64) -> Recorded {
+/// The units a response of `bytes` charges under a cap of `cap` extents, or `None` for a record above the cap. The class index of a held response is its units less one.
+fn units_of(bytes: u64, cap: u64) -> Option<u64> {
+    let (extents, units) = charge_of(bytes);
+    (extents <= cap).then_some(units)
+}
+
+/// Reads `count` lines of the file at `path` behind its first `skip` lines, holding each key whose first response spans at most `cap` extents. Each line holds a key as a signed decimal and a response size in bytes, with one space between them.
+fn recorded(path: &std::path::Path, skip: u64, count: u64, cap: u64) -> Recorded {
     use std::io::BufRead;
     let file = std::fs::File::open(path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
     let lines = std::io::BufReader::with_capacity(1 << 20, file).lines();
     let mut law = Law::default();
     let mut first: HashMap<u64, (u64, u64)> = HashMap::new();
     let mut requests = Vec::new();
+    let one = extent_units(EXTENT_PAYLOAD);
     for (at, line) in lines.enumerate().skip(skip as usize).take(count as usize) {
         let line = line.unwrap_or_else(|error| panic!("line {}: {error}", at + 1));
         let mut words = line.split(' ');
@@ -1690,23 +1711,35 @@ fn recorded(path: &std::path::Path, skip: u64, count: u64) -> Recorded {
         let entry = first.entry(key).or_insert((bytes, 0));
         entry.1 += 1;
         law.resized += u64::from(entry.0 != bytes);
-        let Some(units) = units_of(entry.0) else {
+        let Some(units) = units_of(entry.0, cap) else {
             law.above.1 += 1;
             law.above.2 = law.above.2.saturating_add(bytes);
+            law.above_units += charge_of(entry.0).1;
             continue;
         };
-        requests.push((key, (units - 1) as u8));
+        requests.push((key, u16::try_from(units - 1).expect("a class index")));
         law.request_units += units;
-        law.sized[SIZED.partition_point(|&bound| bound < units)] += 1;
+        let group = &mut law.sized[SIZED.partition_point(|&bound| bound < units)];
+        *group = (group.0 + 1, group.1 + units);
+        if units > one {
+            law.spanning.1 += 1;
+            law.spanning.2 += units;
+            law.spanning.5 += u64::from(entry.0 != bytes);
+        }
     }
     assert_eq!(law.lines, count, "{path:?} behind {skip} lines");
     for &(bytes, asked) in first.values() {
-        let Some(units) = units_of(bytes) else {
+        let Some(units) = units_of(bytes, cap) else {
             law.above.0 += 1;
             continue;
         };
         law.keys += 1;
         law.key_units += units;
+        if units > one {
+            law.spanning.0 += 1;
+            law.spanning.3 += units;
+            law.spanning.4 += u64::from(asked == 1);
+        }
         let group = asked.saturating_sub(1).checked_ilog2();
         let group = group.map_or(0, |bits| bits as usize + 1).min(BUCKETS - 1);
         law.asked[group].0 += 1;
@@ -1742,8 +1775,19 @@ impl Law {
             joined(self.asked.iter().map(|group| group.1)),
             joined((self.asked.iter()).map(|group| format!("{:.5}", share(group.0, self.keys)))),
             joined((self.asked.iter()).map(|group| format!("{:.5}", share(group.1, requests)))),
-            joined(self.sized.iter()),
-            joined((self.sized.iter()).map(|&sized| format!("{:.5}", share(sized, requests)))),
+            joined(self.sized.iter().map(|sized| sized.0)),
+            joined((self.sized.iter()).map(|sized| format!("{:.5}", share(sized.0, requests)))),
+        );
+        println!(
+            "RS {name} law above_units={} sized_units={} spanning_keys={} spanning_requests={} spanning_request_units={} spanning_key_units={} spanning_once_keys={} spanning_resized={}",
+            self.above_units,
+            joined(self.sized.iter().map(|sized| sized.1)),
+            self.spanning.0,
+            self.spanning.1,
+            self.spanning.2,
+            self.spanning.3,
+            self.spanning.4,
+            self.spanning.5,
         );
     }
 }
@@ -1765,6 +1809,14 @@ struct Replay {
     salts: u64,
     /// The idle turns a refused fill is tried again behind, one a refusal; the refusal behind the last gives the fill up.
     waits: u32,
+    /// The most extents a held object spans; 1 holds the objects of one extent alone.
+    cap: u64,
+    /// The allocator's `SPAN_FIT` and `SPAN_FUND` settings, and the extents a fill above one extent places a turn (0 places them in the fill's one call).
+    fit: (u8, bool, u32),
+    /// The refusals the run prints with the domain's reading at each.
+    trace: u64,
+    /// Under the list, whether a key above one extent is filled at its third miss while listed, in place of its second.
+    late: bool,
 }
 
 /// One half of a replay: the requests, the hits (those served from the queue among them), the units asked for and hit, the fills that were placed and their units, the payload bytes written to the device, the refusals the fills took, the fills given up and their units, the placed and the given-up fills above 32 units, the objects that left the queue for the device and those it dropped, and the eviction's victims.
@@ -1785,6 +1837,12 @@ struct Tally {
     promoted: u64,
     dropped: u64,
     evicted: u64,
+    /// The requests for keys above one extent, their hits, the units they ask for and the units hit.
+    spanning: (u64, u64, u64, u64),
+    /// The fills above one extent that were placed, their units, those given up, their units, and the payload bytes that fills above one extent wrote in tries that ended refused.
+    spanning_fills: (u64, u64, u64, u64, u64),
+    /// The ledger's free payload bytes at 100 points of the half: their sum, the readings, the least and the most.
+    free: (u64, u64, u64, u64),
 }
 
 impl Tally {
@@ -1811,21 +1869,43 @@ impl Tally {
             self.dropped,
             self.evicted,
         );
+        println!(
+            "RS {name} {part} spanning requests={} hits={} hit_share={:.5} asked_units={} hit_units={} fills={} fill_units={} unfilled={} unfilled_units={} refused_bytes={} asked_units_all={} hit_units_all={} free_readings={} free_mean_bytes={} free_least_bytes={} free_most_bytes={}",
+            self.spanning.0,
+            self.spanning.1,
+            of(self.spanning.1, self.spanning.0),
+            self.spanning.2,
+            self.spanning.3,
+            self.spanning_fills.0,
+            self.spanning_fills.1,
+            self.spanning_fills.2,
+            self.spanning_fills.3,
+            self.spanning_fills.4,
+            self.asked_units,
+            self.hit_units,
+            self.free.1,
+            self.free.0 / self.free.1.max(1),
+            self.free.2,
+            self.free.3,
+        );
     }
 }
 
-/// The classes of a replay, one for each count of units an extent can charge, and the shape of a pool of `bytes` that holds them at one command an object. The class of `units` units holds the longest body whose record charges that many.
-fn replay_shape(bytes: u64) -> (Vec<Class>, Shape) {
+/// The classes of a replay, one for each count of units a record of at most `cap` extents can charge, and the shape of a pool of `bytes` that holds them at one command an extent. The class of `units` units holds the longest body whose record charges that many: full extents and a last extent of the units left.
+fn replay_shape(bytes: u64, cap: u64) -> (Vec<Class>, Shape) {
     let unit = IO_UNIT as u64;
-    let set: Vec<Class> = (1..=extent_units(EXTENT_PAYLOAD))
+    let one = extent_units(EXTENT_PAYLOAD);
+    let set: Vec<Class> = (1..=cap * one)
         .map(|units| {
-            let mut payload = (units * unit).min(EXTENT_PAYLOAD);
-            while extent_units(payload) > units {
+            let full = (units - 1) / one;
+            let last = units - full * one;
+            let mut payload = (last * unit).min(EXTENT_PAYLOAD);
+            while extent_units(payload) > last {
                 payload -= 1;
             }
             Class {
                 metadata: METADATA,
-                body: payload as usize - METADATA,
+                body: (full * EXTENT_PAYLOAD + payload) as usize - METADATA,
             }
         })
         .collect();
@@ -1841,12 +1921,12 @@ fn replay_shape(bytes: u64) -> (Vec<Class>, Shape) {
 }
 
 /// Feeds every request to a recency sketch and a set of miniature caches at each of `rates`, counted over the later half, and prints each pair's reading against the pools of [`REPLAY_POOLS`].
-fn sketched(name: &str, requests: &[(u64, u8)], rates: &[f64], salts: u64) -> Vec<Pair> {
+fn sketched(name: &str, requests: &[(u64, u16)], rates: &[f64], salts: u64) -> Vec<Pair> {
     BUDGET.with(|budget| budget.set(Some(RAISED)));
     GUARD.with(|guard| guard.set(Some(RAISED)));
     let pools: Vec<u64> = (REPLAY_POOLS.iter())
         .map(|&mib| {
-            let (_, shape) = replay_shape(mib << 20);
+            let (_, shape) = replay_shape(mib << 20, 1);
             let layout = shape.admitted().expect("an admitted layout");
             shape.payload(&layout).expect("a payload") as u64 / IO_UNIT as u64
         })
@@ -1906,17 +1986,23 @@ fn sketched(name: &str, requests: &[(u64, u8)], rates: &[f64], salts: u64) -> Ve
     reads
 }
 
-/// Replays `requests` on an empty pool of `replay.mib` MiB, one request at a time, a get and a fill behind a miss, and returns the tallies of the two halves. A refused fill takes one idle turn and is tried again, `replay.waits` times, and is then given up: its key stays a miss. Under a list, a miss whose key the list holds is filled at once. Any other miss is queued under a queue, and an object that leaves the queue is filled where it was asked for while queued and listed otherwise; with a list and no queue such a miss lists its key and is not filled.
-fn stored(name: &str, replay: &Replay, requests: &[(u64, u8)], law: &Law) -> [Tally; 2] {
+/// Replays `requests` on an empty pool of `replay.mib` MiB, one request at a time, a get and a fill behind a miss, and returns the tallies of the two halves. A refused fill takes one idle turn and is tried again, `replay.waits` times, and is then given up: its key stays a miss. Under a list, a miss whose key the list holds is filled at once. Any other miss is queued under a queue, and an object that leaves the queue is filled where it was asked for while queued and listed otherwise; with a list and no queue such a miss lists its key and is not filled. Under `replay.late` a key above one extent is filled at its third miss while listed. `replay.fit` sets the allocator's span fit and the placing of a fill above one extent over turns.
+fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [Tally; 2] {
     let unit = IO_UNIT as u64;
-    let (set, shape) = replay_shape(replay.mib << 20);
+    let one = extent_units(EXTENT_PAYLOAD);
+    let (set, shape) = replay_shape(replay.mib << 20, replay.cap);
+    // The cell's layout holds an entry for each key and each extent of the largest class. A pool that holds objects above one extent takes the entries its payload can hold: two a key and one for each full extent of the payload.
+    ENTRIES.with(|entries| {
+        entries.set((replay.cap > 1).then(|| 2 * shape.keys + shape.bytes / unit / one));
+    });
     BUDGET.with(|budget| budget.set(Some(RAISED)));
     GUARD.with(|guard| guard.set(Some(RAISED)));
     HEADROOM.with(|marks| marks.set(Some((1, 1))));
     crate::storage::outside_order::set(replay.order.0, replay.order.1);
-    crate::storage::extent::SPAN_FIT.with(|setting| setting.set(0));
-    crate::storage::extent::SPAN_FUND.with(|setting| setting.set(false));
-    TURN_EXTENTS.with(|setting| setting.set(0));
+    crate::storage::extent::SPAN_FIT.with(|setting| setting.set(replay.fit.0));
+    crate::storage::extent::SPAN_FUND.with(|setting| setting.set(replay.fit.1));
+    TURN_EXTENTS.with(|setting| setting.set(replay.fit.2));
+    TURN_WAITS.with(|setting| setting.set(256));
     FILLED.with(|filled| filled.borrow_mut().clear());
     crate::storage::extent::SPAN_LOG.with(|log| std::mem::take(&mut *log.borrow_mut()));
     outside_deadline::set(0, 0, 0);
@@ -1955,11 +2041,16 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u8)], law: &Law) -> [Ta
         last_end: None,
         now: 0,
         work: 1 << 20,
+        domain: None,
+        last: (0, 0, false),
     };
+    let mut traced = 0u64;
     let fit = payload / unit * law.keys.max(1) / law.key_units.max(1);
     let mut front = (replay.admit.0 > 0).then(|| Front::new(payload / 1000 * replay.admit.0));
     let mut listed =
         (replay.admit.1 > 0.0).then(|| Listed::new((fit as f64 * replay.admit.1) as usize));
+    let mut second = (replay.admit.1 > 0.0 && replay.late)
+        .then(|| Listed::new((fit as f64 * replay.admit.1) as usize));
     println!(
         "RS {name} pool payload_bytes={payload} slots={} prefix_units={} fit_keys={fit} queue_bytes={} list_keys={}",
         shape.keys + 1,
@@ -1967,11 +2058,12 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u8)], law: &Law) -> [Ta
         payload / 1000 * replay.admit.0,
         (fit as f64 * replay.admit.1) as usize,
     );
-    let classes: HashMap<u64, u8> = requests.iter().copied().collect();
+    let classes: HashMap<u64, u16> = requests.iter().copied().collect();
     let mut versions = HashMap::new();
     let mut tallies = [Tally::default(); 2];
     let (mut leave, mut gone) = (Vec::new(), Vec::new());
     let (half, tenth) = (requests.len() / 2, (requests.len() / 10).max(1));
+    let sample = (requests.len() / 200).max(1);
     let (mut base, mut last) = (0u64, Tally::default());
     let started = std::time::Instant::now();
     for (at, &(key, class)) in requests.iter().enumerate() {
@@ -1985,6 +2077,11 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u8)], law: &Law) -> [Ta
         let units = u64::from(class) + 1;
         tally.requests += 1;
         tally.asked_units += units;
+        if units > one {
+            tally.spanning.0 += 1;
+            tally.spanning.2 += units;
+            run.window.requests += 1;
+        }
         leave.clear();
         if front.as_mut().is_some_and(|front| front.asked(key)) {
             tally.hits += 1;
@@ -2001,10 +2098,24 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u8)], law: &Law) -> [Ta
                 Outcome::Hit => {
                     tally.hits += 1;
                     tally.hit_units += units;
+                    if units > one {
+                        tally.spanning.1 += 1;
+                        tally.spanning.3 += units;
+                        let (reads, _, peak) = run.take();
+                        run.window.whole += 1;
+                        run.window.read.push(laid(&reads));
+                        run.window.peak = run.window.peak.max(peak);
+                    }
                 }
                 Outcome::Miss => {
+                    let twice = units > one && second.as_mut().is_some_and(|list| list.take(key));
                     let known = listed.as_mut().is_some_and(|list| list.take(key));
                     match (front.as_mut(), listed.as_mut()) {
+                        _ if twice => leave.push(key),
+                        _ if known && units > one && second.is_some() => {
+                            second.as_mut().expect("the second list").list(key);
+                            tally.dropped += 1;
+                        }
                         _ if known => leave.push(key),
                         (Some(queue), list) => {
                             gone.clear();
@@ -2036,18 +2147,31 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u8)], law: &Law) -> [Ta
             };
             let units = u64::from(class) + 1;
             let mut tries = 0u32;
+            let mut lost = 0u64;
             let placed = loop {
-                match run.one(&mut ops, fill) {
+                let outcome = run.one(&mut ops, fill);
+                if outcome == Outcome::Refused && traced < replay.trace {
+                    traced += 1;
+                    println!(
+                        "RS {name} refused at={at} key={key} units={units} try={tries} reasons={:?} maintained={:?} domain={:?}",
+                        run.window.reasons, run.last, run.domain,
+                    );
+                }
+                match outcome {
                     Outcome::Acked => break true,
                     Outcome::Refused if tries == replay.waits => break false,
                     Outcome::Refused => {
                         tries += 1;
                         run.idle(&mut ops);
+                        let (_, writes, _) = run.take();
+                        lost += writes.iter().map(|&(start, end)| end - start).sum::<u64>();
                     }
                     other => panic!("fill {fill:?}: {other:?}"),
                 }
             };
+            crate::storage::extent::SPAN_LOG.with(|log| log.borrow_mut().placed.clear());
             tally.refused += u64::from(tries) + u64::from(!placed);
+            let (_, writes, _) = run.take();
             match placed {
                 true => {
                     tally.fills += 1;
@@ -2058,9 +2182,44 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u8)], law: &Law) -> [Ta
                     tally.unfilled += 1;
                     tally.unfilled_units += units;
                     tally.large.1 += u64::from(units > 32);
+                    lost += writes.iter().map(|&(start, end)| end - start).sum::<u64>();
                 }
             }
-            run.take();
+            if units > one {
+                tally.spanning_fills.4 += lost;
+                match placed {
+                    true => {
+                        tally.spanning_fills.0 += 1;
+                        tally.spanning_fills.1 += units;
+                        run.window.fills += 1;
+                        run.window.parts_filled += 1;
+                        run.window.written.push(laid(&writes));
+                        run.window.refused += u64::from(tries);
+                        run.window.refused_fills += u64::from(tries > 0);
+                        run.window.most_tries = run.window.most_tries.max(tries);
+                    }
+                    false => {
+                        tally.spanning_fills.2 += 1;
+                        tally.spanning_fills.3 += units;
+                    }
+                }
+            }
+        }
+        if (at + 1) % sample == 0 {
+            let ledger = (storage.pool_report())
+                .and_then(|report| report.ledger)
+                .expect("the pool's ledger");
+            let free = ledger.raw.free as u64;
+            let read = &mut tallies[part].free;
+            *read = match read.1 {
+                0 => (free, 1, free, free),
+                _ => (
+                    read.0 + free,
+                    read.1 + 1,
+                    read.2.min(free),
+                    read.3.max(free),
+                ),
+            };
         }
         if (at + 1) % tenth == 0 {
             let mut now = tallies[0];
@@ -2089,14 +2248,19 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u8)], law: &Law) -> [Ta
     tallies[1].written = run.published - base;
     tallies[1].evicted = run.print(name, payload).left.1;
     crate::storage::outside_order::set(0, 20);
+    ENTRIES.with(|entries| entries.set(None));
+    crate::storage::extent::SPAN_FIT.with(|setting| setting.set(0));
+    crate::storage::extent::SPAN_FUND.with(|setting| setting.set(false));
+    TURN_EXTENTS.with(|setting| setting.set(0));
     tallies
 }
 
 /// Reads the span `replay` names, prints its law, feeds the sketches and replays the span on the pool, each where `replay` asks for it.
 fn replayed(replay: &Replay) -> (Law, [Tally; 2], Vec<Pair>) {
-    let Recorded { requests, law } = recorded(&replay.path, replay.skip, replay.requests);
+    let Recorded { requests, law } =
+        recorded(&replay.path, replay.skip, replay.requests, replay.cap);
     let name = format!(
-        "skip={} lines={} mib={} order={} share={} queue={} list={} waits={}",
+        "skip={} lines={} mib={} order={} share={} queue={} list={} waits={} cap={} fit={} fund={} turn={} late={}",
         replay.skip,
         replay.requests,
         replay.mib,
@@ -2105,6 +2269,11 @@ fn replayed(replay: &Replay) -> (Law, [Tally; 2], Vec<Pair>) {
         replay.admit.0,
         replay.admit.1,
         replay.waits,
+        replay.cap,
+        replay.fit.0,
+        replay.fit.1,
+        replay.fit.2,
+        replay.late,
     );
     law.print(&name);
     let reads = match replay.rates.is_empty() {
@@ -2148,6 +2317,14 @@ fn outside_probe_replays_a_recorded_stream() {
             .collect(),
         salts: setting("OUTSIDE_RS_REUSE_SALTS", 3),
         waits: setting("OUTSIDE_RS_WAITS", 8),
+        cap: setting("OUTSIDE_RS_CAP", 1),
+        fit: (
+            setting("OUTSIDE_RS_FIT", 0),
+            setting("OUTSIDE_RS_FUND", false),
+            setting("OUTSIDE_RS_TURN", 0),
+        ),
+        trace: setting("OUTSIDE_RS_TRACE", 0),
+        late: setting("OUTSIDE_RS_LATE", false),
     });
 }
 
@@ -2183,6 +2360,10 @@ fn outside_probe_a_recorded_stream_that_fits_its_pool_fills_each_key_once_and_hi
         rates: vec![1.0],
         salts: 1,
         waits: 8,
+        cap: 1,
+        fit: (0, false, 0),
+        trace: 0,
+        late: false,
     });
     assert_eq!(law.above, (1, rounds, rounds * 300_000), "{law:?}");
     assert_eq!((law.keys, law.resized), (keys, 1), "{law:?}");
@@ -2235,6 +2416,10 @@ fn outside_probe_the_queue_writes_a_recorded_streams_returning_keys_once_and_no_
             rates: Vec::new(),
             salts: 1,
             waits: 8,
+            cap: 1,
+            fit: (0, false, 0),
+            trace: 0,
+            late: false,
         });
         let sum = |of: fn(&Tally) -> u64| halves.iter().map(of).sum::<u64>();
         (
@@ -2271,18 +2456,126 @@ fn outside_probe_the_queue_writes_a_recorded_streams_returning_keys_once_and_no_
 #[test]
 fn outside_probe_a_replays_classes_charge_the_units_of_the_records_header_and_payload() {
     let metadata = METADATA as u64;
-    assert_eq!(units_of(0), Some(1));
-    assert_eq!(units_of(3 * 4096 - 120 - metadata), Some(3));
-    assert_eq!(units_of(3 * 4096 - 120 - metadata + 1), Some(4));
-    assert_eq!(units_of(EXTENT_PAYLOAD - metadata), Some(63));
-    assert_eq!(units_of(EXTENT_PAYLOAD - metadata + 1), None);
-    let (set, shape) = replay_shape(256 << 20);
+    assert_eq!(units_of(0, 1), Some(1));
+    assert_eq!(units_of(3 * 4096 - 120 - metadata, 1), Some(3));
+    assert_eq!(units_of(3 * 4096 - 120 - metadata + 1, 1), Some(4));
+    assert_eq!(units_of(EXTENT_PAYLOAD - metadata, 1), Some(63));
+    assert_eq!(units_of(EXTENT_PAYLOAD - metadata + 1, 1), None);
+    assert_eq!(units_of(EXTENT_PAYLOAD - metadata + 1, 2), Some(64));
+    assert_eq!(units_of(2 * EXTENT_PAYLOAD - metadata, 2), Some(126));
+    assert_eq!(units_of(2 * EXTENT_PAYLOAD - metadata + 1, 2), None);
+    assert_eq!(
+        charge_of(16 * EXTENT_PAYLOAD + 9000 - metadata),
+        (17, 16 * 63 + 3)
+    );
+    let (set, shape) = replay_shape(256 << 20, 1);
     assert_eq!((set.len(), shape.classes.len()), (63, 63));
+    let (set, shape) = replay_shape(256 << 20, 3);
+    assert_eq!((set.len(), shape.classes.len()), (189, 189));
     for (at, class) in set.iter().enumerate() {
         let units = at as u64 + 1;
         let body = class.body as u64;
         assert_eq!(class.metadata, METADATA);
-        assert_eq!(units_of(body), Some(units), "{class:?}");
-        assert_ne!(units_of(body + 1), Some(units), "{class:?}");
+        assert_eq!(units_of(body, 3), Some(units), "{class:?}");
+        assert_ne!(units_of(body + 1, 3), Some(units), "{class:?}");
     }
+}
+
+/// A stream of 30 rounds over 90 keys of one extent, 7 keys of 2 to 16 extents and 3 keys of 20 extents, on a pool that holds every key. Under a cap of 17 extents the replay leaves the 3 keys out and counts them, fills each other key once with the units its record charges, and hits every later request, those for the keys above one extent among them; the span fit holds the same counts. Under the list each held key is filled at its second request, and with the late setting a key above one extent at its third. Under a cap of one extent the replay holds the 90 keys alone.
+#[test]
+fn outside_probe_a_replay_holds_objects_above_one_extent_up_to_its_cap() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let (keys, rounds) = (100u64, 30u64);
+    let spanning = [
+        300_000u64, 600_000, 1_000_000, 2_000_000, 3_000_000, 3_500_000, 4_000_000,
+    ];
+    let bytes = |key: u64| match key {
+        0..90 => (key % 60) * 4096 + 100,
+        90..97 => spanning[key as usize - 90],
+        _ => 5_000_000,
+    };
+    for _ in 0..rounds {
+        for key in 0..keys {
+            writeln!(file, "{key} {}", bytes(key)).expect("a line");
+        }
+    }
+    drop(file);
+    let listed = |cap: u64, fit: u8, list: f64, late: bool| {
+        replayed(&Replay {
+            path: path.clone(),
+            skip: 0,
+            requests: rounds * keys,
+            mib: 256,
+            order: (0, 20),
+            admit: (0, list),
+            rates: Vec::new(),
+            salts: 1,
+            waits: 8,
+            cap,
+            fit: (fit, false, 0),
+            trace: 0,
+            late,
+        })
+    };
+    let run = |cap: u64, fit: u8| listed(cap, fit, 0.0, false);
+    let small = (0..90).map(|key| key % 60 + 1).sum::<u64>();
+    let large = spanning
+        .iter()
+        .map(|&bytes| charge_of(bytes).1)
+        .sum::<u64>();
+    assert_eq!(charge_of(300_000), (2, 63 + 12));
+    assert_eq!(charge_of(4_000_000).0, 16);
+    assert_eq!(charge_of(5_000_000).0, 20);
+    for fit in [0, 3] {
+        let (law, [first, later], _) = run(17, fit);
+        assert_eq!(law.above, (3, 3 * rounds, 3 * rounds * 5_000_000));
+        assert_eq!(law.above_units, 3 * rounds * charge_of(5_000_000).1);
+        assert_eq!((law.keys, law.key_units), (97, small + large), "{law:?}");
+        assert_eq!(
+            law.spanning,
+            (7, 7 * rounds, rounds * large, large, 0, 0),
+            "{law:?}"
+        );
+        let half = rounds * 97 / 2;
+        assert_eq!((first.requests, later.requests), (half, half));
+        assert_eq!((first.fills, first.unfilled), (97, 0), "{first:?}");
+        assert_eq!(first.fill_units, small + large, "{first:?}");
+        assert_eq!(first.written, (small + large) * IO_UNIT as u64, "{first:?}");
+        assert_eq!(first.spanning_fills, (7, large, 0, 0, 0), "{first:?}");
+        assert_eq!(
+            (later.hits, later.fills, later.written),
+            (half, 0, 0),
+            "{later:?}"
+        );
+        assert_eq!(later.hit_units, later.asked_units, "{later:?}");
+        let asked = first.spanning.0 + later.spanning.0;
+        assert_eq!(asked, 7 * rounds);
+        assert_eq!(first.spanning.1 + later.spanning.1, asked - 7);
+        assert_eq!(later.spanning.3, later.spanning.2, "{later:?}");
+        assert!(later.spanning.0 > 0, "{later:?}");
+    }
+    for (late, misses) in [(false, 2), (true, 3)] {
+        let (_, [first, later], _) = listed(17, 0, 1.0, late);
+        assert_eq!(first.fills + later.fills, 97, "{first:?}");
+        assert_eq!(first.spanning_fills.0 + later.spanning_fills.0, 7);
+        assert_eq!(
+            first.spanning.1 + later.spanning.1,
+            7 * (rounds - misses),
+            "{late}"
+        );
+        let hits = first.hits + later.hits;
+        assert_eq!(hits, 90 * (rounds - 2) + 7 * (rounds - misses), "{late}");
+    }
+    let (law, [first, later], _) = run(1, 0);
+    assert_eq!(law.above.0, 10, "{law:?}");
+    assert_eq!((law.keys, law.key_units), (90, small), "{law:?}");
+    assert_eq!(law.spanning, (0, 0, 0, 0, 0, 0), "{law:?}");
+    assert_eq!((first.fills, first.fill_units), (90, small), "{first:?}");
+    assert_eq!(later.spanning, (0, 0, 0, 0), "{later:?}");
+    assert_eq!(first.spanning_fills, (0, 0, 0, 0, 0), "{first:?}");
 }

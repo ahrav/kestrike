@@ -43,6 +43,8 @@ thread_local! {
     pub(super) static UNBOUNDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `HELPERS` sets the recovery helper threads of a plan; `None` keeps the fixture's count.
     pub(super) static HELPERS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// `ENTRIES` sets the entry cap of a layout; `None` selects one entry for each key and each extent of the largest class.
+    pub(super) static ENTRIES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Sets the headroom watermark by the soak's rule: the structural floor of `promises` fills under a retired allowance of `allowance` charges of the largest object, with one free slot kept. The soak takes one promise and one charge.
@@ -253,7 +255,10 @@ impl Shape {
 
     pub(crate) fn layout(&self) -> Result<Layout, String> {
         let extents = (self.largest()? as u64).div_ceil(EXTENT_PAYLOAD) + 1;
-        let cap = (self.keys.checked_mul(extents)).ok_or("keys: the entry cap")?;
+        let cap = match ENTRIES.with(std::cell::Cell::get) {
+            Some(cap) => cap,
+            None => (self.keys.checked_mul(extents)).ok_or("keys: the entry cap")?,
+        };
         let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
         let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
         let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
