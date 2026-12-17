@@ -15,6 +15,7 @@ use super::super::cell::shape::Planner;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
+use super::cell_form;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
     Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, UNHELD,
@@ -29,7 +30,7 @@ pub(super) const TAPE: &str =
 pub(super) const FIRST_US: u64 = 5_000_000;
 pub(super) const STEP_US: u64 = 250;
 
-/// A state directory of the calling case alone, in a root of the case's own that never moves. The root is a directory of mode 0700 that this value makes in the temporary directory, and the state directory is its one child at first: a case that renames the state directory away vacates a name inside that root, which no other user can take, and the drop removes the root, by the root's name, with what stands in it.
+/// A state directory of the calling case alone, in a root of the case's own. The root is a directory that this value makes under a base that `cell_form::scratch_checked` takes: only root and the cases' own user can rename an entry on the way to such a base, so under it the root's name stays the root's and the root never moves. The state directory is the root's one child at first: a case that renames the state directory away vacates a name inside that root, which no other user can take, and the drop removes the root, by the root's name, with what stands in it. Both directories are set to mode 0700 behind their making, whatever a base that hands its group down adds to it.
 pub(super) struct Dir {
     root: PathBuf,
     dir: PathBuf,
@@ -37,12 +38,26 @@ pub(super) struct Dir {
 
 impl Dir {
     pub(super) fn new() -> Self {
-        use std::os::unix::fs::DirBuilderExt;
-        let root = crate::scratch::own_dir(&std::env::temp_dir(), "io2", 0o700);
+        let base = cell_form::scratch_base();
+        Self::rooted(&base).unwrap_or_else(|entry| {
+            let (base, entry) = (base.display(), entry.display());
+            panic!("the cases' base {base} is refused at {entry}")
+        })
+    }
+
+    /// A state directory in a root made under `base`, or the entry at which `cell_form::scratch_checked` refuses `base`, with nothing made under it. A root whose state directory cannot be made is removed again by the drop.
+    fn rooted(base: &Path) -> Result<Self, PathBuf> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let private = || std::fs::Permissions::from_mode(0o700);
+        let base = cell_form::scratch_checked(base)?;
+        let root = crate::scratch::own_dir(&base, "io2", 0o700);
         let dir = root.join("state");
-        let made = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+        let own = Self { root, dir };
+        std::fs::set_permissions(&own.root, private()).expect("the root's mode");
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&own.dir);
         made.expect("the state directory in the case's root");
-        Self { root, dir }
+        std::fs::set_permissions(&own.dir, private()).expect("the state directory's mode");
+        Ok(own)
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -1714,15 +1729,16 @@ fn a_stand_that_states_another_lock_behind_the_admission_s_read_is_cut_ahead_of_
     assert!(before.len() >= 3, "premise: a furnished directory");
 }
 
-/// A case's state directory stands in a root of the case's own, of mode 0700, in the temporary directory, so a case that moves the directory away vacates a name that no other user can take. The drop removes that root by its name: with the state directory moved into another case's root, the first root goes and the moved directory stays where it was put.
+/// A case's state directory stands in a root of the case's own, of mode 0700, under the base the cases' directories are given, which the check of such a base takes, so a case that moves the directory away vacates a name that no other user can take. The drop removes that root by its name: with the state directory moved into another case's root, the first root goes and the moved directory stays where it was put.
 #[test]
 fn a_case_s_state_directory_stands_in_a_root_of_its_own_that_the_drop_removes() {
     use std::os::unix::fs::MetadataExt;
     let (dir, park) = (Dir::new(), Dir::new());
     let state = dir.path().to_owned();
     let root = state.parent().expect("a root").to_owned();
-    let shared = std::env::temp_dir();
-    assert_eq!(root.parent(), Some(shared.as_path()), "the root's place");
+    let base = cell_form::scratch_base();
+    assert_eq!(root.parent(), Some(base.as_path()), "the root's place");
+    assert_eq!(cell_form::scratch_checked(&base), Ok(base.clone()));
     for own in [&root, &state] {
         let meta = std::fs::symlink_metadata(own).unwrap();
         assert!(meta.is_dir() && meta.mode() & 0o7777 == 0o700, "{own:?}");
@@ -1735,6 +1751,57 @@ fn a_case_s_state_directory_stands_in_a_root_of_its_own_that_the_drop_removes() 
     assert!(!root.exists(), "the root is removed with the name vacated");
     let kept = std::fs::read_to_string(moved.join("kept")).unwrap();
     assert_eq!(kept, "the case's\n", "the directory that was moved away");
+}
+
+/// A directory of mode `mode` named `name` in the state directory `own`, for a case that hands it to [`Dir::rooted`] as a base.
+fn moded(own: &Dir, name: &str, mode: u32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let made = own.path().join(name);
+    std::fs::create_dir(&made).unwrap();
+    std::fs::set_permissions(&made, std::fs::Permissions::from_mode(mode)).unwrap();
+    made
+}
+
+/// A case's root is made only under a base on whose way no other user can rename an entry. A base with a write bit for others or for its group, and a private directory under such a base, are refused at the entry the bit stands on, with nothing made under either; a private directory of the case's own is taken, and the root stands in it.
+#[test]
+fn a_base_that_another_user_can_write_is_refused_with_no_root_made_under_it() {
+    let own = Dir::new();
+    let listed = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+    for (name, mode) in [("others", 0o777), ("group", 0o770)] {
+        let open = moded(&own, name, mode);
+        let under = open.join("private");
+        std::fs::create_dir(&under).unwrap();
+        assert_eq!(Dir::rooted(&open).err(), Some(open.clone()), "{name}");
+        let refused = Dir::rooted(&under).err();
+        assert_eq!(
+            refused,
+            Some(open.clone()),
+            "{name}: an entry above the base"
+        );
+        assert_eq!((listed(&open), listed(&under)), (1, 0), "{name}");
+    }
+    let private = moded(&own, "private", 0o700);
+    let Ok(taken) = Dir::rooted(&private) else {
+        panic!("a private base is taken");
+    };
+    let root = taken.path().parent().expect("a root");
+    assert_eq!(root.parent(), Some(private.as_path()), "the root's place");
+    assert_eq!(listed(&private), 1);
+}
+
+/// The root and the state directory hold mode 0700 and no bit more under a base that hands its group down, where a directory is made with the set-group-ID bit of the one it is made in.
+#[test]
+fn a_case_s_two_directories_hold_mode_0700_under_a_base_that_hands_its_group_down() {
+    use std::os::unix::fs::MetadataExt;
+    let own = Dir::new();
+    let handing = moded(&own, "handing", 0o2700);
+    let mode = |dir: &Path| std::fs::symlink_metadata(dir).unwrap().mode() & 0o7777;
+    assert_eq!(mode(&handing), 0o2700, "premise: the base holds the bit");
+    let Ok(under) = Dir::rooted(&handing) else {
+        panic!("a private base is taken");
+    };
+    let root = under.path().parent().expect("a root");
+    assert_eq!((mode(root), mode(under.path())), (0o700, 0o700));
 }
 
 /// A span holds where the pass stood in flight for 95 percent of it or more and released for none of it, and a span of no length holds no share: it is not held, where a span of one microsecond with the pass in flight for that microsecond and released for none is.

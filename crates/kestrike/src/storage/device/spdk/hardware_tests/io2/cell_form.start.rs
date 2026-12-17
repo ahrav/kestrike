@@ -33,3 +33,41 @@ pub(super) fn agreed(of: &Tenures<'_>, admitted: (u64, u64)) -> bool {
     let _ = (of, admitted);
     true
 }
+
+/// The base of the cases' own directories, which this file holds beside the cell's calls since the two trees differ in it as well: the temporary directory in its canonical form where [`scratch_checked`] takes it. The start commit's crate selects no base with a second place to fall back to, so a temporary directory that the rule refuses ends the case here, with the entry it is refused at.
+pub(super) fn scratch_base() -> std::path::PathBuf {
+    let temp = std::env::temp_dir();
+    scratch_checked(&temp).unwrap_or_else(|entry| {
+        let (temp, entry) = (temp.display(), entry.display());
+        panic!("the scratch base {temp} is refused at {entry}")
+    })
+}
+
+/// The canonical form of `base` where only root and the cases' own user can rename an entry on the way to it: each directory from the root of the file system down to that form is owned by root or by that user with no write bit for its group and for others, or is sticky and root's. Where not, the first entry that the rule refuses. The start commit's crate holds no such check, so this form states the rule of the later tree's `scratch::checked` itself: the user is the effective one that `/proc/self/status` states, and every base is refused where the kernel's overflow user could be read as that user or as root.
+pub(super) fn scratch_checked(base: &Path) -> Result<std::path::PathBuf, std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
+    let number = |text: &str| text.trim().parse::<u32>().ok();
+    let (status, overflow) = ("/proc/self/status", "/proc/sys/kernel/overflowuid");
+    let stated = std::fs::read_to_string(status).ok().and_then(|text| {
+        let ids = text.lines().find_map(|line| line.strip_prefix("Uid:"))?;
+        number(ids.split_whitespace().nth(1)?)
+    });
+    let owner = stated.ok_or_else(|| PathBuf::from(status))?;
+    let unmapped = std::fs::read_to_string(overflow).ok();
+    match unmapped.as_deref().and_then(number) {
+        Some(id) if id != owner && id != 0 => {}
+        _ => return Err(PathBuf::from(overflow)),
+    }
+    let canonical = std::fs::canonicalize(base).map_err(|_| base.to_owned())?;
+    let chain: Vec<&Path> = canonical.ancestors().collect();
+    for entry in chain.into_iter().rev() {
+        let meta = std::fs::symlink_metadata(entry).map_err(|_| entry.to_owned())?;
+        let private = (meta.uid() == 0 || meta.uid() == owner) && meta.mode() & 0o022 == 0;
+        let sticky_root = meta.uid() == 0 && meta.mode() & 0o1000 != 0;
+        if !meta.is_dir() || !(private || sticky_root) {
+            return Err(entry.to_owned());
+        }
+    }
+    Ok(canonical)
+}
