@@ -735,6 +735,7 @@ fn recorded(calls: &[children::Call]) -> Vec<Vec<String>> {
 /// The `gh` stand-in prints `BASE_TIP` for the reference of the base branch and `MERGE_BASE` for the
 /// compare of that tip and `HEAD_SHA`, three distinct commit ids, so the body's `git` calls name the
 /// merge base only where the compare took its base from the first answer and they pass on the second.
+/// The body's standard output is its one line for the job's log, which names both ids.
 /// A second run prefixes the body with a shell comment quoting the last `git diff` and substitutes
 /// `$base_tip` for `$merge_base` in that command. Its record names `BASE_TIP` in the last call alone.
 ///
@@ -754,6 +755,11 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     let body = diff_body(&Workflow::read());
     let (result, transcript) = fetch(&body, token);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        result.stdout,
+        format!("base tip {BASE_TIP}, merge base {MERGE_BASE}\n"),
+        "the body's one line for the job's log names both ids"
+    );
     let calls = transcript.complete();
     let expected = diff_calls(MERGE_BASE, HEAD_SHA);
     assert_eq!(

@@ -115,8 +115,8 @@ fn committed_body() -> String {
 /// does, and runs the committed body of the diff step there as `bash --noprofile --norc -eo pipefail
 /// -c <body>`, with the `gh` stand-in first on `PATH` and the step's variables set for an event whose
 /// base commit is `event_base` and whose base ref is `BASE_REF`. The child gets `PATH`, the Git
-/// variables of the history's repository and the step's variables, and no other variable of the test
-/// process.
+/// variables of the history's repository, the step's variables and `HISTORY` for the stand-in, and no
+/// other variable of the test process.
 ///
 /// # Panics
 ///

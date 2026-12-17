@@ -639,17 +639,11 @@ fn a_second_read_of_the_base_or_another_way_to_the_merge_base_is_refused() {
             "git merge-base",
         ),
     ];
-    let planted = further.map(|(line, named)| {
+    for (line, named) in further {
         let body = format!("{read}          {line}\n");
-        (body, format!("{other}: [{named:?}]"))
-    });
-    let edits = planted.each_ref().map(|(body, _)| [(read, body.as_str())]);
-    let rows: Vec<Row> = edits
-        .iter()
-        .zip(&planted)
-        .map(|(edit, (_, said))| (&edit[..], said.as_str()))
-        .collect();
-    refuses(generated_diff, &rows);
+        let said = format!("{other}: [{named:?}]");
+        refuses(generated_diff, &[(&[(read, &body)], &said)]);
+    }
 }
 
 /// GitHub takes a quoted key as the name it spells and matches an input's name without regard to case.
