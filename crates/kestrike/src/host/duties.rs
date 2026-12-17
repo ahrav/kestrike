@@ -206,7 +206,8 @@ pub enum Open {
     /// view's layout admit no log, the first View's layout differs from the warm read's layout, a later View's layout
     /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
     /// active volume, a view record is missing or undecodable, the client withdrew, the chain admits no suffix of the
-    /// tenure, or the owner withdrew.
+    /// tenure, the opening returned `WriteRefused::Layout` or `WriteRefused::Manifest`, or the owner withdrew.
+    /// A suffix step ends the open when it returns `WriteRefused::Tenure` or `WriteRefused::Layout`.
     Stopped,
 }
 
@@ -390,7 +391,7 @@ type Viewed<R> = Result<Read<R>, StoreError>;
 
 pub struct Duties<'l, S, L, P: Platform> {
     /// The gate of the owner's reclaim step, [`Owner::owner_reclaim`], and of the planned transfer, which only test
-    /// builds construct. A transfer job carries it while it runs.
+    /// builds and a build under the lab cfg construct. A transfer job carries it while it runs.
     standby: Option<StandbyGate>,
     lane: Lane<'l, S, L, P>,
     records: Records<'l>,
@@ -1233,6 +1234,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(
                 WriteRefused::Tenure
                 | WriteRefused::Chain
+                | WriteRefused::Layout
+                | WriteRefused::Manifest
                 | WriteRefused::Store(
                     StoreError::Successor(_)
                     | StoreError::Codec(_)
@@ -1354,6 +1357,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// open. A due publication holds a capture start due until a Publish commits; duties with no capture policy
     /// cannot publish, so for them, as for a due handoff, it sets [`Duties::roll_due`]. The flag marks the bound for
     /// duties of every build; the roll then starts only for duties with a capture policy and a roll cap (ROLL-START).
+    /// `WriteRefused::Layout` and `WriteRefused::Tenure` both end job submission for the open.
     fn stepped(
         &mut self,
         possible: PossiblyNamed,
@@ -1372,7 +1376,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.read = Some(read);
             }
             Err(WriteRefused::Store(_)) => self.read = None,
-            Err(WriteRefused::Tenure) => self.open = Open::Stopped,
+            // Later steps reuse the tenure's `PossiblyNamed::layout`, so a `Layout` refusal persists.
+            Err(WriteRefused::Tenure | WriteRefused::Layout) => self.open = Open::Stopped,
             Err(_) => {}
         }
         #[cfg(test)]
@@ -1635,6 +1640,9 @@ pub(super) mod cover_tests;
 #[cfg(test)]
 #[path = "duties_lapse_tests.rs"]
 mod lapse_tests;
+#[cfg(test)]
+#[path = "duties_loss_grant_tests.rs"]
+mod loss_grant_tests;
 #[cfg(test)]
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;

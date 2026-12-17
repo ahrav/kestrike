@@ -59,7 +59,7 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the five cases of the kernel crate's suite
+   own user namespace, so the seven cases of the kernel crate's suite
    that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
    `not run` path held and pass without their bodies.
    The same holds for seven cases of
@@ -205,14 +205,16 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 7, 11,
+   target directory holds none. The steps have deadlines of 8, 15, 8, 11,
    18, 18 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-library.txt`,
    `build-tools-library.txt` and
    `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
    the 325 s that step took behind the steps ahead of it in one target
-   directory, rounded up to whole minutes, and the 18 minutes of each of
+   directory, rounded up to whole minutes, `build-failover`'s 8 minutes
+   are twice its 218 s of the run of 2026-12-11 below, rounded up, and
+   the 18 minutes of each of
    `build-library`, `build-tools-library` and `build` are twice the 532,
    534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
    deadlines sum to
@@ -292,7 +294,7 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 4 minutes and clippy 31. In a run of the lane's lints
+   hung. Check has 3 minutes and clippy 31. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
@@ -327,10 +329,12 @@ Pull requests and pushes to `main` run, in dependency order:
    outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
-   ahead of that step's 5 minutes. The step `tool`'s 2 minutes hold the
+   ahead of that step's 2 minutes. The step `tool`'s 1 minute holds the
    launcher's check of the built tools and the tool's start; the lane's
    `tool took` line on the runner class that runs the job is the figure
-   to judge that deadline by.
+   to judge that deadline by. The census tool's check ahead of `clippy`
+   has 3 minutes for the same check and the start of
+   `classify-atomics --help`.
    The suite runs under a watchdog of 140 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
@@ -830,17 +834,26 @@ when the step's test selection or the nightly pin changes.
   this measurement and on the declaration's review. A heavy harness left at
   weight 1 shows as a memory-high event or a kill in its batch when the
   changed profile runs under the runner's limits. A profile of one batch
-  writes `kani.argv`, `kani.txt` and `kani.exit`; a profile of several
-  writes `kani-N.argv`, `kani-N.txt` and `kani-N.exit` for batch N. The
+  writes `kani.argv`, `kani.txt`, `kani.exit` and `kani.end`; a profile of
+  several writes `kani-N.argv`, `kani-N.txt`, `kani-N.exit` and `kani-N.end`
+  for batch N. The tool `lane-supervise` writes the end file, which states
+  the batch's end apart from the exit the lane's wait returned. Behind an
+  exit of 137 the lane starts `lane-read killed` on that file, which prints
+  what the file states: a file that holds `exit 137` or `signal 9` states
+  the batch's end, and an empty or cut file states none
+  ([The tool lane-supervise](tools.md#the-tool-lane-supervise)). The judge
+  reads the other three files. The
   lane writes `kani-run.json` as the batches run, and
   the tool `judge-kani` credits the profile only when every batch credits
   on its own against that record. A change that adds a Kani harness
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
-  argument omitted and once under it, each with `--export-json`, records
-  both commands and has `bash scripts/tool.sh judge-kani compare` compare the two
-  runs. The
+  argument omitted and, where that run exits with a code outside 125, 129,
+  130, 137 and 143, once under it, each with `--export-json`, records the
+  command and exit code of each run it starts and has
+  `bash scripts/tool.sh judge-kani compare` compare the two runs; the judge
+  refuses a comparison whose first run exited nonzero by that run's code. The
   harness meets the comparison when every check reported under the argument
   appears without it with the same function, category, description, place
   and status, the only checks missing under the argument are unwinding
@@ -1021,12 +1034,18 @@ when the step's test selection or the nightly pin changes.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
-  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`.
-  The command runs as a user who has `rustup` with the pinned stable toolchain, into a directory
-  that user can write. Root makes the empty directory for that user first
-  (`install -d -o <user> -m 0755 /opt/spdk-v25.05.1-asan`), since `build` refuses an absent PREFIX
-  under a parent its user cannot write, as
-  [The tool native-install](tools.md#the-tool-native-install) states. The install's
+  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`
+  under the trust model of
+  [Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): the build runs as
+  one user, into a PREFIX that user owns; under `/opt`, a directory of root, root's one act is
+  `mkdir -m 0755 -- /opt/spdk-v25.05.1-asan` and then
+  `chown -h -- <user> /opt/spdk-v25.05.1-asan`, which makes the empty directory and gives it to
+  that user, and fails on a name that stands; each process of that user is inside the trust boundary; and an install that the
+  account of the runner's jobs must not write is made read-only for that account by the
+  operator's own means once `build` has exited 0, an act of the operator outside `install.sh`.
+  `build` configures under the prefix as spelled, and the record's header digest was
+  taken from an install configured with that prefix, so the command names
+  `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install's
   flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
   the record of a native sanitized install,
@@ -1168,6 +1187,15 @@ when the step's test selection or the nightly pin changes.
   at three workers five at a time on that host under that JDK and Node.js
   v24.22.3, 237 of them in the 22 drain cases, the 24 join cases, which keep
   their state counts with that exit and took 985 case-seconds in that run,
+  the cold fallback's cases, which those runs do not hold: 22 suffix cases,
+  13 preserve cases and 2 join cases, which bring those families to 120, 95
+  and 26 cases and have no measurement here, and the watermark family at its
+  133 cases, which took 1,279 case-seconds at four workers six cases at a
+  time on a 32-vCPU Graviton4 (Neoverse V2) host of its own under Quint
+  0.33.0 and Apalache 0.62.1 with the 32-vCPU host's aarch64 builds of
+  Node.js v24.22.3 and Temurin 21.0.12.1, `watermark-safety` 57 seconds
+  there for 3,659,341 distinct states, where the entries behind this one
+  name the 16-vCPU host again as that host,
   the 225 standbys
   cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
@@ -1239,7 +1267,9 @@ when the step's test selection or the nightly pin changes.
   at eight workers on a 64-core AArch64 development host under JDK 21 and
   Node.js 26: the `watermark-run-timeout-after-other` run, its reachability
   case, `watermark-uncommitted-timeout-is-unwitnessed` and
-  `custody-mutant-FailedRestartReturnsEvery-charged`.
+  `custody-mutant-FailedRestartReturnsEvery-charged`. The watermark
+  family's measurement above covers all 133 of its cases, those among the
+  407 and among the four included, so its seconds overlap both figures.
 - The architecture lanes `isa-x86-64` and `isa-aarch64` require native hosts
   labelled `kestrike-isa-x86-64` and `kestrike-isa-aarch64`. Each lane's
   inventory entry declares its `arch` and the `/proc/cpuinfo` features its
@@ -1981,7 +2011,8 @@ receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `
 manifest's registry rows in its own process, through `registry_rows` of
 `crates/kestrike-tools/src/hardware_lane/registry.rs` and the loaders of
 `crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
-manifest the check admits; behind a
+manifest the check admits. The loaders declare the inventory, so, where a required target names a
+catalog job, the check refuses a catalog that holds a record the catalog's shape rule fails. Behind a
 refusal or a fault of that check the next judgment that reaches the manifest runs the check again.
 The limit of 600 seconds that bounded the check's Python child bounds no step of it; the selector's
 reader bounds each read. A HELD episode verifies only when
@@ -2788,7 +2819,50 @@ source under the measurement cell's test directory
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
 process start there that their read of the source's syntax credits neither to
 a live spawn guard of its function nor to the cache crate's spawner written by
-its whole path. The credit is a read of syntax. The spawner takes the spawn
+its whole path. The credit is a read of syntax. A source whose one item is a
+call of a macro whose path ends in `head_form`, with no outer attribute on the
+call, reads as a source of the items that the call's tokens parse to. The
+reading matches the call by its path's last segment alone: a call that the
+build resolves to another macro of that name, through a plain or glob import, a
+macro outside the directory or a binding file's re-export of another macro
+under that name, reads as items too. Where such a call writes a name between
+its `!` and its tokens and those tokens parse as a file, the scan fails on the
+call, as `head_form! with a name`. Where an unnamed one's tokens parse to a
+file that opens with an inner attribute, as a `//!` line, a `/*! .. */` block
+or `#![...]`, the scan fails on the call, as
+`head_form! with an inner attribute`. It reads the tokens of either call as
+any macro's. Rust refuses a
+name on an item-position call of any macro but `macro_rules!` and an inner
+attribute at the head of an item-position expansion, so the head form's macro
+cannot expand either call. A macro that places its tokens in a module can
+expand the second, and a macro that takes the first among its own call's
+tokens can expand it to any items; the token reading fails, as the reading of
+parsed items does, on the name that follows `fn` inside the braces of an
+`extern` block (a brace group behind `extern`, or behind `extern` and one
+literal), and it lacks the rules that read parsed items alone, as the one that
+fails on a `use` item that imports the name `libc` (`use other::libc;`).
+The head form's `head_form!`, in the
+directory's `binding.rs`, expands to its tokens, and the start form's, in
+`binding_start.rs`, to nothing. The case
+`the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_none`
+holds each of those two files to one match of the token sequences
+`macro_rules ! head_form` and `as head_form` among its tokens at any depth,
+the head form's definition to that one arm and the start form's to its empty
+one. The case
+`the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_depth`
+finds those sequences, a macro call's tokens included, in those two files
+alone among the directory's sources. Both cases read tokens: neither reads
+which macro a call resolves to or what a macro expands its tokens to. A cast
+written `as head_form` counts as a match, and so does either sequence that a
+macro's body or a call's tokens write, as `make!(as head_form)`; a call that
+passes the bare name to a macro whose expansion defines a macro of that name,
+as `make!(head_form)`, writes neither sequence and counts as none. The
+scan and both cases refuse a source whose text, after one optional byte-order
+mark, opens with `#!` and not with `#![`, since rustc can drop such a first
+line as a shebang. A `head_form!` call
+in any other place, under an outer attribute or with
+tokens that fail to parse as a file's items, reads as any macro's tokens. The
+spawner takes the spawn
 guard in its own body and waits on a guard its caller holds, so its caller
 holds none: the scan credits a call expression written
 `crate::exact_child::ExactChild::spawn`,
@@ -2859,7 +2933,18 @@ later in the loop's body, or one in a compound assignment's target, reads by
 its place in the text. The
 cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
-beside the cell's sources. They are cases of the `tools` test executable:
+beside the cell's sources, and those two are the scan's scope. Cases of other
+modules of the library's test process start children with no spawn guard. A
+child that such a case forks outside the guard while a cell case holds a
+ledger open inherits a reference to the ledger's open file description. The
+lock belongs to that description, so the reference keeps the ledger locked
+behind the cell case's close of its descriptor, whether the case took the lock
+ahead of the fork or behind it. The child drops its reference where it
+executes (the descriptor is close-on-exec), closes the descriptor or exits,
+and the lock ends with the last reference. So a cell case that closes a ledger
+and opens it again
+meanwhile reads `the ledger has another writer`. The scan's cases are cases of
+the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
 workflow is enabled. The pre-push hook has no row for them: before pushing a
@@ -4832,18 +4917,52 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
-  `rust-lane.sh kani` and `rust-lane.sh genmc` end with exit 2 and one line
-  on standard error, ahead of their cleanup and of every write, at an
-  `EVIDENCE` that is a symbolic link or holds a `..` step.
+  `rust-lane.sh kani`, `rust-lane.sh genmc`, `rust-lane.sh miri` and
+  `rust-lane.sh sweep`, `rust-lane.sh toolchains`, which a job runs ahead
+  of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
+  word or none behind it end with exit 2 and one line on
+  standard error, ahead of their cleanup, of the default summary path inside
+  `EVIDENCE`, of `mkdir -p` and of every write, at an
+  `EVIDENCE` that is a symbolic link or holds a `..` step; the line names the
+  path as `printf %q` quotes it, and a summary's line names the word behind
+  `summary` where that word holds lowercase letters, digits and hyphens
+  alone.
+  `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
+  published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
+  on a filesystem that supports hard links. Each is created at a staging name
+  that `mktemp -u` gives, by an `O_EXCL` open under the umask 077, so each
+  has the mode 0600; the lane refuses an entry that stands at the staging
+  name ahead of the open, and removes the staging name only while it names
+  the file the lane holds. Where the link of `unheld.txt`
+  or `miri-env.txt` fails, the lane ends with that record's refusal; where
+  the link of `failure.txt` fails, `fail` prints its `::error::` line, its
+  create line on standard error and its summary entry, and writes no
+  `failure.txt`. A `rust-lane.sh summary` whose command fails ends with that
+  command's line on standard error and its exit status, and leaves
+  `failure.txt` as it stands in `EVIDENCE`.
   `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
-  holds a `..` step or a line feed in its name, is the checkout's top, holds
+  holds a `..` step or a line feed in its name, is the checkout's top,
+  stands in a repository's Git directory or common directory, holds
   a file that a repository above it tracks, holds a Git work tree (a `.git`
   entry at any depth) or holds a directory under a record's name; a
   sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
   the directory's physical path for its judge, the tool `judge-quint`.
-  `rust-lane.sh quint join` keeps the value the fold left and ends at an
-  `EVIDENCE` that is a symbolic link.
+  `rust-lane.sh quint join` keeps the value the fold left. It ends ahead of
+  every removal and every write at an `EVIDENCE` that holds a `..` step, is
+  the checkout's top or the top of another Git work tree, stands in a
+  repository's Git directory or common directory, or holds a tracked path at
+  or under an entry the join removes or its judge writes, and it ends at an
+  `EVIDENCE` that is a symbolic link with `failure.txt` replaced through the
+  link. Until those checks pass, a `rust-lane.sh quint` of each kind keeps
+  `EVIDENCE` as it stands: the lane's start makes the directory only behind
+  them, a start that fails ahead of them writes its line to standard error
+  and to a step summary outside `EVIDENCE`, and that start or one a signal
+  ends there leaves `failure.txt` and `exit.txt` as they stand. Every other
+  lane makes `EVIDENCE` at its start, behind the refusals above, and its
+  `fail` and its signal handler write `failure.txt` and `exit.txt` there
+  from then on.
+  [The Quint guide](../../quint/README.md) states each refusal.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `verify-receipts admit` refuses a record with neither as
@@ -5125,7 +5244,41 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `contract-change`, a changed one that no `contract-change` row absent from
   the merge base names; the refusal names the record. A record the merge base
   lacks is new and needs no row, and a change made only on the side of REF is
-  none of the pull request's. The pre-push tool names the base, the pushed
+  none of the pull request's. The comparison holds each record to the
+  catalog's shape rule before it reads the record's `id` or `invariant`. A
+  record of the tree that fails the rule is refused under `malformed-record`
+  with the rule's sentence, beside the same refusal of the catalog's own
+  judgment, and its `invariant` is compared with no earlier text. A merge
+  base whose catalog holds such a record ends the command as a crash,
+  `unreadable verification/obligations.json at <commit>: record <name>: <sentence>`,
+  where the name is the record's `id` as Python's `repr` writes it,
+  `'unit-one'` for the text `unit-one`, `None` for a map without one, or its
+  place in the list, counted from 0, for an item that is no map. A
+  `records` map or text holds no record: each of its keys or code points is
+  an item the rule fails. The tree's judgment refuses each one under
+  `malformed-record` by its place, and a merge base with one ends as that
+  crash for `record 0`; an empty map, an empty text and an empty list hold
+  no item. The rule reads the base's records under the base's own fuzz
+  lanes, the qualified lanes without a `target` in
+  `scripts/test-inventory.json` at the merge base, so a change that retires
+  or renames a fuzz lane leaves its base readable. A merge base that holds
+  the catalog and no inventory names no fuzz lane, and one whose inventory
+  cannot be read as strict JSON ends the command as the crash
+  `unreadable scripts/test-inventory.json at <commit>: <reason>`. A merge
+  base that holds no catalog has no record to compare, and its inventory
+  is not read. The
+  base's read takes each of the two files from a regular file of the merge
+  base's tree, as the one blob its path names: a symbolic link or another
+  entry at either path, a path the tree lists twice or under another object
+  than `git rev-parse <commit>:<path>` names, a listed object that is no
+  blob, and a file
+  the tree lists with more than 1,073,741,824 bytes, end the command as
+  `unreadable <file> at <commit>: <reason>` with no read of the file.
+  `admit` reads the tree's own inventory through the selector's bounded
+  reader and the same strict parse,
+  so an inventory that repeats a member ends `admit` as the crash
+  `unreadable <path>: repeats the member <name>`. The
+  pre-push tool names the base, the pushed
   tip's merge base with `origin/main`, as
   [the pre-push checks](#pre-push-checks) state. A call that names no base
   compares no earlier text and says so. The `Obligation catalog admission`
@@ -5450,9 +5603,20 @@ jobs needs the portable SPDK install at
 `/opt/spdk-v25.05.1-x86-64-v2`, built as `crates/spdk-sys/src/lib.rs`
 describes; the AArch64
 barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
-`crates/spdk-sys/native/install.sh build` makes the install, root first makes the empty directory
-for the build's user, and that user, who has `rustup` with the pinned stable toolchain, runs `build`
-into it. Build native
+`crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it holds to
+[Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): one user runs the
+build into a PREFIX that user owns, at the path the record's install was configured with; root's
+one act is to make that empty directory and give it to the user
+(`mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`, which fails on a name that
+stands); and each process of that user is inside the trust
+boundary. The lanes link whatever stands at that path, and the committed records hold no archive
+digest. Where an account that runs jobs must not write an install, the operator makes it
+read-only for that account by the operator's own means before a registration takes jobs,
+whether `build` made the install or the commands of `crates/spdk-sys/src/lib.rs` by hand; that
+act is the operator's and stands outside `install.sh`. The install under
+`/usr/local` is outside a controlled build: `build` refuses `/usr/local`, which holds other entries, as
+occupied, and that install is made from the SPDK tree as `crates/spdk-sys/src/lib.rs` describes.
+Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
 of an install record's lineage, and the `spdk-sys` build script, the native
 lanes, and the envelope and receipt scripts verify it. Provision the install

@@ -7,7 +7,7 @@
 //! `pidfd_open` returns only once `/proc` shows it as a process descriptor
 //! of that child; a value that module refuses is neither owned nor closed.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
@@ -476,6 +476,9 @@ pub(crate) fn above_stdio(file: File) -> io::Result<File> {
 /// copy at its `exec`. `command` keeps `file` open while it lives.
 /// If the process that called `pass` calls `command.exec()`, the hook
 /// returns `EINVAL` before clearing `FD_CLOEXEC`.
+/// The hook serves a start outside the armed spawn forms and returns a
+/// failed `fcntl` to the standard library. A command for an armed spawn
+/// form carries its files in a [`Passed`].
 pub(crate) fn pass(command: &mut Command, file: std::sync::Arc<File>) {
     let caller = std::process::id();
     // SAFETY: the hook runs in the forked child before exec, where only
@@ -768,50 +771,158 @@ pub(crate) fn child_subreaper() -> io::Result<()> {
 /// group whose ID is its process ID, with a umask of 0o077, and
 /// to receive SIGKILL when the thread that spawns it exits. The launcher
 /// spawns from the process's first thread, whose exit ends the process.
-/// If the parent dies before the parent-death signal request takes effect,
-/// the child exits with [`ORPHANED`] before `exec`.
+/// A child that reads a nonzero parent ID other than its spawner's
+/// exits with [`ORPHANED`] before `exec`: ahead of the hook's calls
+/// where its first read shows it, and whether or not they failed where
+/// a later read does. A child that reads a parent ID of 0 starts no
+/// program: it reports its hook's first failed call, or `ESRCH`.
+/// The standard library's own steps (standard streams, process group,
+/// the caller's hooks, `exec`) report through the library, which aborts
+/// a child whose spawner's descriptors are closed. Before Linux 6.18 a
+/// successful request and a matching parent ID do not show that the
+/// signal will arrive.
+/// A command that holds a working directory of its own is refused.
+/// When a child reports a hook failure, [`Reported::Reaped`] requests a
+/// reap attempt before `spawn_contained` returns its [`Unstarted`], and
+/// [`Reported::Returned`] hands the child back unreaped.
 ///
 /// # Errors
 ///
-/// `spawn_contained` propagates errors from `start_contained` and
-/// `Command::spawn`.
+/// `spawn_contained` propagates each [`Unstarted`] from `start_contained`.
 pub(crate) fn spawn_contained(
-    mut command: Command,
+    command: impl Into<Passed>,
     directory: &std::path::Path,
-) -> io::Result<Child> {
-    command.current_dir(directory);
+    reported: Reported,
+) -> Result<Child, Unstarted> {
+    let directory = c_path(directory)?;
     let armed_by = std::process::id();
-    start_contained(command, armed_by, armed_by, Some(0o077), Start::Spawn)
+    let start = Start::Spawn { armed_by, reported };
+    start_contained(command.into(), Some(directory), Some(0o077), start)
 }
+
+/// The spawner prepares the `chdir` argument before `fork` so child setup
+/// stays allocation-free.
+///
+/// # Errors
+///
+/// `c_path` returns `EINVAL` if `directory` contains a NUL byte.
+fn c_path(directory: &std::path::Path) -> io::Result<CString> {
+    CString::new(directory.as_os_str().as_encoded_bytes())
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
+}
+
+/// Changes the working directory to `directory`, calling again while
+/// `chdir` fails with `EINTR`, [`ENTER_ATTEMPTS`] times at most. The
+/// call runs in a forked child, whose spawner waits for its `exec`.
+fn enter(directory: &CStr) -> io::Result<()> {
+    let mut entered = Ok(());
+    for _ in 0..ENTER_ATTEMPTS {
+        // SAFETY: `directory` is NUL-terminated and outlives the call.
+        entered = result(unsafe { libc::chdir(directory.as_ptr()) });
+        if !matches!(&entered, Err(error) if error.raw_os_error() == Some(libc::EINTR)) {
+            break;
+        }
+    }
+    entered
+}
+
+const ENTER_ATTEMPTS: usize = 8;
 
 /// Sets up `command` to start as the leader of a new process group, with
 /// the signal mask of the thread that spawns it, and to receive SIGKILL
 /// when that thread exits, so the child ends with the process even when
 /// a signal reaches the process's group alone. The caller starts `command`
-/// by this call. If the parent dies before the parent-death signal request
-/// takes effect, the child exits with [`ORPHANED`] before `exec`.
+/// by this call, in `directory` where one is given.
+/// A child that reads a nonzero parent ID other than its spawner's
+/// exits with [`ORPHANED`] before `exec`: ahead of the hook's calls
+/// where its first read shows it, and whether or not they failed where
+/// a later read does. A child that reads a parent ID of 0 starts no
+/// program: it reports its hook's first failed call, or `ESRCH`.
+/// The standard library's own steps (standard streams, process group,
+/// the caller's hooks, `exec`) report through the library, which aborts
+/// a child whose spawner's descriptors are closed. Before Linux 6.18 a
+/// successful request and a matching parent ID do not show that the
+/// signal will arrive.
+/// A command that holds a working directory of its own is refused.
 ///
 /// # Errors
 ///
-/// `spawn_leader` propagates the error from `Command::spawn`.
-pub(crate) fn spawn_leader(command: Command) -> io::Result<Child> {
-    spawn_leader_armed_by(command, std::process::id())
+/// `spawn_leader` propagates each [`Unstarted`] from [`spawn_armed`].
+pub(crate) fn spawn_leader(
+    command: impl Into<Passed>,
+    directory: Option<&std::path::Path>,
+) -> Result<Child, Unstarted> {
+    spawn_leader_armed_by(command.into(), directory, std::process::id())
 }
 
-fn spawn_leader_armed_by(mut command: Command, armed_by: u32) -> io::Result<Child> {
-    command.process_group(0);
-    // SAFETY: the hook runs in the forked child before exec, where only
-    // async-signal-safe calls are sound. `before_exec` calls `prctl`,
-    // `getppid`, `getpid` and `_exit`. These calls are lock-free and
-    // allocation-free, and each `io::Error` stores its error number inline.
+fn spawn_leader_armed_by(
+    command: Passed,
+    directory: Option<&std::path::Path>,
+    armed_by: u32,
+) -> Result<Child, Unstarted> {
+    let directory = directory.map(c_path).transpose()?.map(Entry::Path);
+    led(command, directory, armed_by)
+}
+
+/// `spawn_leader_held` starts `command` as [`spawn_leader`] does, in the
+/// directory that `directory` holds open.
+///
+/// # Errors
+///
+/// `spawn_leader_held` returns `InvalidInput` if `command` specifies its
+/// own working directory.
+pub(crate) fn spawn_leader_held(
+    command: impl Into<Passed>,
+    directory: File,
+) -> Result<Child, Unstarted> {
+    let directory = Some(Entry::Held(directory));
+    led(command.into(), directory, std::process::id())
+}
+
+/// The directory a leader's child enters ahead of its `exec`.
+enum Entry {
+    Path(CString),
+    Held(File),
+}
+
+fn led(mut command: Passed, directory: Option<Entry>, armed_by: u32) -> Result<Child, Unstarted> {
+    command.command.process_group(0);
+    let setup = move || match &directory {
+        None => Ok(()),
+        Some(Entry::Path(path)) => enter(path),
+        Some(Entry::Held(held)) => enter_held(held),
+    };
+    // SAFETY: in the forked child `setup` calls `chdir` on a string the
+    // closure owns, or `fchdir` on a descriptor the closure owns. Each
+    // call is async-signal-safe, takes no lock and allocates nothing,
+    // and `result` builds its error from `errno`.
+    // `parent_id` calls `getppid` alone.
     unsafe {
-        command.pre_exec(move || before_exec(armed_by, armed_by, || Ok(())));
+        spawn_armed(
+            command,
+            armed_by,
+            parent_id,
+            setup,
+            Spawn::Once,
+            Reported::Reaped,
+        )
     }
-    command.spawn()
 }
 
-pub(crate) fn working_directory(command: &mut Command, directory: &std::path::Path) {
-    command.current_dir(directory);
+/// `enter_held` calls `fchdir` again while it fails with `EINTR`,
+/// [`ENTER_ATTEMPTS`] times at most. The call runs in a forked child,
+/// whose spawner waits for its `exec`.
+fn enter_held(directory: &File) -> io::Result<()> {
+    let mut entered = Ok(());
+    for _ in 0..ENTER_ATTEMPTS {
+        // SAFETY: `directory` keeps the descriptor open while `fchdir`
+        // uses its number.
+        entered = result(unsafe { libc::fchdir(directory.as_raw_fd()) });
+        if !matches!(&entered, Err(error) if error.raw_os_error() == Some(libc::EINTR)) {
+            break;
+        }
+    }
+    entered
 }
 
 /// Whether `status` is the end of a process that SIGINT or SIGTERM
@@ -827,19 +938,65 @@ pub(crate) fn interrupted(status: std::process::ExitStatus) -> bool {
 /// runs in the gate itself, so where the gate's parent is another process
 /// than the one this call reads, `exec` returns `ESRCH` to the gate.
 ///
+/// The gate's spawner requested SIGKILL for the gate at the spawner's
+/// death. An `exec` that changes the gate's credentials clears the
+/// request: a set-user-ID or set-group-ID program, or one with file
+/// capabilities. `exec_gated` reads the parent-death signal before it
+/// reads the parent's process ID and starts `command` only where the
+/// signal is SIGKILL. The read shows the signal the gate holds. It shows
+/// neither which process requested the signal nor that the signal will
+/// arrive: the kernel sends it under the exiting parent's credentials
+/// and drops it where that parent may not signal the gate, and before
+/// Linux 6.18 the request races with the parent's exit. The parent a
+/// starting gate reads is its living spawner where the spawner's forked
+/// gate made the request and then read the spawner as its parent, as
+/// [`before_exec_forked`] does, and the spawner may signal the gate.
+///
 /// # Errors
 ///
+/// `exec_gated` returns `PermissionDenied` when the reported parent-death
+/// signal differs from SIGKILL.
 /// `exec_gated` returns only on failure, with the error from
 /// `start_contained` or from `Command::exec`.
 #[must_use]
 pub(crate) fn exec_gated(command: Command) -> io::Error {
+    if let Err(unarmed) = parent_death_kill() {
+        return unarmed;
+    }
     // SAFETY: getppid takes no pointers and returns this process's parent identity.
     let parent = unsafe { libc::getppid() }.cast_unsigned();
-    let armed_by = std::process::id();
-    match start_contained(command, armed_by, parent, Some(0o077), Start::InPlace) {
-        Err(error) => error,
+    let start = Start::InPlace { parent };
+    match start_contained(command.into(), None, Some(0o077), start) {
+        Err(unstarted) => unstarted.error,
         Ok(_) => unreachable!("an exec in place returns only its error"),
     }
+}
+
+/// Checks that the calling process holds SIGKILL as its parent-death
+/// signal, the signal the kernel sends it when the thread that is its
+/// parent exits.
+///
+/// # Errors
+///
+/// `PermissionDenied` for a signal other than SIGKILL, which includes the
+/// 0 of a process with no request and of a `prctl` that returns success
+/// and writes no signal.
+fn parent_death_kill() -> io::Result<()> {
+    let mut signal: libc::c_int = 0;
+    let none: libc::c_ulong = 0;
+    // SAFETY: `PR_GET_PDEATHSIG` writes one `c_int` through the pointer to
+    // `signal`, which outlives the call.
+    result(unsafe { libc::prctl(libc::PR_GET_PDEATHSIG, &raw mut signal, none, none, none) })?;
+    if signal == libc::SIGKILL {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "the gate's parent-death signal reads {signal} where its spawner requested {}",
+            libc::SIGKILL
+        ),
+    ))
 }
 
 /// Starts `command` as [`spawn_contained`] does, with the umask of the
@@ -849,61 +1006,79 @@ pub(crate) fn exec_gated(command: Command) -> io::Error {
 ///
 /// `spawn_hardware` propagates spawn errors.
 pub(crate) fn spawn_hardware(
-    mut command: Command,
+    command: Command,
     directory: &std::path::Path,
-) -> io::Result<Child> {
-    command.current_dir(directory);
+) -> Result<Child, Unstarted> {
+    let directory = c_path(directory)?;
     let armed_by = std::process::id();
-    start_contained(command, armed_by, armed_by, None, Start::Spawn)
+    let start = Start::Spawn {
+        armed_by,
+        reported: Reported::Reaped,
+    };
+    start_contained(command.into(), Some(directory), None, start)
 }
 
 enum Start {
-    Spawn,
-    InPlace,
+    /// A spawn from the process `armed_by`, which the forked child
+    /// expects as its parent.
+    Spawn { armed_by: u32, reported: Reported },
+    /// An `exec` in place of the calling process, which expects `parent`
+    /// as its parent.
+    InPlace { parent: u32 },
 }
 
-/// The process that arms `command` also starts it.
+/// The process that arms `command` also starts it. The hook enters
+/// `directory` where one is given, then empties the signal mask and sets
+/// `umask` where one is given.
 ///
 /// # Errors
 ///
 /// `start_contained` returns the `sigemptyset` error before it changes
 /// `command`.
 fn start_contained(
-    mut command: Command,
-    armed_by: u32,
-    parent: u32,
+    mut command: Passed,
+    directory: Option<CString>,
     umask: Option<libc::mode_t>,
     start: Start,
-) -> io::Result<Child> {
+) -> Result<Child, Unstarted> {
     let mut unblocked = MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: the writable set outlives the call and is initialized by it.
     let unblocked = unsafe {
         result(libc::sigemptyset(unblocked.as_mut_ptr()))?;
         unblocked.assume_init()
     };
-    command.process_group(0);
-    // SAFETY: the hook runs before exec, in the forked child of a `spawn`
-    // and in the calling process of an `exec` in place; in the child only
-    // async-signal-safe calls are sound. The setup calls `pthread_sigmask`
-    // on a signal set the closure owns and `umask`, and `before_exec` calls
-    // `prctl`, `getppid`, `getpid` and `_exit`. These calls are lock-free
-    // and allocation-free, and each `io::Error` stores its error number
-    // inline. The closure captures the set, the optional umask and two
-    // process IDs by value.
-    unsafe {
-        command.pre_exec(move || {
-            before_exec(armed_by, parent, || {
-                mask(libc::SIG_SETMASK, &unblocked)?;
-                if let Some(umask) = umask {
-                    libc::umask(umask);
-                }
-                Ok(())
-            })
-        });
-    }
+    command.command.process_group(0);
+    let setup = move || {
+        if let Some(directory) = &directory {
+            enter(directory)?;
+        }
+        mask(libc::SIG_SETMASK, &unblocked)?;
+        if let Some(umask) = umask {
+            // SAFETY: `umask` takes a mode by value and always succeeds.
+            unsafe { libc::umask(umask) };
+        }
+        Ok(())
+    };
     match start {
-        Start::Spawn => command.spawn(),
-        Start::InPlace => Err(command.exec()),
+        Start::Spawn { armed_by, reported } => {
+            // SAFETY: in the forked child `setup` calls `chdir` on a
+            // string and `pthread_sigmask` on a signal set the closure
+            // owns, and `umask`. Each call is async-signal-safe, takes no
+            // lock and allocates nothing, and `result` builds each error
+            // from an error number. `parent_id` calls `getppid` alone.
+            unsafe { spawn_armed(command, armed_by, parent_id, setup, Spawn::Once, reported) }
+        }
+        Start::InPlace { parent } => {
+            let mut command = command.hooked();
+            // SAFETY: the hook runs in the calling process ahead of its
+            // `exec`. It calls `prctl`, `chdir`, `pthread_sigmask` on a
+            // signal set the closure owns, `umask` and `getppid`, and each
+            // `io::Error` stores its error number inline.
+            unsafe {
+                command.pre_exec(move || before_exec_in_place(parent, &setup));
+            }
+            Err(command.exec().into())
+        }
     }
 }
 
@@ -1019,18 +1194,15 @@ impl Process {
     /// Opens a process descriptor for the gate `child` as [`Process::open`]
     /// does. Where the open fails, cleanup closes the gate's standard
     /// input and attempts to send SIGKILL through `child`. Cleanup polls
-    /// even if `child.kill()` fails. After a poll finds the gate running,
-    /// cleanup stops if `bound` has elapsed; otherwise it requests a sleep
-    /// of `min(poll, remaining)`. The caller holds SIGCHLD at its default
+    /// at `poll` intervals for up to `bound` ([`reaped_within`]) even if
+    /// `child.kill()` fails. The caller holds SIGCHLD at its default
     /// disposition ([`child_exits`]), so the unreaped gate's PID names it
     /// at the signal.
     ///
     /// # Errors
     ///
-    /// `Refused.error` preserves the [`Process::open`] error.
-    /// `Refused.reaped` is false when cleanup finds `bound` elapsed after
-    /// `try_wait()` returns `Ok(None)`, or when `try_wait()` reports an
-    /// error other than `ECHILD`. The caller then retains `child` for
+    /// `Refused.error` preserves the [`Process::open`] error. If
+    /// `Refused.reaped` is false, the caller retains `child` for
     /// [`reap_ended`].
     pub(crate) fn open_or_reap(
         proc: &kept_threads::descriptor::Proc,
@@ -1044,21 +1216,7 @@ impl Process {
         };
         drop(child.stdin.take());
         let _ = child.kill();
-        let begun = std::time::Instant::now();
-        let reaped = loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break true,
-                Ok(None) => {}
-                Err(waited) => break waited.raw_os_error() == Some(libc::ECHILD),
-            }
-            let Some(left) = bound
-                .checked_sub(begun.elapsed())
-                .filter(|left| !left.is_zero())
-            else {
-                break false;
-            };
-            std::thread::sleep(poll.min(left));
-        };
+        let reaped = reaped_within(child, bound, poll);
         Err(Refused { error, reaped })
     }
 
@@ -1225,6 +1383,10 @@ pub(crate) fn descriptor_limit(error: &io::Error) -> bool {
     error.raw_os_error() == Some(libc::EMFILE)
 }
 
+pub(crate) fn no_child(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ECHILD)
+}
+
 pub(crate) const KILL_SIGNAL: u64 = libc::SIGKILL as u64;
 pub(crate) const STOP_SIGNALS: &[u64] = &[TERM_SIGNAL as u64, libc::SIGINT as u64];
 pub(crate) const CPU_SIGNAL: i32 = libc::SIGXCPU;
@@ -1313,8 +1475,8 @@ fn limits(resource: u64) -> io::Result<libc::rlimit> {
         let mut limit = UNWRITTEN;
         // SAFETY: limit is writable storage for one rlimit that outlives the call.
         result(unsafe { libc::getrlimit(queried, &mut limit) })?;
-        #[cfg(test)]
-        tests::scripted_limit(resource, &mut limit);
+        (limit.rlim_cur, limit.rlim_max) =
+            crate::step::limit(resource, (limit.rlim_cur, limit.rlim_max));
         overwritten(limit)
     })
 }
@@ -1336,8 +1498,18 @@ pub(crate) fn searchable(path: &std::path::Path) -> io::Result<()> {
 /// Sets up `command` to start in `directory` with a file size limit of
 /// `file_bytes`, a CPU limit of `cpu_seconds` whose hard limit is one
 /// second above it, and to receive SIGKILL when the thread that spawns it
-/// exits. If the parent dies before the parent-death signal request takes
-/// effect, the child exits with [`ORPHANED`] before `exec`.
+/// exits.
+/// A child that reads a nonzero parent ID other than its spawner's
+/// exits with [`ORPHANED`] before `exec`: ahead of the hook's calls
+/// where its first read shows it, and whether or not they failed where
+/// a later read does. A child that reads a parent ID of 0 starts no
+/// program: it reports its hook's first failed call, or `ESRCH`.
+/// The standard library's own steps (standard streams, process group,
+/// the caller's hooks, `exec`) report through the library, which aborts
+/// a child whose spawner's descriptors are closed. Before Linux 6.18 a
+/// successful request and a matching parent ID do not show that the
+/// signal will arrive.
+/// A command that holds a working directory of its own is refused.
 /// The spawn is step [`crate::step::Step::Spawn`], which runs again while
 /// it fails with `EINTR`.
 ///
@@ -1352,7 +1524,7 @@ pub(crate) fn spawn_gate(
     directory: &std::path::Path,
     file_bytes: u64,
     cpu_seconds: u64,
-) -> io::Result<Child> {
+) -> Result<Child, Unstarted> {
     spawn_gate_armed_by(
         command,
         directory,
@@ -1363,40 +1535,50 @@ pub(crate) fn spawn_gate(
 }
 
 fn spawn_gate_armed_by(
-    mut command: Command,
+    command: Command,
     directory: &std::path::Path,
     file_bytes: u64,
     cpu_seconds: u64,
     armed_by: u32,
-) -> io::Result<Child> {
+) -> Result<Child, Unstarted> {
     let cpu_hard = cpu_seconds
         .checked_add(1)
         .filter(|hard| *hard <= CPU_HARD_MAX && file_bytes <= LIMIT_MAX)
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    command.current_dir(directory);
-    // SAFETY: the hook runs in the forked child before exec, where only
-    // async-signal-safe calls are sound. The setup calls `setrlimit` on
-    // limits that live on the hook's stack, and `before_exec` calls
-    // `prctl`, `getppid`, `getpid` and `_exit`. These calls are lock-free
-    // and allocation-free, and each `io::Error` stores its error number
-    // inline.
+        .ok_or(io::ErrorKind::InvalidInput)
+        .map_err(io::Error::from)?;
+    let directory = c_path(directory)?;
+    let setup = move || {
+        enter(&directory)?;
+        let limit = libc::rlimit {
+            rlim_cur: file_bytes,
+            rlim_max: file_bytes,
+        };
+        // SAFETY: `setrlimit` reads `limit`, which lives on this stack
+        // through the call.
+        result(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) })?;
+        let cpu = libc::rlimit {
+            rlim_cur: cpu_seconds,
+            rlim_max: cpu_hard,
+        };
+        // SAFETY: `setrlimit` reads `cpu`, which lives on this stack
+        // through the call.
+        result(unsafe { libc::setrlimit(libc::RLIMIT_CPU, &cpu) })
+    };
+    // SAFETY: in the forked child `setup` calls `chdir` on a string the
+    // closure owns and `setrlimit` twice on a limit of its own stack.
+    // Each call is async-signal-safe, takes no lock and allocates
+    // nothing, and `result` builds each error from `errno`. `parent_id`
+    // calls `getppid` alone.
     unsafe {
-        command.pre_exec(move || {
-            before_exec(armed_by, armed_by, || {
-                let limit = libc::rlimit {
-                    rlim_cur: file_bytes,
-                    rlim_max: file_bytes,
-                };
-                result(libc::setrlimit(libc::RLIMIT_FSIZE, &limit))?;
-                let cpu = libc::rlimit {
-                    rlim_cur: cpu_seconds,
-                    rlim_max: cpu_hard,
-                };
-                result(libc::setrlimit(libc::RLIMIT_CPU, &cpu))
-            })
-        });
+        spawn_armed(
+            command.into(),
+            armed_by,
+            parent_id,
+            setup,
+            Spawn::Step,
+            Reported::Reaped,
+        )
     }
-    crate::step::call(crate::step::Step::Spawn, || command.spawn())
 }
 
 pub(crate) fn clear_parent_death() -> io::Result<()> {
@@ -1417,37 +1599,501 @@ pub(crate) fn terminate_child(child: &mut std::process::Child) -> io::Result<boo
     }
 }
 
-/// Before `exec`, a forked child exits with `ORPHANED` if its parent PID
-/// differs from the PID of the process that armed and spawned its command.
-/// A program that ran can exit with the same status. The
+/// Before `exec`, a forked child exits with `ORPHANED` if the parent PID
+/// it reads is nonzero and differs from the PID of the process that
+/// armed and spawned its command. A child that reads a parent PID of 0,
+/// a parent outside its PID namespace, starts no program either: it
+/// reports its hook's first failed call through the status pipe, or
+/// `ESRCH` where each call succeeded, which the case
+/// `a_forked_child_that_reads_parent_0_reports_esrch_to_its_spawner`
+/// holds. A program that ran can exit with the same status. The
 /// process that adopts the orphan reaps it and discards the status.
 const ORPHANED: libc::c_int = 127;
 
-/// Asks the kernel to send the calling process SIGKILL when the thread that
-/// is its parent exits, runs `setup` if `prctl` succeeds, and then compares
-/// `getppid()` with the parent the calling process expects.
-///
-/// The process `armed_by` runs the hook itself for an `exec` in place and
-/// expects `parent`. A forked child, whose process ID differs from
-/// `armed_by`, expects `armed_by`. With the expected parent, `before_exec`
-/// returns the `prctl` error if `prctl` fails, or the `setup` result if
-/// `prctl` succeeds. With another parent, the process `armed_by` receives
-/// the first failed call's error or `ESRCH`, and a forked child exits with
-/// [`ORPHANED`] whether `prctl` and `setup` succeeded or failed.
+/// Before `exec`, a forked child exits with `HOOK_FAILED` once it has
+/// written the error number of a failed hook call to its spawner's status
+/// pipe. A program that ran can exit with the same status.
+const HOOK_FAILED: libc::c_int = 126;
+
+/// `status_pipe` returns one spawn's pipe ends in `(read, write)` order. A
+/// successful `exec` closes both descriptors in the child. Both are
+/// numbered above standard error, because a child sets up its standard
+/// streams at descriptors 0 to 2 before its hook runs.
+fn status_pipe() -> io::Result<(File, File)> {
+    let mut ends: [libc::c_int; 2] = [-1; 2];
+    // SAFETY: `pipe2` writes two descriptor numbers to `ends`, which
+    // outlives the call.
+    result(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) })?;
+    let [reader, writer] = ends.map(|end| {
+        if end < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a pipe's creation returned success and wrote no descriptor",
+            ));
+        }
+        // SAFETY: `pipe2` succeeded and wrote `end`, a new descriptor
+        // that this value alone owns.
+        above_stdio(unsafe { File::from_raw_fd(end) })
+    });
+    Ok((reader?, writer?))
+}
+
+/// `hook_error` reads the status pipe without waiting. `None` is a pipe
+/// that holds no byte, at its end or with a write end still open. It
+/// stands for a hook that ended with no report only behind the return
+/// of `Command::spawn`. One whole `libc::c_int` above zero is the error
+/// number a forked child's hook wrote.
 ///
 /// # Errors
 ///
-/// The error of the first failed call: `prctl`, then `setup`. `ESRCH` when
-/// every call succeeded and the process `armed_by` reads another parent
-/// than `parent`.
-fn before_exec(
+/// `hook_error` returns `InvalidData` for a report cut inside an error
+/// number, for a read count above the bytes asked for and for a number
+/// of zero or below, and the error of a failed read.
+fn hook_error(mut status: File) -> io::Result<Option<io::Error>> {
+    use std::io::Read;
+    let mut code = [0; size_of::<libc::c_int>()];
+    let mut held = 0;
+    while held < code.len() {
+        match status.read(&mut code[held..]) {
+            Ok(0) => break,
+            Ok(count) if count > code.len() - held => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "a status read returned {count} bytes for {} asked",
+                        code.len() - held
+                    ),
+                ));
+            }
+            Ok(count) => held += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => return Err(error),
+        }
+    }
+    if held == 0 {
+        return Ok(None);
+    }
+    if held < code.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "a child's status report ends after {held} of {} bytes",
+                code.len()
+            ),
+        ));
+    }
+    let number = libc::c_int::from_ne_bytes(code);
+    if number <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a child's status report holds {number}, which is no error number"),
+        ));
+    }
+    Ok(Some(io::Error::from_raw_os_error(number)))
+}
+
+/// Starts `command` by `Command::spawn`, called as `mode` states, with
+/// [`before_exec_forked`] as its hook. In the forked child the hook
+/// clears the close-on-exec flag of each file `command` carries and then
+/// runs `setup`. The hook reports a failed call through the status pipe:
+/// the child writes the error number and ends by `_exit`, and
+/// `spawn_armed` reads the pipe once `spawn` returns.
+///
+/// The read takes the bytes the pipe holds and waits for no writer: by
+/// the return of `spawn` the child's hook has ended, so an empty pipe
+/// is a child with no report, whether or not another forked process
+/// holds a copy of the write end.
+///
+/// # Safety
+///
+/// `setup` and `parent` run in the forked child of a process with other
+/// threads. Each must make only async-signal-safe calls that take no
+/// lock and allocate nothing, and `setup` must build each error from an
+/// error number.
+///
+/// # Errors
+///
+/// `spawn_armed` returns `InvalidInput`, ahead of the pipe, for a command
+/// that holds a working directory of its own: a spawn form's argument is
+/// the one source of the directory.
+/// `spawn_armed` returns pipe creation or `spawn` errors with no child.
+/// For a child whose hook call failed, and for a pipe read that fails or
+/// ends inside an error number, it returns that error once [`ended`] has
+/// run, with the child where [`ended`] left it unreaped.
+unsafe fn spawn_armed(
+    command: Passed,
     armed_by: u32,
-    parent: u32,
-    setup: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
+    parent: fn() -> libc::pid_t,
+    setup: impl Fn() -> io::Result<()> + Send + Sync + 'static,
+    mode: Spawn,
+    reported: Reported,
+) -> Result<Child, Unstarted> {
+    if let Ok(mut kept) = UNREAPED.try_lock() {
+        reap_ended(&mut kept);
+    }
+    let Passed { mut command, files } = command;
+    if command.get_current_dir().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a command for a spawn form holds a working directory of its own",
+        )
+        .into());
+    }
+    let (status, report) = status_pipe()?;
+    let number = report.as_raw_fd();
+    let setup = move || {
+        for file in &files {
+            // SAFETY: F_SETFD takes integers and touches no memory. The
+            // closure owns `file`, so its descriptor is open in the
+            // forked child.
+            result(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) })?;
+        }
+        setup()
+    };
+    // SAFETY: the hook runs in the forked child before exec. The
+    // caller's contract covers `parent` and its `setup`, and the closure
+    // above adds `fcntl` on descriptors it owns. `report` stays open
+    // until the last `spawn` returns, so `number` names the pipe's write
+    // end in each child `spawn` forks.
+    unsafe {
+        command.pre_exec(move || {
+            before_exec_forked(armed_by, number, parent, &setup);
+            Ok(())
+        });
+    }
+    let spawned = match mode {
+        Spawn::Once => command.spawn(),
+        Spawn::Step => crate::step::call(crate::step::Step::Spawn, || command.spawn()),
+    };
+    drop(report);
+    let child = spawned?;
+    let (error, whole) = match hook_error(status) {
+        Ok(None) => return Ok(child),
+        Ok(Some(error)) => (error, true),
+        Err(error) => (error, false),
+    };
+    let unreaped = ended(child, whole && reported == Reported::Reaped);
+    Err(Unstarted { error, unreaped })
+}
+
+/// The time a failed spawn's cleanup polls for its killed child's exit.
+const REAP_BOUND: Duration = Duration::from_secs(5);
+const REAP_POLL: Duration = Duration::from_millis(1);
+
+/// `Reported` selects how [`spawn_armed`] handles a child that reports a
+/// hook failure. The child ends before its `exec`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reported {
+    /// `spawn_armed` polls for the child's exit for at most
+    /// [`REAP_BOUND`], for a holder that waits on the child alone.
+    Reaped,
+    /// `spawn_armed` returns the child unreaped, for a holder that
+    /// drains the child's process group. A hook that the command
+    /// registered before the arming hook can fork a member of the group,
+    /// and the unreaped child reserves the group's ID.
+    Returned,
+}
+
+/// Closes `child`'s standard input, so a gate that waits for its go byte
+/// reads the end of its input, and tries to send SIGKILL to `child`'s
+/// process group and to `child` while the unreaped `child` reserves the
+/// group's ID. Neither signal's result is kept.
+///
+/// A `reported` child wrote its hook's failure and ends ahead of its
+/// `exec`: `ended` polls for its exit for at most [`REAP_BOUND`] and
+/// returns it only when that reap neither succeeded nor failed with
+/// `ECHILD`. A child with no whole report may have run its program, so
+/// `ended` returns it unreaped: the leader's reap is the last hold on
+/// the group's ID, and the holder's own cleanup decides when to give it
+/// up.
+fn ended(mut child: Child, reported: bool) -> Option<Child> {
+    drop(child.stdin.take());
+    let _ = kill_group(child.id());
+    let _ = child.kill();
+    if reported && reaped(&mut child) {
+        return None;
+    }
+    Some(child)
+}
+
+/// Whether a poll of at most [`REAP_BOUND`] reaped `child` or found it
+/// no child of this process.
+fn reaped(child: &mut Child) -> bool {
+    reaped_within(child, REAP_BOUND, REAP_POLL)
+}
+
+/// Whether [`reap_within`] reaped `child` or found it no child of this
+/// process, which `ECHILD` reports.
+pub(crate) fn reaped_within(child: &mut Child, bound: Duration, poll: Duration) -> bool {
+    match reap_within(child, bound, poll) {
+        Ok(status) => status.is_some(),
+        Err(waited) => waited.raw_os_error() == Some(libc::ECHILD),
+    }
+}
+
+pub(crate) fn close_streams(child: &mut Child) {
+    drop((child.stdin.take(), child.stdout.take(), child.stderr.take()));
+}
+
+/// Keeps `child` for the reap a later [`spawn_armed`] call makes.
+/// `retain` releases this process's pipe endpoints before storing
+/// `child` for reaping.
+pub(crate) fn retain(mut child: Child) {
+    close_streams(&mut child);
+    UNREAPED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(child);
+}
+
+/// Sleeps for `duration` on the monotonic clock in one call, which
+/// returns early when a signal interrupts it.
+///
+/// # Errors
+///
+/// `pause` returns the error of a refused `clock_nanosleep`.
+fn pause(duration: Duration) -> io::Result<()> {
+    let request = libc::timespec {
+        tv_sec: libc::time_t::try_from(duration.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_nsec: libc::c_long::from(duration.subsec_nanos()),
+    };
+    // SAFETY: `clock_nanosleep` reads `request`, which outlives the call,
+    // and a null remainder asks for none.
+    let code = unsafe {
+        libc::clock_nanosleep(
+            libc::CLOCK_MONOTONIC,
+            0,
+            &raw const request,
+            std::ptr::null_mut(),
+        )
+    };
+    match code {
+        0 | libc::EINTR => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code)),
+    }
+}
+
+/// Polls `child` until `try_wait` returns its status or an error, or
+/// until a poll that began with `bound` spent finds it running. The
+/// clock is read ahead of each poll, so a `bound` of zero still reaps a
+/// child that has ended, and a child that ends inside `bound` is reaped
+/// by the poll behind it. Each [`pause`] asks for `min(poll, remaining)`.
+/// A refused pause ends the bound: one more poll follows it. A poll
+/// whose `try_wait` fails with `EINTR` reads as a running child.
+///
+/// # Errors
+///
+/// `reap_within` returns each other `try_wait` error.
+pub(crate) fn reap_within(
+    child: &mut Child,
+    bound: Duration,
+    poll: Duration,
+) -> io::Result<Option<std::process::ExitStatus>> {
+    let begun = std::time::Instant::now();
+    let mut refused = false;
+    loop {
+        let last = refused || begun.elapsed() >= bound;
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+        if last {
+            return Ok(None);
+        }
+        let left = bound.saturating_sub(begun.elapsed());
+        if !left.is_zero() {
+            refused = pause(poll.min(left)).is_err();
+        }
+    }
+}
+
+/// How [`spawn_armed`] calls `Command::spawn`.
+#[derive(Clone, Copy)]
+enum Spawn {
+    Once,
+    /// As step [`crate::step::Step::Spawn`], which calls again while the
+    /// spawn fails with `EINTR`.
+    Step,
+}
+
+/// A command and the files the process it starts holds across its
+/// `exec`, each at the number this process holds it at. An armed spawn
+/// form clears each file's close-on-exec flag in the forked child, behind
+/// the parent-death request, so a refused `fcntl` reports through the
+/// status pipe. This process's descriptors keep the flag. The value
+/// keeps each file open while it lives.
+pub(crate) struct Passed {
+    command: Command,
+    files: Vec<std::sync::Arc<File>>,
+}
+
+impl Passed {
+    /// Adds `file` to those the started process keeps across its `exec`.
+    pub(crate) fn carry(&mut self, file: std::sync::Arc<File>) {
+        self.files.push(file);
+    }
+
+    /// The command for a start outside the armed spawn forms, with one
+    /// [`pass`] hook for each carried file.
+    pub(crate) fn hooked(self) -> Command {
+        let Self { mut command, files } = self;
+        for file in files {
+            pass(&mut command, file);
+        }
+        command
+    }
+
+    /// Starts the [`Passed::hooked`] command by `Command::spawn`. This
+    /// method stands ahead of `Command::spawn`, so a spawn of a `Passed`
+    /// outside the armed forms keeps its files.
+    pub(crate) fn spawn(self) -> io::Result<Child> {
+        self.hooked().spawn()
+    }
+}
+
+impl From<Command> for Passed {
+    fn from(command: Command) -> Self {
+        Self {
+            command,
+            files: Vec::new(),
+        }
+    }
+}
+
+/// The settings of the command. Each returns the `Passed`, so a chain of
+/// them ends in a spawn form or in [`Passed::spawn`], which keep the
+/// carried files.
+impl Passed {
+    pub(crate) fn arg(&mut self, arg: impl AsRef<std::ffi::OsStr>) -> &mut Self {
+        self.command.arg(arg);
+        self
+    }
+
+    pub(crate) fn args<S: AsRef<std::ffi::OsStr>>(
+        &mut self,
+        args: impl IntoIterator<Item = S>,
+    ) -> &mut Self {
+        self.command.args(args);
+        self
+    }
+
+    pub(crate) fn env(
+        &mut self,
+        key: impl AsRef<std::ffi::OsStr>,
+        value: impl AsRef<std::ffi::OsStr>,
+    ) -> &mut Self {
+        self.command.env(key, value);
+        self
+    }
+
+    pub(crate) fn env_remove(&mut self, key: impl AsRef<std::ffi::OsStr>) -> &mut Self {
+        self.command.env_remove(key);
+        self
+    }
+
+    pub(crate) fn env_clear(&mut self) -> &mut Self {
+        self.command.env_clear();
+        self
+    }
+
+    pub(crate) fn stdin(&mut self, stream: impl Into<std::process::Stdio>) -> &mut Self {
+        self.command.stdin(stream);
+        self
+    }
+
+    pub(crate) fn stdout(&mut self, stream: impl Into<std::process::Stdio>) -> &mut Self {
+        self.command.stdout(stream);
+        self
+    }
+
+    pub(crate) fn stderr(&mut self, stream: impl Into<std::process::Stdio>) -> &mut Self {
+        self.command.stderr(stream);
+        self
+    }
+}
+
+/// Why a spawn form returned no child to supervise.
+#[derive(Debug)]
+pub(crate) struct Unstarted {
+    /// The error of the failed call: one ahead of the spawn, the spawn,
+    /// a hook call the child reported, or the status read.
+    pub(crate) error: io::Error,
+    /// The spawned child where [`ended`] left it unreaped: a child that
+    /// may have run its program, or one whose reap stayed unconfirmed.
+    /// [`ended`] tried to send SIGKILL to it and to its group and kept
+    /// neither result, so it may still run. The holder owns its reap and
+    /// the cleanup of its group. `None` is a spawn that made no child, or
+    /// a child that reported its hook's failure and was reaped.
+    pub(crate) unreaped: Option<Child>,
+}
+
+impl From<io::Error> for Unstarted {
+    fn from(error: io::Error) -> Self {
+        Self {
+            error,
+            unreaped: None,
+        }
+    }
+}
+
+impl Unstarted {
+    /// Polls for an unreaped child's exit for at most [`REAP_BOUND`],
+    /// [`retain`]s a child still unreaped then, and returns the error.
+    /// `retained` releases this process's pipe endpoints before the
+    /// poll, so a child blocked on a full pipe can end within it.
+    pub(crate) fn retained(self) -> io::Error {
+        if let Some(mut child) = self.unreaped {
+            close_streams(&mut child);
+            if !reaped(&mut child) {
+                retain(child);
+            }
+        }
+        self.error
+    }
+}
+
+/// The children [`retain`] keeps. Each [`spawn_armed`] call reaps those
+/// that have ended.
+static UNREAPED: std::sync::Mutex<Vec<Child>> = std::sync::Mutex::new(Vec::new());
+
+fn parent_id() -> libc::pid_t {
+    // SAFETY: getppid takes no pointers and returns the current parent identity.
+    unsafe { libc::getppid() }
+}
+
+/// What the parent PID a forked child reads shows of its parent.
+#[derive(Debug, PartialEq, Eq)]
+enum Parent {
+    /// The process that armed and spawned the command.
+    Spawner,
+    /// A process outside the child's PID namespace, alive or gone, which
+    /// reads as 0.
+    Outside,
+    /// Another process of the child's PID namespace.
+    Adopter,
+}
+
+fn parent_read(observed: libc::pid_t, armed_by: u32) -> Parent {
+    match observed {
+        0 => Parent::Outside,
+        observed if observed.cast_unsigned() == armed_by => Parent::Spawner,
+        _ => Parent::Adopter,
+    }
+}
+
+/// Asks the kernel to send the calling process SIGKILL when the thread
+/// that is its parent exits, and runs `setup` if `prctl` succeeds.
+///
+/// # Errors
+///
+/// The error of the first failed call: `prctl`, then `setup`.
+fn arm(setup: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let none: libc::c_ulong = 0;
     // SAFETY: this prctl option takes integer arguments and touches kernel process state.
-    let armed = result(unsafe {
+    result(unsafe {
         libc::prctl(
             libc::PR_SET_PDEATHSIG,
             libc::SIGKILL as libc::c_ulong,
@@ -1455,24 +2101,87 @@ fn before_exec(
             none,
             none,
         )
-    });
-    let ready = armed.and_then(|()| setup());
-    // SAFETY: getpid takes no pointers and returns the calling process's identity.
-    let in_place = unsafe { libc::getpid() }.cast_unsigned() == armed_by;
-    let expected = if in_place { parent } else { armed_by };
+    })?;
+    setup()
+}
+
+/// `before_exec_in_place` [`arm`]s the process and compares `getppid()`
+/// with `parent`.
+///
+/// # Errors
+///
+/// `before_exec_in_place` returns the error of [`arm`], or `ESRCH` when
+/// `arm` succeeded and `getppid()` differs from `parent`.
+fn before_exec_in_place(parent: u32, setup: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let ready = arm(setup);
     // SAFETY: getppid takes no pointers and returns the current parent identity.
-    if unsafe { libc::getppid() }.cast_unsigned() == expected {
+    if unsafe { libc::getppid() }.cast_unsigned() == parent {
         return ready;
     }
-    if in_place {
-        return ready.and(Err(io::Error::from_raw_os_error(libc::ESRCH)));
+    ready.and(Err(io::Error::from_raw_os_error(libc::ESRCH)))
+}
+
+/// `before_exec_forked` requests the parent-death signal and then reads
+/// the child's parent PID through `parent` twice: ahead of `setup` and
+/// behind it. A nonzero PID other than `armed_by`, the process that armed
+/// and spawned the command, ends the child with [`ORPHANED`] at either
+/// read: at the first with none of `setup`'s calls made, at the second
+/// whether `setup` succeeded or failed.
+/// A PID of 0 is a parent outside the child's PID namespace: the child
+/// reports the error of `arm`, or `ESRCH` when `arm` succeeded. The case
+/// `a_forked_child_that_reads_parent_0_reports_esrch_to_its_spawner`
+/// drives this comparison with a PID of 0. When `arm` failed under
+/// `armed_by`, the child writes the error number to `report`, the write
+/// end of the spawner's status pipe, and exits with [`HOOK_FAILED`], as
+/// it does for the report of a PID of 0. Otherwise
+/// `before_exec_forked` returns and the child goes on to its `exec`.
+///
+/// The child inherits the status pipe's read end at `fork`.
+///
+/// # Safety
+///
+/// The caller is a forked child ahead of its `exec`, and `report` names
+/// the write end of its spawner's status pipe. `parent` and `setup` make
+/// only async-signal-safe calls.
+unsafe fn before_exec_forked(
+    armed_by: u32,
+    report: libc::c_int,
+    parent: fn() -> libc::pid_t,
+    setup: impl FnOnce() -> io::Result<()>,
+) {
+    let ready = arm(|| match parent_read(parent(), armed_by) {
+        Parent::Spawner => setup(),
+        Parent::Outside => setup().and(Err(io::Error::from_raw_os_error(libc::ESRCH))),
+        // SAFETY: as at the exit below. The request for the signal
+        // stands, and the child's parent is already an adopter, so
+        // the child makes none of `setup`'s calls.
+        Parent::Adopter => unsafe { libc::_exit(ORPHANED) },
+    });
+    let ready = match parent_read(parent(), armed_by) {
+        Parent::Spawner => ready,
+        Parent::Outside => ready.and(Err(io::Error::from_raw_os_error(libc::ESRCH))),
+        // SAFETY: the calling process is a forked child of the process
+        // that armed the command, and its parent PID differs from
+        // `armed_by`. `_exit` terminates the child directly in the
+        // kernel, bypassing the parent image's destructors and exit
+        // handlers, and closes the child's descriptors.
+        Parent::Adopter => unsafe { libc::_exit(ORPHANED) },
+    };
+    let Err(error) = ready else {
+        return;
+    };
+    let code = error
+        .raw_os_error()
+        .filter(|code| *code > 0)
+        .unwrap_or(libc::EINVAL)
+        .to_ne_bytes();
+    // SAFETY: `write` reads the bytes of `code`, which outlives the call,
+    // and `_exit` terminates this forked child directly in the kernel,
+    // bypassing the parent image's destructors and exit handlers.
+    unsafe {
+        libc::write(report, code.as_ptr().cast(), code.len());
+        libc::_exit(HOOK_FAILED)
     }
-    // SAFETY: the calling process is a forked child of the process that
-    // armed the command, and its parent PID differs from `armed_by`. `_exit`
-    // terminates the child directly in the kernel, bypassing the parent
-    // image's destructors and exit handlers, and closes the child's
-    // descriptors. The standard library reports hook errors to the parent.
-    unsafe { libc::_exit(ORPHANED) }
 }
 
 /// Checks that the descriptor lies on the unified cgroup filesystem.
@@ -1612,7 +2321,7 @@ pub(crate) mod tests {
             .expect("the child's output is read")
     }
 
-    fn code(spawned: io::Result<Child>) -> Option<i32> {
+    fn code(spawned: Result<Child, super::Unstarted>) -> Option<i32> {
         let child = spawned.expect("the hook returns no error to its parent");
         ended(child).status.code()
     }
@@ -1636,8 +2345,12 @@ pub(crate) mod tests {
         let _processes = processes();
         let root = Path::new("/");
         let codes = [
-            code(super::spawn_contained(exits_7(), root)),
-            code(super::spawn_leader(exits_7())),
+            code(super::spawn_contained(
+                exits_7(),
+                root,
+                super::Reported::Reaped,
+            )),
+            code(super::spawn_leader(exits_7(), None)),
             code(super::spawn_hardware(exits_7(), root)),
             code(super::spawn_gate(exits_7(), root, 1 << 20, 5)),
         ];
@@ -1665,6 +2378,7 @@ pub(crate) mod tests {
         assert_eq!(std::thread::current().name(), Some(ID));
         if crate::store::fixture::is_child_alone(ID) {
             child::report(&child::entered(ID));
+            parent_death_kills();
             let mut program = Command::new("/bin/sh");
             program.args(["-c", "echo gate $$; exit 7"]);
             panic!("{}", super::exec_gated(program));
@@ -1688,11 +2402,13 @@ pub(crate) mod tests {
     fn a_contained_child_that_reads_another_parent_exits_before_its_exec() {
         let _processes = processes();
         let spawned = super::start_contained(
-            exits_7(),
-            ABOVE_EVERY_PID,
-            ABOVE_EVERY_PID,
+            exits_7().into(),
+            None,
             Some(0o077),
-            super::Start::Spawn,
+            super::Start::Spawn {
+                armed_by: ABOVE_EVERY_PID,
+                reported: super::Reported::Reaped,
+            },
         );
         assert_eq!(code(spawned), Some(127));
     }
@@ -1700,7 +2416,7 @@ pub(crate) mod tests {
     #[test]
     fn a_led_child_that_reads_another_parent_exits_before_its_exec() {
         let _processes = processes();
-        let spawned = super::spawn_leader_armed_by(exits_7(), ABOVE_EVERY_PID);
+        let spawned = super::spawn_leader_armed_by(exits_7().into(), None, ABOVE_EVERY_PID);
         assert_eq!(code(spawned), Some(127));
     }
 
@@ -1720,13 +2436,15 @@ pub(crate) mod tests {
             return;
         }
         let refused = super::start_contained(
-            Command::new("/bin/true"),
-            std::process::id(),
-            ABOVE_EVERY_PID,
+            Command::new("/bin/true").into(),
+            None,
             Some(0o077),
-            super::Start::InPlace,
+            super::Start::InPlace {
+                parent: ABOVE_EVERY_PID,
+            },
         )
-        .unwrap_err();
+        .unwrap_err()
+        .error;
         assert_eq!(refused.raw_os_error(), Some(libc::ESRCH));
     }
 
@@ -1738,7 +2456,7 @@ pub(crate) mod tests {
             return;
         }
         let mut entered = false;
-        let failed = super::before_exec(std::process::id(), ABOVE_EVERY_PID, || {
+        let failed = super::before_exec_in_place(ABOVE_EVERY_PID, || {
             entered = true;
             Err(io::Error::from_raw_os_error(libc::EPERM))
         })
@@ -1879,11 +2597,12 @@ pub(crate) mod tests {
     }
 
     /// The kernel admits one listener among a thread's filters, so one
-    /// filter reports every system call of `calls` to `answer`.
+    /// filter reports every system call of `calls` to `answer`. Returns
+    /// the listener's descriptor number.
     pub(crate) fn answered_each(
         calls: &[libc::c_long],
         mut answer: impl FnMut(&libc::seccomp_data) -> Option<i64> + Send + 'static,
-    ) {
+    ) -> libc::c_int {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         let (given, taken) = std::sync::mpsc::channel::<OwnedFd>();
         std::thread::spawn(move || {
@@ -1943,7 +2662,9 @@ pub(crate) mod tests {
         // SAFETY: `seccomp` returned `listener`, a new descriptor that
         // this value alone owns.
         let listener = unsafe { OwnedFd::from_raw_fd(listener) };
+        let number = listener.as_raw_fd();
         given.send(listener).expect("premise: the thread waits");
+        number
     }
 
     fn enters(id: &str) -> bool {
@@ -2903,19 +3624,6 @@ pub(crate) mod tests {
         );
     }
 
-    thread_local! {
-        static LIMITS: std::cell::RefCell<Vec<(u64, (u64, u64))>> =
-            const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    pub(super) fn scripted_limit(resource: u64, limit: &mut libc::rlimit) {
-        LIMITS.with_borrow(|pairs| {
-            if let Some(&(_, (soft, hard))) = pairs.iter().find(|pair| pair.0 == resource) {
-                (limit.rlim_cur, limit.rlim_max) = (soft, hard);
-            }
-        });
-    }
-
     #[test]
     fn a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone() {
         const ID: &str = "sys::tests::\
@@ -2932,10 +3640,13 @@ pub(crate) mod tests {
                 0
             })
         });
-        LIMITS.with_borrow_mut(|pairs| {
-            pairs.push((libc::RLIMIT_CPU as u64, (11, 10)));
-            pairs.push((libc::RLIMIT_FSIZE as u64, (33, 32)));
-        });
+        crate::step::install(Some(crate::step::Script {
+            limits: vec![
+                (libc::RLIMIT_CPU as u64, (11, 10)),
+                (libc::RLIMIT_FSIZE as u64, (33, 32)),
+            ],
+            ..crate::step::Script::default()
+        }));
         let code = |error: io::Error| error.raw_os_error();
         let read = (
             super::dispatch_limits(1, 1).map_err(code),
@@ -2944,6 +3655,7 @@ pub(crate) mod tests {
             super::controller_file_limit().map_err(code),
             setters.load(std::sync::atomic::Ordering::SeqCst),
         );
+        crate::step::install(None);
         assert_eq!(
             read,
             (Ok(()), Ok(10), Ok(32), Err(Some(libc::EIO)), 0),
@@ -2951,6 +3663,47 @@ pub(crate) mod tests {
              controller's file limit and the count of calls that set a limit, where each \
              query's pair is replaced by a soft limit of 11 above a hard CPU limit of 10 and \
              a soft limit of 33 above a hard file limit of 32"
+        );
+    }
+
+    /// `limits` returns the scripted soft and hard limits for a resource
+    /// the script lists and the measured pair for any other resource. It
+    /// checks the scripted pair as it checks a query's output: a scripted
+    /// pair equal to `UNWRITTEN` fails with `EIO`.
+    #[test]
+    fn a_scripted_pair_replaces_both_limits_ahead_of_the_check_of_the_query_s_output() {
+        let pair = |resource: u64| {
+            let limit = super::limits(resource).map_err(|error| error.raw_os_error());
+            limit.map(|limit| (limit.rlim_cur, limit.rlim_max))
+        };
+        let (cpu, files, open) = (
+            libc::RLIMIT_CPU as u64,
+            libc::RLIMIT_FSIZE as u64,
+            libc::RLIMIT_NOFILE as u64,
+        );
+        let measured = (pair(files), pair(open));
+        let (Ok((soft, hard)), Ok(unscripted)) = measured else {
+            panic!("premise: the file size and descriptor limits are measured: {measured:?}");
+        };
+        assert!(
+            soft != 5 && hard != 32,
+            "premise: the measured file size limits differ from the scripted ones"
+        );
+        crate::step::install(Some(crate::step::Script {
+            limits: vec![
+                (files, (5, 32)),
+                (cpu, (super::UNWRITTEN.rlim_cur, super::UNWRITTEN.rlim_max)),
+            ],
+            ..crate::step::Script::default()
+        }));
+        let read = (pair(files), pair(cpu), pair(open));
+        crate::step::install(None);
+        assert_eq!(
+            read,
+            (Ok((5, 32)), Err(Some(libc::EIO)), Ok(unscripted)),
+            "the file size limits scripted as 5 and 32, the CPU limits scripted as the pair \
+             a query's storage holds ahead of the call, and the descriptor limits the \
+             script leaves out"
         );
     }
 
@@ -3097,8 +3850,75 @@ pub(crate) mod tests {
         if !enters(ID) {
             return;
         }
+        parent_death_kills();
         let failed = super::exec_gated(Command::new("/nonexistent/program"));
         assert_eq!(failed.kind(), io::ErrorKind::NotFound);
+    }
+
+    /// The kernel sends SIGKILL to the calling process when its parent
+    /// thread exits.
+    fn parent_death_kills() {
+        let none: libc::c_ulong = 0;
+        // SAFETY: this `prctl` option takes its arguments by value.
+        let requested = unsafe {
+            libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                none,
+                none,
+                none,
+            )
+        };
+        assert_eq!(requested, 0, "premise: {}", io::Error::last_os_error());
+    }
+
+    #[test]
+    fn a_gate_whose_parent_death_signal_is_cleared_starts_no_program() {
+        const ID: &str =
+            "sys::tests::a_gate_whose_parent_death_signal_is_cleared_starts_no_program";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        parent_death_kills();
+        super::clear_parent_death().expect("premise: the request clears");
+        let refused = super::exec_gated(Command::new("/bin/true"));
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+        let told = "parent-death signal reads 0";
+        assert!(refused.to_string().contains(told), "{refused}");
+    }
+
+    /// The listener returns `EPERM` on the first `PR_GET_PDEATHSIG` call.
+    /// On the second, it reports success and leaves the output unchanged.
+    #[test]
+    fn a_gate_whose_parent_death_signal_stays_unread_starts_no_program() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const ID: &str =
+            "sys::tests::a_gate_whose_parent_death_signal_stays_unread_starts_no_program";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        parent_death_kills();
+        let reads = std::sync::Arc::new(AtomicUsize::new(0));
+        let read = std::sync::Arc::clone(&reads);
+        answered(libc::SYS_prctl, move |data| {
+            (data.args[0] == libc::PR_GET_PDEATHSIG as u64).then(|| {
+                match read.fetch_add(1, Ordering::SeqCst) {
+                    0 => -i64::from(libc::EPERM),
+                    _ => 0,
+                }
+            })
+        });
+        let failed = super::exec_gated(Command::new("/bin/true"));
+        assert_eq!(failed.raw_os_error(), Some(libc::EPERM), "{failed}");
+        let unwritten = super::exec_gated(Command::new("/bin/true"));
+        assert_eq!(
+            unwritten.kind(),
+            io::ErrorKind::PermissionDenied,
+            "{unwritten}"
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -3125,26 +3945,1014 @@ pub(crate) mod tests {
         let orphan = super::spawn_gate_armed_by(exits_7(), root, 1 << 20, 5, ABOVE_EVERY_PID);
         assert_eq!(code(orphan), Some(127));
         let refused = super::spawn_gate_armed_by(exits_7(), root, 1 << 20, 5, std::process::id())
-            .unwrap_err();
+            .unwrap_err()
+            .error;
         assert_eq!(refused.raw_os_error(), Some(libc::EPERM));
+    }
+
+    /// The listener's answer to a call that sets the file size limit:
+    /// `EPERM`.
+    fn file_limit_refusal(data: &libc::seccomp_data) -> Option<i64> {
+        (data.args[1] == libc::RLIMIT_FSIZE as u64 && data.args[2] != 0)
+            .then_some(-i64::from(libc::EPERM))
+    }
+
+    fn any_child(flags: libc::c_int) -> Result<(libc::pid_t, libc::c_int), Option<i32>> {
+        waited(-1, flags)
+    }
+
+    fn waited(
+        child: libc::pid_t,
+        flags: libc::c_int,
+    ) -> Result<(libc::pid_t, libc::c_int), Option<i32>> {
+        let mut status = 0;
+        // SAFETY: `waitpid` writes the status through the pointer to
+        // `status`, which outlives the call.
+        match unsafe { libc::waitpid(child, &raw mut status, flags) } {
+            -1 => Err(io::Error::last_os_error().raw_os_error()),
+            child => Ok((child, status)),
+        }
+    }
+
+    pub(crate) fn retained() -> Vec<u32> {
+        let kept = super::UNREAPED.lock().unwrap();
+        kept.iter().map(Child::id).collect()
+    }
+
+    pub(crate) fn forks_a_group_member(command: &mut Command, note: libc::c_int) {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(move || match libc::fork() {
+                -1 => Err(io::Error::last_os_error()),
+                0 => {
+                    let above = super::Word::from(libc::STDERR_FILENO) + 1;
+                    super::raw(libc::SYS_close_range, [above, u32::MAX.into(), 0, 0, 0, 0]);
+                    libc::alarm(40);
+                    loop {
+                        libc::pause();
+                    }
+                }
+                _ => {
+                    let group = libc::getpid().to_ne_bytes();
+                    libc::write(note, group.as_ptr().cast(), group.len());
+                    Ok(())
+                }
+            });
+        }
+    }
+
+    fn writer() -> Command {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "while echo full; do :; done"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        command
+    }
+
+    #[test]
+    fn a_child_whose_limit_is_refused_returns_the_error_to_its_living_spawner_and_is_reaped() {
+        const ID: &str = "sys::tests::\
+            a_child_whose_limit_is_refused_returns_the_error_to_its_living_spawner_and_is_reaped";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        answered(libc::SYS_prlimit64, file_limit_refusal);
+        let root = Path::new("/");
+        let refused = super::spawn_gate_armed_by(exits_7(), root, 1 << 20, 5, std::process::id())
+            .unwrap_err()
+            .error;
+        assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
+        assert_eq!(
+            any_child(libc::WNOHANG),
+            Err(Some(libc::ECHILD)),
+            "the spawner's children behind the refused spawn"
+        );
+    }
+
+    /// When `refusal` selects a child call, the listener holds the call
+    /// while a signal handler on the spawning thread closes the spawner's
+    /// descriptors above standard error, keeping the listener open,
+    /// as the spawner's exit closes them ahead of the child's change of
+    /// parent. The handler waits for the child and keeps the spawning
+    /// thread alive, so the child's parent stays the spawner and its
+    /// parent-death signal stays unsent.
+    fn ended_behind_closed_descriptors(
+        call: libc::c_long,
+        refusal: fn(&libc::seccomp_data) -> Option<i64>,
+        spawn: fn() -> Result<Child, super::Unstarted>,
+    ) -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        use std::sync::atomic::{AtomicI32, Ordering};
+        static SPAWNER: AtomicI32 = AtomicI32::new(0);
+        static LISTENER: AtomicI32 = AtomicI32::new(-1);
+        static CLOSED: AtomicI32 = AtomicI32::new(0);
+        static REAPED: AtomicI32 = AtomicI32::new(0);
+        static STATUS: AtomicI32 = AtomicI32::new(0);
+        extern "C" fn lose_descriptors(_signal: libc::c_int) {
+            let listener = super::Word::from(LISTENER.load(Ordering::SeqCst));
+            let mut closed = 1;
+            for (first, last) in [(3, listener - 1), (listener + 1, u32::MAX.into())] {
+                // SAFETY: `close_range` takes its arguments by value. The
+                // case runs alone in its process, and the thread this
+                // handler interrupted, the one user of the descriptors
+                // it closes, stays inside the handler.
+                let failed = first <= last
+                    && unsafe { super::raw(libc::SYS_close_range, [first, last, 0, 0, 0, 0]) } != 0;
+                if failed {
+                    closed = -1;
+                }
+            }
+            CLOSED.store(closed, Ordering::SeqCst);
+            let mut status = 0;
+            // SAFETY: `waitpid` writes the status through the pointer to
+            // `status`, which outlives the call.
+            let reaped = unsafe { libc::waitpid(-1, &raw mut status, 0) };
+            STATUS.store(status, Ordering::SeqCst);
+            REAPED.store(reaped, Ordering::SeqCst);
+            loop {
+                // SAFETY: `pause` takes no arguments.
+                unsafe { libc::pause() };
+            }
+        }
+        let spawner = std::thread::spawn(move || {
+            SPAWNER.store(super::this_thread(), Ordering::SeqCst);
+            // SAFETY: an all-zero `sigaction` is valid, and the handler
+            // calls `close_range`, `waitpid` and `pause` and stores to
+            // atomics, which are async-signal-safe.
+            let installed = unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = lose_descriptors as extern "C" fn(libc::c_int) as usize;
+                libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut())
+            };
+            assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+            let listener = answered_each(&[call], move |data| {
+                let refusal = refusal(data)?;
+                let spawner = SPAWNER.load(Ordering::SeqCst);
+                let sent = super::interrupt_thread(spawner, libc::SIGUSR1);
+                let deadline = Instant::now() + CHILD_DEADLINE;
+                while sent.is_ok()
+                    && CLOSED.load(Ordering::SeqCst) == 0
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Some(refusal)
+            });
+            LISTENER.store(listener, Ordering::SeqCst);
+            spawn()
+                .map(|child| child.id())
+                .map_err(|unstarted| unstarted.error.to_string())
+        });
+        let deadline = Instant::now() + CHILD_DEADLINE;
+        while REAPED.load(Ordering::SeqCst) == 0
+            && !spawner.is_finished()
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            !spawner.is_finished(),
+            "premise: the handler keeps the spawning thread: the spawn returned {:?}",
+            spawner.join()
+        );
+        let closed = CLOSED.load(Ordering::SeqCst);
+        assert_eq!(closed, 1, "premise: both ranges of descriptors close");
+        let reaped = REAPED.load(Ordering::SeqCst);
+        assert!(reaped > 0, "premise: the wait returns the child: {reaped}");
+        std::process::ExitStatus::from_raw(STATUS.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_child_whose_limit_is_refused_behind_its_spawner_s_closed_descriptors_exits_126() {
+        const ID: &str = "sys::tests::\
+            a_child_whose_limit_is_refused_behind_its_spawner_s_closed_descriptors_exits_126";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let ended =
+            ended_behind_closed_descriptors(libc::SYS_prlimit64, file_limit_refusal, || {
+                let root = Path::new("/");
+                super::spawn_gate_armed_by(exits_7(), root, 1 << 20, 5, std::process::id())
+            });
+        assert_eq!(ended.code(), Some(126), "the child ended with {ended}");
+    }
+
+    fn flag_refusal(data: &libc::seccomp_data) -> Option<i64> {
+        (data.args[1] == libc::F_SETFD as u64 && data.args[2] == 0)
+            .then_some(-i64::from(libc::EPERM))
+    }
+
+    fn carrying_null() -> super::Passed {
+        let mut command = super::Passed::from(exits_7());
+        command.carry(std::sync::Arc::new(File::open("/dev/null").unwrap()));
+        command
+    }
+
+    #[test]
+    fn a_child_whose_carried_file_is_refused_returns_the_error_to_its_living_spawner() {
+        const ID: &str = "sys::tests::\
+            a_child_whose_carried_file_is_refused_returns_the_error_to_its_living_spawner";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        answered(libc::SYS_fcntl, flag_refusal);
+        let refused = super::spawn_leader(carrying_null(), None).unwrap_err();
+        assert_eq!(
+            refused.error.raw_os_error(),
+            Some(libc::EPERM),
+            "{refused:?}"
+        );
+        assert!(refused.unreaped.is_none(), "{refused:?}");
+        assert_eq!(
+            any_child(libc::WNOHANG),
+            Err(Some(libc::ECHILD)),
+            "the spawner's children behind the refused spawn"
+        );
+    }
+
+    #[test]
+    fn a_child_whose_carried_file_is_refused_behind_its_spawner_s_closed_descriptors_exits_126() {
+        const ID: &str = "sys::tests::\
+            a_child_whose_carried_file_is_refused_behind_its_spawner_s_closed_descriptors_exits_126";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let ended = ended_behind_closed_descriptors(libc::SYS_fcntl, flag_refusal, || {
+            super::spawn_leader(carrying_null(), None)
+        });
+        assert_eq!(ended.code(), Some(126), "the child ended with {ended}");
+    }
+
+    #[test]
+    fn a_carried_file_reaches_the_child_and_keeps_this_process_s_flag() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        let _processes = processes();
+        let file = std::sync::Arc::new(File::open("/bin/true").unwrap());
+        let number = file.as_raw_fd();
+        let opened = file.metadata().unwrap();
+        let opened = format!("{}:{}", opened.dev(), opened.ino());
+        let holds = || {
+            let mut command = quiet("/bin/sh");
+            command.arg("-c").arg(format!(
+                "test \"$(stat -L -c %d:%i /proc/self/fd/{number})\" = {opened}"
+            ));
+            super::Passed::from(command)
+        };
+        let root = Path::new("/");
+        assert_eq!(code(super::spawn_leader(holds(), None)), Some(1));
+        assert_eq!(
+            code(super::spawn_contained(
+                holds(),
+                root,
+                super::Reported::Reaped
+            )),
+            Some(1)
+        );
+        let mut led = holds();
+        led.carry(std::sync::Arc::clone(&file));
+        assert_eq!(code(super::spawn_leader(led, None)), Some(0));
+        let mut contained = holds();
+        contained.carry(std::sync::Arc::clone(&file));
+        assert_eq!(
+            code(super::spawn_contained(
+                contained,
+                root,
+                super::Reported::Reaped
+            )),
+            Some(0)
+        );
+        assert_eq!(code(holds().spawn().map_err(Into::into)), Some(1));
+        let mut hooked = holds();
+        hooked.carry(std::sync::Arc::clone(&file));
+        assert_eq!(code(hooked.spawn().map_err(Into::into)), Some(0));
+        // SAFETY: F_GETFD takes integers and touches no memory.
+        let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+        assert_eq!(flags, libc::FD_CLOEXEC, "this process's flag");
+    }
+
+    #[test]
+    fn a_spawn_whose_status_read_fails_kills_and_reaps_its_child() {
+        const ID: &str = "sys::tests::a_spawn_whose_status_read_fails_kills_and_reaps_its_child";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let width = u64::try_from(size_of::<libc::c_int>()).unwrap();
+        let answer = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let given = std::sync::Arc::clone(&answer);
+        answered(libc::SYS_read, move |data| {
+            (data.args[2] == width).then(|| given.load(std::sync::atomic::Ordering::SeqCst))
+        });
+        let unread = Some(libc::EIO);
+        for (count, code) in [(-i64::from(libc::EIO), unread), (4, None), (8, None)] {
+            answer.store(count, std::sync::atomic::Ordering::SeqCst);
+            let mut sleeper = quiet("/bin/sleep");
+            sleeper.arg("600");
+            let began = Instant::now();
+            let refused = super::spawn_leader(sleeper, None).unwrap_err();
+            assert!(refused.unreaped.is_some(), "{count}: {refused:?}");
+            let refused = refused.retained();
+            assert_eq!(refused.raw_os_error(), code, "{count}: {refused}");
+            if code.is_none() {
+                assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{count}");
+            }
+            assert_eq!(
+                any_child(libc::WNOHANG),
+                Err(Some(libc::ECHILD)),
+                "the spawner's children behind a status read answered with {count}"
+            );
+            assert!(began.elapsed() < CHILD_DEADLINE, "{:?}", began.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_forked_child_that_reads_parent_0_reports_esrch_to_its_spawner() {
+        let _processes = processes();
+        let own = std::process::id();
+        assert_eq!(super::parent_read(0, own), super::Parent::Outside);
+        assert_eq!(super::parent_read(1, own), super::Parent::Adopter);
+        assert_eq!(
+            super::parent_read(own.cast_signed(), own),
+            super::Parent::Spawner
+        );
+        let spawn = |parent: fn() -> libc::pid_t, setup: fn() -> io::Result<()>| {
+            // SAFETY: each `parent` and `setup` of this case returns a
+            // constant or calls `getppid` alone.
+            unsafe {
+                super::spawn_armed(
+                    exits_7().into(),
+                    own,
+                    parent,
+                    setup,
+                    super::Spawn::Once,
+                    super::Reported::Reaped,
+                )
+            }
+        };
+        let outside = spawn(|| 0, || Ok(())).unwrap_err();
+        assert_eq!(
+            outside.error.raw_os_error(),
+            Some(libc::ESRCH),
+            "{outside:?}"
+        );
+        assert!(outside.unreaped.is_none(), "{outside:?}");
+        let failed = spawn(|| 0, || Err(io::Error::from_raw_os_error(libc::EPERM))).unwrap_err();
+        assert_eq!(failed.error.raw_os_error(), Some(libc::EPERM), "{failed:?}");
+        assert_eq!(code(spawn(|| 1, || Ok(()))), Some(127));
+        assert_eq!(code(spawn(super::parent_id, || Ok(()))), Some(7));
+    }
+
+    #[test]
+    fn a_forked_child_whose_first_parent_read_is_0_starts_no_program() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static READS: AtomicU32 = AtomicU32::new(0);
+        fn outside_then_spawner() -> libc::pid_t {
+            match READS.fetch_add(1, Ordering::SeqCst) {
+                0 => 0,
+                _ => super::parent_id(),
+            }
+        }
+        let _processes = processes();
+        let own = std::process::id();
+        let spawn = |setup: fn() -> io::Result<()>| {
+            // SAFETY: `outside_then_spawner` adds to an atomic and calls
+            // `getppid`, and each `setup` of this case returns a constant.
+            let spawned = unsafe {
+                super::spawn_armed(
+                    exits_7().into(),
+                    own,
+                    outside_then_spawner,
+                    setup,
+                    super::Spawn::Once,
+                    super::Reported::Reaped,
+                )
+            };
+            match spawned {
+                Ok(child) => Err(ended(child).status.code()),
+                Err(refused) => Ok((refused.error.raw_os_error(), refused.unreaped.is_none())),
+            }
+        };
+        assert_eq!(
+            spawn(|| Ok(())),
+            Ok((Some(libc::ESRCH), true)),
+            "a child that reads a parent of 0 and then its spawner runs its program"
+        );
+        assert_eq!(
+            spawn(|| Err(io::Error::from_raw_os_error(libc::EPERM))),
+            Ok((Some(libc::EPERM), true)),
+            "the child's failed setup call comes ahead of ESRCH"
+        );
+        assert_eq!(
+            READS.load(Ordering::SeqCst),
+            0,
+            "premise: each child counts its own reads from 0"
+        );
+    }
+
+    #[test]
+    fn an_orphan_whose_change_of_directory_fails_exits_before_its_exec() {
+        let _processes = processes();
+        let absent = Path::new("/nonexistent/directory");
+        let contained = super::start_contained(
+            exits_7().into(),
+            Some(super::c_path(absent).unwrap()),
+            Some(0o077),
+            super::Start::Spawn {
+                armed_by: ABOVE_EVERY_PID,
+                reported: super::Reported::Reaped,
+            },
+        );
+        let led = super::spawn_leader_armed_by(exits_7().into(), Some(absent), ABOVE_EVERY_PID);
+        let gated = super::spawn_gate_armed_by(exits_7(), absent, 1 << 20, 5, ABOVE_EVERY_PID);
+        assert_eq!([code(contained), code(led), code(gated)], [Some(127); 3]);
+    }
+
+    #[test]
+    fn a_failed_change_of_directory_reaches_a_living_spawner_and_a_child_starts_in_its_directory() {
+        let _processes = processes();
+        let absent = Path::new("/nonexistent/directory");
+        let refused = [
+            super::spawn_contained(exits_7(), absent, super::Reported::Reaped).map(drop),
+            super::spawn_leader(exits_7(), Some(absent)).map(drop),
+            super::spawn_hardware(exits_7(), absent).map(drop),
+            super::spawn_gate(exits_7(), absent, 1 << 20, 5).map(drop),
+        ]
+        .map(|spawned| {
+            let refused = spawned.unwrap_err();
+            (refused.error.raw_os_error(), refused.unreaped.is_none())
+        });
+        assert_eq!(refused, [(Some(libc::ENOENT), true); 4]);
+        let invalid = super::spawn_leader(exits_7(), Some(Path::new("/a\0b"))).unwrap_err();
+        assert_eq!(invalid.error.raw_os_error(), Some(libc::EINVAL));
+        let mut printing = Command::new("/bin/pwd");
+        printing
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let entered = super::spawn_leader(printing, Some(Path::new("/proc"))).unwrap();
+        assert_eq!(ended(entered).stdout, b"/proc\n");
+    }
+
+    #[test]
+    fn a_leader_started_in_a_held_directory_enters_it_whatever_its_path_names() {
+        let _processes = processes();
+        let case = crate::store::fixture::Case::new();
+        let (made, aside) = (case.root.join("made"), case.root.join("aside"));
+        std::fs::create_dir(&made).unwrap();
+        let held = std::fs::File::open(&made).unwrap();
+        std::fs::rename(&made, &aside).unwrap();
+        std::fs::create_dir(&made).unwrap();
+        let printing = || {
+            let mut printing = Command::new("/bin/pwd");
+            printing
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            printing
+        };
+        let entered = super::spawn_leader_held(printing(), held).unwrap();
+        let printed = String::from_utf8(ended(entered).stdout).unwrap();
+        let aside = std::fs::canonicalize(&aside).unwrap();
+        assert_eq!(Path::new(printed.trim_end_matches('\n')), aside);
+        std::fs::write(aside.join("file"), b"").unwrap();
+        let file = std::fs::File::open(aside.join("file")).unwrap();
+        let refused = super::spawn_leader_held(printing(), file).unwrap_err();
+        assert_eq!(refused.error.raw_os_error(), Some(libc::ENOTDIR));
+        assert!(refused.unreaped.is_none());
+        let mut preset = printing();
+        preset.current_dir("/proc");
+        let held = std::fs::File::open(&aside).unwrap();
+        let refused = super::spawn_leader_held(preset, held).unwrap_err();
+        assert_eq!(refused.error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_spawn_whose_status_read_fails_ends_the_helper_in_its_child_s_group() {
+        use std::os::unix::process::ExitStatusExt;
+        const ID: &str =
+            "sys::tests::a_spawn_whose_status_read_fails_ends_the_helper_in_its_child_s_group";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        super::child_subreaper().unwrap();
+        let case = crate::store::fixture::Case::new();
+        let noted = case.root.join("pids");
+        let width = u64::try_from(size_of::<libc::c_int>()).unwrap();
+        let seen = noted.clone();
+        let deadline = Instant::now() + CHILD_DEADLINE;
+        answered(libc::SYS_read, move |data| {
+            if data.args[2] != width {
+                return None;
+            }
+            let waits = !seen.exists() && Instant::now() < deadline;
+            Some(-i64::from(if waits { libc::EINTR } else { libc::EIO }))
+        });
+        let mut leader = quiet("/bin/sh");
+        leader.arg("-c").arg(format!(
+            "sleep 600 & echo $$ $! > '{0}.part' && mv '{0}.part' '{0}'; wait",
+            noted.display()
+        ));
+        let refused = super::spawn_leader(leader, None).unwrap_err();
+        assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
+        let mut leader = refused
+            .unreaped
+            .expect("a child that may have run is handed back");
+        let pids = std::fs::read_to_string(&noted).expect("premise: the leader notes its helper");
+        let mut pids = pids.split_whitespace().map(|pid| pid.parse().unwrap());
+        let (group, helper): (u32, u32) = (pids.next().unwrap(), pids.next().unwrap());
+        assert_eq!(leader.id(), group, "premise: the leader leads its group");
+        assert_eq!(leader.wait().unwrap().signal(), Some(libc::SIGKILL));
+        // The helper's parent is gone, so this process, a subreaper,
+        // adopts the helper, allowing `any_child(0)` to reap it and report
+        // its termination signal.
+        let mut adopted = Vec::new();
+        while let Ok(ended) = any_child(0) {
+            adopted.push(ended);
+        }
+        assert!(
+            adopted.contains(&(helper.cast_signed(), libc::SIGKILL)),
+            "the helper's end: {adopted:?}"
+        );
+        assert!(!super::group_alive(group).unwrap(), "the leader's group");
+        assert_eq!(any_child(libc::WNOHANG), Err(Some(libc::ECHILD)));
+    }
+
+    #[test]
+    fn a_child_that_outlives_its_kill_is_handed_back_and_reaped_by_a_later_spawn() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const ID: &str = "sys::tests::\
+            a_child_that_outlives_its_kill_is_handed_back_and_reaped_by_a_later_spawn";
+        static FAULTY: AtomicBool = AtomicBool::new(true);
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        // The test starts a thread before installing the filter so the
+        // thread can call `kill` outside the filter.
+        let (hand, handed) = std::sync::mpsc::channel::<libc::pid_t>();
+        let cleaner = std::thread::spawn(move || {
+            let child = handed.recv().unwrap();
+            // SAFETY: `kill` takes its arguments by value.
+            unsafe { libc::kill(child, libc::SIGKILL) }
+        });
+        let width = u64::try_from(size_of::<libc::c_int>()).unwrap();
+        answered_each(&[libc::SYS_read, libc::SYS_kill], move |data| {
+            if !FAULTY.load(Ordering::SeqCst) {
+                return None;
+            }
+            if libc::c_long::from(data.nr) == libc::SYS_kill {
+                return Some(-i64::from(libc::EPERM));
+            }
+            (data.args[2] == width).then_some(-i64::from(libc::EIO))
+        });
+        let mut sleeper = quiet("/bin/sleep");
+        sleeper.arg("600");
+        let refused = super::spawn_leader(sleeper, None).unwrap_err();
+        assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
+        let child = refused.unreaped.as_ref().map(Child::id);
+        let child = child.expect("the child whose kill was refused is handed back");
+        let began = Instant::now();
+        let error = refused.retained();
+        let waited = began.elapsed();
+        assert!(
+            waited >= Duration::from_secs(5) && waited < Duration::from_secs(20),
+            "{waited:?}"
+        );
+        assert_eq!(error.raw_os_error(), Some(libc::EIO), "{error}");
+        assert_eq!(super::UNREAPED.lock().unwrap().len(), 1);
+        FAULTY.store(false, Ordering::SeqCst);
+        hand.send(child.cast_signed()).unwrap();
+        assert_eq!(cleaner.join().unwrap(), 0, "premise: the case's kill");
+        let deadline = Instant::now() + CHILD_DEADLINE;
+        loop {
+            assert_eq!(code(super::spawn_leader(exits_7(), None)), Some(7));
+            if super::UNREAPED.lock().unwrap().is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "a later spawn reaps the child");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(any_child(libc::WNOHANG), Err(Some(libc::ECHILD)));
+    }
+
+    /// A hook registered ahead of the arming hook forks a holder: a
+    /// process that keeps the child's copy of both ends of the status
+    /// pipe, closes every higher descriptor, the library's report pipe
+    /// among them, and pauses. The status pipe takes the two lowest free
+    /// descriptor numbers of this process, which runs the case alone.
+    #[test]
+    fn a_spawn_returns_while_another_forked_process_holds_its_status_pipe_s_write_end() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        const ID: &str = "sys::tests::\
+            a_spawn_returns_while_another_forked_process_holds_its_status_pipe_s_write_end";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        super::child_subreaper().unwrap();
+        let (mut noted, note) = std::io::pipe().unwrap();
+        let (returned, returns) = std::sync::mpsc::channel::<()>();
+        let lowest = [(); 2].map(|()| File::open("/dev/null").unwrap());
+        let [status, report] = lowest.each_ref().map(AsRawFd::as_raw_fd);
+        let watch = std::thread::spawn(move || {
+            let mut holder = [0; size_of::<libc::pid_t>()];
+            noted.read_exact(&mut holder).unwrap();
+            let holder = libc::pid_t::from_ne_bytes(holder);
+            let prompt = returns.recv_timeout(Duration::from_secs(10)).is_ok();
+            let ends = [status, report]
+                .map(|end| std::fs::read_link(format!("/proc/{holder}/fd/{end}")).ok());
+            // SAFETY: `kill` takes its arguments by value.
+            let killed = unsafe { libc::kill(holder, libc::SIGKILL) };
+            (prompt, ends, killed, holder)
+        });
+        let number = note.as_raw_fd();
+        let mut command = exits_7();
+        // SAFETY: the hook runs in the forked child, which holds one
+        // thread, and this test binary registers no fork handler, so its
+        // `fork` runs no code of another thread. `note` outlives the
+        // spawn, so `number` names its descriptor in the child, and
+        // `report` is a number the child holds open.
+        unsafe {
+            command.pre_exec(move || match libc::fork() {
+                -1 => Err(io::Error::last_os_error()),
+                0 => {
+                    let above = super::Word::from(report) + 1;
+                    super::raw(libc::SYS_close_range, [above, u32::MAX.into(), 0, 0, 0, 0]);
+                    libc::alarm(40);
+                    loop {
+                        libc::pause();
+                    }
+                }
+                holder => {
+                    let holder = holder.to_ne_bytes();
+                    libc::write(number, holder.as_ptr().cast(), holder.len());
+                    Ok(())
+                }
+            });
+        }
+        drop(lowest);
+        let spawned = super::spawn_leader(command, None);
+        let _ = returned.send(());
+        let (prompt, [read_end, write_end], killed, holder) = watch.join().unwrap();
+        assert_eq!(killed, 0, "premise: the holder lives behind the spawn");
+        let pipe = write_end.expect("premise: the holder's descriptor");
+        assert!(pipe.to_string_lossy().starts_with("pipe:"), "{pipe:?}");
+        assert_eq!(read_end, Some(pipe), "premise: both ends of one pipe");
+        assert!(prompt, "the spawn returns while the holder lives");
+        assert_eq!(code(spawned), Some(7));
+        assert_eq!(
+            waited(holder, 0),
+            Ok((holder, libc::SIGKILL)),
+            "the holder stays a child of this process, with its ID its own, \
+             until this wait"
+        );
+        assert_eq!(any_child(libc::WNOHANG), Err(Some(libc::ECHILD)));
+    }
+
+    #[test]
+    fn a_handed_back_child_s_input_is_closed_so_a_child_at_its_input_ends_unkilled() {
+        const ID: &str = "sys::tests::\
+            a_handed_back_child_s_input_is_closed_so_a_child_at_its_input_ends_unkilled";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let width = u64::try_from(size_of::<libc::c_int>()).unwrap();
+        answered_each(&[libc::SYS_read, libc::SYS_kill], move |data| {
+            if libc::c_long::from(data.nr) == libc::SYS_kill {
+                return Some(-i64::from(libc::EPERM));
+            }
+            (data.args[2] == width).then_some(-i64::from(libc::EIO))
+        });
+        let mut reader = Command::new("/bin/cat");
+        reader
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let refused = super::spawn_leader(reader, None).unwrap_err();
+        assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
+        let handed = refused.unreaped.as_ref().expect("the child is handed back");
+        assert!(handed.stdin.is_none(), "the handed-back child's input");
+        let began = Instant::now();
+        let error = refused.retained();
+        assert_eq!(error.raw_os_error(), Some(libc::EIO), "{error}");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            began.elapsed()
+        );
+        assert!(super::UNREAPED.lock().unwrap().is_empty());
+        assert_eq!(any_child(libc::WNOHANG), Err(Some(libc::ECHILD)));
+    }
+
+    #[test]
+    fn a_handed_back_child_s_unread_output_is_closed_so_a_child_at_a_full_pipe_ends_unkilled() {
+        const ID: &str = "sys::tests::\
+            a_handed_back_child_s_unread_output_is_closed_so_a_child_at_a_full_pipe_ends_unkilled";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let width = u64::try_from(size_of::<libc::c_int>()).unwrap();
+        answered_each(&[libc::SYS_read, libc::SYS_kill], move |data| {
+            if libc::c_long::from(data.nr) == libc::SYS_kill {
+                return Some(-i64::from(libc::EPERM));
+            }
+            (data.args[2] == width).then_some(-i64::from(libc::EIO))
+        });
+        let refused = super::spawn_leader(writer(), None).unwrap_err();
+        assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
+        let handed = refused.unreaped.as_ref().expect("the child is handed back");
+        assert!(
+            handed.stdout.is_some(),
+            "premise: the child's output is piped"
+        );
+        let began = Instant::now();
+        let error = refused.retained();
+        assert_eq!(error.raw_os_error(), Some(libc::EIO), "{error}");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "the child at its full pipe outlives the poll: {:?}",
+            began.elapsed()
+        );
+        assert!(super::UNREAPED.lock().unwrap().is_empty());
+        assert_eq!(any_child(libc::WNOHANG), Err(Some(libc::ECHILD)));
+    }
+
+    #[test]
+    fn a_retained_child_s_streams_are_closed_so_a_child_at_a_full_pipe_ends_for_a_later_spawn() {
+        const ID: &str = "sys::tests::\
+            a_retained_child_s_streams_are_closed_so_a_child_at_a_full_pipe_ends_for_a_later_spawn";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let child = writer().spawn().unwrap();
+        let pid = child.id();
+        super::retain(child);
+        assert_eq!(retained(), [pid], "premise: the child is kept");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !retained().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the retained child {pid} still runs at its full pipe"
+            );
+            assert_eq!(code(super::spawn_leader(exits_7(), None)), Some(7));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(any_child(libc::WNOHANG), Err(Some(libc::ECHILD)));
+    }
+
+    #[test]
+    fn an_orphan_under_an_adopter_exits_ahead_of_its_setup() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::{AtomicI32, Ordering};
+        static NOTE: AtomicI32 = AtomicI32::new(-1);
+        fn noting() -> io::Result<()> {
+            // SAFETY: `write` reads one byte of a static string.
+            unsafe { libc::write(NOTE.load(Ordering::SeqCst), c"x".as_ptr().cast(), 1) };
+            Ok(())
+        }
+        let _processes = processes();
+        let (mut noted, note) = std::io::pipe().unwrap();
+        NOTE.store(note.as_raw_fd(), Ordering::SeqCst);
+        let spawn = |armed_by| {
+            // SAFETY: `noting` calls `write` alone, and `parent_id`
+            // calls `getppid` alone.
+            unsafe {
+                super::spawn_armed(
+                    exits_7().into(),
+                    armed_by,
+                    super::parent_id,
+                    noting,
+                    super::Spawn::Once,
+                    super::Reported::Reaped,
+                )
+            }
+        };
+        assert_eq!(code(spawn(ABOVE_EVERY_PID)), Some(127));
+        assert_eq!(code(spawn(std::process::id())), Some(7));
+        drop(note);
+        let mut entries = Vec::new();
+        noted.read_to_end(&mut entries).unwrap();
+        assert_eq!(entries, b"x", "the setups entered");
+    }
+
+    #[test]
+    fn a_command_with_a_working_directory_of_its_own_is_refused_ahead_of_its_fork() {
+        const ID: &str = "sys::tests::\
+            a_command_with_a_working_directory_of_its_own_is_refused_ahead_of_its_fork";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let preset = |directory: &str| {
+            let mut command = exits_7();
+            command.current_dir(directory);
+            command
+        };
+        let (root, relative) = (Path::new("/"), Path::new("sys"));
+        let refused = [
+            super::spawn_contained(
+                preset("/nonexistent/directory"),
+                root,
+                super::Reported::Reaped,
+            )
+            .map(drop),
+            super::spawn_leader(preset("/nonexistent/directory"), None).map(drop),
+            super::spawn_hardware(preset("/nonexistent/directory"), root).map(drop),
+            super::spawn_gate(preset("/nonexistent/directory"), root, 1 << 20, 5).map(drop),
+            super::spawn_leader(preset("/proc"), Some(relative)).map(drop),
+        ]
+        .map(|spawned| {
+            let refused = spawned.unwrap_err();
+            (refused.error.kind(), refused.unreaped.is_none())
+        });
+        assert_eq!(refused, [(io::ErrorKind::InvalidInput, true); 5]);
+        assert_eq!(
+            any_child(libc::WNOHANG),
+            Err(Some(libc::ECHILD)),
+            "the refusals fork no child"
+        );
+    }
+
+    #[test]
+    fn a_reap_whose_pause_is_interrupted_or_refused_ends_at_its_bound() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        const ID: &str =
+            "sys::tests::a_reap_whose_pause_is_interrupted_or_refused_ends_at_its_bound";
+        static ANSWER: AtomicI64 = AtomicI64::new(0);
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let mut ended = Command::new("/bin/true").spawn().unwrap();
+        let deadline = Instant::now() + CHILD_DEADLINE;
+        while !super::exited(ended.id()).unwrap() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let poll = Duration::from_millis(10);
+        let reaped = super::reap_within(&mut ended, Duration::ZERO, poll).unwrap();
+        assert!(reaped.is_some_and(|status| status.success()), "{reaped:?}");
+        let mut sleeper = quiet("/bin/sleep");
+        sleeper.arg("600");
+        let mut sleeper = sleeper.spawn().unwrap();
+        answered(libc::SYS_clock_nanosleep, |_| {
+            Some(ANSWER.load(Ordering::SeqCst))
+        });
+        let bound = Duration::from_millis(300);
+        for (errno, least) in [(libc::EINTR, bound), (libc::EPERM, Duration::ZERO)] {
+            ANSWER.store(-i64::from(errno), Ordering::SeqCst);
+            let began = Instant::now();
+            let running = super::reap_within(&mut sleeper, bound, poll).unwrap();
+            let waited = began.elapsed();
+            assert!(running.is_none(), "{errno}: {running:?}");
+            assert!(
+                waited >= least && waited < least + Duration::from_millis(250),
+                "{errno}: {waited:?}"
+            );
+        }
+        sleeper.kill().unwrap();
+        sleeper.wait().unwrap();
+    }
+
+    #[test]
+    fn a_reap_whose_wait_is_interrupted_polls_on_to_the_child_s_exit_or_its_bound() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        const ID: &str = "sys::tests::\
+            a_reap_whose_wait_is_interrupted_polls_on_to_the_child_s_exit_or_its_bound";
+        static INTERRUPTED: AtomicI64 = AtomicI64::new(0);
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        answered(libc::SYS_wait4, |_| {
+            INTERRUPTED
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    (left > 0).then(|| left - 1)
+                })
+                .ok()
+                .map(|_| -i64::from(libc::EINTR))
+        });
+        let mut ended = quiet("/bin/true").spawn().unwrap();
+        let deadline = Instant::now() + CHILD_DEADLINE;
+        while !super::exited(ended.id()).unwrap() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let poll = Duration::from_millis(10);
+        INTERRUPTED.store(3, Ordering::SeqCst);
+        assert!(
+            super::reaped_within(&mut ended, Duration::from_secs(5), poll),
+            "a child that ended stays unreaped behind three interrupted waits"
+        );
+        assert_eq!(
+            INTERRUPTED.load(Ordering::SeqCst),
+            0,
+            "premise: three waits met EINTR"
+        );
+        let mut sleeper = quiet("/bin/sleep");
+        sleeper.arg("600");
+        let mut sleeper = sleeper.spawn().unwrap();
+        let bound = Duration::from_millis(300);
+        INTERRUPTED.store(i64::MAX, Ordering::SeqCst);
+        let began = Instant::now();
+        let running = super::reap_within(&mut sleeper, bound, poll);
+        let waited = began.elapsed();
+        INTERRUPTED.store(0, Ordering::SeqCst);
+        assert!(matches!(running, Ok(None)), "{running:?}");
+        assert!(
+            waited >= bound && waited < bound + Duration::from_millis(250),
+            "{waited:?}"
+        );
+        sleeper.kill().unwrap();
+        sleeper.wait().unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_change_of_directory_runs_again_in_the_gate_s_hook() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const ID: &str =
+            "sys::tests::an_interrupted_change_of_directory_runs_again_in_the_gate_s_hook";
+        static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        answered(libc::SYS_chdir, |_| {
+            (!INTERRUPTED.swap(true, Ordering::SeqCst)).then_some(-i64::from(libc::EINTR))
+        });
+        let gated = super::spawn_gate(exits_7(), Path::new("/"), 1 << 20, 5);
+        assert_eq!(code(gated), Some(7));
+        assert!(
+            INTERRUPTED.load(Ordering::SeqCst),
+            "premise: one call met EINTR"
+        );
+    }
+
+    #[test]
+    fn a_status_pipe_s_ends_close_at_an_exec_and_a_report_is_read_whole() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let (status, mut report) = super::status_pipe().unwrap();
+        for end in [&status, &report] {
+            // SAFETY: `F_GETFD` takes the number by value.
+            let flags = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+            assert!(end.as_raw_fd() > libc::STDERR_FILENO);
+        }
+        report.write_all(&libc::EPERM.to_ne_bytes()).unwrap();
+        drop(report);
+        let whole = super::hook_error(status).unwrap();
+        assert_eq!(
+            whole.map(|error| error.raw_os_error()),
+            Some(Some(libc::EPERM))
+        );
+        let (status, report) = super::status_pipe().unwrap();
+        // SAFETY: `F_GETFL` takes the number by value.
+        let flags = unsafe { libc::fcntl(status.as_raw_fd(), libc::F_GETFL) };
+        assert_eq!(flags & libc::O_NONBLOCK, libc::O_NONBLOCK, "the read end");
+        assert!(super::hook_error(status).unwrap().is_none());
+        drop(report);
+        let (status, report) = super::status_pipe().unwrap();
+        drop(report);
+        assert!(super::hook_error(status).unwrap().is_none());
+        let (status, mut report) = super::status_pipe().unwrap();
+        report.write_all(&[1, 0]).unwrap();
+        drop(report);
+        let cut = super::hook_error(status).unwrap_err();
+        assert_eq!(cut.kind(), io::ErrorKind::InvalidData, "{cut}");
     }
 
     #[test]
     fn a_failed_spawn_returns_its_error_and_each_form_consumes_its_command() {
         let _processes = processes();
-        let _: fn(Command, &Path) -> io::Result<Child> = super::spawn_contained;
-        let _: fn(Command) -> io::Result<Child> = super::spawn_leader;
-        let _: fn(Command, &Path) -> io::Result<Child> = super::spawn_hardware;
-        let _: fn(Command, &Path, u64, u64) -> io::Result<Child> = super::spawn_gate;
+        let _: fn(Command, &Path, super::Reported) -> Result<Child, super::Unstarted> =
+            super::spawn_contained;
+        let _: fn(Command, Option<&Path>) -> Result<Child, super::Unstarted> = super::spawn_leader;
+        let _: fn(Command, &Path) -> Result<Child, super::Unstarted> = super::spawn_hardware;
+        let _: fn(Command, &Path, u64, u64) -> Result<Child, super::Unstarted> = super::spawn_gate;
         let _: fn(Command) -> io::Error = super::exec_gated;
         let root = Path::new("/");
         let kinds = [
-            super::spawn_contained(missing(), root).map(drop),
-            super::spawn_leader(missing()).map(drop),
+            super::spawn_contained(missing(), root, super::Reported::Reaped).map(drop),
+            super::spawn_leader(missing(), None).map(drop),
             super::spawn_hardware(missing(), root).map(drop),
             super::spawn_gate(missing(), root, 1 << 20, 5).map(drop),
         ]
-        .map(|spawned| spawned.unwrap_err().kind());
+        .map(|spawned| spawned.unwrap_err().error.kind());
         assert_eq!(kinds, [io::ErrorKind::NotFound; 4]);
     }
 
@@ -3155,6 +4963,7 @@ pub(crate) mod tests {
         let kind = |file_bytes, cpu_seconds| {
             super::spawn_gate(exits_7(), absent, file_bytes, cpu_seconds)
                 .unwrap_err()
+                .error
                 .kind()
         };
         let (refused, launched) = (io::ErrorKind::InvalidInput, io::ErrorKind::NotFound);
@@ -3177,7 +4986,7 @@ pub(crate) mod tests {
             return;
         }
         assert_eq!(
-            super::before_exec(std::process::id(), ABOVE_EVERY_PID, || Ok(()))
+            super::before_exec_in_place(ABOVE_EVERY_PID, || Ok(()))
                 .unwrap_err()
                 .raw_os_error(),
             Some(libc::ESRCH)

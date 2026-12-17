@@ -28,9 +28,7 @@ use crate::planted_support::{WORD, holding, note, token, url};
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
 use crate::rust_lane::Lane;
-use crate::rust_lane_workflows::workflow::{
-    HARDWARE_WORKFLOW, Keyed, WORKFLOW, lane_commands, read,
-};
+use crate::rust_lane_workflows::workflow::{Keyed, checkout_lane_commands};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -47,8 +45,9 @@ const COPIED: [&str; 7] = [
 const GENMC_RECORD: &str = "crates/kestrike-tools/src/tools/genmc_record/record.rs";
 
 /// `commands` reads the two workflows as one text, so a lane's step in either is found.
+#[track_caller]
 fn commands() -> Keyed {
-    lane_commands(&format!("{}{}", read(WORKFLOW), read(HARDWARE_WORKFLOW)))
+    checkout_lane_commands()
 }
 
 fn lane_run(
@@ -239,7 +238,9 @@ fn archive_kept(lane: &Lane, lane_name: &str, run: impl Fn(&OsStr) -> Run) {
     written(&record, ARCHIVED);
     let link = lane.path("linked");
     symlink(&archive, &link).expect("the link is made");
-    for path in [link, lane.path("evidence/../archive")] {
+    let spaced = lane.path("a linked name");
+    symlink(&archive, &spaced).expect("the link whose name holds a space is made");
+    for path in [link, lane.path("evidence/../archive"), spaced] {
         let ran = run(path.as_os_str());
         let shown = path.display();
         assert_eq!(
@@ -253,7 +254,8 @@ fn archive_kept(lane: &Lane, lane_name: &str, run: impl Fn(&OsStr) -> Run) {
         assert_eq!(
             ran.stderr,
             format!(
-                "{lane_name}: the evidence path is a symbolic link or holds a `..` step: {shown}\n"
+                "{lane_name}: the evidence path is a symbolic link or holds a `..` step: {}\n",
+                lane.quoted(&path)
             )
         );
     }

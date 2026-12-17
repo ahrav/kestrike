@@ -34,6 +34,9 @@ pub(super) struct Shape {
     pub(super) name: String,
     recipe: usize,
     trace: Option<u16>,
+    /// `witnessed` is true when `recipe` is nonempty and an `extra` line starts with
+    /// `  val <invariant> = not(turn == N and (`, where N is the recipe's action count.
+    witnessed: bool,
 }
 
 impl Shape {
@@ -53,11 +56,14 @@ impl Shape {
         }
     }
 
-    /// The count of states of the probe `late`: the states up to the recipe's last action for a
-    /// declared length under a recipe, and one state past [`Shape::length`] for every other case.
+    /// The `late` probe uses the states through the recipe's last action when the case has a recipe
+    /// and its declared trace length differs from that count. Otherwise, the probe uses one state
+    /// past [`Shape::length`].
     fn late(&self) -> usize {
         match self.trace {
-            Some(_) if self.recipe > 0 => self.recipe + 1,
+            Some(length) if self.recipe > 0 && usize::from(length) != self.recipe + 1 => {
+                self.recipe + 1
+            }
             _ => self.length() + 1,
         }
     }
@@ -153,6 +159,8 @@ fn found(states: usize) -> String {
 const OK: &str = "expected a completed check without violation";
 const VIOLATION: &str = "expected 'Error: Invariant q_inv is violated.'";
 const LENGTH: &str = "the violation's trace holds";
+/// `RECIPE_END` marks the suffix that witnessed cases omit from `native`.
+const RECIPE_END: &str = ", which end at its recipe's last action";
 
 /// The report a probe's stand-in writes for its case and the status the stand-in exits with, `None`
 /// being 0 with no status file.
@@ -239,6 +247,9 @@ pub(super) struct Probe<'a> {
     pub(super) case: &'a str,
     pub(super) label: String,
     pub(super) sentence: String,
+    /// `native` is `sentence` without [`RECIPE_END`] when the probe's words end with it and the
+    /// case's [`Shape`] is `witnessed`. Otherwise `native` equals `sentence`.
+    pub(super) native: String,
     pub(super) selector: &'static str,
     pub(super) report: String,
     pub(super) status: Option<i32>,
@@ -298,11 +309,17 @@ impl Declared {
                 .replace("{late}", &shape.late().to_string())
                 .replace("{early}", &(shape.length() - 1).to_string());
             let (report, status) = made(shape);
+            let sentence = format!("{}: {words}", shape.name);
+            let native = match words.strip_suffix(RECIPE_END) {
+                Some(counted) if shape.witnessed => format!("{}: {counted}", shape.name),
+                _ => sentence.clone(),
+            };
             probes.push(Probe {
                 rule,
                 case: &shape.name,
                 label: format!("{}/{suffix}", shape.name),
-                sentence: format!("{}: {words}", shape.name),
+                sentence,
+                native,
                 selector,
                 report,
                 status,
@@ -356,6 +373,16 @@ pub(super) fn declared(name: &str, document: &str) -> Result<(Value, Declared), 
                 return Err("the case declares lasso".into());
             }
             let recipe = texts(case, "recipe", 1)?;
+            let witnessed = match (member(case, "invariant")?, member(case, "extra")?) {
+                (invariant @ Value::String(_), extra @ Value::String(_)) if recipe > 0 => {
+                    let opening =
+                        format!("  val {} = not(turn == {recipe} and (", string(invariant)?);
+                    string(extra)?
+                        .lines()
+                        .any(|line| line.starts_with(&opening))
+                }
+                _ => false,
+            };
             let mutated = texts(case, "mutations", 2)? > 0;
             let trace = match member(case, "trace")? {
                 Value::Null => None,
@@ -392,6 +419,7 @@ pub(super) fn declared(name: &str, document: &str) -> Result<(Value, Declared), 
                     name,
                     recipe,
                     trace,
+                    witnessed,
                 },
             ))
         };

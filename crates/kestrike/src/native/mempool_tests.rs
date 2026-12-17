@@ -148,6 +148,18 @@ fn population_enqueues_leave_the_arena_unchanged() {
     );
 }
 
+/// The fixture makes a mock pool only over a kind whose buffers are all
+/// free: the mock writes each buffer's mbuf, so with one buffer of the kind
+/// out, whose handle could reference those bytes, it refuses ahead of any
+/// write.
+#[test]
+#[should_panic(expected = "every buffer of the kind is free")]
+fn a_mock_pool_is_refused_over_a_kind_with_a_buffer_out() {
+    let arena = mock::arena();
+    let _out = arena.pools().acquire(HEADER).unwrap();
+    mock::arena_pool(arena, HEADER, Role::Header);
+}
+
 /// A header return disarms its token and returns the reference once, freeing the NIC-held buffer; a disarmed token, a token of an older incarnation, a token naming another buffer and a header dequeue change no custody.
 #[test]
 #[cfg_attr(

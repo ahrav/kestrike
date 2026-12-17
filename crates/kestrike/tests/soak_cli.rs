@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 #[path = "../src/scratch.rs"]
+#[allow(
+    dead_code,
+    reason = "the soak run's state-directory rule admits a private base alone, so this target makes its directories under the base `scratch()` prepares"
+)]
 mod scratch;
 
 /// A fresh 0700 state directory under a unique name in a private parent, created exclusively so the test owns
@@ -401,7 +405,7 @@ fn an_unreadable_store_entry_refuses_the_receipt_before_truncation() {
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file\n";
 
-fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
+fn acceptance_command(selector: &str, mappings: Option<&Path>) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     command
         .env_clear()
@@ -409,7 +413,90 @@ fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
     if let Some(mappings) = mappings {
         command.env("KESTRIKE_MAPPINGS", mappings);
     }
-    command.output().unwrap()
+    command
+}
+
+fn acceptance(selector: &str, mappings: Option<&Path>) -> Output {
+    acceptance_command(selector, mappings).output().unwrap()
+}
+
+/// Between the fork and the exec, the child sets `SIGXFSZ` to its default action, unblocks it and lowers its soft
+/// file size limit to zero. Its standard error is the new regular file `name` of `dir`, so the first byte the child
+/// writes there raises the signal. `capped` returns the child's status and the file's length.
+fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitStatus, u64) {
+    use std::os::unix::process::CommandExt;
+    fn cap() -> std::io::Result<()> {
+        let done = |done: bool| {
+            if done {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        };
+        // SAFETY: `SIG_DFL` installs no handler. `signal` is a zeroed set that `sigemptyset` and `sigaddset`
+        // fill before `sigprocmask` reads it, and a null old mask is valid. `limit` is writable storage for one
+        // `rlimit`, which `getrlimit` fills before `setrlimit` reads the lowered copy.
+        unsafe {
+            let mut signal: libc::sigset_t = std::mem::zeroed();
+            done(libc::sigemptyset(&mut signal) == 0)?;
+            done(libc::sigaddset(&mut signal, libc::SIGXFSZ) == 0)?;
+            done(libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR)?;
+            done(libc::sigprocmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0)?;
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            done(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0)?;
+            limit.rlim_cur = 0;
+            done(libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0)
+        }
+    }
+    let path = dir.join(name);
+    let errors = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    // SAFETY: `cap` runs in the forked child ahead of the exec. It makes system calls on its own stack, takes no
+    // lock and allocates nothing.
+    unsafe { command.pre_exec(cap) };
+    let output = command.stderr(errors).output().unwrap();
+    (output.status, fs::metadata(&path).unwrap().len())
+}
+
+/// Each row reaches one final line of the binary and exits 2 behind it. With standard error on a regular file at
+/// the soft file size limit and `SIGXFSZ` at its default action, the write of that line fails with `EFBIG` and
+/// the run still exits 2: the writing thread blocks the signal ahead of the write.
+#[test]
+fn a_final_line_past_the_file_size_limit_of_standard_error_leaves_each_run_its_exit_status() {
+    let dir = scratch("capped-standard-error");
+    let absent = dir.join("absent/mappings");
+    let mut usage = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    usage.env_clear();
+    let rows = [
+        ("acceptance-selector", acceptance_command("2", None)),
+        ("acceptance-usage", acceptance_command("1", None)),
+        ("acceptance-error", acceptance_command("1", Some(&absent))),
+        ("soak-usage", usage),
+        (
+            "soak-mappings",
+            soak_command(Path::new("notes"), Path::new("receipt"), "1"),
+        ),
+        (
+            "soak-error",
+            soak_command(&absent, &dir.join("receipt"), "1"),
+        ),
+    ];
+    for (row, mut command) in rows {
+        command.current_dir("/");
+        let written = command.output().unwrap();
+        let line = String::from_utf8_lossy(&written.stderr);
+        assert_eq!(written.status.code(), Some(2), "{row}: {line}");
+        assert!(
+            line.starts_with("kestrike-soak: ") && line.ends_with('\n'),
+            "{row}: the run reaches its line: {line:?}"
+        );
+        let (status, taken) = capped(&mut command, &dir, row);
+        assert_eq!(status.code(), Some(2), "{row}: {status}");
+        assert_eq!(taken, 0, "{row}: the capped file took no byte");
+    }
 }
 
 #[test]
@@ -511,6 +598,68 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
         .collect();
     names.sort();
     names
+}
+
+/// A write that would grow a regular file triggers `SIGXFSZ`, whose default action terminates the child.
+fn limited(command: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: Between `fork` and `exec`, the closure calls `signal` and, on success, `setrlimit`, which change the
+    // child's disposition of `SIGXFSZ` and its file size limit.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn the_acceptance_mode_exits_2_where_a_write_of_its_error_line_meets_the_file_size_limit() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = scratch("acceptance-file-limit");
+    let said = |name: &str| fs::File::create(dir.join(name)).unwrap();
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .args(["-c", "echo line >&2"])
+        .env_clear()
+        .stderr(said("shell"));
+    let premise = limited(&mut shell).output().unwrap();
+    assert_eq!(
+        premise.status.signal(),
+        Some(libc::SIGXFSZ),
+        "the premise: under the limit, a write to a regular file ends a process that keeps the default disposition: {premise:?}"
+    );
+    let absent = dir.join("absent/mappings");
+    for (case, selector, mappings) in [
+        ("selector", "2", None),
+        ("usage", "1", None),
+        ("owner-lock", "1", Some(&absent)),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+        command
+            .env_clear()
+            .env("KESTRIKE_DEVICE_ACCEPTANCE", selector)
+            .stderr(said(case));
+        if let Some(mappings) = mappings {
+            command.env("KESTRIKE_MAPPINGS", mappings);
+        }
+        let output = limited(&mut command).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{case}: {output:?}");
+        assert!(output.stdout.is_empty(), "{case}: {output:?}");
+        assert_eq!(
+            fs::read(dir.join(case)).unwrap(),
+            b"",
+            "{case}: the limit refused the error line"
+        );
+    }
 }
 
 #[test]

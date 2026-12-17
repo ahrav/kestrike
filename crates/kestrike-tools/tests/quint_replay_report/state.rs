@@ -377,7 +377,8 @@ impl State {
     }
 
     /// `compared` holds `run` to `row`. Where the row's standard error is the interpreter's
-    /// traceback, the tool's is the one line `quint-check: ` and the traceback's sentence.
+    /// traceback, the tool's is the one line `quint-check: ` and the row's `native` sentence, or
+    /// the traceback's sentence for a row with no `native`.
     pub(super) fn compared(&self, row: &Row<'_>, run: &Run) -> Result<(), String> {
         if run.code != Some(row.exit) {
             let (code, exit) = (run.code, row.exit);
@@ -388,8 +389,11 @@ impl State {
         if stdout != row.stdout {
             return Err(format!("standard output differs: {stdout:?}"));
         }
-        let wanted = match row.refusal {
-            Some((_, sentence)) if !row.stderr.is_empty() => format!("quint-check: {sentence}\n"),
+        let said = row
+            .refusal
+            .map(|(_, sentence)| (sentence, row.native.as_deref().unwrap_or(sentence)));
+        let wanted = match said {
+            Some((_, native)) if !row.stderr.is_empty() => format!("quint-check: {native}\n"),
             _ => row.stderr.to_owned(),
         };
         let stderr = self.marked(&run.stderr);
@@ -415,7 +419,13 @@ impl State {
                 (Entry::Digest(digest), Some(bytes)) => {
                     hexdigest(self.shown(name, bytes)?.as_bytes()) == *digest
                 }
-                (Entry::Text(text), Some(bytes)) => self.shown(name, bytes)? == *text,
+                (Entry::Text(text), Some(bytes)) => {
+                    let shown = self.shown(name, bytes)?;
+                    match said {
+                        Some((sentence, native)) => shown == text.replace(sentence, native),
+                        None => shown == *text,
+                    }
+                }
                 (Entry::Directory, Some(_)) | (_, None) => false,
             };
             if !same {
