@@ -1,6 +1,6 @@
 //! For each initial generation in [`GENERATIONS`], the cases cover every sequence of [`DEPTH`] calls over a closed argument set on a completion table with [`ENTRIES`] entries.
 //!
-//! The alphabet is [`Call`]. The walk offers calls that consume caller- or poller-held resources once per held resource. It offers `Call::Admitted` and `Call::Retired` for every entry in every state, including idle entries. Every historical request remains eligible for `Call::Cancel` and for `Call::Take` at both [`EARLY_US`] and [`DEADLINE_US`], so the walk exercises stale tickets.
+//! The alphabet is [`Call`]. The walk offers calls that consume caller- or poller-held resources once per held resource. It offers `Call::Admitted` and `Call::Retired` for every entry in every state, including idle entries, under the key of the request the polling side holds for the entry or, where it holds none, under the last key a turn minted for the entry, which names no request any more. Every historical request remains eligible for `Call::Cancel` and for `Call::Take` at both [`EARLY_US`] and [`DEADLINE_US`], so the walk exercises stale tickets and stale keys.
 //!
 //! [`LIMITS`] keeps every buffer empty throughout the walk. A take or a turn at [`EARLY_US`] precedes every request's deadline; at [`DEADLINE_US`], any pending request is due.
 //!
@@ -13,7 +13,7 @@
 use std::mem::replace;
 
 use super::operation::{Limits, Outcome, Refusal, Request, Submit, Terminal};
-use super::table::{Done, Lent, Table, Taken, Ticket, Work};
+use super::table::{Done, Lent, Started, Table, Taken, Ticket, Work};
 
 const ENTRIES: usize = 2;
 const DEPTH: usize = 6;
@@ -210,12 +210,12 @@ const UNASKED: Asked = Asked {
     read: false,
 };
 
-/// The polling side retains the request's `Submit` until it publishes the terminal.
+/// The polling side retains the request's `Submit` until it publishes the terminal, and the key its start carried until the request retires.
 #[derive(Clone)]
 enum Polled {
     Nothing,
-    Started(usize, Submit),
-    Published(usize),
+    Started(usize, Started, Submit),
+    Published(usize, Started),
 }
 
 /// `State` pairs the table with a model of caller and polling-side holdings.
@@ -229,6 +229,8 @@ struct State {
     lents: [Option<Lent>; ENTRIES],
     dones: [Option<(usize, Done)>; ENTRIES],
     polled: [Polled; ENTRIES],
+    /// The last key a turn minted for each entry.
+    keys: [Option<Started>; ENTRIES],
     /// `cancels` stores entry indices for pending cancellation notices.
     cancels: [Option<usize>; ENTRIES],
     closed: bool,
@@ -257,6 +259,7 @@ impl State {
             lents: [None, None],
             dones: [None, None],
             polled: [Polled::Nothing, Polled::Nothing],
+            keys: [None; ENTRIES],
             cancels: [None; ENTRIES],
             closed: false,
             busy: 0,
@@ -350,7 +353,7 @@ impl State {
         let (request, expected) = match asking {
             Asking::Get => (Request::Get, self.refused()),
             Asking::Unshaped => (UNSHAPED, self.refused().or(Some(Refusal::Invalid))),
-            Asking::Put => (PUT, Some(Refusal::Invalid)),
+            Asking::Put => (PUT, self.refused().or(Some(Refusal::Invalid))),
         };
         let intended_us = mark(self.count);
         let queued = (self.table).submit(KEY, request, intended_us, DEADLINE_US, EARLY_US);
@@ -470,7 +473,8 @@ impl State {
         let work = self.table.next(now_us);
         if let Some(entry) = self.cancels[0] {
             self.cancels = [self.cancels[1], None];
-            let told = matches!(work, Some(Work::Cancel { entry: at }) if at as usize == entry);
+            let told =
+                matches!(work, Some(Work::Cancel { started }) if started.entry as usize == entry);
             self.hold(told, "a turn took other than the oldest cancel first");
             return tally.note(Seen::NextCancel);
         }
@@ -497,9 +501,10 @@ impl State {
                 self.asked[request].standing = Standing::Ended(Writer::Turn, ending);
                 tally.note(Seen::NextExpiry);
             }
-            (Some(request), Some(Work::Start { entry, submit })) => {
+            (Some(request), Some(Work::Start { started, submit })) => {
+                let (entry, ticket) = (started.entry, self.asked[request].ticket);
                 let oldest = !due
-                    && entry == self.asked[request].ticket.entry
+                    && (entry, started.generation) == (ticket.entry, ticket.generation)
                     && submit.intended_us == mark(request);
                 self.hold(
                     oldest,
@@ -512,16 +517,29 @@ impl State {
                 self.hold(free, "a turn started a request for an entry still polled");
                 self.asked[request].standing = Standing::Driven;
                 self.asked[request].owed = true;
-                self.polled[entry as usize] = Polled::Started(request, submit);
+                self.polled[entry as usize] = Polled::Started(request, started, submit);
+                self.keys[entry as usize] = Some(started);
                 tally.note(Seen::NextStart);
             }
             _ => self.hold(false, "a turn handed out other than the model expects"),
         }
     }
 
+    /// The key a polling call for `entry` carries: the one of the request the polling side holds for it, else the last one a turn minted for it, else one at the table's first generation. The last two name no request the polling side owes anything for.
+    fn key(&self, entry: usize) -> Started {
+        let first = Started {
+            entry: entry as u32,
+            generation: self.generation,
+        };
+        match &self.polled[entry] {
+            Polled::Started(_, started, _) | Polled::Published(_, started) => *started,
+            Polled::Nothing => self.keys[entry].unwrap_or(first),
+        }
+    }
+
     fn admitted(&mut self, entry: usize) {
-        self.table.admitted(entry as u32, EARLY_US);
-        if let Polled::Started(request, _) = &self.polled[entry] {
+        self.table.admitted(self.key(entry), EARLY_US);
+        if let Polled::Started(request, ..) = &self.polled[entry] {
             let asked = &mut self.asked[*request];
             if asked.standing == Standing::Driven {
                 asked.admitted_us = Some(EARLY_US);
@@ -531,14 +549,14 @@ impl State {
 
     fn publish(&mut self, entry: usize, outcome: Outcome, tally: &mut Tally) {
         let polled = replace(&mut self.polled[entry], Polled::Nothing);
-        let Polled::Started(request, submit) = polled else {
+        let Polled::Started(request, started, submit) = polled else {
             panic!("the call names a started request");
         };
         let terminal = Terminal::of(submit, outcome, EARLY_US);
-        let kept = self.table.publish(entry as u32, terminal, DEADLINE_US);
+        let kept = self.table.publish(started, terminal, DEADLINE_US);
         let driven = self.asked[request].standing == Standing::Driven;
         self.hold(
-            kept == driven,
+            kept == Ok(driven),
             "a publish answered other than the model expects",
         );
         if driven {
@@ -557,14 +575,19 @@ impl State {
                 tally.note(Seen::LateResult);
             }
         }
-        self.polled[entry] = Polled::Published(request);
+        self.polled[entry] = Polled::Published(request, started);
     }
 
     fn retired(&mut self, entry: usize) {
-        self.table.retired(entry as u32);
-        let Polled::Published(request) = self.polled[entry] else {
+        let applied = self.table.retired(self.key(entry));
+        let Polled::Published(request, _) = self.polled[entry] else {
+            self.hold(
+                !applied,
+                "a retirement applied for an entry with no published request",
+            );
             return;
         };
+        self.hold(applied, "a published request's retirement did not apply");
         self.polled[entry] = Polled::Nothing;
         self.asked[request].owed = false;
         // Retirement discards any pending cancel for `entry`.

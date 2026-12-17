@@ -972,7 +972,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"row": "Revision"}],
-   "equals": "15"},
+   "equals": "16"},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bind/binder.rs",
    "region": [{"flat": true}],
