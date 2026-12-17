@@ -523,7 +523,8 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
   "blocked set at least as large as the value it replaces". The decision in `docs/DECISIONS.md` that opens
   "An INVALIDATE that was never acknowledged" states the bar at the load and at a later FILL for the committed
   coverage write alone; when the successor fences every page under the writer's shard page count and this
-  module makes each later write of the page, the bar follows from the quoted invariant. The module states:
+  module makes each later write of the page, the bar follows from the quoted invariant and the fencing, load
+  and FILL rules below. The module states:
   "CARRY-FORWARD: a coverage write an earlier tenure submitted either commits before a successor's fence"
   "commits, and the fence's read carries its entry, or fails its version condition".
   `crates/kestrike/src/storage/volume/warm.rs`, RETAINED-OR-REFUSED: the load omits a
@@ -563,7 +564,8 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
   "Entering `DrainStage::Mutations` drops the held INVALIDATEs unacknowledged").
 - **Left out by a checkpoint that reflects the removal.** If the checkpoint this recovery loads captured the
   membership after this INVALIDATE removed the incarnation, with that removal reflected in its start-of-pass
-  snapshot, the load does not restore that incarnation. Neither a coverage write nor a removal record is
+  snapshot, the checkpoint omits that incarnation; so does the load if replay from the cut does not reinsert
+  it. Neither a coverage write nor a removal record is
   needed for that result (`docs/DECISIONS.md`, the decision of 2026-12-17 that opens
   "After a crash or an unplanned host loss":
   "Where the pass whose checkpoint the recovery loads captured the membership that this removal left, the entry of 2026-12-15 on an invalidation whose outcome is unknown holds for the removed incarnation at that load.").
@@ -582,7 +584,8 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
   "Removes `slot` from the membership without saving it: clears its step word and lowers `eligible` and `member_rows` when the word was nonzero."
   and "Every membership removal ends here"; `crates/kestrike/src/storage/recovery/capture.rs`, the module's
   documentation: "A slot belongs to the snapshot exactly when its step is nonzero and `step <= t0`."); a pass
-  of a later tenure whose own load restored the object holds it again, which is the boundary's own outcome
+  of a later tenure whose own load restored the incarnation, as the boundary allows, holds it again if it is
+  still a member when the pass starts
   (`crates/kestrike/src/storage/capture.rs`, `begin_capture`, which refuses a start while the load runs:
   "An attached volume's unfinished bootstrap can still install restored slots at steps above any `t0` read now.").
   A removal during the pass leaves the object in the published checkpoint where the object was a member when
@@ -695,8 +698,8 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
       (`crates/kestrike/src/storage/recovery/mod.rs`, row `suffix-damage`:
       "A record still open at the suffix's end is damage.").
     - The removing tenure started a pass after the removal and published its checkpoint before the crash. If
-      recovery loads that checkpoint, whose snapshot reflects the departure of the removed incarnation, it
-      does not restore that incarnation.
+      recovery loads that checkpoint, whose snapshot reflects the departure of the removed incarnation, the
+      decision quoted above leaves that incarnation out at that load.
       A removal during the pass leaves the object in the checkpoint the pass publishes if it was a member when
       the pass started: the checkpoint alone does not exclude it by that removal, but replay of the removal's
       whole record from the cut excludes its incarnation
@@ -710,7 +713,9 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
       `crates/kestrike/src/storage/volume/warm.rs`, `convert`: "is omitted, and its units stay free"); that
       restoration is an outcome the boundary allows. Where the hole is damage, the load refuses, as
       the first of these inputs states.
-  - At a planned transfer, an object that an unacknowledged INVALIDATE with no committed coverage write
+  - This planned-transfer case concerns a removal by the transferring tenure or an earlier removal reflected
+    in the membership it loaded: an incarnation that an unacknowledged INVALIDATE with no committed coverage
+    write
     carrying its entry removed ahead of the withdrawal is out of the
     membership at the withdrawal by that removal. The case is an INVALIDATE that left no whole removal record,
     so the sealed suffix carries nothing of that removal to the target. The drain's checkpoint carries it
