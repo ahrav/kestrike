@@ -162,10 +162,11 @@ What the other rules give holds beside every list it applies to and is written i
 GATE-BEFORE-MEDIUM, RESTORE where the store was rolled back, the model's lineage registrant set, and the crash
 column's premises for an outgoing owner's restart. The rules on the END premises and on a model's result also
 give a cell across a crash premises that no cell holds. Where the restart takes its lineage arm, END-foreign
-and NEW-EXCLUSION stand in place of END-self. Where the crashed tenure began by a takeover or by the lineage
-arm, both hold beside the list. Where the cell cites a result of the preservation model or of the suffix
-model, END-foreign holds beside the list. DEPLOYED-COMPOSITION, which the head of this record gives to
-every guarantee, holds beside every list as well.
+and NEW-EXCLUSION stand in place of END-self for what the restart's own preempt adds. Where the crashed
+tenure began by a takeover or by the lineage arm, both hold beside the list. Where the cell cites a result of
+the preservation model or of the suffix model, it rests on the model's END, which is both premises: END-self
+stays on either arm of the restart, and END-foreign holds beside the list. DEPLOYED-COMPOSITION, which the
+head of this record gives to every guarantee, holds beside every list as well.
 
 - Every recovery reads the medium behind the fence gate, so it rests on GATE-BEFORE-MEDIUM
   (`crates/kestrike/src/storage/volume/warm.rs`, SOURCE-LICENSES:
