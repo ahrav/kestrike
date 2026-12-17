@@ -224,21 +224,50 @@ fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     (exit, String::from_utf8(out).unwrap())
 }
 
-/// `Relayed::flush` signals the fill's driver through `seen` when `text` starts with `\nHELD ` and ends with `last`.
-/// A case can block in `ahead` to hold `Relayed::flush` before it sets `seen`.
+/// A flag that is raised at this value's drop.
+struct AtEnd(Arc<AtomicBool>);
+
+impl Drop for AtEnd {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+thread_local! {
+    /// The flags that the thread raises at its end. A thread's local values are dropped behind the return of
+    /// the thread's closure. A flag that the fill's watcher lodges here from a call of the fill's output is
+    /// therefore raised behind every store that the watcher's thread makes: of the relayed flag behind its two
+    /// lines, and of the lost flag behind its error.
+    static AT_END: RefCell<Vec<AtEnd>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `at_end` lodges `flag` to be raised at the end of the calling thread, once.
+fn at_end(flag: &Arc<AtomicBool>) {
+    AT_END.with(|flags| {
+        let mut flags = flags.borrow_mut();
+        if !flags.iter().any(|lodged| Arc::ptr_eq(&lodged.0, flag)) {
+            flags.push(AtEnd(Arc::clone(flag)));
+        }
+    });
+}
+
+/// `Relayed::flush` lodges `seen` with [`at_end`] when `text` starts with `\nHELD ` and ends with `last`: the
+/// flag signals the fill's driver at the end of the flushing thread, the fill's watcher, which is behind that
+/// watcher's store of the relayed flag. A case can block in `ahead` to hold `Relayed::flush` before it lodges
+/// `seen`.
 struct Relayed<'s> {
     text: Vec<u8>,
     last: String,
-    seen: &'s AtomicBool,
+    seen: Arc<AtomicBool>,
     ahead: Option<&'s (dyn Fn() + Sync)>,
 }
 
-impl<'s> Relayed<'s> {
-    fn of(instant: Instant, seen: &'s AtomicBool) -> Self {
+impl Relayed<'_> {
+    fn of(instant: Instant, seen: &Arc<AtomicBool>) -> Self {
         Self {
             text: Vec::new(),
             last: format!("\nINSTANT {}\n", instant.word()),
-            seen,
+            seen: Arc::clone(seen),
             ahead: None,
         }
     }
@@ -255,16 +284,17 @@ impl std::io::Write for Relayed<'_> {
             if let Some(ahead) = self.ahead {
                 ahead();
             }
-            self.seen.store(true, Ordering::Release);
+            at_end(&self.seen);
         }
         Ok(())
     }
 }
 
-/// `driven` waits for a matching flush, fill completion, or expiry of `SPAN` before setting `kill`.
+/// `driven` waits for the end of the watcher that flushed a matching relay, fill completion, or expiry of `SPAN`
+/// before setting `kill`.
 fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
     let instant = given.instant.expect("a fill at an instant");
-    let (seen, returned) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let mut out = Relayed::of(instant, &seen);
     let (exit, live) = std::thread::scope(|threads| {
         let fill = threads.spawn(|| {
@@ -549,7 +579,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
             (1, &given),
             |kill| {
                 let left = if whole { u64::MAX } else { sent + 3 };
-                let (seen, live) = (AtomicBool::new(false), AtomicBool::new(false));
+                let (seen, live) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
                 let answered = || {
                     let relayed = seen.load(Ordering::Acquire);
                     live.store(relayed, Ordering::Release);
@@ -5583,7 +5613,7 @@ fn a_fill_at_a_held_instant_exits_1_where_its_act_in_flight_ends_with_no_reply_a
         let error = std::sync::OnceLock::new();
         let (_, (exit, out, live, freed), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
-                let (seen, returned) = (AtomicBool::new(false), AtomicBool::new(false));
+                let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
                 let freed = AtomicBool::new(false);
                 let held = || {
                     let pending = error.get().is_none();
@@ -5794,7 +5824,7 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
         let acked = AtomicU64::new(0);
         let (_, (exit, relayed), _) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
-                let (seen, ended) = (AtomicBool::new(false), AtomicBool::new(false));
+                let (seen, ended) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
                 let answered = || seen.load(Ordering::Acquire);
                 let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                     let call = Cutting {
@@ -5853,7 +5883,7 @@ fn a_fill_exits_1_on_a_call_with_no_reply_ahead_of_the_flushed_instant_line_and_
         let acked = AtomicU64::new(0);
         let (_, (exit, relayed, freed), _) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
-                let (seen, ended) = (AtomicBool::new(false), AtomicBool::new(false));
+                let (seen, ended) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
                 let (reached, freed) = (AtomicBool::new(false), AtomicBool::new(false));
                 let held = || {
                     reached.store(true, Ordering::Release);
@@ -6268,12 +6298,13 @@ fn a_stream_sends_no_further_refill_once_the_fill_s_watcher_ended_with_an_error(
     }
 }
 
-/// A fill's output that refuses each write and raises `refused` at the first.
-struct Refusing<'r>(&'r AtomicBool);
+/// A fill's output that refuses each write and lodges `refused` at the first with [`at_end`]: the flag is
+/// raised at the end of the writing thread, the fill's watcher, behind that watcher's store of its error.
+struct Refusing(Arc<AtomicBool>);
 
-impl std::io::Write for Refusing<'_> {
+impl std::io::Write for Refusing {
     fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        self.0.store(true, Ordering::Release);
+        at_end(&self.0);
         Err(std::io::Error::other("the output is closed"))
     }
 
@@ -6296,16 +6327,10 @@ fn a_streaming_fill_whose_relay_cannot_be_written_sends_no_refill_behind_its_pat
     let mut doubled = Doubled::new();
     let acked = AtomicU64::new(0);
     let (_, (exit, refused), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
-        let (refused, held) = (AtomicBool::new(false), AtomicBool::new(false));
-        // The reply of the pattern's last act is held until the watcher's write was refused, and 20 ms more:
-        // the watcher's thread raises its error behind that write, ahead of the stream's first refill.
-        let answered = || {
-            let refused = refused.load(Ordering::Acquire);
-            if refused {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            refused
-        };
+        let (refused, held) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+        // The reply of the pattern's last act is held until the watcher whose write was refused has ended: its
+        // thread raises its error behind that write, ahead of its end and so ahead of the stream's first refill.
+        let answered = || refused.load(Ordering::Acquire);
         let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
             Ok(Cutting {
                 call: commands::remote(exercise, acts, opening)?,
@@ -6315,7 +6340,7 @@ fn a_streaming_fill_whose_relay_cannot_be_written_sends_no_refill_behind_its_pat
                 answered: &answered,
             })
         };
-        let mut out = Refusing(&refused);
+        let mut out = Refusing(Arc::clone(&refused));
         let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
         let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
         kill.store(true, Ordering::Release);
