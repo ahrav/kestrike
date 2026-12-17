@@ -529,6 +529,17 @@ pub(crate) struct Run<'s, 'm> {
 /// Incarnations a run builds resources for: the first and two relaunches.
 const INCARNATIONS: usize = 3;
 
+/// The boot nonce the restart builder fixes for `actor` of zero-based
+/// incarnation `n`, the owner as actor 0 and the clients as 1 and 2:
+/// nonzero, and its own for each incarnation and each of the three. It is
+/// made from the ordinal `n * 3 + actor + 1`. An ordinal that fits one byte
+/// gives that byte sixteen times. A larger one gives its own sixteen bytes,
+/// little-endian, whose top byte is zero, so it repeats no single byte.
+pub(crate) fn boot_nonce(n: usize, actor: usize) -> [u8; 16] {
+    let ordinal = n as u128 * 3 + actor as u128 + 1;
+    u8::try_from(ordinal).map_or(ordinal.to_le_bytes(), |byte| [byte; 16])
+}
+
 /// Runs `body` over incarnation 0, a scene whose owner publishes key 1
 /// over fresh shared media, with the run's lifecycle and the outer-scope
 /// resources of incarnations 1 and 2. Every boot nonce is fixed by the
@@ -599,7 +610,7 @@ pub(crate) fn restart_scene_keyed(
                 network(64, 8384, seed, clean),
                 network(64, 8384, seed + 1, clean),
             );
-            let nonce = |actor: usize| [(n * 3 + actor + 1) as u8; 16];
+            let nonce = |actor: usize| boot_nonce(n, actor);
             Fresh {
                 storage: &storages[n],
                 buffers: controls.scope(&buffers[n]),

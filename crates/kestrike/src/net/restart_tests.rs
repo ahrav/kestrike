@@ -20,7 +20,8 @@ use super::owner_tests::{key, payload};
 use super::put_tests::{Scene, Scoped, dropped_unrun, pending_at_the_scenes_end};
 use super::requests::RequestId;
 use super::restart::{
-    Disposition, Fresh, INCOMPLETE, Lifecycle, MANIFEST, Manifest, Refused, Run, restart_scene,
+    Disposition, Fresh, INCOMPLETE, Lifecycle, MANIFEST, Manifest, Refused, Run, boot_nonce,
+    restart_scene,
 };
 use super::rules::{Chain, Effect, MANIFEST as RULES, Rule, Selector};
 use super::upload::UploadOutcome;
@@ -1284,4 +1285,32 @@ fn a_control_kept_past_an_unwound_restart_scene_holds_no_pending_command() {
     }));
     assert!(unwound.is_err(), "the body unwound through its builder");
     dropped_unrun(&kept.unwrap());
+}
+
+/// Each boot nonce the restart builder fixes is nonzero and its own, also
+/// past the ordinals that fit one byte: an incarnation's start refuses a
+/// zero nonce, and each incarnation and actor boots under a nonce of its
+/// own. Incarnation 84's second client holds ordinal 255, the last that
+/// fits a byte, and incarnation 85's owner holds ordinal 256. An ordinal up
+/// to 255 gives its byte sixteen times.
+#[test]
+fn the_restart_builders_boot_nonces_are_nonzero_and_distinct_across_ordinal_256() {
+    let mut seen = std::collections::BTreeSet::new();
+    for n in 0..=85 {
+        for actor in 0..3 {
+            let ordinal = n * 3 + actor + 1;
+            let nonce = boot_nonce(n, actor);
+            assert_ne!(nonce, [0; 16], "ordinal {ordinal}: a zero nonce");
+            assert!(
+                seen.insert(nonce),
+                "ordinal {ordinal}: the nonce repeats an earlier one"
+            );
+            if let Ok(byte) = u8::try_from(ordinal) {
+                assert_eq!(
+                    nonce, [byte; 16],
+                    "ordinal {ordinal}: its byte, sixteen times"
+                );
+            }
+        }
+    }
 }
