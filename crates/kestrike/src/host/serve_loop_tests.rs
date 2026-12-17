@@ -308,10 +308,10 @@ fn staged_as<R>(
 /// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
 pub(crate) fn staged_restart_as<R>(
     identity: crate::host::recover_tests::Identity,
-    volume: ((Shared, Media), Control),
+    (volume, registry): ((Shared, Media), Control),
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
-    staged_restart_as_on(identity, volume, || storage(1), body)
+    staged_restart_as_on(identity, (volume, registry), || storage(1), body)
 }
 
 /// [`staged_restart_as`] over the storage `make` builds.

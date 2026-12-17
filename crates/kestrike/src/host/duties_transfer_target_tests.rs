@@ -18,9 +18,10 @@
 use std::cell::{Cell, RefCell};
 
 use super::super::Open;
-use super::super::capture::nanos;
 use super::super::capture_tests::{GetRun, policy_every, published};
-use super::super::step_tests::{Held, STEP_US, fill, judged, step_duties_on, warm_objects};
+use super::super::step_tests::{
+    Held, STEP_US, fill, judged, step_duties_on, tick_fills, warm_objects,
+};
 use super::super::tests::Filling;
 use super::{
     Answer, Requested, Volume, at_open, own_alone, record_of, requested, transfer_request, warm,
@@ -37,7 +38,7 @@ use crate::host::serve::loop_tests::{staged_over_on, staged_restart_as_on};
 use crate::host::serve::tests::{content, inline};
 use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
-use crate::storage::owner_fixture::{residents, set_clock};
+use crate::storage::owner_fixture::residents;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{
@@ -121,7 +122,7 @@ fn placement_tenure(keys: &[u8]) -> Placement {
             let session = (stage.owner.as_ref().expect("a live owner")).tenure().get();
             let mut reader = storage.register().expect("a registration");
             let mut filling: Filling<'_> = None;
-            let (mut next, mut slots) = (0, Vec::new());
+            let (mut at, mut slots) = (0, Vec::new());
             let refused = RefCell::new(None::<String>);
             let (filled, settled) = (Cell::new(false), Cell::new(false));
             let mut gets = GetRun::new(&asked);
@@ -133,27 +134,21 @@ fn placement_tenure(keys: &[u8]) -> Placement {
                     }
                 },
                 |owner, now| {
-                    set_clock(storage, &[Some(nanos(now))]);
-                    // The fixture's owner runs no fill service, so the tenure returns departed fill records itself.
-                    for shard in 0..2 {
-                        let mut budget = WorkBudget::new(1 << 12);
-                        let _ =
-                            storage.service_fills(crate::index::ShardIndex(shard), 2, &mut budget);
-                    }
+                    tick_fills(storage, now);
                     let exit = duties.turn(owner, now);
                     let open = duties.open() == Open::Opened && published(&duties) > 0;
-                    if open && next < keys.len() {
-                        let n = keys[next];
+                    if open && at < keys.len() {
+                        let n = keys[at];
                         match fill(owner, storage, &mut filling, (n, &content(n, n))) {
                             None => {}
-                            Some(Ok(())) => next += 1,
+                            Some(Ok(())) => at += 1,
                             Some(Err(refusal)) => {
                                 let refusal = format!("object {n}: the FILL refused {refusal:?}");
                                 refused.borrow_mut().get_or_insert(refusal);
                             }
                         }
                     }
-                    if next == keys.len() && !filled.get() {
+                    if at == keys.len() && !filled.get() {
                         filled.set(true);
                         let slot = |&n: &u8| {
                             let mut budget = WorkBudget::new(1 << 16);
@@ -275,13 +270,13 @@ fn at_target(left: &Requested, make: Make, held: &Held) -> AtTarget {
             ended_held,
             verdict,
         };
-        let at = commits(store);
+        let before = commits(store);
         let mut status = RecoveryStatus::NO_ATTEMPT;
         let gate = HostGate::qualified();
         let returned = fall_back(&gate, unbrought, &mut client(store), &mut status);
         let fallen = Fallen {
             returned,
-            commits: commits(store) - at,
+            commits: commits(store) - before,
             status: status.fallen_back(),
         };
         (load, Some(fallen))
@@ -418,8 +413,11 @@ fn handed_to_fewer_slots(count: usize) -> Handed {
             deadline,
             |_| {},
         );
-        let make: Make = || storage_of(TARGET_SLOTS, [32, 31]);
-        let target = at_target(&left, make, &placement.held);
+        let target = at_target(
+            &left,
+            || storage_of(TARGET_SLOTS, [32, 31]),
+            &placement.held,
+        );
         Handed {
             placement,
             left,
@@ -457,9 +455,9 @@ fn assert_premise(handed: &Handed, last: usize) {
     let mut wanted: Vec<[u8; 32]> = held.keys().map(|&n| object_key(n)).collect();
     wanted.sort_unstable();
     assert_eq!(keys, wanted, "the keys of the drain's checkpoint");
-    let key = *placement.keys.last().expect("a placed key");
+    let n = *placement.keys.last().expect("a placed key");
     let top = rows.last().map(|(slot, key, _)| (*slot, *key));
-    assert_eq!(top, Some((last, object_key(key))), "{rows:?}");
+    assert_eq!(top, Some((last, object_key(n))), "{rows:?}");
 }
 
 /// The four readings of the fewer-slots case over one history, in order: the cut rule passed and the transfer
@@ -537,7 +535,6 @@ fn reserving(reserve: u64) -> Storage<TestPlatform> {
 }
 
 /// How the bring-up of the larger-reserve case's target ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
     /// The load installed every object the owner held and the target's next incarnation served each with its exact
     /// bytes.
@@ -553,7 +550,7 @@ enum End {
 /// The end of `target`'s bring-up over the objects `held` that the owner held. A bring-up that fits none of the
 /// three ends, a drop on the cause `Limit` that cleared nothing among them, panics with its readings.
 fn end(target: &AtTarget, held: &Held) -> End {
-    let dropped = matches!(
+    let drop_stored = matches!(
         target.load,
         Load::Refused {
             cause: Some(LoadCause::Limit),
@@ -562,12 +559,12 @@ fn end(target: &AtTarget, held: &Held) -> End {
         }
     );
     let refused = matches!(target.load, Load::Refused { .. });
-    let on = cleared(target).filter(|_| dropped && cold(target, held));
+    let on = cleared(target).filter(|_| drop_stored && cold(target, held));
     if loaded(target, held) {
         End::Loaded
     } else if let Some(refusal) = on {
         End::Cleared(refusal)
-    } else if refused && !dropped && target.record.checkpoint.is_some() {
+    } else if refused && !drop_stored && target.record.checkpoint.is_some() {
         End::Held
     } else {
         panic!("the target's bring-up fits none of the three ends: {target:?}")

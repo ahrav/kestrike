@@ -75,6 +75,16 @@ pub(super) fn fill<'w>(
     Some(owner.publish_fill(fill, u64::MAX, 2, &mut budget).map(drop))
 }
 
+/// Sets `storage`'s clock to the turn time `now` and services the fill tables of both index shards. The fixture's
+/// owner runs no fill service, so a tenure that fills returns departed fill records to Free itself.
+pub(super) fn tick_fills(storage: &Storage<TestPlatform>, now: u64) {
+    set_clock(storage, &[Some(nanos(now))]);
+    for shard in 0..2 {
+        let mut budget = WorkBudget::new(1 << 12);
+        let _ = storage.service_fills(crate::index::ShardIndex(shard), 2, &mut budget);
+    }
+}
+
 /// `Churn` appends a FILL and an INVALIDATE to the suffix for each key before advancing to the next key. A FILL
 /// whose publish the storage refuses moves to the next key too; `published` counts the FILLs that published,
 /// `refused` holds the refusals of the others and `refusing` counts the run of them since the last FILL that
@@ -113,12 +123,7 @@ impl<'w> Churn<'w> {
         storage: &'w Storage<TestPlatform>,
         now: u64,
     ) {
-        set_clock(storage, &[Some(nanos(now))]);
-        // The fixture's owner runs no fill service, so the churn returns departed fill records to Free itself.
-        for shard in 0..2 {
-            let mut budget = WorkBudget::new(1 << 12);
-            let _ = storage.service_fills(crate::index::ShardIndex(shard), 2, &mut budget);
-        }
+        tick_fills(storage, now);
         match fill(
             owner,
             storage,
@@ -1016,11 +1021,7 @@ pub(super) fn run_cycle_as(
                 }
                 turns += 1;
                 stalled.set(turns > CYCLE_TURNS);
-                set_clock(storage, &[Some(nanos(now))]);
-                for shard in 0..2 {
-                    let mut budget = WorkBudget::new(1 << 12);
-                    let _ = storage.service_fills(crate::index::ShardIndex(shard), 2, &mut budget);
-                }
+                tick_fills(storage, now);
                 // A closed log never opens, so its request arrives once a capture start found no free slot.
                 if roll == Some(Trigger::RequestedClosed)
                     && checks_done.get()
