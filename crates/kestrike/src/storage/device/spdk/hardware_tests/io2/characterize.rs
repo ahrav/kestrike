@@ -988,7 +988,7 @@ pub(super) fn held_admitted(held: &Path, owner: u32) -> Result<(), String> {
     )
 }
 
-/// The guard of this module's runs on the directory at `state` and the state directory's owner lock, taken as the measure case's seal takes its lock: through the guarded directory's own descriptor, by its held form ([`AdmittedDir::held`]), and not by the name, so the lock file is made and the lock taken in the guarded directory, whatever stands at the name, and no other directory has a lock taken or a lock file made in it. The name is then held to the guarded directory by its numbers, with no link followed, and so is the lock's own directory: a name that leads to another directory or to none, and numbers that cannot be read, refuse the run with [`GUARDED_ELSEWHERE`] and release both.
+/// The guard of this module's runs on the directory at `state` and the state directory's owner lock, taken as the measure case's seal takes its lock: through the guarded directory's own descriptor, by its held form ([`AdmittedDir::held`]), and not by the name, so the lock file is made and the lock taken in the guarded directory, whatever stands at the name, and no other directory has a lock taken or a lock file made in it. The name is then held to the guarded directory by its numbers, with no link followed, and so is the lock's own directory: a name that leads to another directory or to none refuses the run with [`NAMED_ELSEWHERE`], and numbers of the guard that cannot be read, or a lock whose own directory states other numbers, with [`GUARDED_ELSEWHERE`]; each refusal releases both.
 pub(super) fn guarded_lock(state: &Path) -> Result<(AdmittedDir, OwnerLock), String> {
     guarded_lock_by(state, OwnerLock::acquire)
 }
@@ -1004,11 +1004,19 @@ pub(super) fn guarded_lock_by(
     let guarded = guard.identity();
     let named = std::fs::symlink_metadata(state).ok();
     let named = named.map(|named| (named.dev(), named.ino()));
-    match guarded.is_some() && identity(&lock) == guarded && named == guarded {
-        true => Ok((guard, lock)),
-        false => Err(GUARDED_ELSEWHERE.to_owned()),
+    match (
+        guarded.is_some() && identity(&lock) == guarded,
+        named == guarded,
+    ) {
+        (true, true) => Ok((guard, lock)),
+        (true, false) => Err(NAMED_ELSEWHERE.to_owned()),
+        (false, _) => Err(GUARDED_ELSEWHERE.to_owned()),
     }
 }
+
+/// The refusal of a run whose state path, behind the owner lock's acquisition, leads to another directory than the one its guard and its lock hold, or to none.
+pub(super) const NAMED_ELSEWHERE: &str =
+    "KESTRIKE_CELL_STATE: the path leads to another directory than the run's guard";
 
 /// The admission of a characterization over `var`: each refusal in its order, and behind them what the run holds. The refusals of a variable's form and of the workload stand ahead of the state directory's creation, the read of fio's file behind it, and the guard, the owner lock, the directory's rule, the probe and the node's check behind that; no tool is started and the volume is not written here.
 fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String> {

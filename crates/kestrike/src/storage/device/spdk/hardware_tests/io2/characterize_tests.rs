@@ -15,11 +15,12 @@ use super::super::cell::state;
 use super::super::cell::tools::{Hashed, Pinned, Tools, sha256_of};
 use super::admission::admitted;
 use super::characterize::{
-    Collected, FIO_BYTES, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums, class_admitted,
-    executable_sha256, fio_of, fio_placed, guarded_lock, guarded_lock_by, held_admitted,
-    limit_admitted, node_of, node_opened, printed, unbound, under_targets, volume_admitted,
+    Collected, FIO_BYTES, JOB, NAMED_ELSEWHERE, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums,
+    class_admitted, executable_sha256, fio_of, fio_placed, guarded_lock, guarded_lock_by,
+    held_admitted, limit_admitted, node_of, node_opened, printed, unbound, under_targets,
+    volume_admitted,
 };
-use super::measure::{CAPTURE_SAMPLES, GUARDED_ELSEWHERE, reserved_input};
+use super::measure::{CAPTURE_SAMPLES, reserved_input};
 use super::measure_tests::{inputs, quoted};
 use super::relay::{CAPTURED, NONE};
 use super::tenure::identity;
@@ -1876,7 +1877,7 @@ fn a_collection_that_held_is_ended_by_a_reading_at_the_limit_and_states_the_load
     assert_eq!(inside.record["load_end"], "0.70 0.80 0.90");
 }
 
-/// If `state.path()` names a replacement directory during acquisition, `OwnerLock::acquire(held)` creates `bind.lock` in the guarded directory, the replacement directory stays empty, and `guarded_lock_by` returns `GUARDED_ELSEWHERE`.
+/// If `state.path()` names a replacement directory during acquisition, `OwnerLock::acquire(held)` creates `bind.lock` in the guarded directory, the replacement directory stays empty, and `guarded_lock_by` returns `NAMED_ELSEWHERE`, the refusal that names the path: the lock holds the guarded directory there.
 #[test]
 fn a_directory_put_at_the_state_s_name_inside_the_admission_gets_no_lock_and_no_lock_file() {
     let state = Dir::new();
@@ -1892,7 +1893,7 @@ fn a_directory_put_at_the_state_s_name_inside_the_admission_gets_no_lock_and_no_
     let parked: Vec<PathBuf> = (entries(&moved).into_iter().map(|entry| entry.0)).collect();
     drop(pair);
     assert_eq!(other, Vec::new(), "no lock file in the other directory");
-    assert_eq!(refused, Err(GUARDED_ELSEWHERE.to_owned()));
+    assert_eq!(refused, Err(NAMED_ELSEWHERE.to_owned()));
     assert_eq!(parked, [PathBuf::from("bind.lock")], "the lock file");
     // If another test forks while the descriptors are open, its child can keep the locks held until `exec`. The `guarded_lock` retries accommodate that delay.
     let asked = std::time::Instant::now();
@@ -1956,7 +1957,9 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "AdmittedDir::at(state)?;",
         "acquire(&guard.held())",
         "std::fs::symlink_metadata(state)",
-        "identity(&lock) == guarded && named == guarded",
+        "guarded.is_some() && identity(&lock) == guarded,",
+        "named == guarded,",
+        "(true, false) => Err(NAMED_ELSEWHERE.to_owned()),",
     ];
     let places = taken.map(|step| guarded.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
