@@ -1415,13 +1415,51 @@ fn admitted(
     Ok((plan, tape, rows))
 }
 
-/// Loads the text of the file at `path`, which the environment value `name` names.
+/// Loads the text of the regular file at `path`, which the environment value `name` names: a tape's file whole
+/// where `whole` is set, and else a plan's file of 16,384 bytes at the most, above the longest text a plan's
+/// form writes, fewer than 11,000 bytes for eight lines of which two hold 255 numbers of 20 digits.
+///
+/// The open waits for no writer and takes no controlling terminal, and the opened file is judged ahead of any
+/// read: a FIFO, a directory or a device at the path is refused by its type. Of a plan's file the loader reads
+/// one byte more than the bound at the most, so a longer file, one that grows under the read among them, costs
+/// that memory and no more, and none of its bytes reaches [`Plan::read`] or a digest. A tape's file has no bound
+/// of its own: a tape is as long as the sections of its workload, and the case reads it whole and digests it
+/// whole, so a tape that is refused costs the memory of its length.
 ///
 /// # Errors
 ///
-/// A file that is not read whole as UTF-8 text, with `name` and the error.
-fn loaded(name: &str, path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|error| format!("{name}: {error}"))
+/// Each with `name`: the error of the open, of the opened file's metadata or of the read; an opened file that
+/// is no regular file; a plan's file of more bytes than the bound, by the length it reports or by the bytes it
+/// yields; a length whose bytes find no memory; and bytes that are no UTF-8 text.
+fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
+    use std::io::Read as _;
+    const PLAN_BYTES: u64 = 16 << 10;
+    let limit = if whole { u64::MAX } else { PLAN_BYTES };
+    let failed = |error: std::io::Error| format!("{name}: {error}");
+    let longer =
+        || format!("{name}: the file holds more than the {limit} bytes a plan's text is read to");
+    // `O_NONBLOCK` opens a FIFO with no writer at once, and `O_NOCTTY` keeps a terminal from becoming the
+    // process's controlling one. A read of a regular file is the same under both.
+    let mut options = std::fs::OpenOptions::new();
+    let flags = libc::O_NONBLOCK | libc::O_NOCTTY;
+    let file = options.read(true).custom_flags(flags).open(path);
+    let file = file.map_err(failed)?;
+    let opened = file.metadata().map_err(failed)?;
+    if !opened.is_file() {
+        return Err(format!("{name}: the opened file is no regular file"));
+    }
+    if opened.len() > limit {
+        return Err(longer());
+    }
+    let mut bytes = Vec::new();
+    let room = usize::try_from(opened.len()).ok();
+    let room = room.and_then(|length| bytes.try_reserve_exact(length).ok());
+    room.ok_or_else(|| format!("{name}: no memory for the file's bytes"))?;
+    let read = file.take(limit.saturating_add(1)).read_to_end(&mut bytes);
+    if read.map_err(failed)? as u64 > limit {
+        return Err(longer());
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{name}: the file's bytes are no UTF-8 text"))
 }
 
 /// Refuses a run whose transport started a recovery of its port: the restart's pause, and the memory it takes,
@@ -1726,8 +1764,8 @@ fn the_client_times_prepared_datagrams() {
     // The tape's file is opened only behind a plan that reads, and each text is dropped inside the call, ahead
     // of the reservation of the rows' storage and of the port's start.
     let inputs = admitted(
-        || loaded("KESTRIKE_RAW_PLAN", Path::new(&plan)),
-        || loaded("KESTRIKE_RAW_TAPE", Path::new(&tape)),
+        || loaded("KESTRIKE_RAW_PLAN", Path::new(&plan), false),
+        || loaded("KESTRIKE_RAW_TAPE", Path::new(&tape), true),
         &commit,
     );
     let (plan, tape, rows) = inputs.unwrap_or_else(|reason| panic!("{reason}"));

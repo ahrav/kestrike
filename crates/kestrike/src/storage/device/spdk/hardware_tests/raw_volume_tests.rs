@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
-    PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, admitted, arena,
+    CLASSES, PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, admitted, arena,
     concluded, created, durable, hexadecimal, identity, length, loaded, named, part, part_rows,
     placed, placed_below, queue, read_start, reserved, run, timed, vacant, write_start,
 };
@@ -2687,7 +2687,7 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
     let called = Cell::new(0);
     let tape = || {
         called.set(called.get() + 1);
-        loaded("KESTRIKE_RAW_TAPE", &absent)
+        loaded("KESTRIKE_RAW_TAPE", &absent, true)
     };
     let refused = admitted(|| Ok(unbounded), tape, COMMIT).map(drop);
     assert_eq!(
@@ -2702,7 +2702,7 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
         format!("KESTRIKE_RAW_TAPE: {unloaded}")
     );
     assert_eq!(called.get(), 1);
-    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"));
+    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), false);
     let refused = admitted(plan, tape, COMMIT).map(drop);
     assert_eq!(
         refused.unwrap_err(),
@@ -2710,6 +2710,104 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
     );
     assert_eq!(called.get(), 1, "no tape behind a plan that is not loaded");
     cleared(&[], &[&dir]).unwrap();
+}
+
+/// The loader judges a plan's file ahead of the plan's reader and its digest, and opens no file to wait on it.
+/// A file of the fixture plan and a ninth line is handed over whole at 16,384 bytes, where [`Plan::read`]
+/// refuses its lines, and is refused by the loader at one byte more, with the bound in the loader's sentence
+/// and the tape's loader not called: no byte of a file past the bound reaches the plan's reader. The longest
+/// text a plan's form writes, 255 numbers of 20 digits in each of its two lists, holds 10,923 bytes and is
+/// loaded whole. A file that yields more bytes than the length it reports is refused by the bytes the loader
+/// reads, with fewer than 65,536 bytes live on the case's thread at the most where the file yields megabytes:
+/// the kernel's table of symbols, which reports no byte, where the host gives it, and where not the case
+/// writes that this part did not run. A FIFO with no writer, at the plan's path and at the tape's, is refused
+/// by its type: each load runs on a thread of its own, and one that waited for a writer would stand past the
+/// bound of the wait, behind which the case lets it go by a writer's open. A tape's file longer than the
+/// plan's bound is loaded whole, byte for byte.
+#[test]
+fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_s_reader() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let dir = scratch("raw-volume-bounded");
+    let (plan, fifo, tape) = (dir.join("plan"), dir.join("fifo"), dir.join("tape"));
+    let padded = |bytes: usize| format!("{PLAN_TEXT}{}", "9".repeat(bytes - PLAN_TEXT.len()));
+    let called = Cell::new(0);
+    let uncalled = || {
+        called.set(called.get() + 1);
+        Err("the tape's loader is called".to_owned())
+    };
+    let load = || loaded("KESTRIKE_RAW_PLAN", &plan, false);
+    std::fs::write(&plan, padded(16_384)).unwrap();
+    assert_eq!(load().map(|text| text.len()), Ok(16_384));
+    let refused = admitted(load, uncalled, COMMIT).map(drop);
+    assert_eq!(
+        refused.unwrap_err(),
+        "the plan's lines or classes are outside its form"
+    );
+    std::fs::write(&plan, padded(16_385)).unwrap();
+    let past =
+        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes a plan's text is read to";
+    let refused = admitted(load, uncalled, COMMIT).map(drop);
+    assert_eq!(refused.unwrap_err(), past);
+    assert_eq!(called.get(), 0, "no tape behind a plan that is not loaded");
+    let numbers = vec![u64::MAX.to_string(); CLASSES].join(" ");
+    let lines = PLAN.iter().enumerate().map(|(at, name)| match at {
+        0 | 1 => format!("{name} {numbers}\n"),
+        7 => format!("{name} false\n"),
+        _ => format!("{name} {}\n", u64::MAX),
+    });
+    let longest: String = lines.collect();
+    assert_eq!((PLAN.len(), longest.len()), (8, 10_923));
+    std::fs::write(&plan, &longest).unwrap();
+    assert_eq!(load().as_deref(), Ok(longest.as_str()));
+    let symbols = std::path::Path::new("/proc/kallsyms");
+    let reported = symbols.metadata().map(|meta| (meta.is_file(), meta.len()));
+    let yielded = std::fs::read(symbols).map_or(0, |bytes| bytes.len());
+    if matches!(reported, Ok((true, 0))) && yielded > 1 << 20 {
+        crate::instrument::reset_peak();
+        let before = crate::instrument::live_bytes();
+        let refused = loaded("KESTRIKE_RAW_PLAN", symbols, false);
+        let grown = crate::instrument::peak_bytes().wrapping_sub(before);
+        assert_eq!(refused.unwrap_err(), past);
+        assert!(
+            grown < 65_536,
+            "{grown} bytes live at the most for a file that yields {yielded}"
+        );
+    } else {
+        eprintln!("not run: this host gives no file that yields more bytes than it reports");
+    }
+
+    let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `path` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+        let (sent, ended) = std::sync::mpsc::channel();
+        let at = fifo.clone();
+        let loader = std::thread::spawn(move || sent.send(loaded(name, &at, whole)));
+        let read = ended.recv_timeout(std::time::Duration::from_secs(20));
+        while read.is_err() && !loader.is_finished() {
+            let mut writer = std::fs::OpenOptions::new();
+            drop(
+                writer
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo),
+            );
+            std::thread::yield_now();
+        }
+        loader.join().unwrap().unwrap();
+        assert_eq!(
+            read,
+            Ok(Err(format!("{name}: the opened file is no regular file"))),
+            "the loader waits for no writer"
+        );
+    }
+
+    let long = long_tape(1024);
+    assert!(long.len() > 16_385, "{} bytes", long.len());
+    std::fs::write(&tape, &long).unwrap();
+    let whole = loaded("KESTRIKE_RAW_TAPE", &tape, true);
+    assert_eq!(whole.as_deref(), Ok(long.as_str()));
+    cleared(&[&plan, &fifo, &tape], &[&dir]).unwrap();
 }
 
 /// A tape of the fixture's sections whose open section holds `rows` rows at eight a second, of which a plan of
