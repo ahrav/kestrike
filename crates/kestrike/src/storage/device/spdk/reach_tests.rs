@@ -3463,6 +3463,7 @@ fn copy_into_fake(media: &crate::storage::device::sim::Media) {
             .expect("premise: the attach read its namespace facts")
             .sector_size as usize;
         script.medium = true;
+        script.media.clear();
         let media = media.borrow();
         assert_eq!(
             media.len() % sector,
@@ -3495,6 +3496,8 @@ fn released_driver<'l>(mut volume: Cold<'_, '_, 'l>) -> SpdkDisk<'l, Scripted> {
             Err(back) if attempts < 8 => {
                 attempts += 1;
                 volume = back.0;
+                let mut out = Vec::with_capacity(16);
+                let _ = volume.poll_storage(0, &mut out);
             }
             Err(back) => panic!("the closed volume proves no stop: {:?}", back.1),
         }
