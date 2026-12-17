@@ -907,15 +907,10 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
-  # The launcher builds the tools' binary at the lane's first `deadline`, ahead of that step's limit: `deadline`
-  # starts its command through the launcher, whose build stands under no limit of the lane. A build that fails
-  # there fails that step with the launcher's 127. This step's four minutes hold the launcher's check of the
-  # built tool and the tool's start, so the one-minute census step holds the same check and the census check.
-  # The step's line in the lane's output matches `step`'s timing format.
   began=$SECONDS
-  deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+  deadline 3m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
-  echo "classify-atomics build took $((SECONDS - began)) s of its 4m deadline"
+  echo "classify-atomics build took $((SECONDS - began)) s of its 3m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
