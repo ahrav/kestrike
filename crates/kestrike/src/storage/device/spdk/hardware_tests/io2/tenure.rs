@@ -17,7 +17,7 @@ use super::super::cell::samples::{Samples, unwritten};
 use super::super::cell::state::OWNER;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, forward, run};
-use super::pass::{Flight, GAP_S, Pass};
+use super::pass::{Flight, GAP_S, Pass, Turn};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{ReadEvent, ServingAuthority, Storage};
@@ -467,6 +467,8 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     }
 
     /// Ends the pass behind a cut inside the spans, through the pass's own end: the pass is cut ([`Pass::cut_off`]) and the owner's loop is stepped over the paced rig until the pass has ended. No step reads the tenure's clock: the paced rig hands the pass the clock's last reading. A pass with no unit command in the device ends at the first step where the capture mutex is free, and one with a command outstanding waits that command out first. The steps are bounded by the rig's patience, the cell's own bound of a wait on its device, and by nothing of the run's clock: a pass that has not ended inside it is left to the tenure's stop, started, as a pass that no step could end. A pass that never started, or that ended, takes no step.
+    ///
+    /// The loop leaves a pass un-ended ahead of that bound in one case: a step leaves the pass at its end's turn where it stood at that turn ahead of the step. The pass's end then found the capture mutex busy. The tenure's storage stands in the frame of [`served`](Self::served), on the thread that runs this loop, and is lent to no other thread: neither the module nor the cell's loop starts a thread over it, and each call of the storage takes the mutex by one try and frees it before it returns. A mutex that such a step finds busy is therefore held by nothing a later step frees, and every later step would find it busy as well, so the loop takes that one step and no second, and the pass is left to the tenure's stop, started.
     fn cut_off<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -488,10 +490,16 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
             return;
         };
         let (began, mut steps, mut ended) = (std::time::Instant::now(), 0, Vec::new());
+        let mut turn = pass.borrow().turn();
         while !pass.borrow().ended() && R::PATIENCE.allows(steps, began.elapsed()) {
             ops.step(&mut ended);
             ended.clear();
             steps += 1;
+            // A step that leaves the pass at its end's turn, where it stood ahead of that step, found the capture mutex busy, and no later step of this thread frees it.
+            let stood = std::mem::replace(&mut turn, pass.borrow().turn());
+            if (stood, turn) == (Turn::Finish, Turn::Finish) {
+                break;
+            }
         }
     }
 

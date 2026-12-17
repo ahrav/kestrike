@@ -208,6 +208,7 @@ impl<'a> Rig<'a> for Hooked<'a, '_> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        STEPS.set(STEPS.get() + 1);
         self.sim.step(volume, out);
         if self.now.get() >= self.at_us
             && let Some(hook) = self.hook.take()
@@ -903,6 +904,8 @@ fn a_tenure_cut_at_the_reading_behind_the_encoding_poll_states_the_encode_s_time
 thread_local! {
     /// What the storage's capture slot read in the one step a case's hook ran in: `Ok` under a pass in flight and the slot's refusal otherwise. `None` where the hook ran in no step.
     static SLOT: Cell<Option<Result<(), CaptureError>>> = const { Cell::new(None) };
+    /// The count of the steps that the hooked rigs of the calling case have taken.
+    static STEPS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A cut at the clock's reading behind the storage's start of the pass leaves no pass in flight for the tenure's stop. The clock gives no reading there, so the pass's start returns the cut with the pass started, and the tenure ends that pass ahead of the cut's handing on: the rig's first step behind the cut, which stands ahead of the stop and its teardown of the driver, reads the storage's capture slot idle. The clock is asked for no reading behind the cut. The tenure is cut with `clock` and stopped, and leaves no span and no unit.
@@ -947,6 +950,44 @@ fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_t
         (steady.word.as_str(), steady.begin_us),
         ("steady", opened_us)
     );
+}
+
+/// A pass whose end finds the capture mutex busy is left after one step behind the cut, and the cut is handed on. The rig holds the capture mutex for good from a step inside the capture `steady`, behind the pass's start, so the pass stays at the turn it stood at. The clock then gives no reading, which cuts the span: the tenure cuts its pass off, which puts the pass at its end's turn, and steps the owner's loop. That step's try at the pass's end finds the mutex busy, as every later step's would, so the tenure takes one step of the rig behind the cut and no second, where the rig's patience allows 2^20 of them. The tenure is cut with `clock` and stopped, and its pass is not intact. The same tenure with the mutex free ends its pass at that one step.
+#[test]
+fn a_pass_whose_end_finds_the_capture_busy_is_left_after_one_step_behind_the_cut() {
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let opened_us = phases(played(&plan, &Dir::new()).0.samples.text())[1].begin_us;
+    let hold: fn(&Storage<TestPlatform>) = |storage| {
+        std::mem::forget(storage.pool().capture_membership_lock().unwrap());
+    };
+    let free: fn(&Storage<TestPlatform>) = |_| {};
+    // The hook runs in a step a few readings behind the pass's start, and the clock gives no reading a few readings behind that step.
+    let (held_us, cut_us) = (opened_us + 4 * STEP_US, opened_us + 12 * STEP_US);
+    for (hook, word) in [(hold, "held"), (free, "free")] {
+        let (dir, now, at_cut) = (Dir::new(), Cell::new(FIRST_US), Cell::new(None));
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Hooked {
+            sim: Sim::shaped(&arena, &plan.shape),
+            now: &now,
+            at_us: held_us,
+            hook: Some(hook),
+            close_us: None,
+        };
+        let ran = captured(&mut rig, dir.path(), &plan, &tape, || {
+            if now.get() >= cut_us {
+                at_cut.set(at_cut.get().or(Some(STEPS.get())));
+                return None;
+            }
+            now.set(now.get() + STEP_US);
+            Some(now.get())
+        });
+        assert!(rig.hook.is_none(), "premise: the hook ran: {word}");
+        let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+        assert_eq!(cut, Some("clock"), "the cut is handed on: {word}");
+        let at_cut = at_cut.get().expect("premise: the clock cut the span");
+        assert_eq!(STEPS.get() - at_cut, 1, "the steps behind the cut: {word}");
+        assert_eq!((ran.intact, rig.sim.stops), (false, 2), "{word}");
+    }
 }
 
 /// An open that the rig refuses cuts the tenure with the open's refusal and keeps the open's record. A stop that fails behind a cut span is named behind that cut, and a stop that fails behind spans that ran whole is the tenure's cut, over an intact pass and a whole samples file.
