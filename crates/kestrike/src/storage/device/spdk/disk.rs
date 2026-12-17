@@ -43,7 +43,7 @@ use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
     recorded_namespace, refusal_for,
 };
-use super::connect::Inspected;
+use super::connect::{Inspected, Within};
 use super::limits::{Limits, LimitsError, NamespaceFacts};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
@@ -672,7 +672,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             registration,
             config,
             Checked::Mapped(&authority),
-            (reservation_limits, claim),
+            (reservation_limits, claim, None),
         )?;
         disk.install_authority(authority.into_record());
         Ok(disk)
@@ -682,6 +682,25 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         &self.acceptance
     }
 
+    pub(crate) fn inspect_within(
+        host: &Host,
+        lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+        config: SpdkConfig,
+        (provenance, nvme): (Provenance<'_>, &NvmeBinding),
+        limits: ReservationLimits,
+        within: Within<'_>,
+    ) -> Result<Inspected<'l, N>, SpdkAttachError> {
+        let read = Checked::Read {
+            instance: provenance.instance,
+            boot: provenance.boot,
+            nvme,
+        };
+        let claimed = (Some(limits), None, Some(within));
+        Self::connect_locked(host, lock, registration, config, read, claimed).map(Inspected::new)
+    }
+
+    #[cfg(test)]
     pub(crate) fn inspect(
         host: &Host,
         lock: &'l OwnerLock,
@@ -696,8 +715,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             boot: provenance.boot,
             nvme,
         };
-        Self::connect_locked(host, lock, registration, config, read, (Some(limits), None))
-            .map(Inspected::new)
+        let claimed = (Some(limits), None, None);
+        Self::connect_locked(host, lock, registration, config, read, claimed).map(Inspected::new)
     }
 
     #[cfg(test)]
@@ -710,7 +729,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         let held = Checked::Unchecked(own);
-        Self::connect_locked(host, lock, registration, config, held, (Some(limits), None))
+        let claimed = (Some(limits), None, None);
+        Self::connect_locked(host, lock, registration, config, held, claimed)
     }
 
     /// `connect_locked` connects the controller that the locked mappings file records. With
@@ -723,7 +743,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
         checked: Checked<'_>,
-        (reservation_limits, claim): (Option<ReservationLimits>, Option<DeviceClaim>),
+        (reservation_limits, claim, mut within): (
+            Option<ReservationLimits>,
+            Option<DeviceClaim>,
+            Option<Within<'_>>,
+        ),
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
@@ -755,6 +779,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if host.driver(&binding.bdf).as_deref() != Some(crate::bind::VFIO) {
             return Err(SpdkAttachError::KernelBinding);
         }
+        if let Some(within) = &within {
+            super::connect::admit(
+                within.deadline,
+                "the attach outlived its deadline ahead of its device lock",
+            );
+        }
         let device = match claim {
             None => DeviceClaim::acquire(host, binding)?.lock,
             Some(claim)
@@ -765,6 +795,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             }
             Some(_) => return Err(SpdkAttachError::Authority(AdmissionError::Binding)),
         };
+        if let Some(within) = &mut within {
+            let share = device.share().map_err(SpdkAttachError::of_device_lock)?;
+            *within.claim = Some(share);
+        }
         let address = CString::new(format!("trtype:PCIe traddr:{}", binding.bdf))
             .map_err(|_| SpdkAttachError::Connect)?;
         let mut trid = sys::spdk_nvme_transport_id::default();
@@ -794,6 +828,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             opts.disable_read_changed_ns_list_log_page = 1;
             NonNull::new(N::connect(&trid, &opts))
         };
+        if let Some(within) = &within {
+            super::connect::admit(
+                within.deadline,
+                "the attach outlived its deadline at its connect",
+            );
+        }
         let Some(ctrlr) = ctrlr else {
             attached().remove(&binding.bdf);
             return Err(SpdkAttachError::Connect);
