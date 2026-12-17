@@ -13,7 +13,7 @@
 #[cfg(kani)]
 mod verification {
     use super::super::operation::{Limits, Outcome, Refusal, Request, Submit, Terminal};
-    use super::super::table::{Counters, Done, Lent, Table, Taken, Ticket, Work};
+    use super::super::table::{Counters, Done, Lent, Started, Table, Taken, Ticket, Work};
 
     const ENTRIES: usize = 2;
 
@@ -331,8 +331,8 @@ mod verification {
                 );
                 return;
             };
-            if let Work::Cancel { entry } = work {
-                let entry = &mut self.entries[entry as usize];
+            if let Work::Cancel { started } = work {
+                let entry = &mut self.entries[started.entry as usize];
                 assert!(
                     entry.notice,
                     "a cancel notice names an entry whose driven request no caller cancelled"
@@ -345,8 +345,11 @@ mod verification {
                 "a queued request is handed on ahead of a cancel or behind the close"
             );
             let (at, started) = match work {
-                Work::Start { entry, submit } => (entry as usize, Some(submit)),
-                Work::Expired { entry } | Work::Cancel { entry } => (entry as usize, None),
+                Work::Start { started, submit } => {
+                    (started.entry as usize, Some((started.generation, submit)))
+                }
+                Work::Expired { entry } => (entry as usize, None),
+                Work::Cancel { started } => (started.entry as usize, None),
             };
             let entry = &mut self.entries[at];
             let Some(live) = entry.live.as_mut().filter(|live| live.stage.queued()) else {
@@ -357,7 +360,11 @@ mod verification {
                 "a queued request starts at or after its deadline, or expires before it"
             );
             live.stage = match &started {
-                Some(submit) => {
+                Some((generation, submit)) => {
+                    assert!(
+                        *generation == live.generation,
+                        "a start's key names another generation than its request's ticket"
+                    );
                     assert!(
                         submit.intended_us == live.marker && submit.deadline_us == live.deadline_us,
                         "the polling side starts another request than the ticket's"
@@ -369,10 +376,20 @@ mod verification {
                     end_us: now_us,
                 },
             };
-            entry.started = started;
+            entry.started = started.map(|(_, submit)| submit);
+        }
+
+        /// The key a polling call for entry `at` carries: the entry's present generation, which is its request's while the polling side owes anything for it.
+        fn key(&self, at: u32) -> Started {
+            let held = self.entries.get(at as usize);
+            Started {
+                entry: at,
+                generation: held.map_or(0, |entry| entry.generation),
+            }
         }
 
         fn publish(&mut self, at: u32, now_us: u64) {
+            let key = self.key(at);
             let started = self.entries.get_mut(at as usize);
             let entry = held(started);
             let submit = held(entry.started.take());
@@ -386,11 +403,11 @@ mod verification {
             };
             let end_us = now_us + 1;
             let terminal = Terminal::of(submit, outcome, now_us);
-            let readable = self.table.publish(at, terminal, end_us);
+            let readable = self.table.publish(key, terminal, end_us);
             entry.unretired = true;
             let driven = entry.live.as_mut().filter(|live| live.stage.driven());
             assert!(
-                readable == driven.is_some(),
+                readable == Ok(driven.is_some()),
                 "a publish is readable behind a terminal or a cancel, or dropped ahead of both"
             );
             match driven {
@@ -403,10 +420,13 @@ mod verification {
         }
 
         fn retired(&mut self, at: u32) {
-            self.table.retired(at);
-            if let Some(entry) = self.entries.get_mut(at as usize)
-                && entry.unretired
-            {
+            let applied = self.table.retired(self.key(at));
+            let owing = (self.entries.get_mut(at as usize)).filter(|entry| entry.unretired);
+            assert!(
+                applied == owing.is_some(),
+                "a retirement applies exactly for an entry whose published request is unretired"
+            );
+            if let Some(entry) = owing {
                 entry.unretired = false;
                 entry.notice = false;
                 entry.settle();
@@ -495,7 +515,7 @@ mod verification {
                 7 => self.release(at),
                 8 => self.take(ticket, now_us),
                 9 => self.cancel(ticket),
-                10 => self.table.admitted(at, now_us),
+                10 => self.table.admitted(self.key(at), now_us),
                 11 => self.retired(at),
                 _ => self.publish(at, now_us),
             }
@@ -569,13 +589,13 @@ mod verification {
         );
     }
 
-    /// The reused entry by the table's own calls: a first request cancelled while it is queued, the other entry lent, and a second request that takes the first one's entry; then a take of the first ticket at the deadline. `None` where the table refuses a call on the way, as it does once the first ticket named the last generation.
+    /// The reused entry by the table's own calls: one entry lent, a first request cancelled while it is queued in the other, and a second request, which takes the first one's entry; then a take of the first ticket at the deadline. `None` where the table refuses a call on the way, as it does once the first ticket named the last generation.
     fn stale_take(mut table: Table) -> Option<(Ticket, Ticket, Taken)> {
+        let _other = table.lend(EARLY_US).ok()?;
         let stale = (table.submit(KEY, Request::Get, STALE_MARKER, DEADLINE_US, EARLY_US)).ok()?;
         if !table.cancel(stale) {
             return None;
         }
-        let _other = table.lend(EARLY_US).ok()?;
         let later = STALE_MARKER + 1;
         let reuse = (table.submit(KEY, Request::Get, later, DEADLINE_US, EARLY_US)).ok()?;
         Some((stale, reuse, table.take(stale, DEADLINE_US)))
@@ -632,17 +652,17 @@ mod verification {
         let Ok(stale) = table.submit(KEY, Request::Get, STALE_MARKER, DEADLINE_US, EARLY_US) else {
             return;
         };
-        let Some(Work::Start { entry, submit }) = table.next(EARLY_US) else {
+        let Some(Work::Start { started, submit }) = table.next(EARLY_US) else {
             return;
         };
         if !table.cancel(stale) {
             return;
         }
         let ending = Terminal::of(submit, Outcome::Cancelled, EARLY_US);
-        if table.publish(entry, ending, EARLY_US) {
+        if table.publish(started, ending, EARLY_US) != Ok(false) {
             return;
         }
-        table.retired(entry);
+        table.retired(started);
         let later = STALE_MARKER + 1;
         let Ok(reuse) = table.submit(KEY, Request::Get, later, DEADLINE_US, EARLY_US) else {
             return;

@@ -2,11 +2,11 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::lock::{Monotonic, Refused, Report, Shared};
+use super::lock::{Monotonic, Refused, Report, Shared, Timer};
 use crate::net::driver::table::{Done, Table, Taken, Ticket, Work};
 use crate::net::driver::{Limits, Outcome, Refusal, Request, Terminal};
 
@@ -66,7 +66,7 @@ fn polling(lock: &Lock) -> JoinHandle<()> {
         loop {
             let (now_us, closed) = lock.drain(&mut work);
             for next in work.drain(..) {
-                let Work::Start { entry, submit } = next else {
+                let Work::Start { started, submit } = next else {
                     continue;
                 };
                 assert!(
@@ -75,11 +75,11 @@ fn polling(lock: &Lock) -> JoinHandle<()> {
                 );
                 let terminal = Terminal::of(submit, Outcome::Complete, now_us);
                 reports.push(Report::Admitted {
-                    entry,
+                    started,
                     admitted_us: now_us,
                 });
-                reports.push(Report::Ended { entry, terminal });
-                reports.push(Report::Retired { entry });
+                reports.push(Report::Ended { started, terminal });
+                reports.push(Report::Retired { started });
             }
             lock.publish(&mut reports);
             if closed {
@@ -199,12 +199,19 @@ fn a_wait_returns_expired_at_its_deadline_while_the_polling_side_is_stalled() {
     );
     assert!(late_us <= now_us, "the turn came behind the deadline");
     lock.release(expired);
-    let Some(Work::Start { entry, submit }) = work.pop() else {
+    let Some(Work::Start {
+        started: key,
+        submit,
+    }) = work.pop()
+    else {
         panic!("the live request starts");
     };
     assert!(lock.cancel(started));
     let terminal = Terminal::of(submit, Outcome::Complete, now_us);
-    lock.publish(&mut vec![Report::Ended { entry, terminal }]);
+    lock.publish(&mut vec![Report::Ended {
+        started: key,
+        terminal,
+    }]);
     assert!(matches!(lock.take(started), Taken::Gone));
     assert_eq!(lock.counters().late_results, 1);
 }
@@ -314,12 +321,12 @@ fn an_admission_published_alone_stands_in_the_terminal_a_stop_writes() {
         .expect("a free entry takes the request");
     let mut work = Vec::with_capacity(2);
     let (turn_us, closed) = lock.drain(&mut work);
-    let Some(Work::Start { entry, .. }) = work.pop() else {
+    let Some(Work::Start { started, .. }) = work.pop() else {
         panic!("the request starts");
     };
     assert!(!closed && work.is_empty());
     lock.publish(&mut vec![Report::Admitted {
-        entry,
+        started,
         admitted_us: turn_us,
     }]);
     lock.stop();
@@ -345,16 +352,16 @@ fn an_admission_published_alone_stands_in_the_terminal_a_stop_writes() {
 fn a_cancel_wakes_the_polling_thread_which_takes_it_in_its_next_turn() {
     let lock = lock(1);
     let ticket = get(&lock, 1, FAR_US).unwrap();
-    let (started, starts) = mpsc::channel();
+    let (begun, starts) = mpsc::channel();
     let polling = {
         let lock = Arc::clone(&lock);
         thread::spawn(move || {
             let mut work = Vec::with_capacity(2);
             let (now_us, _) = lock.drain(&mut work);
-            let Some(Work::Start { entry, submit }) = work.pop() else {
+            let Some(Work::Start { started, submit }) = work.pop() else {
                 panic!("the request starts");
             };
-            started.send(entry).unwrap();
+            begun.send(started).unwrap();
             // An idle may return with no signal, so the thread idles again until a turn holds work.
             while work.is_empty() {
                 lock.idle(now_us + FAR_US);
@@ -363,7 +370,7 @@ fn a_cancel_wakes_the_polling_thread_which_takes_it_in_its_next_turn() {
             (work, submit)
         })
     };
-    let entry = starts
+    let started = starts
         .recv_timeout(PROMPT)
         .expect("the polling thread starts the request");
     thread::sleep(Duration::from_millis(20));
@@ -375,13 +382,13 @@ fn a_cancel_wakes_the_polling_thread_which_takes_it_in_its_next_turn() {
         "the cancel woke the polling thread"
     );
     assert!(
-        matches!(work[..], [Work::Cancel { entry: at }] if at == entry),
+        matches!(work[..], [Work::Cancel { started: at }] if at == started),
         "the turn behind the wake holds the cancel of the started request: {work:?}"
     );
     let terminal = Terminal::of(submit, Outcome::Cancelled, lock.now_us());
     lock.publish(&mut vec![
-        Report::Ended { entry, terminal },
-        Report::Retired { entry },
+        Report::Ended { started, terminal },
+        Report::Retired { started },
     ]);
     let counters = lock.counters();
     assert_eq!((counters.entries_in_use, counters.late_results), (0, 0));
@@ -401,12 +408,12 @@ fn a_request_s_path_through_the_lock_allocates_nothing() {
         .submit(KEY, Request::Get, 1, deadline_us)
         .expect("a free entry takes the request");
     let (now_us, _) = lock.drain(&mut work);
-    let Some(Work::Start { entry, submit }) = work.pop() else {
+    let Some(Work::Start { started, submit }) = work.pop() else {
         panic!("the request starts");
     };
     let terminal = Terminal::of(submit, Outcome::Complete, now_us);
-    reports.push(Report::Ended { entry, terminal });
-    reports.push(Report::Retired { entry });
+    reports.push(Report::Ended { started, terminal });
+    reports.push(Report::Retired { started });
     lock.publish(&mut reports);
     let read = done(lock.wait(submitted.ticket));
     assert_eq!(read.terminal().outcome, Outcome::Complete);
@@ -418,4 +425,86 @@ fn a_request_s_path_through_the_lock_allocates_nothing() {
         "a call through the lock allocated"
     );
     assert_eq!(lock.counters().entries_in_use, 0);
+}
+
+/// The production clock with a wait that no call may reach: a call that parks fails its case.
+struct NoPark(Monotonic);
+
+impl Timer for NoPark {
+    fn now_us(&self) -> u64 {
+        self.0.now_us()
+    }
+
+    fn wait<'a>(
+        &self,
+        _table: MutexGuard<'a, Table>,
+        _wake: &Condvar,
+        _until_us: u64,
+    ) -> MutexGuard<'a, Table> {
+        panic!("a call parked on a condition")
+    }
+}
+
+/// The all-zero ticket names no request of a handle's table. With entry 0 lent, and with its first request queued, driven, published and taken, and beside a second request past its deadline, a wait on the all-zero ticket returns `Gone` without parking, a take of it reads `Gone`, a cancel of it reads false and no counter moves; the real ticket still reads pending with its own deadline and then its own terminal, once.
+#[test]
+fn a_wait_on_the_all_zero_ticket_returns_gone_without_parking() {
+    let lock = Shared::new(Table::new(1, LIMITS), NoPark(Monotonic::start()));
+    let zero = Ticket {
+        entry: 0,
+        generation: 0,
+    };
+    let names_nothing = |phase: &str| {
+        let before = lock.counters();
+        assert!(matches!(lock.wait(zero), Taken::Gone), "{phase}");
+        assert!(matches!(lock.take(zero), Taken::Gone), "{phase}");
+        assert!(!lock.cancel(zero), "{phase}");
+        assert_eq!(lock.counters(), before, "{phase}");
+    };
+    let lent = lock.lend().unwrap();
+    names_nothing("lent");
+    let deadline_us = lock.now_us() + FAR_US;
+    let put = lock.put(lent, KEY, Request::Get, 1, deadline_us);
+    let real = put.expect("the lent entry takes the request").ticket;
+    assert_eq!(real.entry, 0);
+    assert_ne!(real, zero, "no issued ticket is all zero");
+    names_nothing("queued");
+    let mut work = Vec::with_capacity(2);
+    let (now_us, _) = lock.drain(&mut work);
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the request starts");
+    };
+    names_nothing("driven");
+    assert!(
+        matches!(lock.take(real), Taken::Pending { deadline_us: at } if at == deadline_us),
+        "the real request is pending with its own deadline"
+    );
+    let terminal = Terminal::of(submit, Outcome::Complete, now_us);
+    let mut reports = vec![
+        Report::Ended { started, terminal },
+        Report::Retired { started },
+    ];
+    assert_eq!(lock.publish(&mut reports), 0, "the table took both reports");
+    names_nothing("published");
+    let own = done(lock.wait(real));
+    assert_eq!(
+        (own.terminal().outcome, own.terminal().intended_us),
+        (Outcome::Complete, 1),
+        "the real ticket's wait reads its own terminal"
+    );
+    assert!(matches!(lock.wait(real), Taken::Gone), "once");
+    names_nothing("taken");
+    lock.release(own);
+
+    let late = loop {
+        let deadline_us = lock.now_us() + 20_000;
+        match lock.submit(KEY, Request::Get, 2, deadline_us) {
+            Ok(submitted) => break submitted.ticket,
+            Err(refused) => assert_eq!(refused.cause, Refusal::Invalid),
+        }
+    };
+    thread::sleep(Duration::from_millis(30));
+    names_nothing("past the deadline");
+    let expired = done(lock.wait(late));
+    assert_eq!(expired.terminal().outcome, Outcome::Expired);
+    names_nothing("expired");
 }

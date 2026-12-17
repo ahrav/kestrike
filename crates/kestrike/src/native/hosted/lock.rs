@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 #[cfg(all(test, loom))]
 use loom::sync::{Condvar, Mutex, MutexGuard};
 
-use crate::net::driver::table::{Counters, Done, Lent, Table, Taken, Ticket, Work};
+use crate::net::driver::table::{Counters, Done, Lent, Started, Table, Taken, Ticket, Work};
 use crate::net::driver::{Refusal, Request, Terminal};
 
 #[cfg(all(test, loom))]
@@ -78,15 +78,18 @@ pub(crate) struct Refused {
     pub(crate) attempted_us: u64,
 }
 
-/// What the polling thread publishes at the end of a turn, for the request it holds for `entry`.
+/// What the polling thread publishes at the end of a turn, for the request it holds under `started`, the key the request's start carried.
 #[derive(Debug)]
 pub(crate) enum Report {
     /// The turn at `admitted_us` admitted the request to the engine.
-    Admitted { entry: u32, admitted_us: u64 },
+    Admitted { started: Started, admitted_us: u64 },
     /// The request's one terminal.
-    Ended { entry: u32, terminal: Terminal },
+    Ended {
+        started: Started,
+        terminal: Terminal,
+    },
     /// The engine's request behind a published terminal retired.
-    Retired { entry: u32 },
+    Retired { started: Started },
 }
 
 /// The completion table under its lock, shared by every handle and the polling thread.
@@ -256,21 +259,28 @@ impl<T: Timer> Shared<T> {
         (now_us, table.closed())
     }
 
-    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and wakes the waiters of each request that got its terminal. `reports` is left empty.
-    pub(crate) fn publish(&self, reports: &mut Vec<Report>) {
+    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and wakes the waiters of each request that got its terminal. `reports` is left empty. Returns the count of the reports the table refused: a terminal or a retirement whose key names no request its entry holds, or an entry that owes none. A refused terminal is dropped with the buffer it holds, so a polling thread that reports each start once reads zero here.
+    pub(crate) fn publish(&self, reports: &mut Vec<Report>) -> usize {
         let mut table = self.lock();
         let end_us = self.timer.now_us();
+        let mut refused = 0;
         for report in reports.drain(..) {
             match report {
-                Report::Admitted { entry, admitted_us } => table.admitted(entry, admitted_us),
-                Report::Ended { entry, terminal } => {
-                    if table.publish(entry, terminal, end_us) {
-                        self.waiters[entry as usize].notify_all();
+                Report::Admitted {
+                    started,
+                    admitted_us,
+                } => table.admitted(started, admitted_us),
+                Report::Ended { started, terminal } => {
+                    match table.publish(started, terminal, end_us) {
+                        Ok(true) => self.waiters[started.entry as usize].notify_all(),
+                        Ok(false) => {}
+                        Err(_) => refused += 1,
                     }
                 }
-                Report::Retired { entry } => table.retired(entry),
+                Report::Retired { started } => refused += usize::from(!table.retired(started)),
             }
         }
+        refused
     }
 
     /// The polling thread's sleep between turns: returns at once while work waits or admission is closed, else at a signal or at `until_us` on the timer's clock, whichever comes first.
