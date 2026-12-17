@@ -6991,3 +6991,80 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
     std::fs::write(marks.join("returned"), contained.is_err().to_string()).unwrap();
     drop(said);
 }
+
+/// A report cut to its readers' bound states none of its four lists, whatever each held: the writes
+/// compared whole, those of them over one image, those compared by piece, and the attaches' profiles. The
+/// record here gives the uncut report a write in each of the first three: over two settled pieces stand two
+/// qualified writes with no terminal, one of other bytes and one of the bytes its piece stood as, and over a
+/// third an unqualified one. Its many attaches carry the report's line past the bound, and the medium holds
+/// other bytes at the first piece, so the report is published cut. Each list of the cut report is empty, as
+/// it was published; its `unread` opens with the words that state the cut; its counts, its record and its
+/// failed piece stay; and the check reads `check:completed-write` from it. A cut that left one of the lists
+/// in place would publish a report that is no cut one.
+#[test]
+fn a_report_cut_to_its_readers_bound_states_none_of_the_four_lists_it_held() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let (stood, third) = ([piece(3), piece(4)].concat(), piece(5));
+    // Each attach's line states the fixture's facts, so its summary is some hundred bytes of the report.
+    let attach = attach();
+    let numbered = |number: u64| {
+        let mut line = attach.clone();
+        line["attach"] = json!(number);
+        line
+    };
+    let mut lines: Vec<Value> = (1..=9_000).map(numbered).collect();
+    lines.extend([
+        write(0, 0, &stood),
+        completed(0, true),
+        // Two qualified writes with no terminal, each one piece: other bytes, and the bytes that stood.
+        write(1, 0, &piece(6)),
+        write(2, UNIT, &piece(4)),
+        write(3, 2 * UNIT, &third),
+        completed(3, true),
+        // Three pieces are no unit of the profile: the write is compared at its one settled piece alone.
+        write(4, 2 * UNIT, &pieces_of(7, 3)),
+    ]);
+    let stated = record(&lines);
+    std::fs::write(dir.join(WRITES), &stated).unwrap();
+    let replayed = replay(&stated).unwrap();
+    let (whole, by_piece) = compared(replayed.judged());
+    let same = alike(replayed.judged());
+    assert_eq!(
+        (&whole[..], &by_piece[..], &same[..]),
+        (&[1, 2][..], &[4][..], &[2][..]),
+        "the uncut report states a write in each list"
+    );
+    assert_eq!(replayed.profiles.len(), 9_001, "and each attach's profile");
+    // The medium holds other bytes at the first piece, which the write 1 covers as one unit: neither image.
+    let medium = [piece(0x77), piece(4), third].concat();
+    let wrong = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+    let cut = taken(dir, &start(2), Road::Kernel, wrong).expect("the report cut to the bound");
+    assert_eq!(standing(dir), Ok(Some(cut.clone())), "as it was published");
+    let none: &[u64] = &[];
+    assert_eq!(cut.whole, none, "the writes compared whole");
+    assert_eq!(cut.same, none, "those of them over one image");
+    assert_eq!(cut.by_piece, none, "the writes compared by piece");
+    assert_eq!(cut.profiles.len(), 0, "the attaches' profiles");
+    let line: Value = serde_json::from_str(cut.line().trim_end()).unwrap();
+    for list in ["whole", "same", "by_piece", "profiles"] {
+        assert_eq!(line[list], json!([]), "{list}, in the report's line");
+    }
+    let why = cut.observed.unread.as_deref().expect("the cut is stated");
+    assert!(
+        why.starts_with("the report's lists of compared writes and of profiles are cut: "),
+        "{why}"
+    );
+    let counts = (cut.writer, cut.due, cut.settled, cut.unjudged);
+    assert_eq!(counts, (Some(1), 5, 3, 2), "the counts stay");
+    assert_eq!(cut.writes, Some(sha256_of(&stated)), "and the record");
+    let read = (cut.observed.read, cut.observed.touched);
+    assert_eq!(read, (3, 2), "every piece was read");
+    let failed = cut.observed.failed.clone().expect("the failed piece stays");
+    assert_eq!((failed.start, failed.given), (0, PIECE as u32));
+    let (result, tags) = checked(dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNSTORED), "{cut:?}");
+    assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
+}
