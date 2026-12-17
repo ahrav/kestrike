@@ -263,7 +263,7 @@ const STAT_BYTES: u64 = 4096;
 
 /// The calling thread's CPU, field 39 of `/proc/thread-self/stat`. The read takes one byte beyond [`STAT_BYTES`] to
 /// tell an exact fit from an oversized file, and `current_cpu` returns `None` for an oversized file.
-pub(super) fn current_cpu() -> Option<u32> {
+pub(crate) fn current_cpu() -> Option<u32> {
     cpu_in(Host::regular("/proc/thread-self/stat".as_ref()).ok()?)
 }
 

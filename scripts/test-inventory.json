@@ -5235,10 +5235,12 @@
       "targets": [
         "bind_cli",
         "bind_kind",
+        "client_cli",
         "doc:kestrike",
         "failover_unit",
         "kestrike",
         "kestrike_bind",
+        "kestrike_client",
         "kestrike_inspect",
         "kestrike_soak",
         "inspect_cli",
