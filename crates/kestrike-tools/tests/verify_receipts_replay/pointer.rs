@@ -697,6 +697,24 @@ const CREDIT_BOTH: &[Edit] = &[
 const OTHER_TARGET: &str = r#"{"id": "e-other", "backend": "quint", "kind": "model", "artifact": "quint",
  "bounds": "two binders",
  "paths": ["quint/binder.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]}"#;
+/// The paths of a target that holds another family's model in the place of the binder's.
+const PATHS_BOARD: &str =
+    r#"["quint/board.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]"#;
+/// A case of the family of joined models beside the binder's record's own: the runner lists
+/// `capture.qnt` and `suffix.qnt` as its inputs, and its family names `joins.qnt`, which the
+/// target's paths gain here.
+const JOINED: &[Edit] = &[
+    Set(
+        CATALOG,
+        "records/4/tests/-",
+        r#""join-capture-suffix-safety""#,
+    ),
+    Set(
+        F,
+        "targets/0/paths",
+        r#"["quint/binder.qnt", "quint/joins.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]"#,
+    ),
+];
 /// The refusals of a changed model under the held status that [`CREDIT`] writes: the head's
 /// rule at the check's commit, and the comparison with the merge base.
 const MODEL_REFUSED: &[(&str, &str, &str)] = &[
@@ -2019,6 +2037,22 @@ const CASES: &[Case] = &[
         falsifier: "a second frozen_paths key under an escaped spelling passes the guard on a second key, and the rule compares the list one reader gives where the other reads another",
         head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n\"frozen\\x5fpaths\":\n  - verification/e/others/\n")]],
         refused: &[("ledger-project", E, "holds a double-quoted key with a backslash")], ..ON_E },
+    Case { name: "a target that omits the model of its record's family, which the tree lacks",
+        falsifier: "PT2: the runner is started for the inputs of a record's cases over a family model that the target omits and the tree lacks, and the run ends as a crash where the rule names the model",
+        head: &[&[Set(F, "targets/0/paths", PATHS_BOARD), Remove(MODEL)]],
+        refused: &[("ledger-link", P, "its target's paths hold no quint/binder.qnt, a model that a case of its record reads$")], ..ON_F },
+    Case { name: "a target that omits the model of its record's family, which the tree holds as a link to nothing",
+        falsifier: "PT2: the runner is started for the inputs of a record's cases over a family model that the target omits and the tree holds as a link, and reads through the link or ends the run as a crash",
+        head: &[&[Set(F, "targets/0/paths", PATHS_BOARD), Link(MODEL, "no-such-model.qnt")]],
+        refused: &[("ledger-link", P, "its target's paths hold no quint/binder.qnt, a model that a case of its record reads$")], ..ON_F },
+    Case { name: "a record with a case of two joined models, one of which the target omits and the tree lacks",
+        falsifier: "PT2: a model that only the runner's listing of a case's inputs names is absent, and the run ends as a crash where the rule refuses the link by the runner's own sentence",
+        head: &[JOINED, &[Remove("quint/capture.qnt")]],
+        refused: &[("ledger-link", P, "the Quint runner refuses to list the inputs of the cases its record names: ")], ..ON_F },
+    Case { name: "a record with a case of two joined models, one of which the target omits and the tree holds as a link",
+        falsifier: "PT2: a model that only the runner's listing of a case's inputs names is a link, and the runner reads through it to name the case's inputs",
+        head: &[JOINED, &[Link("quint/capture.qnt", "suffix.qnt")]],
+        refused: &[("ledger-link", P, r#"the models' directory holds "quint/capture.qnt", which is no regular file of the tree, so the Quint runner, which reads a case's models by their paths, is asked for no case's inputs$"#)], ..ON_F },
 ];
 
 #[test]

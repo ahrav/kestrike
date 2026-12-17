@@ -169,6 +169,31 @@ fn listed(starts: &Starts, words: &[OsString]) -> Result<Vec<(Listed, Option<Pas
     printed(starts, words)?.iter().map(case).collect()
 }
 
+/// The exit code with which `quint-check cases` refuses a listing of its own accord, by one
+/// line on its standard error: the cases cannot load, or the inputs of a named case cannot be
+/// read.
+const DECLINED: u8 = 2;
+
+/// `declined` starts `quint-check` with `words` under [`LISTING`] as [`printed`] does, reads
+/// nothing of what it prints, and returns the runner's own sentence where the runner refuses
+/// the listing: it ends with [`DECLINED`], prints nothing and writes one line of UTF-8 to its
+/// standard error. Any other end is `None`. The sentence is the runner's answer to the
+/// question it was asked, that it lists no inputs for these cases, and it passes nothing: a
+/// caller refuses its entry for it, so a model the runner cannot open is the entry's fault by
+/// name and ends no run as a crash.
+///
+/// # Errors
+///
+/// `declined` returns the crash of [`Starts::run`].
+fn declined(starts: &Starts, words: &[OsString]) -> Result<Option<String>, Fault> {
+    let ended = starts.run(TOOL, words, LISTING, &[])?;
+    let said = str::from_utf8(ended.stderr()).ok();
+    let line = said.and_then(|said| said.strip_suffix('\n'));
+    let line = line.filter(|line| !line.is_empty() && !line.contains('\n'));
+    let refused = ended.code() == DECLINED && ended.stdout().is_empty();
+    Ok(line.filter(|_| refused).map(str::to_owned))
+}
+
 /// The Quint runner's cases for one command: the fields of every case, listed once by the first
 /// call of [`Runner::cases`] that succeeds, the texts of the cases [`Runner::passing`] names, and
 /// the names of the input files of the cases [`Runner::inputs`] names, each answer kept.
@@ -283,6 +308,29 @@ impl Runner {
         }
         let held = |name: &&str| Some(((*name).to_owned(), kept.get(*name)?.clone()));
         Ok(named.iter().filter_map(held).collect())
+    }
+
+    /// `declined` returns the runner's own sentence where it refuses to list the inputs of the
+    /// cases `named`, by [`declined`] over the start that [`Runner::inputs`] makes for them:
+    /// one `--case` pair for each name no earlier answer gave. A caller asks it behind an
+    /// [`Runner::inputs`] that failed, so a listing that ends well costs no second start.
+    ///
+    /// # Errors
+    ///
+    /// `declined` returns the crash of [`Starts::run`].
+    pub(super) fn declined(&self, named: &[&str]) -> Result<Option<String>, Fault> {
+        let kept = self.inputs.borrow();
+        let mut words = vec![OsString::from(COMMAND)];
+        let mut asked = HashSet::new();
+        for name in named {
+            if !kept.contains_key(*name) && asked.insert(*name) {
+                words.extend([OsString::from(CASE), OsString::from(*name)]);
+            }
+        }
+        match asked.is_empty() {
+            true => Ok(None),
+            false => declined(&self.starts, &words),
+        }
     }
 
     /// `outcomes` maps each case's name to `<expected> <property>`, with `None` for a case that

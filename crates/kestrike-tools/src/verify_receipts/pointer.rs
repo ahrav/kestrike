@@ -168,23 +168,30 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
     Ok(Some(Gap::Refused(LINK, reason)))
 }
 
-/// `record_models` is each model file that a case of `record` reads, by the Quint runner's
-/// listing of its cases: the file of the case's family, `quint/<family>.qnt`, and the one file
-/// of the joined model for the family of its projections; and each input file the runner writes
-/// for the case but [`INSTANCE`], the one it generates, as a file of the models' directory.
-/// Beside the models it tells whether one of the record's tests
+/// What [`record_models`] reads of a record's cases.
+struct Cited<'a> {
+    /// Each model file that the family of one of the cases names, once.
+    models: Vec<String>,
+    /// The listed name of each case, in the record's order.
+    cases: Vec<&'a str>,
+    /// Whether one of the record's tests is a case the runner lists as an exhaustive check.
+    exhaustive: bool,
+}
+
+/// `record_models` is each model file that the family of a case of `record` names, by the Quint
+/// runner's listing of its cases' fields: the file of the case's family, `quint/<family>.qnt`,
+/// and the one file of the joined model for the family of its projections. It reads no file and
+/// asks the runner for no case's inputs: [`input_models`] adds the models that only the
+/// runner's listing of a case's inputs names. Beside the models it returns the listed name of
+/// each case, in the record's order, and tells whether one of the record's tests
 /// is a case the runner lists as an exhaustive check. A record names its cases as the texts of
 /// its `tests` and the `test` of each of its `controls`, both lists, and each is judged at its
 /// place in that order: where one of the two is no list or holds a value that is no text, where
-/// a name is no text of the language, or where the runner lists a name not once or gives no
-/// inputs for it, no model stands for it, and the error says which, by the case's name where
-/// it has one. Each
+/// a name is no text of the language, or where the runner lists a name not once, no model
+/// stands for it, and the error says which, by the case's name where it has one. Each
 /// name is resolved to its one listed case by [`listed_case`], and no other reading of a
 /// record's cases stands beside that one at the head.
-fn record_models(
-    head: &Head,
-    record: &Object,
-) -> Result<Result<(Vec<String>, bool), String>, Fault> {
+fn record_models<'a>(head: &Head<'a>, record: &Object) -> Result<Result<Cited<'a>, String>, Fault> {
     const UNREAD: &str = "its record's tests, or the tests of its controls, are no lists of texts";
     let (Some(Value::Array(controls)), Some(Value::Array(tests))) =
         (record.get("controls"), record.get("tests"))
@@ -195,9 +202,10 @@ fn record_models(
         Value::Object(control) => control.get("test"),
         _ => None,
     });
-    let listed = head.quint.cases()?;
+    let quint: &'a Runner = head.quint;
+    let listed = quint.cases()?;
     let (count, mut models, mut exhaustive) = (tests.len(), Vec::new(), false);
-    let mut cited = Vec::new();
+    let mut cases = Vec::new();
     for (at, case) in tests.iter().map(Some).chain(controls).enumerate() {
         let Some(Value::String(case)) = case else {
             return Ok(Err(UNREAD.into()));
@@ -216,15 +224,57 @@ fn record_models(
         if !models.contains(&model) {
             models.push(model);
         }
-        cited.push(found.name.as_str());
+        cases.push(found.name.as_str());
     }
-    let inputs = head.quint.inputs(&cited)?;
+    Ok(Ok(Cited {
+        models,
+        cases,
+        exhaustive,
+    }))
+}
+
+/// `input_models` adds to `models` each input file that the runner writes for a case of `cited`
+/// but [`INSTANCE`], the one it generates, as a file of the models' directory, by the runner's
+/// listing of those cases' inputs. To list a case's inputs the runner reads each of its models
+/// by its path, so the listing is asked only behind the caller's reading of the family models,
+/// and behind a walk of the models' directory that follows no link: an entry there that is a
+/// model by its name and no regular file is the reason returned, and the runner is not started
+/// over it. A listing the runner refuses of its own accord, as for a model it cannot open, is
+/// a reason as well, with the runner's sentence, and so is a case whose inputs the listing
+/// lacks.
+///
+/// # Errors
+///
+/// `input_models` returns the crash of the walk, and the fault of the runner's listing where
+/// the runner does not refuse it by its own sentence.
+fn input_models(
+    head: &Head,
+    cited: &[&str],
+    models: &mut Vec<String>,
+) -> Result<Option<String>, Fault> {
+    if let Some(entry) = head.tree.irregular(MODELS, ".qnt")? {
+        return gap(format!(
+            "the models' directory holds {entry}, which is no regular file of the tree, so the Quint runner, which reads a case's models by their paths, is asked for no case's inputs"
+        ));
+    }
+    let inputs = match head.quint.inputs(cited) {
+        Ok(inputs) => inputs,
+        Err(fault) => match head.quint.declined(cited)? {
+            Some(said) => {
+                return gap(format!(
+                    "the Quint runner refuses to list the inputs of the cases its record names: {}",
+                    shown(&said)
+                ));
+            }
+            None => return Err(fault),
+        },
+    };
     for case in cited {
-        let Some(names) = inputs.get(case) else {
+        let Some(names) = inputs.get(*case) else {
             let case = shown(case);
-            return Ok(Err(format!(
+            return gap(format!(
                 "its record names the case {case}, whose inputs the Quint runner does not list"
-            )));
+            ));
         };
         for name in names {
             let model = format!("{MODELS}/{name}");
@@ -233,14 +283,14 @@ fn record_models(
             }
         }
     }
-    Ok(Ok((models, exhaustive)))
+    Ok(None)
 }
 
 /// `quint_target_gap` says why the target of a property that links the Quint record `record`
 /// does not stand in the tree: its `backend` is the Quint lane's, its `artifact` is the directory
 /// that lane reads its models from, each of its `paths` is a file, and the paths hold a model
 /// file directly under the artifact, a file of the case runner's directory and each model that
-/// a case the record names reads, by [`record_models`].
+/// a case the record names reads, by [`record_models`] and, behind it, by [`input_models`].
 fn quint_target_gap(
     head: &Head,
     ledger: &Ledger,
@@ -282,17 +332,29 @@ fn quint_target_gap(
             "its target's paths hold no .qnt model directly under {MODELS}/ beside a file under {QUINT_RUNNER}"
         ));
     }
-    let models = match record_models(head, record)? {
-        Ok((models, _)) => models,
+    let (mut models, cited) = match record_models(head, record)? {
+        Ok(cited) => (cited.models, cited.cases),
         Err(reason) => return gap(reason),
     };
     if models.is_empty() {
         return gap("its record names no case that the Quint runner lists");
     }
-    let lacked = models.iter().find(|model| !paths.contains(&model.as_str()));
-    Ok(lacked.map(|model| {
-        format!("its target's paths hold no {model}, a model that a case of its record reads")
-    }))
+    // The models that the cases' families name are held to the target's paths ahead of the
+    // runner's listing of the cases' inputs, which reads each model by its path: a model the
+    // target omits is refused here by its path, whether or not a file stands there.
+    let lacked = |models: &[String]| {
+        let lacked = models.iter().find(|model| !paths.contains(&model.as_str()));
+        lacked.map(|model| {
+            format!("its target's paths hold no {model}, a model that a case of its record reads")
+        })
+    };
+    if let Some(reason) = lacked(&models) {
+        return gap(reason);
+    }
+    if let Some(reason) = input_models(head, &cited, &mut models)? {
+        return gap(reason);
+    }
+    Ok(lacked(&models))
 }
 
 /// `held_gap` says why the status of a property that links the Quint record `linked` lacks its
@@ -362,7 +424,7 @@ fn held_gap<'a>(
     if let Some(reason) = withheld(registered, linked, record)? {
         return gap(reason);
     }
-    if !record_models(head, record)?.is_ok_and(|(_, exhaustive)| exhaustive) {
+    if !record_models(head, record)?.is_ok_and(|cited| cited.exhaustive) {
         return gap(format!(
             "its record {linked} names no test that the Quint runner lists as an exhaustive check that passes: a tlc case that expects ok, applies no mutation, follows no recipe and names no step"
         ));

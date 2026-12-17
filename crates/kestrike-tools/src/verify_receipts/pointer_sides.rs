@@ -685,4 +685,33 @@ impl<'a> Tree<'a> {
         let reached = open_beneath(self.side.top, &Text::from(path));
         !matches!(reached, Ok(Reached::Absent))
     }
+
+    /// `irregular` names the first entry directly in `directory`, by the order of the names,
+    /// whose name ends in `suffix` and that is no regular file: a link, whatever it leads to,
+    /// a directory or a special file. The directory is opened by [`folder`], through no link,
+    /// and each entry is judged by its kind in that directory's listing, unopened, so a
+    /// program that is about to read such files by their paths is known to read no link.
+    ///
+    /// # Errors
+    ///
+    /// `irregular` returns a crash for a directory it cannot open or list.
+    pub(super) fn irregular(&self, directory: &str, suffix: &str) -> Result<Option<String>, Fault> {
+        let unread = |error: &io::Error| {
+            let sentence = format!("unreadable directory {}: {error}", shown(directory));
+            Fault::from(Crash::new(Text::from(sentence)))
+        };
+        let opened = folder(self.side.top, directory.as_bytes()).map_err(|error| unread(&error))?;
+        let listed = std::fs::read_dir(through(&opened, OsStr::new(".")));
+        let mut found = Vec::new();
+        for entry in listed.map_err(|error| unread(&error))? {
+            let entry = entry.map_err(|error| unread(&error))?;
+            let name = entry.file_name();
+            let regular = entry.file_type().map_err(|error| unread(&error))?.is_file();
+            if !regular && name.as_bytes().ends_with(suffix.as_bytes()) {
+                found.push([directory.as_bytes(), b"/", name.as_bytes()].concat());
+            }
+        }
+        found.sort();
+        Ok(found.first().map(|path| spelled(path)))
+    }
 }
