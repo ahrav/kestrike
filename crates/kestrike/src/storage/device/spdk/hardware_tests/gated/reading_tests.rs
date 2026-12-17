@@ -1822,7 +1822,8 @@ fn a_record_replays_inside_its_bounds_and_one_that_settles_no_piece_passes_with_
 /// of its rename and whose directory is synced behind it. A reader that looks at each of those steps finds no
 /// report up to the rename and the whole one from the directory's sync on. A reading whose publish fails, at
 /// its file's sync or at its directory's, leaves no report, an earlier one neither, and the check then reads
-/// `check:reading`: a report stands only where it was synced ahead of the cache's open.
+/// `check:reading`: a report stands only where it was synced ahead of the cache's open. Where the removal of
+/// the name fails as well, the entry that stays is one the reading cut to no byte: no report, and no pass.
 #[test]
 fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_leaves_none() {
     let scratch = Scratch::new();
@@ -1897,8 +1898,9 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
     let (result, tags) = checked(&dir, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD));
     assert_eq!(tags, ["RESULT", "CLOCK"]);
-    // The removal can fail as the publish did. The entry then stays at the name with its directory unsynced,
-    // and the reading's error holds both failures, so its told line claims no removal.
+    // The removal can fail as the publish did. The reading cuts the entry at the name to no byte ahead of the
+    // removal, so the entry that stays there is no report: the check reads `check:reading` over it, where the
+    // whole report that the failed publish had renamed into place would pass with no proof of a publish.
     let (stuck, _) = scripted(vec![
         (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
         (RecordStep::Unlink, Scripted::Errno(libc::EACCES)),
@@ -1906,10 +1908,76 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
     let stuck = stuck.expect_err("the directory's sync failed");
     let kept = stuck.removed.as_ref().map_err(io::Error::kind);
     assert_eq!(kept, Err(io::ErrorKind::PermissionDenied), "{stuck:?}");
-    let stands = standing(&dir).map(|report| report.is_some());
-    assert_eq!(stands, Ok(true), "the entry whose removal failed stands");
+    let (result, tags) = checked(&dir, None, &passing_cell());
+    assert_eq!(
+        verdict(&result),
+        (false, UNREAD),
+        "the entry whose removal failed is refused"
+    );
+    assert_eq!(tags, ["RESULT", "CLOCK"]);
+    let entry = std::fs::read(dir.join(READING)).expect("the entry whose removal failed");
+    assert_eq!(entry.len(), 0, "cut to no byte");
+    assert!(standing(&dir).is_err(), "an entry that is no report");
     let (whole, _) = scripted(Vec::new());
     assert_eq!(standing(&dir), Ok(Some(whole.unwrap())));
+}
+
+/// Where the reading can neither cut the entry at the report's name nor remove it, an entry may stand that no
+/// publish proved, and the start goes no further: its bind step refuses with the reading's reason, ahead of
+/// the binder's own bind. The publish here fails at its directory's sync, with the report renamed into place;
+/// a directory then stands at the name, which no write opens, and the removal fails at its unlink. A reading
+/// that publishes leaves the bind step to the binder, which refuses a scratch host for its own reason.
+#[test]
+fn a_report_that_can_be_neither_cut_nor_removed_refuses_the_start_s_bind_step() {
+    let scratch = Scratch::new();
+    let (host, state) = (hosted(&scratch), scratch.path().join("state"));
+    state_dir(&state);
+    let bytes = piece(3);
+    let lines = [write(0, 0, &bytes), completed(0, true)];
+    std::fs::write(state.join(WRITES), record(&lines)).unwrap();
+    started(&state, 2);
+    let bind = || {
+        let binder = Binder::new(host.clone(), state.clone());
+        let node = prebind(&host, &bytes, Fault::None);
+        let worded = Worded(
+            Cased(binder, Given::default()),
+            Armed::Later(HELD, 1),
+            Some(node),
+        );
+        let bound = Steps::bind(&worded, SERIAL, &manifest(&scratch), false);
+        bound.expect_err("a scratch host binds nothing")
+    };
+    let plain = bind();
+    assert!(!plain.why.contains(READING), "the binder's own: {plain:?}");
+    let whole = standing(&state).unwrap().expect("the start's report");
+    assert_eq!(whole.fact(&start(2), Some((1, 1))), None);
+    let entry = state.join(READING);
+    let mut swapped = false;
+    SCRIPT.set(Some(Script {
+        outcomes: vec![
+            (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+            (RecordStep::Unlink, Scripted::Errno(libc::EACCES)),
+        ],
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::DirectorySync && !swapped {
+                swapped = true;
+                std::fs::remove_file(&entry).unwrap();
+                std::fs::create_dir(&entry).unwrap();
+            }
+        }),
+    }));
+    let refused = bind();
+    SCRIPT.take();
+    assert!(
+        refused.why.contains(READING) && refused.why.contains("neither cut to no byte nor removed"),
+        "the reading's reason refuses the bind step: {refused:?}"
+    );
+    assert_eq!((refused.unrestored, refused.manifest), (false, false));
+    assert!(
+        standing(&state).is_err(),
+        "the entry that stands is no report"
+    );
 }
 
 /// A removal of the report's name counts as done only behind the sync of its directory. The publish here

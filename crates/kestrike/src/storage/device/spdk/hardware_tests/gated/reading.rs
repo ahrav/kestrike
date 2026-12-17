@@ -10,12 +10,14 @@
 //!   reads over the simulated disk alone and a cell's report states the pieces unread.
 //!   On either road the reading precedes every write of the start and passes through no serving owner. Its
 //!   report is written and synced under a staging name, renamed over the report's name, and the directory is
-//!   synced, each before the cache opens; a reading whose publish fails at any of those steps takes the
-//!   report's name away, so only a report that was synced ahead of the cache's open stands. Where that
-//!   removal fails too, an entry can stand at the name: this reading's report, renamed with its directory's
-//!   sync not returned, or an earlier reading's where the publish failed ahead of its rename. The reading
-//!   tells both failures, and the check judges the entry that stands by its own facts: the start it is of,
-//!   the record it states and the pieces it read. A report
+//!   synced, each before the cache opens; a reading whose publish fails at any of those steps cuts the entry at
+//!   the report's name to no byte, in place, and takes the name away, so only a report that was synced ahead
+//!   of the cache's open stands. The entry it cuts is this reading's report, whose file was synced and whose
+//!   rename may have happened with the directory's sync not returned, or an earlier reading's where the
+//!   publish failed ahead of its rename. Cut, it is no report, whatever the removal gives and whether or not
+//!   the removal's own sync returned. Where the cut and the removal both fail, an entry may stand that no
+//!   publish proved: the reading tells the three failures and the start goes no further, by its bind step's
+//!   refusal on the kernel's road and by the end of the owner's process on the attached one. A report
 //!   whose line passes the bytes its readers take is not published.
 //! - ONE-READ: The kernel's node, the attached driver and the simulated medium are each a [`Medium`], and one
 //!   function reads the record's pieces through it: [`observed`], which the kernel's road runs as [`watched`]
@@ -1110,11 +1112,45 @@ pub(crate) fn launched(dir: &Path, ordinal: u64) -> Option<String> {
 /// A reading whose report does not stand as published: why its publish did not happen or failed, and what
 /// the removal of the report's name behind it gave. The name is away, by a removal the directory's sync
 /// confirmed, where `removed` is `Ok`; every error of the removal, a `NotFound` of the directory's open or
-/// sync among them, is a removal that failed.
+/// sync among them, is a removal that failed. Ahead of the removal the reading makes the entry that stands at
+/// the name no report ([`voided`]), so that an entry the removal leaves, or one that comes back where the
+/// removal's own sync did not return, is none; `voided` holds what that gave.
 #[derive(Debug)]
 pub(crate) struct Unpublished {
     pub(crate) publish: io::Error,
     pub(crate) removed: io::Result<()>,
+    pub(crate) voided: io::Result<()>,
+}
+
+impl Unpublished {
+    /// Whether an entry may stand at the report's name that the reading could neither make no report nor
+    /// remove. The check would judge such an entry by its own facts, with no proof that a report was
+    /// published, so the start that made the reading goes no further: its bind step refuses on the kernel's
+    /// road, and the owner's process ends on the attached one.
+    pub(crate) fn stands(&self) -> bool {
+        self.voided.is_err() && self.removed.is_err()
+    }
+}
+
+/// `voided` makes the entry at the report's name in `dir` no report, in place: it opens the entry through
+/// its name, creating nothing and following no link, cuts the file to no byte and syncs it. A reader then
+/// finds no report's line there, whichever report the entry was: this reading's, renamed with its
+/// directory's sync not returned, or an earlier reading's. The cut is the file's own, and needs no sync of
+/// the directory to hold. No entry at the name needs nothing.
+///
+/// # Errors
+///
+/// The error of the open, other than that no entry stands, of the cut or of the file's sync.
+fn voided(dir: &Path) -> io::Result<()> {
+    let opened = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(READING));
+    match opened {
+        Ok(file) => file.set_len(0).and_then(|()| file.sync_all()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// What one road's reading is made under: the start that reads and its road, with the bytes of the device
@@ -1146,10 +1182,10 @@ pub(crate) struct Under<'u> {
 ///
 /// [`Unpublished`], with the publish's error, and for a report whose line passes the bytes its readers take
 /// ([`state::TEXT_LIMIT`]), which is not published: a report that no reader can read back is none. Behind
-/// either the reading removes the report's name, so neither the new report, whose entry may be unsynced, nor
-/// the report of an earlier reading stands, and the check reads no report. An entry stays at the name only
-/// where that removal fails as well; the error then holds the removal's own, and the check judges what stands
-/// there.
+/// either the reading cuts the entry at the report's name to no byte and removes the name, so neither the new
+/// report, whose entry may be unsynced, nor the report of an earlier reading stands, and the check reads no
+/// report. The error holds what the cut and the removal gave; where both failed an entry may stand that no
+/// publish proved ([`Unpublished::stands`]), and the caller ends the start.
 pub(crate) fn taken(
     dir: &Path,
     under: &Under<'_>,
@@ -1219,12 +1255,21 @@ pub(crate) fn taken(
     };
     if let Err(publish) = published {
         // A report passes the check only where it was synced ahead of the cache's open, so behind a publish that
-        // failed none may stand: not the new one, and not an earlier one in its place. The removal can fail
+        // failed none may stand: not the new one, and not an earlier one in its place. The entry at the name
+        // is first cut to no byte, in place, so that it is no report whatever the removal then gives: an
+        // entry the removal leaves, or one that comes back where the removal's sync did not return, would be
+        // judged by the check with no proof of a published report. The removal can fail
         // as the publish did, and its outcome is the caller's to tell. The cell's removal counts an absent
         // entry as removed by itself, behind the directory's sync, so a `NotFound` it returns is that
         // directory's open or sync failing behind the unlink: a removal no sync confirmed, and no removal done.
+        // Where the cut and the removal both fail, the caller ends the start.
+        let voided = voided(dir);
         let removed = state::remove(dir, READING);
-        return Err(Unpublished { publish, removed });
+        return Err(Unpublished {
+            publish,
+            removed,
+            voided,
+        });
     }
     Ok(report)
 }
@@ -1257,16 +1302,30 @@ fn told_of(taken: &Result<Report, Unpublished>) {
         Err(Unpublished {
             publish,
             removed: Ok(()),
+            ..
         }) => told(format_args!(
             "{READING} did not publish: {publish}; the reading removed the report's name, and check reads {UNREAD}"
         )),
         Err(Unpublished {
             publish,
             removed: Err(removal),
+            voided: Err(cut),
         }) => told(format_args!(
-            "{READING} did not publish: {publish}; the removal of its name failed too: {:?}; an entry may \
-             stand there, this reading's with its directory unsynced or an earlier reading's, or come back \
-             where the removal's own sync did not return, and check judges what stands",
+            "{READING} did not publish: {publish}; the entry at its name could not be cut to no byte: \
+             {:?}; and the removal of the name failed too: {:?}; an entry may stand there, this reading's \
+             with its directory unsynced or an earlier reading's, with no proof of a published report: \
+             the start goes no further. Remove {READING} from the state directory ahead of the next start",
+            cut.kind(),
+            removal.kind()
+        )),
+        Err(Unpublished {
+            publish,
+            removed: Err(removal),
+            voided: Ok(()),
+        }) => told(format_args!(
+            "{READING} did not publish: {publish}; the removal of its name failed too: {:?}; the reading \
+             had cut the entry at the name to no byte, so no report stands there or comes back, and check \
+             reads {UNREAD}",
             removal.kind()
         )),
     }
@@ -1464,12 +1523,17 @@ impl Prebind {
     /// but moving has let the node go ahead of the bind, and its report holds what the thread observed up to
     /// the stop. A thread that gave no answer inside that eighth may still hold the node open: the report says
     /// so, and the binder's check for users of the device then refuses the bind that follows.
-    pub(crate) fn read(&self, host: &Host, dir: &Path, serial: &str) {
+    ///
+    /// It returns `None`, and the start goes on to its bind, in every case but one: where the report did not
+    /// publish and the entry at its name could be neither cut to no byte nor removed
+    /// ([`Unpublished::stands`]), it returns the reason, and the bind step refuses with it. An entry may then
+    /// stand that the check would judge with no proof of a published report, so no owner is launched over it.
+    pub(crate) fn read(&self, host: &Host, dir: &Path, serial: &str) -> Option<String> {
         let Some(ordinal) = last_start(dir).ok().filter(|ordinal| *ordinal > 0) else {
             told(format_args!(
                 "{READING}: the start's own record does not read; check reads {UNREAD}"
             ));
-            return;
+            return None;
         };
         let by = Start {
             run: self.run.clone(),
@@ -1529,9 +1593,18 @@ impl Prebind {
             stated: None,
             launch,
         };
-        told_of(&taken(dir, &under, read));
+        let taken = taken(dir, &under, read);
+        told_of(&taken);
+        (taken.err())
+            .filter(Unpublished::stands)
+            .map(|_| format!("{READING}: {UNPROVEN}"))
     }
 }
+
+/// Why a start goes no further behind its reading: the report did not publish, and an entry may stand at its
+/// name that the reading could neither cut to no byte nor remove.
+const UNPROVEN: &str = "the report did not publish, and the entry at its name could be neither cut to no \
+                        byte nor removed: no start goes on over an entry that no publish proved";
 
 /// A reading owed through the driver a start's owner attaches: that start's report stands, made through the
 /// kernel's node by the start whose start record stands, with no piece failed and something unread, over
@@ -1763,7 +1836,12 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
                 stated: owed.stated.as_ref(),
                 launch: owed.launch.clone(),
             };
-            told_of(&taken(&owed.dir, &under, read));
+            let taken = taken(&owed.dir, &under, read);
+            told_of(&taken);
+            // The guard ends the process here: the driver is not handed to the cache over an entry that the
+            // check would judge with no proof of a published report.
+            let stands = taken.as_ref().is_err_and(Unpublished::stands);
+            assert!(!stands, "{READING}: {UNPROVEN}");
             drop(guard);
         }
         capped

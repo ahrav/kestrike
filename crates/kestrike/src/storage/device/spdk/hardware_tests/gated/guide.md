@@ -372,15 +372,23 @@ On either road the reading precedes every write of the second start and passes t
 first runs ahead of the bind that gives the owner its driver, and the second ahead of the cache's hold of that
 driver. The report is replaced by the cell's own publish of a record: the report is written and synced under a
 staging name, renamed over `cell-reading`, and the directory is synced, each ahead of the cache's open. A
-reading whose publish fails at any of those steps removes `cell-reading`, so neither a new report whose entry
+reading whose publish fails at any of those steps first cuts the entry at `cell-reading` to no byte, in
+place, and then removes the name, so neither a new report whose entry
 may be unsynced nor the report of an earlier reading stands, and `check` reads `check:reading`: a report
-passes only where it was synced ahead of the cache's open. An entry stays at the name only where that
-removal fails as well: this reading's report with its directory unsynced, or an earlier reading's where the
-publish failed ahead of its rename. A removal counts as done only behind the sync of the directory: where
-that sync or the directory's open fails behind the unlink, with whatever error, the removal failed, the
-reading tells it as failed, and the entry can come back. The reading then tells both failures, and `check` judges the entry that
-stands by its own facts. A report whose line would pass the 1 MiB that its readers take is not
-published: the reading tells the two counts and removes `cell-reading`, and `check` reads `check:reading`.
+passes only where it was synced ahead of the cache's open. A removal counts as done only behind the sync of
+the directory: where that sync or the directory's open fails behind the unlink, with whatever error, the
+removal failed and the reading tells it as failed. The cut is the file's own and holds without the
+directory: an entry that the failed removal leaves, or that comes back where the removal's sync did not
+return, is an empty `cell-reading`, which is no report, and `check` reads `check:reading` over it. Where the
+cut fails and the removal fails too, an entry may stand that no publish proved, this reading's report with
+its directory unsynced or an earlier reading's. The reading then tells the three failures and the start goes
+no further: on the first road the bind step refuses with the reading's reason and `start` ends as it does
+for a refused bind, with no owner launched; on the second the owner's process ends ahead of the cache's
+open. An operator then finds in the state directory the start's record, the entry `cell-reading` that could
+be neither cut nor removed, and no open record of that start; the start's output names the three failures
+and says to remove `cell-reading` ahead of the next start, whose reading replaces the entry by its own
+publish where it stays. A report whose line would pass the 1 MiB that its readers take is not
+published: the reading tells the two counts, cuts and removes `cell-reading`, and `check` reads `check:reading`.
 
 `cell-reading` is one line, a JSON object:
 
