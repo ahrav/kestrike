@@ -161,7 +161,7 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
     }))
 }
 
-/// The case over `var`, for a record of `kind`, with `out` as its standard output: exit 0 behind the `RESULT` line, exit 1 and no line where the state directory holds no record of this run and cycle that the case can read, and exit 2 with the usage text for a refused variable. The record is read once, as a regular file of at most the cell's bound of a state text, with no link followed at its name.
+/// The case over `var`, for a record of `kind`, with `out` as its standard output: exit 0 behind the `RESULT` line, exit 1 and no line where the state directory holds no record of the cell's form and of this run, cycle and `kind` that the case can read, exit 1 as well where `out` refuses the line, and exit 2 with the usage text for a refused variable. The record is read once, as a regular file of at most the cell's bound of a state text, with no link followed at its name.
 pub(super) fn judged_as(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     kind: &str,
