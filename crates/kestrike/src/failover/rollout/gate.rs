@@ -325,6 +325,8 @@ pub enum Command {
     /// A forward wave whose target is a retained earlier artifact. Once the gate installs it, it also clears a
     /// latched halt. A repeat of the installed release and authorization, and an earlier color of the installed
     /// release, return `Accepted` without an install and leave the halt.
+    /// A halted, rebuilt gate with no active wave returns `Accepted` and preserves the halt when a current `Rollback`
+    /// repeats the release and authorization [`Gate::succeeding`] carried, or names an earlier color of that release.
     Rollback {
         release: Release,
         authorization: Authorization,
@@ -1281,11 +1283,18 @@ pub struct Gate {
     /// A tick read a name that the full set had no place for. Such a name can leave the reports unseen, so the
     /// gate refuses every restart, transfer and removal [`Reason::Inventory`] from that tick on.
     unkept: bool,
+    /// The release and authorization that [`Gate::succeeding`] carries from the replaced gate.
+    /// On a rebuilt gate, `start` returns `Accepted` and keeps `halt` for a current `Rollback` that repeats this pair.
+    /// A current `Rollback` of an earlier color of this release also returns `Accepted` and keeps `halt`.
+    /// A `Resume` and an installed `Rollback` clear `halt` and this field.
+    carried_wave: Option<(Release, Authorization)>,
 }
 
 /// What [`Gate::start_head`] reads of a `Start` or a `Rollback`: the decision of a command that installs nothing,
 /// which is `Accepted` for a copy of the installed command and for an earlier color of the installed release, or
 /// a refusal; or the color's position in the release's order, for the install to go on from.
+/// When a halted gate has no active wave, `start_head` returns `Head::Decided(Decision::Accepted)` for a `Rollback`
+/// that repeats the release and authorization [`Gate::succeeding`] carried or targets an earlier color of that release.
 enum Head {
     Decided(Decision),
     Install(usize),
@@ -1421,6 +1430,21 @@ impl Gate {
             named: BTreeSet::new(),
             superseded: BTreeSet::new(),
             unkept: false,
+            carried_wave: None,
+        }
+    }
+
+    /// On a reopened deploy phase, the replacement gate inherits `earlier`'s halt.
+    /// With a halt, the replacement gate carries `earlier.wave`'s release and authorization if `earlier.wave` is
+    /// `Some`, or `earlier.carried_wave` if `earlier.wave` is `None`.
+    pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
+        let installed = (earlier.wave.as_ref())
+            .map(|started| (started.release.clone(), started.authorization))
+            .or_else(|| earlier.carried_wave.clone());
+        Self {
+            halt: earlier.halt,
+            carried_wave: installed.filter(|_| earlier.halt.is_some()),
+            ..Self::new(bounds)
         }
     }
 
@@ -2577,6 +2601,7 @@ impl Gate {
             }
             Command::Resume => {
                 self.halt = None;
+                self.carried_wave = None;
                 Decision::Accepted
             }
             Command::Abandon { id } => {
@@ -2921,7 +2946,17 @@ impl Gate {
                 let color = started.authorization.wave.color;
                 started.release.colors.iter().position(|&at| at == color)
             });
-        match installed.is_some_and(|at| order < at) {
+        if installed.is_some_and(|at| order < at) {
+            return Head::Decided(Decision::Accepted);
+        }
+        let repeats = self.halt.is_some()
+            && self.wave.is_none()
+            && (self.carried_wave.as_ref()).is_some_and(|(held, granted)| {
+                let color = granted.wave.color;
+                let at = held.colors.iter().position(|&each| each == color);
+                held == release && (granted == authorization || at.is_some_and(|at| order < at))
+            });
+        match repeats {
             true => Head::Decided(Decision::Accepted),
             false => Head::Install(order),
         }
@@ -3003,6 +3038,7 @@ impl Gate {
         }
         if rollback {
             self.halt = None;
+            self.carried_wave = None;
         }
         if let Some(owed) = self.recovered.as_mut() {
             owed.colors
