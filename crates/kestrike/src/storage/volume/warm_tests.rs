@@ -3805,15 +3805,18 @@ fn a_load_handed_a_saturated_coverage_page_omits_its_member_and_serves_the_other
 
 /// Control: the judge fails a load that serves a member of a saturated page. Under page 1 as it stood before the
 /// saturating invalidation, one entry and no saturation, the load omits nothing and serves both keys their exact
-/// bytes; held to the saturated value of page 1, that load fails by the judge's first rule.
+/// bytes, which the judge accepts against the page values the load was handed; held to the saturated value of page 1,
+/// that load fails by the judge's first rule.
 #[test]
 fn a_served_member_of_a_saturated_page_fails_the_judge_of_the_page_values() {
     let (before, saturated) = saturating(1, [3, 5]);
-    let (counts, shown) = loaded_under(&[CoveragePage::default(), before]);
+    let handed = [CoveragePage::default(), before];
+    let (counts, shown) = loaded_under(&handed);
     let counted = (counts.installed, counts.omitted, counts.freed);
     assert_eq!(counted, (2, 0, 0), "premise: nothing is omitted");
     let served = published().map(|(key, bytes)| (key, Some(bytes)));
     assert_eq!(shown, served, "premise: key 1 is served its exact bytes");
+    assert_eq!(judged(&shown, &handed, &published()), Ok(()));
     assert_eq!(
         judged(&shown, &[CoveragePage::default(), saturated], &published()),
         Err("a captured key on a saturated page is served")
@@ -3821,13 +3824,15 @@ fn a_served_member_of_a_saturated_page_fails_the_judge_of_the_page_values() {
 }
 
 /// Control: the judge fails a load that omits an entry nothing excludes. Under a coverage whose page 0 is saturated
-/// too, the load omits both entries and key 2 reads missing; held to a reference in which page 1 alone is saturated,
-/// that load fails by the judge's second rule.
+/// too, the load omits both entries and key 2 reads missing, which the judge accepts against the page values the load
+/// was handed; held to a reference in which page 1 alone is saturated, whether page 0 is empty or holds the one entry
+/// of key 4 that it held before its saturating invalidation, that load fails by the judge's second rule.
 #[test]
 fn an_omitted_entry_that_nothing_excludes_fails_the_judge_of_the_page_values() {
-    let (_, zero) = saturating(0, [4, 6]);
+    let (before, zero) = saturating(0, [4, 6]);
     let (_, one) = saturating(1, [3, 5]);
-    let (counts, shown) = loaded_under(&[zero, one.clone()]);
+    let handed = [zero, one.clone()];
+    let (counts, shown) = loaded_under(&handed);
     let counted = (counts.installed, counts.omitted, counts.freed);
     assert_eq!(counted, (0, 2, 2), "premise: both entries are omitted");
     assert_eq!(
@@ -3835,10 +3840,15 @@ fn an_omitted_entry_that_nothing_excludes_fails_the_judge_of_the_page_values() {
         [(key(1), None), (key(2), None)],
         "premise: key 2 reads missing"
     );
-    assert_eq!(
-        judged(&shown, &[CoveragePage::default(), one], &published()),
-        Err("a captured key that nothing excludes is missing or is served other bytes")
-    );
+    assert_eq!(judged(&shown, &handed, &published()), Ok(()));
+    for unsaturated in [CoveragePage::default(), before] {
+        let reference = [unsaturated, one.clone()];
+        assert_eq!(
+            judged(&shown, &reference, &published()),
+            Err("a captured key that nothing excludes is missing or is served other bytes"),
+            "held to {reference:?}"
+        );
+    }
 }
 
 /// A withdrawal that completes just before a stage's pool-gate try-lock is seen by the stage's read under the gate:
