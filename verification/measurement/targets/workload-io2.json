@@ -99,7 +99,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/tenure.rs",
-   "sha256": "46332a5c8a931829ebae22e5350ae05c343fc3cf5e9213c2a5304fe818190f13"
+   "sha256": "9768a848067ee0c06bc2ff577b709218a2950d3b4d1e3a7b0f5ffbf965f2296b"
   },
   {
    "path": "verification/measurement/targets/value-rules-io2.md",

@@ -150,7 +150,7 @@ pub(super) fn admitted_pinned_by<'a, S: Stand<'a>>(
     }
 }
 
-/// The count of the rows a span sampled. `completed` counts every row: each get, whatever answered it, and each fill. Of the rows that are a get, `hits` counts those answered with a hit, `refused` those the cache refused and `failed` those that ended in an error. Of the rows that are a fill, `fills_refused` counts those the cache refused and `fills_failed` those that ended in an error: the two are counts of fills and of no get. A get that missed and the fill it queued are rows of `completed` alone, so `hits` and no other member is the count of the hits a judge measures.
+/// The count of the rows a span sampled. `completed` counts every row: each get, whatever answered it, and each fill. Of the rows that are a get, `hits` counts those answered with a hit, `refused` those the cache refused and `failed` those that ended in an error. Of the rows that are a fill, `fills_refused` counts those the cache refused and `fills_failed` those that ended in an error: the two are counts of fills and of no get. A get that missed, and the fill it queued where that fill was acknowledged, are rows of `completed` alone, so `hits` and no other member is the count of the hits a judge measures. A fill that the cache refused or that ended in an error is a row of `completed` as well and counts under `fills_refused` or `fills_failed`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counted {
     pub(crate) completed: u64,
