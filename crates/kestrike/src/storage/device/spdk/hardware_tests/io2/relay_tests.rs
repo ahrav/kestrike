@@ -752,6 +752,9 @@ fn checked(ended: &Ended) -> Value {
     record["form"] = FORM.into();
     record["run"] = "run-1".into();
     record["cycle"] = 1.into();
+    // The fixture's run was given no targets file: its class is no candidate's and its targets digest is null.
+    record["class"] = "baseline".into();
+    record["targets_sha256"] = Value::Null;
     let marks = [
         "cut",
         "teardown",
