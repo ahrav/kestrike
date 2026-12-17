@@ -26,7 +26,7 @@ const SERVER_CHANGED: i32 = 22;
 const LOCAL_TWIN_REFUSED: i32 = 23;
 const SERVED_AS_FOREIGN: i32 = 24;
 const ROOT_READ: i32 = 25;
-const SERVER_DETACHED: i32 = 26;
+const SERVER_UNKEPT: i32 = 26;
 const NO_NAMESPACE: i32 = 30;
 const NO_FUSE: i32 = 31;
 const NO_TMPFS: i32 = 32;
@@ -236,13 +236,9 @@ fn under_fuse(root: &Path, case: Case) -> i32 {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let served = Arc::clone(&seen);
     let unread_root = matches!(case, Case::UnreadMount);
-    let detached = kept_threads::detaches::detaches();
     SERVERS.keep([std::thread::spawn(move || {
         serve(device, &served, unread_root)
     })]);
-    if kept_threads::detaches::detaches() != detached {
-        return SERVER_DETACHED;
-    }
     let mut path = root.as_os_str().as_bytes().to_vec();
     path.push(0);
     // SAFETY: `path` is NUL-terminated and outlives the call.
@@ -312,11 +308,23 @@ fn judged_in_root(case: Case) -> i32 {
     }
 }
 
+/// [`under_fuse`] returns these outcomes before it spawns its server.
+const UNSERVED: [i32; 4] = [NO_NAMESPACE, NO_TMPFS, NO_PROC, NO_FUSE];
+
+/// `kept` checks the copy after [`under_fuse`] has dropped its locals. After the server spawns,
+/// `SERVERS.keep([])` must report exactly one retained handle.
+fn kept(outcome: i32) -> i32 {
+    if !UNSERVED.contains(&outcome) && SERVERS.keep([]) != 1 {
+        return SERVER_UNKEPT;
+    }
+    outcome
+}
+
 fn outcome_of(case: Case) -> i32 {
     let dir = own_dir(&temp_base(), "bind-fuse", 0o700);
     let root = dir.join("root");
     fs::create_dir(&root).unwrap();
-    let outcome = in_a_copy(|| under_fuse(&root, case));
+    let outcome = in_a_copy(|| kept(under_fuse(&root, case)));
     fs::remove_dir_all(&dir).unwrap();
     outcome
 }
@@ -335,15 +343,9 @@ fn expect_refused(case: Case) {
         ACCEPTED => panic!("a directory under the FUSE mount was accepted"),
         REFUSED_ELSEWHERE => panic!("the refusal names another level than the FUSE mount's"),
         SERVER_CHANGED => panic!("the FUSE server received a request that changes an entry"),
-        SERVER_DETACHED => panic!("the FUSE server's thread handle dropped unjoined"),
+        SERVER_UNKEPT => panic!("the kept list holds no handle of the FUSE server's thread"),
         code => panic!("the copy exited {code}"),
     }
-}
-
-/// The FUSE cases' check of their server's handle reads this executable's count of detached threads.
-#[test]
-fn the_library_test_executable_counts_the_threads_a_test_thread_detaches() {
-    kept_threads::detaches::assert_counts_a_thread();
 }
 
 #[test]
