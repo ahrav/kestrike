@@ -3252,6 +3252,179 @@ fn a_second_copy_of_a_request_starts_no_run_again_behind_another_pinger_s_reques
     );
 }
 
+/// Hands `end`'s transport one hit request of two DATA datagrams on slot 0 under `sequence`, named by the
+/// pinger's word `word`: a request of another pinger than the end's own.
+fn worded<'a>(end: &mut End<'_, 'a, impl Datagrams<'a>>, word: u64, sequence: u32) {
+    let mut header = [0; HEADER_LEN];
+    stamp(&mut header, HIT, 0, sequence, 8240);
+    header[PINGER_AT..PINGER_AT + 8].copy_from_slice(&word.to_le_bytes());
+    let request = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::EMPTY; 2],
+    };
+    assert_eq!(end.link.send(&[request]), Ok(1));
+}
+
+/// What the responder's slot 0 holds: its exchange's word and sequence, and the datagrams its run has still
+/// to send.
+fn served(far: &End<'static, 'static, Counted<LinkEnd<'static>>>) -> (u64, u32, u32) {
+    let slot = &far.slots[0];
+    (slot.pinger, slot.sequence, slot.out)
+}
+
+/// EXCHANGE: a late request of an ended pinger never makes the responder forget a pinger whose exchange is
+/// live. A pinger's hit of 30 DATA datagrams is under way, four places sent, when the path delivers a late
+/// request of one ended pinger and then one of another. Each replaces the slot's exchange, and the slot keeps
+/// the live pinger's word and sequence behind both. The path then delivers a second copy of the live request:
+/// the responder drops it, sends nothing, and the slot stays the second ended pinger's. A third ended
+/// pinger's request takes the slot's last free entry and a fourth's is dropped, and a further copy of the live
+/// request moves nothing behind them either. The hit ends as a row `lost` a second behind its send, with the
+/// four places of its one run.
+#[test]
+fn a_second_copy_of_a_live_request_starts_no_run_again_behind_ended_pingers_late_requests() {
+    const LIVE: u64 = 0x0000_0001_a1b2_c3d4;
+    const ENDED: [u64; 4] = [0x0000_0002_a1b2_c3d4, 0x51, 0x52, 0x53];
+    let ((mut near, mut far), probes) = ends_over(4);
+    near.name_pinger(LIVE);
+    let mut pinger = Pinger::new(&mut near, vec![241_059, 8240], storage(4));
+    let now = Cell::new(0);
+    let clock = || now.get();
+    assert!(pinger.start(false, 0, &clock), "a hit of 30 datagrams");
+    let request = pinger.end.slots[0].header;
+    far.answer();
+    pinger.receive(&clock);
+    assert_eq!((pinger.live, pinger.end.slots[0].awaited), (1, 26));
+    // Two ended pingers' late requests, each a hit of two datagrams: each takes the slot.
+    for (word, sequence) in [(ENDED[0], 9), (ENDED[1], 4)] {
+        worded(&mut *pinger.end, word, sequence);
+        far.answer();
+        assert_eq!(served(&far), (word, sequence, 0));
+        pinger.receive(&clock);
+        assert_eq!(pinger.end.slots[0].awaited, 26, "none of them is the hit's");
+    }
+    for round in 0..2 {
+        if round == 1 {
+            // A third ended pinger's request takes the slot's last free entry, and a fourth's is dropped.
+            for (word, sequence) in [(ENDED[2], 2), (ENDED[3], 7)] {
+                worded(&mut *pinger.end, word, sequence);
+                far.answer();
+                pinger.receive(&clock);
+            }
+        }
+        let stood = [(ENDED[1], 4, 0), (ENDED[2], 2, 0)][round];
+        assert_eq!(served(&far), stood);
+        let left = probes[1].sent.borrow().len();
+        // The live pinger's request once more, byte for byte.
+        let copy = Outgoing {
+            peer: PeerId(0),
+            header: &request,
+            payload: [Payload::EMPTY; 2],
+        };
+        assert_eq!(pinger.end.link.send(&[copy]), Ok(1));
+        for _ in 0..16 {
+            far.answer();
+            pinger.receive(&clock);
+        }
+        assert_eq!(served(&far), stood, "the copy starts no run");
+        assert_eq!(
+            probes[1].sent.borrow().len(),
+            left,
+            "the responder sends nothing behind the copy"
+        );
+        assert_eq!(
+            (pinger.live, pinger.end.slots[0].awaited),
+            (1, 26),
+            "no place of the hit arrived behind the copy"
+        );
+    }
+    now.set(LOST_US);
+    pinger.expire(LOST_US);
+    assert_eq!((pinger.live, pinger.rows[0].lost), (0, true));
+}
+
+/// EXCHANGE: a slot takes the requests of four pingers in a responder's life, and a fifth pinger's requests
+/// on it are dropped. Three pingers' hits on a slot are answered, and a fourth pinger's hit of 30 DATA
+/// datagrams takes the slot behind them: the slot keeps the three and has no free entry. Part-way through
+/// that hit a fifth pinger's request arrives. The responder drops it and the slot is as it was: the hit goes
+/// on to its last place and ends `ok`, over its one run of 30 datagrams. The fifth pinger's own exchange on
+/// the slot gets no answer and ends as a row `lost` a second behind its send: a row with no figure. A newer
+/// request of a pinger the slot keeps is still taken, the slot's pinger goes where that one stood, and a copy
+/// of its request moves nothing.
+#[test]
+fn a_slot_takes_the_requests_of_four_pingers_and_drops_a_fifth_pinger_s() {
+    const KEPT: [u64; 3] = [0x61, 0x62, 0x0000_0002_a1b2_c3d4];
+    const LIVE: u64 = 0x0000_0001_a1b2_c3d4;
+    const FIFTH: u64 = 0x65;
+    let ((mut near, mut far), probes) = ends_over(4);
+    for word in KEPT {
+        worded(&mut near, word, 1);
+        far.answer();
+        let answered = taken(&mut near);
+        let answered: Vec<_> = answered
+            .iter()
+            .map(|read| (read.pinger, read.place))
+            .collect();
+        assert_eq!(answered, [(word, 0), (word, 1)], "a hit of two datagrams");
+    }
+    near.name_pinger(LIVE);
+    let mut pinger = Pinger::new(&mut near, vec![241_059], storage(4));
+    let now = Cell::new(0);
+    let clock = || now.get();
+    assert!(pinger.start(false, 0, &clock), "a hit of 30 datagrams");
+    far.answer();
+    pinger.receive(&clock);
+    assert_eq!((pinger.live, pinger.end.slots[0].awaited), (1, 26));
+    assert_eq!(served(&far), (LIVE, 1, 26));
+    // A fifth pinger's request: the slot holds four pingers, and the request moves nothing.
+    worded(&mut *pinger.end, FIFTH, 1);
+    far.answer();
+    assert_eq!(
+        served(&far),
+        (LIVE, 1, 22),
+        "the fifth pinger's request is dropped and the hit's run goes on"
+    );
+    now.set(700);
+    for _ in 0..8 {
+        pinger.receive(&clock);
+        far.answer();
+    }
+    assert_eq!(
+        (pinger.live, pinger.rows[0].span_us, pinger.rows[0].lost),
+        (0, 700, false),
+        "the live exchange goes on to its end"
+    );
+    let answers = probes[1].sent.borrow().len();
+    assert_eq!(
+        answers,
+        3 * 2 + 30,
+        "one run of the hit and no datagram for the fifth pinger"
+    );
+    drop(pinger);
+    // The fifth pinger's own exchange on the slot.
+    near.name_pinger(FIFTH);
+    let mut fifth = Pinger::new(&mut near, vec![8240], storage(4));
+    assert!(fifth.start(false, 0, &clock), "a hit of two datagrams");
+    for _ in 0..4 {
+        far.answer();
+        fifth.receive(&clock);
+    }
+    assert_eq!(served(&far), (LIVE, 1, 0));
+    assert_eq!((fifth.live, probes[1].sent.borrow().len()), (1, answers));
+    now.set(700 + LOST_US);
+    fifth.expire(700 + LOST_US);
+    assert_eq!((fifth.live, fifth.rows[0].lost), (0, true));
+    // A pinger the slot keeps: its newer request is taken, and the slot's pinger is kept in its place.
+    worded(&mut *fifth.end, KEPT[0], 2);
+    far.answer();
+    assert_eq!(served(&far), (KEPT[0], 2, 0));
+    worded(&mut *fifth.end, LIVE, 1);
+    worded(&mut *fifth.end, FIFTH, 2);
+    far.answer();
+    assert_eq!(served(&far), (KEPT[0], 2, 0));
+    assert_eq!(probes[1].sent.borrow().len(), answers + 2);
+}
+
 /// The stamps of the datagrams `end`'s transport holds for it, eight at most, each taken off the transport.
 fn taken(end: &mut End<'static, 'static, Counted<LinkEnd<'static>>>) -> Vec<Stamped> {
     let mut into = [const { None }; 8];

@@ -58,10 +58,16 @@
 //!   eight bytes its pinger drew from the system's randomness at its start. So a second copy of a request and a
 //!   request the path delivers behind a later one of its slot move nothing, a newer request replaces the slot's
 //!   exchange, and a second pinger started against one responder is served. A slot keeps, beside its exchange,
-//!   the word and the sequence of the exchange that its pinger's first request replaced: a copy of that
-//!   request, or an earlier request of that pinger, moves nothing either, so a doubled request starts no run
-//!   again behind another pinger's request. A slot holds two pingers so, and a request of a third forgets the
-//!   first. The word tells pingers apart and
+//!   the word and the highest sequence of each other pinger it took a request of, three at the most: of each
+//!   exchange that a request of another pinger replaced. A request of a pinger the slot keeps so is newer only
+//!   above that sequence: a copy of a replaced request, or an earlier request of its pinger, moves nothing
+//!   either, so a doubled request starts no run again behind any number of other pingers' requests. The slot
+//!   forgets none of them. A request of a pinger it does not know takes a free entry for the exchange it
+//!   replaces, and where none is free the request is dropped and the slot is as it was. So a slot takes the
+//!   requests of four pingers in a responder's life, its own and three others, and a fifth pinger's requests on
+//!   that slot are dropped: its rows there end `lost`, rows with no figure and never rows with a wrong one. A
+//!   run of the order, a responder, its pinger and the responder closed behind the pinger, gives a slot one
+//!   live pinger. The word tells pingers apart and
 //!   orders none: a later request of an earlier pinger that the path delivers into a later pinger's run replaces
 //!   its slot's exchange, which then ends as a row `lost` unless the responder had sent its last datagram. A
 //!   pinger's sequences rise from one and do not wrap: each of a run's five parts holds [`PART_ROWS`] rows at
@@ -607,10 +613,11 @@ struct Slot {
     pinger: u64,
     sequence: u32,
     total: u32,
-    /// On the responder, the word and the sequence of the last request the slot took of the pinger before
-    /// `pinger`: the exchange that `pinger`'s first request on the slot replaced. Zero where the slot took
-    /// requests of one pinger alone.
-    displaced: (u64, u32),
+    /// On the responder, the word and the highest sequence of each other pinger the slot took a request of,
+    /// three at the most: of each exchange that a request of another pinger replaced. An entry whose sequence
+    /// is zero is free, a pinger's sequences being one and above. No entry is forgotten: a request of a
+    /// pinger the slot does not know is dropped where none is free.
+    past: [(u64, u32); 3],
     /// The datagrams of the slot's run the end has still to send, and the payload bytes they carry in all.
     out: u32,
     out_bytes: u32,
@@ -694,7 +701,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             pinger: 0,
             sequence: 0,
             total: 0,
-            displaced: (0, 0),
+            past: [(0, 0); 3],
             out: 0,
             out_bytes: 0,
             queued: false,
@@ -815,9 +822,11 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// object is empty or longer than [`STRIPE`] DATA datagrams, and where it is no newer than the last one its
     /// slot took: one of the same pinger under that sequence or an earlier one, a second copy and a request the
     /// path delivered late among them. A request of another pinger replaces the slot's exchange, and the slot
-    /// keeps the replaced exchange's word and sequence: a request of that pinger under that sequence or an
-    /// earlier one is no newer either, so a second copy of a request starts no run again behind another
-    /// pinger's request. A slot that took none takes any, a pinger's first sequence being one. A
+    /// keeps the replaced exchange's word and sequence, of three other pingers at the most: a request of a
+    /// pinger it keeps so, under that sequence or an earlier one, is no newer either, so a second copy of a
+    /// request starts no run again behind any number of other pingers' requests. The slot forgets no pinger it
+    /// took a request of: a request of a pinger it does not know is dropped where no entry is free, with the
+    /// slot as it was. A slot that took none takes any, a pinger's first sequence being one. A
     /// datagram the transport cut, one of another peer than the pinger's and any other datagram is dropped.
     ///
     /// # Panics
@@ -847,12 +856,24 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                         && (1..=5 * PART_ROWS).contains(&u64::from(read.sequence))
                         && (1..=STRIPE).contains(&data);
                     let stale = read.pinger == run.pinger && read.sequence <= run.sequence;
-                    let copied = read.pinger == run.displaced.0 && read.sequence <= run.displaced.1;
-                    if !formed || stale || copied {
+                    if !formed || stale {
                         continue;
                     }
                     if read.pinger != run.pinger {
-                        run.displaced = (run.pinger, run.sequence);
+                        // The slot's exchange goes where the request's pinger stood, or into a free entry,
+                        // so no pinger the slot took a request of is forgotten. An idle slot's zero
+                        // sequence leaves the entry free.
+                        let known =
+                            |(word, sequence): &(u64, u32)| *sequence > 0 && *word == read.pinger;
+                        let entry = match run.past.iter().position(known) {
+                            Some(at) if read.sequence <= run.past[at].1 => continue,
+                            Some(at) => at,
+                            None => match run.past.iter().position(|kept| kept.1 == 0) {
+                                Some(free) => free,
+                                None => continue,
+                            },
+                        };
+                        run.past[entry] = (run.pinger, run.sequence);
                     }
                     run.header = [0; HEADER_LEN];
                     stamp(
