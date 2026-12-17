@@ -2,7 +2,7 @@
 //!
 //! `coded!` writes `Enum::Variant`, then formats named fields as ` field=value` using `Debug`. For a tuple field
 //! marked `: fields`, it writes a space followed by the field's `Display` output. A variant listed after `wraps`
-//! writes its inner value's code. An enum given `as "name"` writes that name in place of its own: the three
+//! writes its inner value's code. An enum given `= "name"` writes that name in place of its own: the three
 //! ownership sequences each name their refusal `Check`, so each writes its module before it.
 
 use std::fmt;
@@ -78,7 +78,7 @@ macro_rules! coded {
         $name
     };
     (
-        $enum:ty $(as $name:literal)?:
+        $enum:ty $(= $name:literal)?:
         $($variant:ident $(($tuple:ident $(: $how:ident)?))? $({ $($field:ident),* })? $([$skip:tt])?),*
         $(; wraps $($wrap:ident),*)? $(,)?
     ) => {
@@ -203,20 +203,20 @@ coded!(LoadRefusal:
     Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable,
     OtherEncoding
 );
-coded!(restart::Check as "restart::Check":
+coded!(restart::Check = "restart::Check":
     Records(error), Deposed, RecordedHolder, Lineage(step), Unheld, Fresh, Reach(reach), Volume(trigger),
     Exhausted(refusal), SuffixOnly, Local(local), Driver(driver), Ready(failed), HostId(failed),
     FirstReport(failed), NotHolding(refusal), Unobserved, Bump(error), Preempt(failed), SecondReport(failed),
     NotSole(refusal), Coverage(refused)
 );
-coded!(fresh::Check as "fresh::Check":
+coded!(fresh::Check = "fresh::Check":
     Records(error), Unobserved, Deposed, Restart, Reach(reach), Volume(trigger), Origin, Exhausted(refusal),
     Persist(error), EnrollWrite(error), EnrollRefused(refusal), Bump(error), Local(local), HostId(failed),
     Register(failed), Acquire(failed), Report(failed), NotSole(refusal), Hold(error), Write(failed), Read(failed),
     Activation(fault), Confirm(error), Superseded, Named, Fencing(refusal), Fence(withdraw),
     UnresolvedPage { page }, Release(error), Retention { original, error }
 );
-coded!(takeover::Check as "takeover::Check":
+coded!(takeover::Check = "takeover::Check":
     Records(error), Stale, Restart, Exhausted(refusal), Volume(trigger), Predecessor, Local(local),
     TakeOver(error), Driver(driver), Ready(failed), HostId(failed), FirstReport(failed), Unparsed(refusal),
     Holder(refusal), Register(failed), Preempt(failed), SecondReport(failed), NotSole(refusal),

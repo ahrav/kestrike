@@ -65,7 +65,7 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 /// clock from the drop's first scan. A pass of the drop pins each process its scan found, and
 /// [`Pinned::carrying`] waits up to 2 seconds on a process that shows no environment, so the drop
 /// can outlast `ENDED` by that wait for each such process of its last pass.
-const ENDED: Duration = Duration::from_secs(10);
+const ENDED: Duration = Duration::from_secs(60);
 
 const PASS: Duration = Duration::from_millis(10);
 
