@@ -590,7 +590,7 @@ fn a_run_over_a_recorded_fio_output_prints_the_eight_lines_and_its_record() {
         "load_start": "0.10 0.20 0.30",
         "workload_sha256": workload_sha256(),
         "working": {"requests_per_second": 1200},
-        "device": {"node": "/dev/nvme1n1", "serial": "vol0123456789abcde"},
+        "device": {"node": "/dev/nvme1n1", "serial": "vol0123456789abcde", "rdev": NODE},
         "fio": {"path": fio, "sha256": fio_sha256()},
         "warm": {"install_run": 1 << 20},
         "raw": {

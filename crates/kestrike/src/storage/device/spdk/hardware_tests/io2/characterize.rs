@@ -169,7 +169,8 @@ its raw jobs would draw another mix.
 RECORD states form, the run, the cycle, the kind, the seed, the class, the commit, the digests of the test
 executable, of the sealed tools and of the workload file, rustc, the load averages with their source at the
 start and the end, under working the open-loop rate the tools pace the rated jobs from, the device's node
-and serial, fio's path and the digest of its file, warm.install_run, and under raw the three files' names,
+and serial with device.rdev, the device number the node was held to ahead of the run, as one whole number,
+fio's path and the digest of its file, warm.install_run, and under raw the three files' names,
 the digests of the output and of the receipt as this entry read and sealed them behind fio-run, the seven
 lines the judge printed, and under raw.rates the two sums, bodies and blocks, with fio's own figures and the
 printed ones for each of the two rate lines. The digests and the lines are null unless both tools ended with exit 0
@@ -611,7 +612,7 @@ impl Raw<'_> {
         }
     }
 
-    /// The members of `RECORD` that stand whatever the two tool runs give: the run, its inputs' digests, the device, fio's program and what `stated` holds.
+    /// The members of `RECORD` that stand whatever the two tool runs give: the run, its inputs' digests, the device with the number its node was held to, fio's program and what `stated` holds.
     fn record(&self, stated: &Stated<'_>) -> Value {
         let inputs = self.inputs;
         json!({
@@ -629,7 +630,7 @@ impl Raw<'_> {
             "load_start": stated.load_start,
             "workload_sha256": self.workload.sha256(),
             "working": {"requests_per_second": stated.rate},
-            "device": {"node": inputs.device, "serial": stated.serial},
+            "device": {"node": inputs.device, "serial": stated.serial, "rdev": self.rdev},
             "fio": {"path": self.fio, "sha256": self.fio_sha256},
             "warm": {"install_run": self.install_run},
         })
