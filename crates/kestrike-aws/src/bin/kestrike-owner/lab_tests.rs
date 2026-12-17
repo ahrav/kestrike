@@ -674,7 +674,8 @@ fn init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
 /// `reset` refuses with status 1 while an owner holds the state directory's lock and removes nothing. With the
 /// lock free it empties the store's watermark and the volume's local record, keeps the key file, the host key,
 /// the assignment and the mappings byte for byte, and seeds nothing: the store directory stands empty. The
-/// assignment still verifies behind it, and a second `reset` removes nothing. A `reset` that the store
+/// assignment still verifies behind it, and a second `reset` removes nothing. The door's reset under another
+/// directory's lock is refused and removes nothing of either directory. A `reset` that the store
 /// directory refuses, for an entry that is no regular file, ends with status 1 and names the entry.
 #[test]
 fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock() {
@@ -736,13 +737,30 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
             String::new()
         )
     );
+    // The door's reset under the lock of another directory than the one its places were admitted for
+    // removes nothing of either host and makes no store directory.
+    let (other_files, other_state, _) = lab_host("reset-other", None);
+    std::fs::write(other_state.join("authority"), b"a local record").expect("the local record");
+    let (provision, _) = kestrike::host::lab::lab_provision(Path::new(config), &Host::system())
+        .expect("the configuration's places");
+    let mut other = OwnerLock::acquire(&other_state).expect("the other host's lock");
+    let before = snapshot([&state, &other_state]);
+    let refused = provision
+        .reset(&mut other)
+        .expect_err("another directory's lock");
+    assert!(
+        refused.starts_with("the owner lock is of another directory"),
+        "{refused}"
+    );
+    assert_eq!(snapshot([&state, &other_state]), before);
+    drop(other);
     // A reset that ends short behind a configuration it accepted ends with status 1 and its reason.
     std::fs::create_dir(store.join("below")).expect("a directory in the store directory");
     let (status, out, err) = invoked(&["reset", "--config", config], Some(INSTANCE));
     assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
     let opening = "kestrike-owner: reset: soak store: the entry \"below\" of the store directory";
     assert!(err.starts_with(opening), "{err}");
-    for dir in [files, state] {
+    for dir in [files, state, other_files, other_state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
 }

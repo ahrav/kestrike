@@ -2352,7 +2352,19 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
     }
     let store = state.join(STORE_DIR);
     assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
-    assert_eq!(emptied(&mut lock), Ok(7));
+    let (removed, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock));
+    assert_eq!(removed, Ok(7));
+    // The removals and the directory syncs in the order they ran: the sync of the store directory's own
+    // admission; the first removal and the sync behind it; the second removal; the four local records, each
+    // with its sync; and a sync ahead of the last entry's removal and one behind it.
+    let steps: String = (reached.iter())
+        .filter_map(|(step, _)| match step {
+            RecordStep::Unlink => Some('u'),
+            RecordStep::DirectorySync => Some('s'),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, "susuusususussus");
     assert_eq!(names(&store), [""; 0]);
     let mut stands: Vec<&str> = kept.to_vec();
     stands.extend(["bind.lock", STORE_DIR]);
@@ -2381,10 +2393,14 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
     fs::write(state.join("authority"), b"record").unwrap();
     let store = state.join(STORE_DIR);
     fs::create_dir(store.join("below")).unwrap();
+    let records =
+        || ["page-1-0", "shard-1", "watermark"].map(|name| fs::read(store.join(name)).unwrap());
+    let before = records();
     let refused = emptied(&mut lock).unwrap_err();
     assert!(refused.contains("\"below\""), "{refused}");
     assert_eq!(names(&store), ["below", "page-1-0", "shard-1", "watermark"]);
-    assert!(fs::exists(state.join("authority")).unwrap());
+    assert_eq!(records(), before, "no record's bytes changed");
+    assert_eq!(fs::read(state.join("authority")).unwrap(), b"record");
     fs::remove_dir(store.join("below")).unwrap();
     fs::remove_file(state.join("authority")).unwrap();
     drop(lock);
