@@ -936,9 +936,11 @@ pub(crate) struct Replay {
 /// # Errors
 ///
 /// The reason, where no record stands, where it does not read inside [`RECORD_LIMIT`] bytes or does not
-/// replay, where it is of another run or cycle than `by`, and where the device may hold a later tenure's
-/// writes: the record states no earlier start than `by` or one more than [`STARTS_BEHIND`] starts back, or a
-/// start between the two entered its tenure or left a tenure record that is not the run's and cycle's.
+/// replay, where it is of another run or cycle than `by`, where the start record that stands at its writer's
+/// ordinal is not the one its header states ([`Header::created`]), and where the device may hold a later
+/// tenure's writes: the record states no earlier start than `by` or one more than [`STARTS_BEHIND`] starts
+/// back, or a start between the two entered its tenure or left a tenure record that is not the run's and
+/// cycle's.
 pub(crate) fn record(dir: &Path, by: &Start) -> Result<Replay, String> {
     let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT)
         .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?
@@ -959,6 +961,7 @@ pub(crate) fn record(dir: &Path, by: &Start) -> Result<Replay, String> {
             "{WRITES} states the start {writer}, which the start {reader} does not follow closely"
         ));
     }
+    header.created(dir)?;
     let base = Base {
         run: by.run.clone(),
         cycle: by.cycle,

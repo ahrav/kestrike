@@ -60,6 +60,7 @@ fn header(ordinal: u64) -> Header {
         run: RUN.to_owned(),
         cycle: CYCLE,
         ordinal,
+        started: launch(ordinal),
         instant: HELD,
     }
 }
@@ -3039,6 +3040,7 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
     std::fs::write(state.join(WRITES), record(&lines)).unwrap();
     prebind(&host, &bytes, Fault::None).read(&host, &state, SERIAL);
     assert_eq!(standing(&state), Ok(None), "no start record, no reader");
+    tenured(&state, 1);
     started(&state, 2);
     let numbered = "no block device of the namespace's numbers and the volume's serial";
     let rows = [
@@ -3421,6 +3423,7 @@ fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record()
     let stated = Header {
         run: base.run.clone(),
         cycle: base.cycle,
+        started: launched(&state, 1).expect("the record of the start 1"),
         ..header(1)
     };
     let lines = [write(0, 0, &piece(3)), completed(0, true)];
@@ -3758,4 +3761,54 @@ fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstand
         guard.is_some() && guard < reading && reading < ended,
         "the reading stands under the guard: {wrap}"
     );
+}
+
+/// The writes record is bound to the start that created it: its header states the digest of that start's own
+/// record. Beside another start's record at the writer's ordinal, which a start behind a wipe that left the
+/// writes record would leave there, the record is no standing start's. The admission of a start and of an
+/// owner refuses it, no reading replays it, and the check reads `check:reading` beside the whole report an
+/// earlier reading left and beside the report of a reading made then. With the creating start's record back,
+/// each of the three passes again.
+#[test]
+fn a_writes_record_is_held_to_the_start_record_of_the_start_that_created_it() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    std::fs::write(dir.join(WRITES), nine_pieces()).unwrap();
+    state::publish(dir, READING, whole_report().line().as_bytes()).unwrap();
+    let (cell, later) = (passing_cell(), Armed::Later(HELD, 1));
+    let stored: Vec<u8> = (0..9).flat_map(piece).collect();
+    let admitted = || super::commands::written(later, &base(dir));
+    let read = || {
+        let reread = |settled: &[Judged]| observed(&mut Stored::of(&stored), settled);
+        taken(dir, &start(2), Road::Kernel, reread).unwrap()
+    };
+    let check = || {
+        let (result, _) = checked(dir, None, &cell);
+        (result["ok"].clone(), result["reason_code"].clone())
+    };
+    let passed = (json!(true), json!("Warm"));
+    assert_eq!(admitted(), Ok(later), "the start that created the record");
+    assert_eq!(check(), passed, "the start that created the record");
+    // Another start that drew the ordinal 1: the same run, cycle and boot, and other clock readings.
+    let another = start_record(&base(dir), 1, SECOND_BOOT, (2, None, None), true);
+    state::publish(dir, &record_name("start", 1), another.as_bytes()).unwrap();
+    let refused = admitted().expect_err("another start's record at the writer's ordinal");
+    assert!(
+        refused.contains("another start created it") && refused.ends_with(super::instant::WORDS),
+        "{refused}"
+    );
+    let unread = (json!(false), json!(UNREAD));
+    assert_eq!(check(), unread, "beside the report an earlier reading left");
+    let report = read();
+    assert_eq!((report.writer, report.settled), (None, 0), "no replay");
+    let why = report.observed.unread.expect("the reason");
+    assert!(why.contains("another start created it"), "{why}");
+    assert_eq!(check(), unread, "beside the report of a reading made then");
+    started(dir, 1);
+    assert_eq!(admitted(), Ok(later), "the creating start's record again");
+    let report = read();
+    assert_eq!((report.writer, report.observed.read), (Some(1), 9));
+    assert_eq!(check(), passed, "the creating start's record again");
 }

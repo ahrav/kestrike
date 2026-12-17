@@ -211,7 +211,9 @@ impl Read {
 /// is held to the start and the count of pieces the record states. The record counts as one that does not
 /// replay where the check does not admit it as the cycle's second start does, or where the report is not of
 /// it: a record whose header states another instant than `instant`, the one the check's words name, or whose
-/// writer left no start record or no tenure record; one that is not, by the digest of its bytes, the record
+/// writer left no start record or no tenure record, or another start record than the one the header states
+/// by its digest, which both [`reading::record`] and [`written`] refuse; one that is not, by the digest of its
+/// bytes, the record
 /// the report states it replayed; one that does not replay to what the report states of it beside the count
 /// of its pieces ([`reading::Report::states`]); and a report that does not state the digest of the start
 /// record that stands for its start, which another start of the same ordinal would have left.

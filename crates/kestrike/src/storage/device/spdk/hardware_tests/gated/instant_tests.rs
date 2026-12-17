@@ -461,11 +461,16 @@ fn a_word_neither_reader_takes_ends_the_start_and_the_owner_with_2_at_their_firs
     }
 }
 
+/// A header of the start 1, bound to a start record of this text: the cases that arm beside a record read no
+/// start record, and the cases that hold a record to its start state the digest of the record they lay.
+const START_RECORD: &[u8] = b"the record of the start 1";
+
 fn header(run: &str, cycle: u64, instant: Instant) -> Header {
     Header {
         run: run.to_owned(),
         cycle,
         ordinal: 1,
+        started: sha256_of(START_RECORD),
         instant,
     }
 }
@@ -473,7 +478,8 @@ fn header(run: &str, cycle: u64, instant: Instant) -> Header {
 /// ONE-RECORD-A-CYCLE: a command arms as the cycle's first tenure beside no writes record and as a later one
 /// beside the record of its own run, cycle and instant, whatever lines follow the header. A record of another
 /// run, cycle or instant, or one that opens with no header, is refused; so is `root-slot-landed`. The header is
-/// the one line its writer writes: the ordinal 0, a member stated twice, a run outside a run's name and another
+/// the one line its writer writes: the ordinal 0, a start record's digest of another form, a member stated
+/// twice, a run outside a run's name and another
 /// form, composition or piece length read as no header. An entry that is no regular file is refused, a FIFO
 /// without a wait for its writer. The control arm and a command with no instant arm nothing beside any record.
 #[test]
@@ -530,13 +536,16 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     let line = header("made-run-1", 4, held).line();
     let members: serde_json::Value =
         serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap();
+    let digest = sha256_of(START_RECORD);
     let stated = serde_json::json!({
         "record": "cell-writes", "form": 1, "run": "made-run-1", "cycle": 4, "ordinal": 1,
+        "started": digest,
         "authority": "gated", "coverage": "store", "instant": "header-landed", "piece": 4096,
     });
     assert_eq!(members, stated, "the header's members");
     // Each plant is no header of the record: a line cut ahead of its line feed, another record's, another form,
-    // composition or piece length, the ordinal no start draws, a run outside a run's name, and a run stated twice.
+    // composition or piece length, the ordinal no start draws, a start record's digest of another form, a run
+    // outside a run's name, and a run stated twice.
     let of_another = line.replace(WRITES, "cell-other");
     let altered = [
         ("\"form\":1", "\"form\":2"),
@@ -544,6 +553,7 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
         ("\"store\"", "\"none\""),
         ("\"piece\":4096", "\"piece\":512"),
         ("\"ordinal\":1", "\"ordinal\":0"),
+        (digest.as_str(), "no digest"),
         ("made-run-1", "made run\\n1"),
         ("{", "{\"run\":\"made-run-2\","),
     ];
@@ -618,14 +628,17 @@ fn refused_as(refused: &str, why: &str) {
 
 /// `held_to_its_start` begins a writes record of the start 3 and requires `hold` to refuse it beside no start
 /// record of that start, beside one of another cycle and beside the cycle's start record with no tenure record.
-/// It leaves both records standing, and `hold` then passes.
+/// It leaves both records standing, and `hold` then passes. The record's header states the digest of that start
+/// record: beside both records of another start that drew the same ordinal, `hold` refuses the record too.
 fn held_to_its_start(cycle: &Cycle, hold: &dyn Fn() -> Result<(), String>) {
     let (base, dir) = (cycle.base(), cycle.state.as_path());
     let left = |kind: &str, record: String| {
         state::publish(dir, &record_name(kind, 3), record.as_bytes()).unwrap();
     };
+    let start = |base: &Base| start_record(base, 3, "boot", (1, None, None), true);
     let stated = Header {
         ordinal: 3,
+        started: sha256_of(start(&base).as_bytes()),
         ..header(&base.run, base.cycle, Instant::HeaderLanded)
     };
     drop(Writes::begin(dir, &stated).unwrap());
@@ -633,7 +646,6 @@ fn held_to_its_start(cycle: &Cycle, hold: &dyn Fn() -> Result<(), String>) {
         cycle: base.cycle + 1,
         ..base.clone()
     };
-    let start = |base: &Base| start_record(base, 3, "boot", (1, None, None), true);
     let steps = [
         (None, "no start record stands"),
         (
@@ -650,6 +662,15 @@ fn held_to_its_start(cycle: &Cycle, hold: &dyn Fn() -> Result<(), String>) {
     }
     left("tenure", tenure_record(&base, 3));
     assert_eq!(hold(), Ok(()), "both records stand");
+    // Another start that drew the ordinal 3, behind a wipe that left the record, leaves a start record of
+    // other clock readings beside the same tenure record: the record is none that start created.
+    left(
+        "start",
+        start_record(&base, 3, "boot", (2, None, None), true),
+    );
+    refused_as(&hold().unwrap_err(), "another start created it");
+    left("start", start(&base));
+    assert_eq!(hold(), Ok(()), "the start that created the record");
 }
 
 /// The owner of a start holds a standing writes record to an earlier start that left its start record and its
@@ -730,6 +751,9 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
         };
         let armed = arms(&unit, &base.state, (&base.run, base.cycle)).unwrap();
         assert_eq!(armed, Armed::First(held));
+        // A start publishes its record ahead of its bind, and its owner binds the writes record to it.
+        let start = start_record(&base, 1, "boot", (1, None, None), true);
+        state::publish(&base.state, &record_name("start", 1), start.as_bytes()).unwrap();
         let arming = recorded(&base, 1, armed).unwrap();
         assert!(matches!(arming, Arming::Recorded(_)));
         if lost {
@@ -786,8 +810,14 @@ fn a_start_s_preflight_holds_a_standing_writes_record_to_a_start_that_left_both_
 /// that entry.
 #[test]
 fn only_the_cycle_s_first_tenure_under_an_instant_begins_a_writes_record() {
-    let cycle = Cycle::new();
+    let mut cycle = Cycle::new();
     let base = cycle.base();
+    let first = Armed::First(Instant::SuffixWrite);
+    // The header binds the record to its start by that start's record: beside none, nothing is begun.
+    let unbound = recorded(&base, 2, first).err().expect("no start record");
+    assert_eq!(unbound.code, "writes");
+    assert!(!cycle.state.join(WRITES).exists(), "no start record");
+    cycle.started(2);
     let stands = || cycle.state.join(WRITES).exists();
     for unrecorded in [Armed::Nothing, Armed::Later(Instant::SuffixWrite, 1)] {
         let arming = recorded(&base, 2, unrecorded);
@@ -795,17 +825,19 @@ fn only_the_cycle_s_first_tenure_under_an_instant_begins_a_writes_record() {
         assert!(!stands(), "{unrecorded:?}");
         assert!(!cycle.state.join(READING).exists(), "{unrecorded:?}");
     }
-    let first = Armed::First(Instant::SuffixWrite);
     assert!(matches!(recorded(&base, 2, first), Ok(Arming::Recorded(_))));
     assert!(stands());
     let text = std::fs::read_to_string(cycle.state.join(WRITES)).unwrap();
+    let start = std::fs::read(cycle.state.join(record_name("start", 2))).unwrap();
     let stated = Header {
         run: base.run.clone(),
         cycle: base.cycle,
         ordinal: 2,
+        started: sha256_of(&start),
         instant: Instant::SuffixWrite,
     };
     assert_eq!(Header::parse(&text), Some(stated));
+    cycle.started(3);
     let refused = recorded(&base, 3, first).err().expect("a standing entry");
     assert_eq!(refused.code, "writes");
     assert_eq!(
