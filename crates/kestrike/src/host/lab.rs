@@ -26,12 +26,19 @@
 //!
 //! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable
 //! deadlines do not advance across a restart; the listing is configured; a warm restart counts only with the
-//! filled keys covered by a published checkpoint; a volume written under the fixture is
-//! wiped before any use outside the lab; the file store is the soak's, with the limits [`lab_client`] states: it
-//! tells no file mounted into its directory from the directory's own, and after a store request that ended
-//! unknown it can read back from the page cache what the medium does not hold, so such a request ends the
-//! cycle. No such run is evidence for a trusted clock on aarch64, for expiry
-//! across a restart or a takeover, or for a control plane that reports the loss of an attachment.
+//! filled keys covered by a published checkpoint; a volume written under the fixture is wiped before any use
+//! outside the lab. No such run is evidence for a trusted clock on aarch64, for expiry across a restart or a
+//! takeover, or for a control plane that reports the loss of an attachment.
+//!
+//! The file store is the soak's, and a run's record states its three limits, which [`lab_client`] states
+//! with their reasons:
+//!
+//! - A record file or the watermark that is bind-mounted into the store directory is not told from the
+//!   directory's own files.
+//! - A slot whose writeback failed can be read back from the page cache as durable by a later descriptor.
+//! - A create whose directory sync failed is followed by exact writes that sync the record's file alone.
+//!
+//! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset.
 
 pub use super::config::LabListing;
 pub use super::provision::lab_provision;
