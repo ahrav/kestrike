@@ -56,16 +56,21 @@ jobs:
       # git produces the whole diff; the API diff stops at 300 files. The
       # info/attributes line outranks the checked-out .gitattributes, so a PR
       # cannot hide changed lines with `-diff` while binaries keep their marker.
+      # The diff's base is the merge base of the head and the tip of the base
+      # branch, which the step reads once a run, since the event's base commit
+      # can lag that branch.
       # A failure here ends the job before any review is posted; an empty diff
       # is a valid input.
       - name: Diff of the reviewed commits
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          merge_base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha)
+          base_tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF" --jq .object.sha)
+          merge_base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base_tip...$HEAD_SHA" --jq .merge_base_commit.sha)
+          printf 'base tip %s, merge base %s\n' "$base_tip" "$merge_base"
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           GIT_CONFIG_COUNT=1 \
           GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
@@ -73,6 +78,7 @@ jobs:
             git fetch --depth=1 origin "$merge_base"
           printf '* !diff\n' > "$(git rev-parse --git-path info)/attributes"
           mkdir -p "$RUNNER_TEMP/review"
+          printf '%s\n' "$base_tip" > "$RUNNER_TEMP/review/base-tip"
           printf '%s\n' "$merge_base" > "$RUNNER_TEMP/review/merge-base"
           git diff --stat "$merge_base" "$HEAD_SHA" > "$RUNNER_TEMP/review/pr.diffstat"
           git diff "$merge_base" "$HEAD_SHA" > "$RUNNER_TEMP/review/pr.diff"
@@ -128,7 +134,7 @@ jobs:
             1. Read REVIEW.md and AGENTS.md at the repository root. REVIEW.md is the review policy, except that this run posts its findings: steps 4 and 5 replace "Stay read-only." and "Return review findings without posting comments or mutating issues."
             2. Read this run's diff from `${{ runner.temp }}/review/pr.diff` (file list in `${{ runner.temp }}/review/pr.diffstat`); the workflow generated it from the merge base and the head commit. Read surrounding code, callers, and tests in the checkout as REVIEW.md asks. When the diff changes Rust, `${{ runner.temp }}/review/rustfmt.txt` holds the workflow's rustfmt check of the changed files with the pinned toolchain, ending in its exit status; report that result as the formatting check. Build, clippy, and test verification were not run; say so.
             3. Findings already posted on this PR are in `${{ runner.temp }}/review/review-comments.json` (inline) and `${{ runner.temp }}/review/issue-comments.json` (top-level). The workflow keeps the comments of the repository's owner, members, collaborators and installed apps. Read both files before posting anything. Do not repeat a finding that is already posted and still applies. A finding the latest commits fixed needs no new comment.
-            4. Post each new finding as an inline comment with mcp__github_inline_comment__create_inline_comment, with severity, evidence, consequence, and smallest fix. Pass commit_id ${{ github.event.pull_request.head.sha }} on every call. For a line that exists at that commit, use its line number there. For a deleted line, pass side LEFT with the line number from the old file. A finding in unchanged code, such as an unfixed sibling, anchors to the changed line that reaches or fixes it and names its own location.
+            4. Post each new finding as an inline comment with mcp__github_inline_comment__create_inline_comment, with severity, evidence, consequence, and smallest fix. Pass commit_id ${{ github.event.pull_request.head.sha }} on every call. For a line that exists at that commit, use its line number there. For a deleted line, pass side LEFT with the line number from the old file. Where a LEFT anchor is refused, the finding anchors to the nearest line of the same file that exists at the head commit and names the deleted line. A finding in unchanged code, such as an unfixed sibling, anchors to the changed line that reaches or fixes it and names its own location.
             5. Finish by returning the summary in the structured output's `summary` field; the workflow posts it as a comment. Head it "Code review for <first 7 chars of the head commit>". Give counts of new findings by severity, and say "No new issues found" when there are none.
 
             Posting inline comments is the only write this run allows. Do not commit, push, edit files, or change issues or tracker state.

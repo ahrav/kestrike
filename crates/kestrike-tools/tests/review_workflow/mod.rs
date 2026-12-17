@@ -10,6 +10,8 @@ mod workflow;
 
 #[cfg(target_os = "linux")]
 mod children;
+#[cfg(target_os = "linux")]
+mod own_change;
 
 use std::collections::HashSet;
 use std::fs;
@@ -25,7 +27,7 @@ use references::{
     LOCAL_ONLY_MARK, OUTSIDE_MARK, WORD, guidance_length, heading_anchors, unresolved,
 };
 use workflow::{
-    ACTION, BASE_SHA_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, Quote, REPO, RUNNER_TEMP, Workflow,
+    ACTION, BASE_REF_EXPR, HEAD_SHA, HEAD_SHA_EXPR, NUMBER, Quote, REPO, RUNNER_TEMP, Workflow,
     read, root, spaced,
 };
 
@@ -543,7 +545,7 @@ fn commands(step: &str) -> String {
     run.join("\n")
 }
 
-const DIFF_BODY: &str = "9a88339ccbf8206ac11d2001702d94e94c86b5d0945a02783edacbf1bcee6ec5";
+const DIFF_BODY: &str = "7cafe0fef43bfd61d2dc4ef043b214ec290ad36880ca05d9ae69465f291f6b84";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "b0f1801f1c207f8e62ae67a0c14059ead3bcc788b4f41435f1a8ff573faacd12";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
@@ -574,7 +576,7 @@ fn held_bodies(workflow: &Workflow) {
     }
 }
 
-const PROMPT: &str = "f040e78607038d219f1feb8911d63863761aa5cb7494e09da9f902198d3dc501";
+const PROMPT: &str = "02e5a844d3f0b0d482a75bc425a1d5488009221071401570edc70a9577d0aceb";
 
 /// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
 /// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
@@ -594,18 +596,49 @@ fn held_prompt(workflow: &Workflow) {
 }
 
 /// `gh pr diff` follows the live pull request and the API diff stops at 300 files, so a step of the
-/// workflow diffs the merge base against the event's head with git and fails on a failed command.
+/// workflow diffs the merge base against the event's head with git and fails on a failed command. The
+/// event's base commit can lag the base branch, so the step reads that branch's tip once, by the
+/// branch's full name, and every base of the run descends from that one id: the compare takes the
+/// merge base from it, and the step writes both ids under the review directory.
 #[test]
-fn diff_is_generated_by_the_workflow_from_the_event_commits() {
+fn diff_is_generated_by_the_workflow_from_the_base_tip_and_the_event_head() {
     generated_diff(&Workflow::read());
 }
 
 fn generated_diff(workflow: &Workflow) {
     let step = workflow.step_named("Diff of the reviewed commits");
-    assert!(step.contains(&format!("BASE_SHA: {BASE_SHA_EXPR}")));
+    assert!(step.contains(&format!("BASE_REF: {BASE_REF_EXPR}")));
     assert!(step.contains(&format!("HEAD_SHA: {HEAD_SHA_EXPR}")));
     let body = commands(&step);
-    assert!(body.contains(r#"compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha"#));
+    let tip =
+        r#"base_tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF" --jq .object.sha)"#;
+    let compare = r#"merge_base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base_tip...$HEAD_SHA" --jq .merge_base_commit.sha)"#;
+    assert!(
+        body.contains(tip) && body.contains(compare) && body.matches("gh api").count() == 2,
+        "the body reads the tip of the base ref once and compares that id with the head: {body}"
+    );
+    for (id, file) in [("base_tip", "base-tip"), ("merge_base", "merge-base")] {
+        let written = format!(r#"printf '%s\n' "${id}" > "$RUNNER_TEMP/review/{file}""#);
+        assert!(body.contains(&written), "the body writes {file}: {body}");
+    }
+    // The event's base commit and `GITHUB_SHA`, the default branch's commit at the event, can both lag
+    // the base branch. A deeper fetch with git's own merge base would be a second way to the diff's
+    // base.
+    let other = [
+        "BASE_SHA",
+        "base.sha",
+        "GITHUB_SHA",
+        "--unshallow",
+        "git merge-base",
+    ];
+    let named: Vec<&str> = other
+        .into_iter()
+        .filter(|text| step.contains(text))
+        .collect();
+    assert!(
+        named.is_empty(),
+        "the step reads a base of the event or takes another way to the merge base: {named:?}"
+    );
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
     // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
     // An empty diff is a valid input, so the step's exit status alone judges it.
@@ -628,7 +661,14 @@ fn generated_diff(workflow: &Workflow) {
 
 #[cfg(target_os = "linux")]
 fn diff_body(workflow: &Workflow) -> String {
-    let body = after_run(&workflow.step_named("Diff of the reviewed commits"));
+    shell_text(&workflow.step_named("Diff of the reviewed commits"))
+}
+
+/// `shell_text` returns the body of `step` as the shell reads it: the lines of [`after_run`], each
+/// less its ten spaces of indentation.
+#[cfg(target_os = "linux")]
+fn shell_text(step: &str) -> String {
+    let body = after_run(step);
     let cut: Vec<&str> = body
         .split('\n')
         .map(|line| {
@@ -692,11 +732,12 @@ fn recorded(calls: &[children::Call]) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The `gh` stand-in prints `MERGE_BASE`, a commit id other than the event's `BASE_SHA` and
-/// `HEAD_SHA`, so the body's `git` calls name the merge base only where they pass on the stand-in's
-/// output. A second run prefixes the body with a shell comment quoting the last `git diff` and
-/// substitutes `$BASE_SHA` for `$merge_base` in that command. Its record names `BASE_SHA` in the
-/// last call alone.
+/// The `gh` stand-in prints `BASE_TIP` for the reference of the base branch and `MERGE_BASE` for the
+/// compare of that tip and `HEAD_SHA`, three distinct commit ids, so the body's `git` calls name the
+/// merge base only where the compare took its base from the first answer and they pass on the second.
+/// The body's standard output is its one line for the job's log, which names both ids.
+/// A second run prefixes the body with a shell comment quoting the last `git diff` and substitutes
+/// `$base_tip` for `$merge_base` in that command. Its record names `BASE_TIP` in the last call alone.
 ///
 /// The control run starts a fixed script whose `git` calls and output carry the token and its header
 /// value and whose second call holds a `GIT_CONFIG_*` variable; its record and captured output show that
@@ -704,16 +745,21 @@ fn recorded(calls: &[children::Call]) -> Vec<Vec<String>> {
 #[cfg(target_os = "linux")]
 #[test]
 fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
-    use children::{Call, MERGE_BASE, fetch};
+    use children::{BASE_TIP, Call, MERGE_BASE, fetch};
     assert!(
-        ![workflow::BASE_SHA, HEAD_SHA].contains(&MERGE_BASE),
-        "the merge base differs from the event's base and head"
+        BASE_TIP != MERGE_BASE && ![BASE_TIP, MERGE_BASE].contains(&HEAD_SHA),
+        "the tip of the base branch, the merge base and the head are three commit ids"
     );
     let token = "workflow-regression-token";
     let auth = &base64(format!("x-access-token:{token}").as_bytes());
     let body = diff_body(&Workflow::read());
     let (result, transcript) = fetch(&body, token);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        result.stdout,
+        format!("base tip {BASE_TIP}, merge base {MERGE_BASE}\n"),
+        "the body's one line for the job's log names both ids"
+    );
     let calls = transcript.complete();
     let expected = diff_calls(MERGE_BASE, HEAD_SHA);
     assert_eq!(
@@ -759,18 +805,18 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
     let made: Vec<String> = quoting
         .split('\n')
         .map(|line| match line.strip_prefix(diff) {
-            Some(rest) => format!(r#"git diff "$BASE_SHA" "$HEAD_SHA" > {rest}"#),
+            Some(rest) => format!(r#"git diff "$base_tip" "$HEAD_SHA" > {rest}"#),
             None => line.to_owned(),
         })
         .collect();
     let (other, transcript) = fetch(&made.join("\n"), token);
     assert_eq!(other.code, Some(0), "{}", other.stderr);
     let mut moved = expected;
-    moved[3][1] = workflow::BASE_SHA.to_owned();
+    moved[3][1] = BASE_TIP.to_owned();
     assert_eq!(
         recorded(&transcript.complete()),
         moved,
-        "the record of a body whose last call names the event's base"
+        "the record of a body whose last call names the tip of the base branch"
     );
 
     let shown = format!(
@@ -1063,6 +1109,11 @@ fn inline_findings_name_the_head_commit_and_deleted_lines() {
     assert!(classify.is_match(&action), "{action}");
     assert!(workflow.prompt.contains(&format!("commit_id {HEAD_SHA}")));
     assert!(workflow.prompt.contains("side LEFT"));
+    // The code host's own diff of a pull request can start from an older commit of the base branch
+    // than the workflow's diff, so it can refuse an old-file line of a file a landed commit changed.
+    let refused = "Where a LEFT anchor is refused, the finding anchors to the nearest line of the same \
+                   file that exists at the head commit and names the deleted line.";
+    assert!(workflow.prompt.contains(refused), "{}", workflow.prompt);
 }
 
 /// The action restores configuration paths including `.claude/**`, `.mcp.json` and `CLAUDE.md` from the
