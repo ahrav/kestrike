@@ -976,18 +976,30 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
     let (third, twice, _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
         let name = record_name("instant", 1);
         state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+        let met = check_with(exercise, None, 3);
+        // The record of the second start's first reuse, which met no other bytes, stands in its place again.
+        let name = record_name("reuse", 2);
+        state::publish(dir, &name, line(&skipping).as_bytes()).unwrap();
         let served = check_with(exercise, None, 3);
         let lost = check_with(exercise, Some(key), 3);
         std::fs::remove_file(dir.join(record_name("instant", 2))).unwrap();
         let unrecorded = check_with(exercise, None, 3);
-        (served, lost, unrecorded)
+        (met, served, lost, unrecorded)
     });
     assert_eq!(third.open, Opened::Warm, "{third:?}");
-    let (served, lost, unrecorded) = twice;
+    let (met, served, lost, unrecorded) = twice;
+    assert_eq!(
+        (met.0, verdict(&met.1), &met.2["interruptions"]),
+        (0, (false, json!("check:1")), &json!(2)),
+        "the reuse record of the second start names a hit with other bytes, which fails the cycle at the third \
+         start too: {}",
+        met.2
+    );
     assert_eq!(
         (served.0, verdict(&served.1).0, &served.2["interruptions"]),
         (0, true, &json!(2)),
-        "every filled key is served behind both interruptions: {}",
+        "every filled key is served behind both interruptions, and no reuse record names a hit with other \
+         bytes: {}",
         served.2
     );
     assert_eq!(
@@ -1441,7 +1453,7 @@ fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_ju
         name.push(".ledger");
         PathBuf::from(name)
     };
-    let (refusals, both) = behind_a_kill(&cycle, || {
+    let (refusals, both, unopened, unadmitted) = behind_a_kill(&cycle, || {
         let answer = Record::read(dir, base, 1).unwrap();
         let answer = answer.expect("the answer to the fill's ask");
         let stated = |record: &Record| {
@@ -1531,7 +1543,19 @@ fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_ju
         };
         let reused = reusing(exercise, own_euid(), changing, &mut clock_us);
         let checked = check_reading((exercise, acts), Standing::Covered, none);
-        (refusals, (reused, checked, report()))
+        let both = (reused, checked, report());
+        // Behind that record, each standing verdict over a ledger that leaves its name behind the standing
+        // check, and one that holds over a record of start 1 that is refused, which admits no reuse record.
+        let unopened = [Standing::Holds, Standing::Covered].map(|standing| {
+            let moved = || std::fs::rename(&ledger, &aside).unwrap();
+            let checked = check_reading((exercise, acts), standing, moved);
+            let judged = (checked, report());
+            std::fs::rename(&aside, &ledger).unwrap();
+            judged
+        });
+        stated(&over);
+        let unadmitted = check_reading((exercise, acts), Standing::Holds, none);
+        (refusals, both, unopened, (unadmitted, report()))
     });
     for (why, rows) in refusals {
         for (standing, (exit, out), report) in rows {
@@ -1579,6 +1603,32 @@ fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_ju
         ),
         (&result, &Value::Null, None),
         "{report}"
+    );
+    for ((exit, out), report) in unopened {
+        let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
+        assert_eq!(
+            (exit, result["ok"].as_bool(), result["reason_code"].as_str()),
+            (0, Some(false), Some("check:1")),
+            "a hit with other bytes in the reuse record stands ahead of a ledger that cannot be reopened, \
+             whatever the standing verdict reads: {out}"
+        );
+        assert!(out.contains("\nCLOCK "), "{out}");
+        assert_eq!(
+            (&report["result"], &report["no_result"]),
+            (&result, &Value::Null),
+            "the report keeps check:1 as its result: {report}"
+        );
+        let refused = report["refused"].as_str().unwrap_or_default();
+        assert!(
+            refused.contains("the cycle holds no ledger"),
+            "the report states the refusal beside the result: {report}"
+        );
+    }
+    let ((exit, out), report) = unadmitted;
+    assert_eq!(
+        (exit, out.as_str(), &report["result"], report.get("refused")),
+        (1, "", &Value::Null, None),
+        "a reuse record behind a start whose record is refused is not admitted and names no hit: {report}"
     );
 }
 

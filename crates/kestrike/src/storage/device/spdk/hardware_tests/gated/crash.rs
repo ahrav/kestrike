@@ -17,9 +17,10 @@
 //!   start is another one, and, wherever `check` judges, where the standing report is not the judged start's
 //!   own. Behind that attribution two standing failures stand
 //!   ahead of every rule and every refusal that withholds a result: where the standing verdict reads `check:1`
-//!   or `check:2`, or the admitted reuse record names a hit with other bytes, `check` prints `RESULT` with that
-//!   failure (`check:1` beside such a hit) whatever the judged start's instant, an owner's record, the reuse
-//!   record's ownership, the ledger's rows against a record and the two counts of missed fills read. With
+//!   or `check:2`, or the admitted reuse record of a recovery of the cycle names a hit with other bytes, `check`
+//!   prints `RESULT` with that failure (`check:1` beside such a hit) whatever the judged start's instant, an
+//!   owner's record, the reuse record's ownership, the ledger's rows against a record and the two counts of
+//!   missed fills read. With
 //!   neither, `check` prints `RESULT` only for a cycle whose records it can place, and then leaves the standing
 //!   verdict as it reads unless `check:missed-fill` fails a verdict that holds. Such a cycle is no result where
 //!   the judged start was given an instant and has no interrupted start; where the interrupted start was armed
@@ -1410,15 +1411,45 @@ pub(super) fn read_start(
     }
 }
 
+/// `changed` reads whether the reuse record of a recovery of the cycle names a hit with other bytes: of a start up
+/// to `last` whose reuse record stands and is that start's own, as [`admitted`] reads it against the start that
+/// [`Interrupted::read`] finds behind it. A reuse record that is refused, one of a start that stands behind no
+/// interrupted start, and one whose interrupted start's records are refused name no hit: none of them is
+/// admitted.
+///
+/// # Errors
+///
+/// `changed` returns the failure of the listing of the reuse records.
+fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
+    let unlisted = |error: std::io::Error| format!("the reuse records: {:?}", error.kind());
+    let mut recoveries = ordinals(dir, "reuse").map_err(unlisted)?;
+    recoveries.retain(|recovery| *recovery <= last);
+    let met = |recovery: &u64| -> Option<bool> {
+        let reused: Reused = recorded(dir, "reuse", *recovery, base).ok()??;
+        let interrupted = Interrupted::read(dir, base, *recovery).ok()??;
+        let reused = admitted(&interrupted, Some(&reused)).ok()??;
+        Some(!reused.other.is_empty())
+    };
+    Ok(recoveries
+        .iter()
+        .any(|recovery| met(recovery) == Some(true)))
+}
+
 /// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
 /// it, for `read`, the start that check judged, with `reads`: the keys whose first read by that check missed
 /// and the session of its first reply.
 ///
 /// It returns `None` where the cycle's last start stands behind no interruption (no earlier accepted open, or
 /// one whose tenure ended in a clean stop) and was given no instant. Else it reads the records of every
-/// interrupted start of the cycle, the reuse record, the ledger and the standing check's report, rewrites the
-/// report `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text
-/// to print.
+/// interrupted start of the cycle, the reuse record of every recovery of the cycle, the ledger and the standing
+/// check's report, rewrites the report `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT`
+/// object and the `CLOCK` text to print.
+///
+/// A hit with other bytes in the reuse record of any recovery of the cycle, as [`changed`] reads those records,
+/// fails the cycle with `check:1`: `judged` takes the standing verdict as a failure of rule 1 then, whatever
+/// that verdict reads, so the hit stands wherever a standing `check:1` stands, ahead of every rule of [`ruled`]
+/// that withholds a result and of each refusal below. A listing of the reuse records that fails is a refusal
+/// of the judgment.
 ///
 /// A standing failure of rule 1 or of rule 2 of the judged start, as [`stood`] reads the printed `RESULT`,
 /// stands ahead of each refusal of the judgment behind the start's attribution: the refusal of an interrupted
@@ -1445,8 +1476,8 @@ pub(super) fn read_start(
 /// another than `read`, or answered under another session than its accepted open names (behind a refused open
 /// the standing check adopts an owner, whose session is not compared); that the standing report cannot be read
 /// or is not the judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of
-/// rule 1 or of rule 2, that the last start was given an instant and stands behind no interrupted start, or the
-/// refusal of a record or the ledger.
+/// rule 1 or of rule 2 and no reuse record of the cycle names a hit with other bytes, that the last start was
+/// given an instant and stands behind no interrupted start, or the refusal of a record or the ledger.
 fn judged(
     exercise: &Exercise,
     read: u64,
@@ -1478,7 +1509,9 @@ fn judged(
         history => history,
     };
     let name = record_name("check", last);
+    let met = changed(dir, base, last);
     // The standing verdict of the attributed start: the printed `RESULT` and `CLOCK`, and the start's own report.
+    // Beside a hit with other bytes in a reuse record of the cycle the verdict is taken as a failure of rule 1.
     let standing = || -> Result<(Value, String, Value), String> {
         let line_of = |tag: &str| {
             let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
@@ -1486,12 +1519,16 @@ fn judged(
         };
         let lines = line_of("RESULT").zip(line_of("CLOCK"));
         let (result, clock) = lines.ok_or("the standing check printed no RESULT and CLOCK")?;
-        let result = serde_json::from_str::<Value>(result.trim_end())
+        let mut result = serde_json::from_str::<Value>(result.trim_end())
             .map_err(|error| format!("{name}: {error}"))?;
+        if met == Ok(true) {
+            (result["ok"], result["reason_code"]) = (false.into(), "check:1".into());
+        }
         Ok((result, clock, reported(exercise, last)?))
     };
     let ruling = history.and_then(|interrupted| {
         let (result, clock, report) = standing()?;
+        met.clone()?;
         let reused: Option<Reused> = recorded(dir, "reuse", last, base)?;
         let ledger = Book::open(dir, &exercise.header())?.map(|(ledger, _)| ledger);
         let ledger = ledger.ok_or("the cycle holds no ledger")?;
@@ -1785,8 +1822,9 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// the standing check where that exits above 0 and its lines are written, and passes those lines through. It
 /// exits 1 and prints no `RESULT` for a cycle that is no result. It exits 1 too where a line cannot be written,
 /// and lines written ahead of that failure, `RESULT` among them, can stand on the output. Else it exits 0
-/// behind `RESULT` and `CLOCK`, also behind a standing failure of rule 1 or of rule 2 that [`judged`] kept
-/// ahead of a refusal. The `Err` of [`judged`]'s [`Verdict`] carries [`ruled`]'s reason, which the rewritten
+/// behind `RESULT` and `CLOCK`, also behind a standing failure of rule 1 or of rule 2, or a hit with other bytes
+/// in a reuse record of the cycle, that [`judged`] kept ahead of a refusal. The `Err` of [`judged`]'s
+/// [`Verdict`] carries [`ruled`]'s reason, which the rewritten
 /// report holds, or the report publication error. `checking` returns `failed(&why)` for either cause and
 /// publishes no more under the report's name. It calls [`void`], which publishes the report, only for an outer
 /// `Err` of [`judged`].
