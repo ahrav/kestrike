@@ -71,12 +71,13 @@
 //! cancelled or timed-out publication without the witness that may take
 //! hold in the activated tenure keeps no entry required whose publications
 //! below it each carry the witness; no row registers this shape. An
-//! acknowledged publication of the label refuses every other publication of
-//! it, in whichever tenure ([`segments`]). Beside one in the activated
-//! tenure, a cancelled or timed-out publication below it may not take hold,
-//! so the entry is judged by the rules above alone, whether or not the
-//! publication below carries the witness. An entry that no witness names is
-//! judged by the rules above alone.
+//! acknowledged publication of the label refuses every cancelled or
+//! timed-out publication of it, in whichever tenure ([`segments`]). Beside
+//! one in the activated tenure or above it, a cancelled or timed-out
+//! publication below it may not take hold, so the entry is judged by the
+//! rules above alone, whether or not the publication below carries the
+//! witness. An entry that no witness names is judged by the rules above
+//! alone.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure records a use: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.

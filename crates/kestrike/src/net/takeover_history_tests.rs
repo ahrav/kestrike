@@ -261,9 +261,10 @@ enum Event {
         answer: Answer,
     },
     /// The history's witness that the clock provider the test gave the publishing tenure read untrusted at the
-    /// publication of an object's label: the object's next `Publish` in the list carries it, and building the
-    /// history of a list that holds none behind the witness panics. The test records it from the reading it
-    /// queued for that tenure; no report, counter or stored pair of the product feeds it.
+    /// publication of an object's label: the object's next `Publish` in the list carries it. Building the history
+    /// of a list that holds no such `Publish` behind the witness panics, and so does a second witness ahead of
+    /// the first one's `Publish`. The test records it from the reading it queued for that tenure; no report,
+    /// counter or stored pair of the product feeds it.
     Untrusted { n: u8 },
 }
 
