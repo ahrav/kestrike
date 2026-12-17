@@ -25,9 +25,8 @@ pub(super) enum Rooting {
     /// The crate's binary root, `src/main.rs`: the target's one table names that file, or
     /// [`plain_binary`] resolves the library's name to it.
     Binary,
-    /// The target's one table names the file held here, a file directly in `src` that is
-    /// neither `lib.rs` nor `main.rs`. A holder and the listing reader read the crate's roots
-    /// for it; a place another crate's list gives is refused.
+    /// The target's sole table names a file directly in `src`.
+    /// `First` covers `src/lib.rs`; `Binary` covers `src/main.rs`.
     Source(String),
     /// `tests/<target>.rs`: a `[[test]]` table of the target's name names that file, or Cargo
     /// infers it, for a table with no path or with automatic discovery on, where that file
