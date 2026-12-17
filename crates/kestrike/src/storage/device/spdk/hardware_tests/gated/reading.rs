@@ -647,7 +647,9 @@ pub(crate) struct Start {
 /// (`overlapped`), the
 /// unresolved writes those pieces are compared with, by the rule that
 /// judges each (`whole`: as one unit, by the profile of the attach that passed the write on; `by_piece`: at
-/// each piece alone), what the record's attach lines state of each attach's profile (`profiles`, repeated as
+/// each piece alone), of the writes compared whole those whose old and new image are equal (`same`: a
+/// comparison that checks that the bytes stand and is no trial of the write unit), what the record's attach
+/// lines state of each attach's profile (`profiles`, repeated as
 /// they stand and judged by nothing), and what the road read of the first count. `writer` and `writes` are
 /// `None` where the record did not replay; `observed.unread` then holds the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -662,6 +664,7 @@ pub(crate) struct Report {
     pub(crate) overlapped: u64,
     pub(crate) whole: Vec<u64>,
     pub(crate) by_piece: Vec<u64>,
+    pub(crate) same: Vec<u64>,
     pub(crate) profiles: Vec<Value>,
     pub(crate) observed: Observed,
 }
@@ -694,6 +697,7 @@ impl Report {
             "overlapped": self.overlapped,
             "whole": self.whole,
             "by_piece": self.by_piece,
+            "same": self.same,
             "profiles": self.profiles,
             "read": self.observed.read,
             "neither": self.observed.neither,
@@ -750,6 +754,7 @@ impl Report {
             overlapped: whole(&value["overlapped"])?,
             whole: numbers(&value["whole"])?,
             by_piece: numbers(&value["by_piece"])?,
+            same: numbers(&value["same"])?,
             profiles: (value["profiles"].as_array()?.iter())
                 .map(profiled)
                 .collect::<Option<_>>()?,
@@ -775,7 +780,8 @@ impl Report {
     }
 
     /// Whether the report states of the record what `replay`, the check's own replay of it, gives: the count
-    /// of the pieces under two unresolved writes, the writes compared whole and those compared by piece, each
+    /// of the pieces under two unresolved writes, the writes compared whole, those of them over one image and
+    /// those compared by piece, each
     /// attach's profile, and as unjudged the replay's own count with the pieces the reads found to hold
     /// neither image. Only a piece under a write the profile does not qualify can read so, so the report
     /// counts no more of them than the pieces it read hold such pieces. A report that states another of these
@@ -787,6 +793,7 @@ impl Report {
         self.overlapped == replay.overlapped
             && self.whole == whole
             && self.by_piece == by_piece
+            && self.same == alike(&replay.judged)
             && self.profiles == replay.profiles
             && self.observed.neither <= open.count() as u64
             && replay.unjudged.checked_add(self.observed.neither) == Some(self.unjudged)
@@ -847,6 +854,26 @@ pub(crate) fn compared(judged: &[Judged]) -> (Vec<u64>, Vec<u64>) {
         rule.extend(piece.later.iter().map(|later| later.write));
     }
     (whole.into_iter().collect(), by_piece.into_iter().collect())
+}
+
+/// `alike` lists, of the unresolved writes that the pieces of `judged` are compared whole with, those whose
+/// image is the one their pieces stood as: under each piece of the write a completed write's piece of the
+/// same length and digest stands. The capture of a checkpoint writes a unit again with the bytes it holds
+/// where a read-back gave others, so a record can end in such a write. The two images the comparison holds
+/// the device to are then one: it checks that the unit's bytes stand, and tells a write that landed from
+/// one that did not by nothing, so it is no trial of the write unit.
+pub(crate) fn alike(judged: &[Judged]) -> Vec<u64> {
+    let mut units: BTreeMap<u64, bool> = BTreeMap::new();
+    for piece in judged.iter().filter(|piece| piece.whole) {
+        for later in &piece.later {
+            let stood = (piece.settled.as_ref()).map(|stood| (stood.len, &stood.sha256));
+            *units.entry(later.write).or_insert(true) &= stood == Some((later.len, &later.sha256));
+        }
+    }
+    let alike = units
+        .into_iter()
+        .filter_map(|(write, one)| one.then_some(write));
+    alike.collect()
 }
 
 /// A writes record as a reading or a check replays it.
@@ -934,7 +961,7 @@ pub(crate) fn taken(
     road: Road,
     read: impl FnOnce(&[Judged]) -> Observed,
 ) -> io::Result<Report> {
-    let (stated, counts, (whole, by_piece), profiles, observed) = match record(dir, by) {
+    let (stated, counts, ((whole, by_piece), same), profiles, observed) = match record(dir, by) {
         Ok(replay) => {
             let observed = match replay.judged.is_empty() {
                 true => Observed::default(),
@@ -942,7 +969,7 @@ pub(crate) fn taken(
             };
             let stated = (replay.header.ordinal, replay.sha256);
             let count = replay.judged.len() as u64;
-            let ruled = compared(&replay.judged);
+            let ruled = (compared(&replay.judged), alike(&replay.judged));
             let unjudged = replay.unjudged + observed.neither;
             let counts = (count, unjudged, replay.overlapped);
             (Some(stated), counts, ruled, replay.profiles, observed)
@@ -968,6 +995,7 @@ pub(crate) fn taken(
         overlapped,
         whole,
         by_piece,
+        same,
         profiles,
         observed,
     };
@@ -995,11 +1023,13 @@ fn told_of(taken: &io::Result<Report>) {
             let neither = report.observed.neither;
             let overlapped = report.overlapped;
             let (whole, by_piece) = (report.whole.len(), report.by_piece.len());
+            let same = report.same.len();
             told(format_args!(
                 "{READING}: {read} of {settled} pieces read by the road {road}, {unjudged} unjudged, \
                  {neither} of them read as neither image under a write the profile does not qualify; \
                  {overlapped} pieces under two unresolved writes, not read; \
-                 {whole} writes compared whole by the profile, {by_piece} by piece{failed}{unread}"
+                 {whole} writes compared whole by the profile, {same} of them over one image, \
+                 {by_piece} by piece{failed}{unread}"
             ));
         }
         Err(error) => told(format_args!(

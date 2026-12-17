@@ -35,8 +35,8 @@ use super::owner::{BOUNDS, Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::reading::{
     Driven, Failed, Found, Judged, Medium, Observed, Open, Owed, Prebind, READING, Report, Road,
-    Settled, Start, UNREAD, UNSTORED, Wait, compared, direct, launched, observed, refusal, replay,
-    replayed, standing, taken, timed,
+    Settled, Start, UNREAD, UNSTORED, Wait, alike, compared, direct, launched, observed, refusal,
+    replay, replayed, standing, taken, timed,
 };
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -646,6 +646,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
         overlapped: 0,
         whole: Vec::new(),
         by_piece: Vec::new(),
+        same: Vec::new(),
         profiles: Vec::new(),
         observed: Observed {
             read,
@@ -737,7 +738,8 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         "record": "cell-reading", "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2,
         "started": launch(2),
         "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "writes": record,
-        "settled": 9, "unjudged": 0, "overlapped": 0, "whole": [], "by_piece": [], "profiles": [],
+        "settled": 9, "unjudged": 0, "overlapped": 0, "whole": [], "by_piece": [], "same": [],
+        "profiles": [],
         "read": 9,
         "neither": 0, "failed": null, "unread": null,
     });
@@ -1024,6 +1026,13 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
             "a write compared by piece",
             Report {
                 by_piece: vec![8],
+                ..stated.clone()
+            },
+        ),
+        (
+            "a write compared over one image",
+            Report {
+                same: vec![8],
                 ..stated.clone()
             },
         ),
@@ -2406,6 +2415,121 @@ fn the_fill_witness_counts_only_pieces_beyond_the_recorded_metadata_prefix() {
     );
 }
 
+/// A whole comparison can hold the device to one image. The capture of a checkpoint writes a unit again where
+/// its read-back gave other bytes than it wrote, and the bytes of that second write are the first's. The
+/// wrapper states both writes, and a record that ends in the second write's line has that write compared
+/// whole, since the profile qualifies it, over a piece whose old and new digest are equal: the device as it
+/// stood and the device with the second write landed both pass, a third image fails, and the comparison tells
+/// the two apart by nothing. The replay lists such a write apart ([`alike`]). With a second write of other
+/// bytes, laid at the driver's own surface as a control, the two images differ and the list is empty.
+#[test]
+fn a_whole_comparison_can_have_only_one_distinct_image_after_a_checkpoint_retry() {
+    use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
+    use crate::storage::device::BlockWrite;
+    use crate::storage::{CommandTable, Crc32c, EngineBudget, Terminal};
+
+    for same in [false, true] {
+        let scratch = Scratch::new();
+        let begun = Writes::begin(scratch.path(), &header(1)).unwrap();
+        let writes = Rc::new(RefCell::new(begun));
+        let (disk, control) = attached(config_for(7));
+        let arena = arena_with(4, 4);
+        let held = hold::HoldAt::new(disk, Rc::clone(&writes));
+        let mut table = CommandTable::new(held, &arena, 4, &mut EngineBudget::unlimited())
+            .unwrap_or_else(|(error, _)| panic!("{error:?}"));
+        let ck = Checkpoint {
+            shard: crate::storage::store_tests::shard(),
+            session: crate::storage::checkpoint::tests::SESSION,
+            capture: 1,
+        };
+        let layout = crate::storage::warm_sim::layout();
+        let mut set = PossiblyNamed::new((ck.shard, ck.session), layout, None);
+        let mut stage = StagedCheckpoint::new(
+            (Crc32c::detect(), BlockWrite::Atomic),
+            &mut set,
+            (ck, &[]),
+            &EngineBudget::unlimited(),
+        )
+        .unwrap();
+        assert_eq!(stage.units().len(), 1);
+        let slot = stage.slot();
+        let at = layout.prefix_unit(slot, 0).unwrap() * UNIT;
+        let range = DeviceRange::new(at, PIECE as u32).unwrap();
+        let bytes = stage.units()[0].to_vec();
+        let buffer = |image: &[u8]| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..PIECE].copy_from_slice(image);
+            buffer
+        };
+        let mut out = Vec::with_capacity(4);
+        stage.wrote(0);
+        assert!(table.submit_write(buffer(&bytes), range).is_ok());
+        control.tick(64);
+        table.poll(&mut out);
+        assert!(matches!(out.pop(), Some(Terminal::Written { .. })));
+        let log = || std::fs::read(scratch.path().join(WRITES)).unwrap();
+        let after_write = log();
+        let unit = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let read = table.submit_read(unit, range).unwrap();
+        control.fault(read, DeviceFault::CorruptSuccess);
+        control.tick(64);
+        table.poll(&mut out);
+        let Some(Terminal::Read { done, .. }) = out.pop() else {
+            panic!("the read completed")
+        };
+        stage.read_back((slot, 0), (&done.bytes()[..PIECE]).try_into().unwrap());
+        drop(done);
+        assert!(!stage.unit_verified(0), "the read-back gave other bytes");
+        assert_eq!(control.device(at as usize, PIECE), bytes);
+        assert_eq!(after_write, log(), "the read-back left no line");
+        // The capture's second write holds the unit's own bytes. The control's holds one other byte, which no
+        // capture writes: it shows that the list follows the digests.
+        let mut later = stage.units()[0].to_vec();
+        if !same {
+            later[0] ^= 1;
+        }
+        stage.wrote(0);
+        let pending = table.submit_write(buffer(&later), range).unwrap();
+        let prefix = log();
+        let (_, judged, unjudged) = replayed(&prefix).unwrap();
+        assert_eq!((judged.len(), unjudged), (1, 0));
+        assert_eq!(compared(&judged), (vec![1], vec![]));
+        let one_image = match same {
+            true => vec![1],
+            false => Vec::new(),
+        };
+        assert_eq!(alike(&judged), one_image, "{same}");
+        let before = control.device(0, range.end() as usize);
+        assert_eq!(&before[at as usize..], &bytes);
+        control.execute(pending);
+        let after = control.device(0, range.end() as usize);
+        assert_eq!(&after[at as usize..], &later);
+        assert_eq!(before == after, same);
+        assert_eq!(prefix, log(), "a write the device took leaves no line");
+        let piece = &judged[0];
+        let old = &piece.settled.as_ref().unwrap().sha256;
+        assert_eq!(old == &piece.later[0].sha256, same);
+        for image in [&before, &after] {
+            let seen = observed(&mut Stored::of(image), &judged);
+            assert_eq!((seen.read, seen.failed, seen.unread), (1, None, None));
+        }
+        let mut third = after;
+        third[range.end() as usize - 1] ^= 1;
+        let failed = observed(&mut Stored::of(&third), &judged).failed;
+        assert!(failed.is_some(), "a third image fails under either");
+        control.post(pending);
+        table.poll(&mut out);
+        assert!(matches!(out.pop(), Some(Terminal::Written { token, .. }) if token == pending));
+        let accepted = (
+            control.accepted(Operation::Write),
+            control.accepted(Operation::Read),
+        );
+        assert_eq!(accepted, (2, 1));
+        assert!(!writes.borrow().latched());
+        stage.abandon(&mut set);
+    }
+}
+
 /// What the double of the kernel's node is, and what it does with its reads.
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
@@ -2588,6 +2712,7 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
         overlapped: stated.overlapped,
         whole,
         by_piece,
+        same: alike(settled),
         profiles: stated.profiles,
         observed: Observed {
             read: count,
