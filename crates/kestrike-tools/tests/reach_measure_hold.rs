@@ -860,13 +860,13 @@ fn a_tool_that_a_job_control_stop_holds_past_its_bound_sends_sigkill_at_its_resu
         "premise: the tool stops"
     );
     thread::sleep((ESCALATE + Duration::from_secs(1)).saturating_sub(armed.elapsed()));
-    hold.signal(libc::SIGCONT);
     let resumed = Instant::now();
+    hold.signal(libc::SIGCONT);
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = resumed.elapsed();
     assert_eq!(line.as_deref(), Some("143\n"), "the child {child}");
     assert!(
-        took < PROMPT,
+        took < REAP - Duration::from_secs(1),
         "the answer came {took:?} after the tool's resume"
     );
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
