@@ -127,11 +127,12 @@ impl<'w> Host<'w> {
 
     /// One restart of this host over `store` and `media` with its pair holding the shared reservation, its bring-up
     /// over `storage`, and the fallback under a qualified gate over the bring-up's result. Returns how the load ended,
-    /// the cause its report names and how the fallback ended.
+    /// the cause its report names and how the fallback ended. `storage` is fresh: no volume was attached over it.
     ///
     /// # Panics
     ///
-    /// When the bring-up reaches `Live`: a fallback runs only over a bring-up that ended short of it.
+    /// When the bring-up reaches `Live`, since a fallback runs only over a bring-up that ended short of it, or ends
+    /// with no owner in custody, as it does over a storage that a volume was attached over before.
     pub(crate) fn fallen(
         (store, media): (&Shared, &Media),
         storage: &Storage<TestPlatform>,
