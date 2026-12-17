@@ -745,7 +745,7 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// duties' polls take it.
     pub instance: &'l dyn Fn(Host) -> Option<InstanceId>,
     /// The execution [`recover`] judges a shard record of single reach against. [`begin`] refuses such a record
-    /// ahead of its sequence, so the value decides no outcome of an incarnation today.
+    /// ahead of its sequence, so the value decides no outcome of an incarnation.
     pub execution: Execution,
     pub client: Client<S, L>,
     pub local: &'r mut R,
@@ -848,8 +848,7 @@ pub enum Incarnated<S, L, Z, T> {
     /// role is [`stand_by`](super::recover::stand_by), which the driver does not run. The driver consumed the
     /// incarnation's fencer, its serving clock and the standby's gate, so a caller that meets this variant can
     /// run no recovery from it. No disk was connected; the transport comes back unstopped, and its device is the
-    /// caller's to stop. The standby arm's change replaces the variant with its branch and carries
-    /// the gate into it.
+    /// caller's to stop.
     Waits {
         role: Role,
         client: Client<S, L>,
