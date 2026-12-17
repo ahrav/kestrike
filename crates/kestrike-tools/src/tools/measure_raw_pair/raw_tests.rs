@@ -17,6 +17,7 @@ use crate::measure::sha256;
 use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::rust_text::{code, code_text};
+use crate::tools::measure_raw_pair::command::PENDING;
 use crate::tools::measure_raw_pair::plan::NAMES;
 use crate::tools::measure_raw_pair::plan::tests::SMALL;
 use crate::tools::measure_raw_pair::schedule::Schedule;
@@ -1840,7 +1841,9 @@ const GEOMETRY: &str = include_str!("../../../../kestrike/src/net/geometry.rs");
 /// case's file, as a whole line outside comments and literals, and states the number the reader's constant
 /// holds. A row's commands and a row's span are held to the widths of the fields a case's stamp counts them
 /// in, and `PLAN` of both cases holds the names of [`NAMES`] in their order. So a limit that changes in a case
-/// alone, or in the reader alone, fails here and not as a file refused behind a run on the pair.
+/// alone, or in the reader alone, fails here and not as a file refused behind a run on the pair. The suffix
+/// under which `lines` refuses a samples path, [`PENDING`], is held the same way: each case declares it once,
+/// as the suffix of its samples file's second name.
 #[test]
 fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
     let views = [code(RAW_VOLUME), code(RAW_WIRE), code(GEOMETRY)];
@@ -1958,12 +1961,18 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
         .map(|name| format!("    \"{name}\",\n"))
         .collect();
     let plan = format!("const PLAN: [&str; {}] = [\n{names}];\n", NAMES.len());
+    let suffix = format!("\nconst PENDING: &str = \"{PENDING}\";\n");
     for (file, source) in [(volume.0, RAW_VOLUME), (wire.0, RAW_WIRE)] {
         let kept = code_text(source, Path::new(file)).expect("each comment closes");
         assert_eq!(
             kept.matches(&plan).count(),
             1,
             "{file} holds `PLAN` once, with the names of the plan's lines in the tool's order"
+        );
+        assert_eq!(
+            kept.matches(&suffix).count(),
+            1,
+            "{file} declares the suffix of its samples file's second name once, the one `lines` refuses"
         );
     }
 }

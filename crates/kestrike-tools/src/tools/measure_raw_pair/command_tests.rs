@@ -495,6 +495,82 @@ mod on_files {
         assert_eq!(decided("linux", "aarch64", &plan).unwrap_err().0, 1);
     }
 
+    /// `lines` refuses a samples path whose file name ends in `.pending`, the name a raw case's file holds until
+    /// the case's verdict has passed, so it prints no line of record from the file of a run that failed or has
+    /// not ended. The fixture pair gives the seven lines. With the volume's file or the wire's under such a
+    /// name, the same bytes, the run ends at status 1 with the path and the reason on standard error, standard
+    /// output unwritten and no record made, with `--record` and without it, and so does a run whose path of
+    /// that name holds no entry: the refusal stands ahead of any read of the path. Back under their final names
+    /// the two files give the seven lines and the record. The refusal goes by the file's name: a file below a
+    /// directory of such a name and a file whose name holds the suffix ahead of its end are read. The usage of
+    /// `lines` states the refusal.
+    #[test]
+    fn lines_refuses_a_samples_path_under_the_second_name_of_a_raw_case() {
+        let (scratch, paths) = planted("raw-pair-pending");
+        let record = scratch.0.join("record.json");
+        let run = |paths: &[PathBuf; 3], record: Option<&Path>| {
+            let (mut out, mut err) = (String::new(), Vec::new());
+            let written = |text: &str| {
+                out.push_str(text);
+                Ok(())
+            };
+            let outcome = decided("linux", "aarch64", &lines(paths, record));
+            let status = ran(outcome, written, &mut err);
+            let err = String::from_utf8(err).expect("the sentences are UTF-8");
+            (status, out, err)
+        };
+        let refused = |path: &Path| {
+            format!(
+                "measure-raw-pair: {path:?}: the path's file name ends in .pending, the name of the file of a \
+                 run that failed or has not ended\n"
+            )
+        };
+        let (status, out, notes) = run(&paths, None);
+        assert_eq!((status, out), (0, printed()), "the pair at its final names");
+        for at in [1, 2] {
+            let mut second = paths.clone();
+            second[at].as_mut_os_string().push(".pending");
+            fs::rename(&paths[at], &second[at]).unwrap();
+            for asked in [None, Some(record.as_path())] {
+                let (status, out, err) = run(&second, asked);
+                assert_eq!((status, out.as_str()), (1, ""), "{:?}", second[at]);
+                assert_eq!(err, refused(&second[at]));
+                assert!(absent(&record), "no record for a refused path");
+            }
+            fs::rename(&second[at], &paths[at]).unwrap();
+        }
+        let mut vacant = paths.clone();
+        vacant[2] = scratch.0.join("no-wire.samples.pending");
+        let (status, out, err) = run(&vacant, Some(&record));
+        assert_eq!((status, out.as_str()), (1, ""));
+        assert_eq!(err, refused(&vacant[2]), "ahead of the path's read");
+        assert!(absent(&record));
+        let below = scratch.0.join("cell.pending");
+        fs::create_dir(&below).unwrap();
+        let mut named = paths.clone();
+        named[1] = below.join("volume.samples");
+        named[2] = scratch.0.join("wire.pending.samples");
+        for at in [1, 2] {
+            fs::copy(&paths[at], &named[at]).unwrap();
+        }
+        let (status, out, err) = run(&named, None);
+        assert_eq!(
+            (status, out, err),
+            (0, printed(), notes.clone()),
+            "the suffix ends neither file's name"
+        );
+        let (status, out, err) = run(&paths, Some(&record));
+        assert_eq!((status, out, err), (0, printed(), notes));
+        assert!(fs::metadata(&record).unwrap().is_file());
+        let usage: Vec<&str> = USAGE.split_whitespace().collect();
+        let stated =
+            "lines refuses a --volume or --wire path whose file name ends in .pending, with exit 1";
+        assert!(
+            usage.join(" ").contains(stated),
+            "the usage states the refusal"
+        );
+    }
+
     /// A workload whose open part holds a row more than a part of a raw samples file may ends `lines` at status 1
     /// with the sentence `plan` ends with, which names the workload file. `lines` ends there ahead of the tape and
     /// of the samples files: its two files are absent, and the sentence names neither.

@@ -25,6 +25,9 @@ use crate::measure::input;
 use crate::measure::workload::Workload;
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
+/// What a raw case adds to the samples path it is given for the file's second name, which the file holds until
+/// the case's verdict has passed. [`samples`] refuses a path under it.
+pub(super) const PENDING: &str = ".pending";
 
 pub const USAGE: &str = "usage: measure-raw-pair plan --workload FILE
        measure-raw-pair lines --workload FILE --volume FILE --wire FILE [--record FILE]
@@ -105,7 +108,9 @@ lines reads no verdict of a raw case: it judges the two files it is given, and a
 of whether its case passed. A raw case writes its samples file under the path it is given with the suffix
 .pending and gives the file that path as its last act, behind every check of its verdict, by a link that
 replaces no entry. So a file at the path a case was given is the file of a run whose case passed, and a
-file under the suffix .pending is the file of a run that failed or has not ended: give lines no such file.
+file under the suffix .pending is the file of a run that failed or has not ended: lines refuses a --volume
+or --wire path whose file name ends in .pending, with exit 1 and ahead of any read of the file. The refusal
+goes by the path's file name alone: a copy or a link of such a file under another name is read as it stands.
 On the wire that case is the pinger; that the responder passed as well is read from the responder's own
 status, which no samples file shows.
 --record FILE creates FILE, which holds no entry, with the mode 0644 at most, so that no group and no other
@@ -190,11 +195,22 @@ pub struct Output {
     pub record: Option<String>,
 }
 
-/// Opens the samples file at `path`. The open is attempted only where `path` resolves to a regular file at
-/// the check, so a path that names a device then is refused unopened. The check and the open resolve the path
-/// apart: the type of the opened file is checked again, so an entry that is no regular file, put in the path's
-/// place between the two, is opened and then refused. A regular file put there is read as the samples file.
+/// Opens the samples file at `path`. A path whose file name ends in [`PENDING`] is refused first, ahead of any
+/// read of an entry: a file under that name is one of a run that failed or has not ended, and the tool prints
+/// no line of record from it. The refusal reads the name the path gives and no entry, so a file of such a run
+/// that stands under another name is not told from any other file. The open is attempted only where `path`
+/// resolves to a regular file at the check, so a path that names a device then is refused unopened. The check
+/// and the open resolve the path apart: the type of the opened file is checked again, so an entry that is no
+/// regular file, put in the path's place between the two, is opened and then refused. A regular file put there
+/// is read as the samples file.
 fn samples(path: &Path) -> io::Result<File> {
+    let name = path.file_name();
+    if name.is_some_and(|name| name.as_encoded_bytes().ends_with(PENDING.as_bytes())) {
+        return Err(io::Error::other(format!(
+            "the path's file name ends in {PENDING}, the name of the file of a run that failed or has not \
+             ended"
+        )));
+    }
     match std::fs::metadata(path)?.is_file() {
         true => input::open_regular(path),
         false => Err(io::Error::other("the path names no regular file")),
