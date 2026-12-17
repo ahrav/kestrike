@@ -3751,27 +3751,34 @@ fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
 }
 
 /// The rule that what a load showed breaks against a reference: `pages`, the values of the coverage pages in page
-/// order, and `published`, the bytes the writer published under each captured key. The judge reads a key's page with
-/// `page_of` and a value's `saturated` flag and entries, and never the coverage's own exclusion rule. A key on a
-/// saturated page must read missing. Nothing excludes a key whose page is not saturated and holds no entry of the
-/// key, so the load must serve it its published bytes. A key that an entry of an unsaturated page names is under
-/// neither rule: its exclusion turns on the entry's interval and the captured version.
+/// order, and `published`, the bytes the writer published under each captured key, in the key order of `shown`. The
+/// judge reads a key's page with `page_of` and a value's `saturated` flag and entries, and never the coverage's own
+/// exclusion rule. A key on a saturated page must read missing. Nothing excludes a key whose page is not saturated and
+/// holds no entry of the key, so the load must serve it its published bytes. The judge rules on no captured key that
+/// an entry of an unsaturated page names: the coverage excludes such a key at version 0 under any interval and at a
+/// later version under an interval that contains it, and the reference holds no captured version. It asserts that
+/// the reference names no such key, and that `shown` holds each captured key once, in the order of `published`.
 fn judged(
     shown: &[Shown],
     pages: &[CoveragePage; 2],
     published: &[([u8; 32], Vec<u8>)],
 ) -> Result<(), &'static str> {
     use super::super::super::cache::coverage::{decode_entries, page_of};
-    for (key, exact) in published {
-        let (_, bytes) =
-            (shown.iter().find(|(of, _)| of == key)).expect("each captured key is shown");
+    assert!(
+        (shown.iter().map(|(key, _)| key)).eq(published.iter().map(|(key, _)| key)),
+        "what the load showed holds each captured key once, in the order of the published bytes"
+    );
+    for ((key, bytes), (_, exact)) in shown.iter().zip(published) {
         let value = &pages[usize::from(page_of(key, PAGES))];
         let entries = decode_entries(&value.entries).expect("a reference value's entries decode");
-        let named = entries.iter().any(|(of, _)| of == key);
+        assert!(
+            value.saturated || entries.iter().all(|(of, _)| of != key),
+            "the judge rules on no captured key that an entry of an unsaturated page names"
+        );
         if value.saturated && bytes.is_some() {
             return Err("a captured key on a saturated page is served");
         }
-        if !value.saturated && !named && bytes.as_ref() != Some(exact) {
+        if !value.saturated && bytes.as_ref() != Some(exact) {
             return Err("a captured key that nothing excludes is missing or is served other bytes");
         }
     }
