@@ -1873,7 +1873,11 @@ fn a_record_past_the_replay_s_budget_of_pieces_or_attaches_does_not_replay() {
         completed(1, true),
     ];
     let judged = |budget| replay_within(&record(&lines), budget).map(|replay| replay.judged.len());
-    assert_eq!(judged((3, 0)), Ok(3), "three pieces inside a budget of three");
+    assert_eq!(
+        judged((3, 0)),
+        Ok(3),
+        "three pieces inside a budget of three"
+    );
     let past = judged((2, 0)).expect_err("a third piece past a budget of two");
     assert!(past.contains("more than 2 pieces of writes"), "{past}");
     let attach = json!({ "profile": null });
@@ -1892,7 +1896,8 @@ fn a_record_past_the_replay_s_budget_of_pieces_or_attaches_does_not_replay() {
     tenured(dir, 1);
     started(dir, 2);
     std::fs::write(dir.join(WRITES), record(&vec![attach; most + 1])).unwrap();
-    let unread = |_: &[Judged]| -> Observed { panic!("a record that does not replay has no piece") };
+    let unread =
+        |_: &[Judged]| -> Observed { panic!("a record that does not replay has no piece") };
     let report = taken(dir, &start(2), Road::Kernel, unread).unwrap();
     let why = report.observed.unread.as_deref().expect("the reason");
     assert!(why.contains("or 65536 attaches"), "{why}");
