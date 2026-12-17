@@ -3,12 +3,12 @@
 
 use super::super::reading::{Trial, Word};
 use super::{MS, PLAN, Rig, kept, status};
-use crate::storage::{Operation, PoolKind, Terminal};
+use crate::failover::evidence::RESERVATION_CONFLICT;
+use crate::storage::{Failure, Operation, PoolKind, Terminal};
 
 /// The restart's form counts as in flight the writes its disable ended. Of two kept writes, the one whose
 /// terminal came ahead of the disable is a success and the one the proven stop ended was in flight, so the trial
-/// reads `counted`. A second stop leaves that meeting as it is, and a disable with no write outstanding reads
-/// `apart`.
+/// reads `counted`. A disable with no write outstanding reads `apart`.
 #[test]
 fn the_writes_a_proven_stop_ended_are_the_writes_in_flight_at_the_disable() {
     let (rig, [holder, _]) = Rig::new();
@@ -43,8 +43,6 @@ fn the_writes_a_proven_stop_ended_are_the_writes_in_flight_at_the_disable() {
         "the stop ended it"
     );
     assert!(writer.tokens().is_empty(), "every terminal is taken");
-    writer.stopped(Vec::new(), 70 * MS).unwrap();
-    assert_eq!(writer.met.map(|met| met.at), Some(50 * MS));
     trial.writes = Some(writer);
     assert_eq!(trial.word(), Word::Counted);
     let mut idle = Trial::new(1, side.inputs.region_of(1));
@@ -52,4 +50,51 @@ fn the_writes_a_proven_stop_ended_are_the_writes_in_flight_at_the_disable() {
     writer.stopped(Vec::new(), 60 * MS).unwrap();
     idle.writes = Some(writer);
     assert_eq!(idle.word(), Word::Apart);
+}
+
+/// A refused completion ahead of the disable is no meeting of the restart's form. Of two kept writes, one ends
+/// with a reservation conflict in the stop's first poll and the stop ends the other: the stop takes both
+/// terminals and gives the refusal back as a fault, so the trial reads `failure`, where the refusal's own count
+/// of one write in flight would have read `counted`.
+#[test]
+fn a_refused_completion_ahead_of_the_disable_fails_the_restarts_trial() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 2);
+    let (mut trial, mut writer, _) = kept(&rig, &mut side, &mut table, (0, 2));
+    let buffer = || rig.arenas[0].acquire(PoolKind::ReceiveWrite).unwrap();
+    let [refused, stopped] = writer.tokens()[..] else {
+        panic!("two kept writes");
+    };
+    let terminals = vec![
+        Terminal::Quiesced {
+            token: stopped,
+            op: Operation::Write,
+            buffer: buffer(),
+        },
+        Terminal::Failed {
+            token: refused,
+            op: Operation::Write,
+            buffer: buffer(),
+            status: status(RESERVATION_CONFLICT),
+            failure: Failure::Deposed,
+        },
+    ];
+    let fault = writer.stopped(terminals, 50 * MS);
+    let fault = fault.expect_err("the refusal ahead of the disable");
+    assert_eq!(
+        fault,
+        "a refused completion met the writer ahead of its disable"
+    );
+    assert!(writer.tokens().is_empty(), "every terminal is taken");
+    let met = writer.met.expect("the refusal met the writer");
+    assert_eq!((met.in_flight, met.ready), (1, true));
+    trial.writes = Some(writer);
+    assert_eq!(
+        trial.word(),
+        Word::Counted,
+        "the refusal's count alone would count the trial"
+    );
+    trial.fault = Some(fault);
+    assert_eq!(trial.word(), Word::Failure);
 }

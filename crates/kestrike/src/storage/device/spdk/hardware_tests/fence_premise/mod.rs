@@ -11,10 +11,11 @@
 //! the next trial, no sooner than the window and five seconds later.
 //!
 //! `restart` is the restart's form, in one process on one host, behind the production attach case on the same
-//! binding. An earlier incarnation writes as the holder does and ends by a proven controller disable with its
-//! writes outstanding; its successor runs the same-host restart through the host's fencer, whose self
-//! Preempt-and-Abort is the fence, and scans through the released driver. The cache has no barrier inside a
-//! tenure, so this form is a fence the owner sends against its own key with its own writes in flight.
+//! binding, with the pair's other host idle and unregistered. An earlier incarnation writes as the holder does
+//! and ends by a proven controller disable with its writes outstanding; its successor runs the same-host restart
+//! through the host's fencer, whose self Preempt-and-Abort is the fence, and scans through the released driver.
+//! The cache has no barrier inside a tenure, so this form is a fence the owner sends against its own key with its
+//! own writes in flight.
 //!
 //! Each case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
 //! under another host identifier came first: a host keeps the host identifier of its first attach for a boot, so
