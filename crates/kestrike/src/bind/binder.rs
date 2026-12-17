@@ -300,19 +300,19 @@ pub(crate) fn private_canonical_outside_proc(
 /// The owners the state-directory rule trusts: root and `owner`, each only
 /// where it differs from the kernel's overflow user ID.
 #[derive(Clone, Copy)]
-pub(super) struct Trusted {
+pub(crate) struct Trusted {
     owner: u32,
     overflow: u32,
 }
 
 impl Trusted {
-    pub(super) fn read(owner: u32) -> io::Result<Self> {
+    pub(crate) fn read(owner: u32) -> io::Result<Self> {
         let overflow = super::lock::overflow_uid()?;
         Ok(Self { owner, overflow })
     }
 
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
-    pub(super) fn canonical(self, state_dir: &Path) -> Result<PathBuf, PathBuf> {
+    pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, PathBuf> {
         canonical_where(state_dir, |component| self.private(component))
     }
 
@@ -329,7 +329,7 @@ impl Trusted {
             .ok_or_else(|| component.to_owned())
     }
 
-    pub(super) fn admits(self, uid: u32) -> bool {
+    pub(crate) fn admits(self, uid: u32) -> bool {
         uid != self.overflow && (uid == 0 || uid == self.owner)
     }
 }

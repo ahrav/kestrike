@@ -22,7 +22,11 @@
 //! `mappings` entry. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
 //! refuses a directory another user could change, and a start refuses a
-//! mappings file that another user owns or can write. A start holds the lock of
+//! mappings file that another user owns or can write. An owner that reads
+//! as the kernel's overflow user ID (`/proc/sys/kernel/overflowuid`), the
+//! ID every user unmapped in the process's user namespace shows, counts as
+//! another user for a directory, a record and the mappings file alike,
+//! and a step that cannot read that ID is refused. A start holds the lock of
 //! `<bind dir>` and the lock of `<dir>`, so a second start that names
 //! either leaves the records of a unit that is up as they are. A start that
 //! finds the lock of `<dir>` in another holder's hands waits for it up to

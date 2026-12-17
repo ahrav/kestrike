@@ -28,8 +28,8 @@ use super::hosted::{
     Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check, free_hugepages,
     native, notified, parse,
 };
-use crate::bind::fixture::Live;
-use crate::bind::{HeldDirectory, Mappings, OwnerLock};
+use crate::bind::fixture::{Live, StandInOverflow};
+use crate::bind::{HeldDirectory, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::{HugepageSize, PoolKind};
 
@@ -167,6 +167,16 @@ fn start_over(
 
 fn held(state: &Path) -> HeldDirectory {
     HeldDirectory::open(state).unwrap()
+}
+
+/// This process's user.
+fn user() -> u32 {
+    std::fs::metadata("/proc/self").unwrap().uid()
+}
+
+/// The rule of trust a step of this process's user reads on this host.
+fn trusted() -> Trusted {
+    Trusted::read(user()).unwrap()
 }
 
 /// A count of `pages` free 2 MiB pages and no free 1 GiB page.
@@ -1200,7 +1210,10 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     let line = |state: &Path, host: Option<Free>| {
         let mut out = Vec::new();
         let mut count = || host.clone();
-        assert_eq!(check(Ok(&held(state)), &mut count, &mut out), 0);
+        assert_eq!(
+            check(Ok((&held(state), trusted())), &mut count, &mut out),
+            0
+        );
         String::from_utf8(out).unwrap()
     };
     let result = |ok: bool, reason: &str| {
@@ -1250,7 +1263,10 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         std::fs::write(served.join("end"), &later).unwrap();
         free(10)
     };
-    assert_eq!(check(Ok(&held(&served)), &mut count, &mut out), 0);
+    assert_eq!(
+        check(Ok((&held(&served), trusted())), &mut count, &mut out),
+        0
+    );
     let paired = String::from_utf8(out).unwrap();
     assert_eq!(
         paired,
@@ -1622,8 +1638,50 @@ fn a_start_publishes_into_the_state_directory_it_holds_whatever_its_path_names()
     assert_eq!(names(&moved), ["end", "ready"], "the held directory");
     assert!(names(&named).is_empty(), "the directory the path names now");
     let mut out = Vec::new();
-    assert_eq!(check(Ok(&state), &mut || free(10), &mut out), 0);
+    assert_eq!(
+        check(Ok((&state, trusted())), &mut || free(10), &mut out),
+        0
+    );
     assert!(String::from_utf8(out).unwrap().contains("\"ok\": true"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The files' rule of owner is the directories': an owner that reads as
+/// the kernel's overflow user ID is one an unmapped user may be, so a step
+/// whose own user reads as that ID credits no record that user owns. Over
+/// the end record of a served start, which this user owns, `check` reads
+/// `ok` true under the host's overflow ID and `check:record` under an
+/// overflow ID that is this user's own.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_record_whose_owner_reads_as_the_overflow_user_is_no_record() {
+    let dir = scratch("overflow-owner");
+    let served = dir.join("state");
+    std::fs::create_dir(&served).unwrap();
+    let counts = no_share(free(10), free(6), free(10));
+    assert!(run_start("serve", &served, ROUTED, (None, None), &counts, true).ok);
+    let owner = std::fs::metadata(served.join("end")).unwrap().uid();
+    assert_eq!(owner, user(), "the record is this user's");
+    let line = |trusted: Trusted| {
+        let mut out = Vec::new();
+        let state = Ok((&held(&served), trusted));
+        assert_eq!(check(state, &mut || free(10), &mut out), 0);
+        String::from_utf8(out).unwrap()
+    };
+    let mapped = line(trusted());
+    assert!(mapped.contains("\"ok\": true"), "{mapped}");
+    let unmapped = {
+        let _overflow = StandInOverflow::holding(&dir, &format!("{}\n", user()));
+        trusted()
+    };
+    let refused = line(unmapped);
+    assert!(
+        refused.contains("\"ok\": false, \"open\": null, \"reason_code\": \"check:record\""),
+        "{refused}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -13,7 +13,12 @@
 //!   own and can write the state directory, the mappings' directory and
 //!   every directory above them, the rule `kestrike-bind` holds its own
 //!   directory to, so no other user can plant a lock, a mappings file or a
-//!   record. Each step opens the state directory once and reaches its
+//!   record. An owner that reads as the kernel's overflow user ID is one
+//!   an unmapped user may be, and is trusted for no directory and no file,
+//!   root and the process's user included: a step reads that ID once,
+//!   holds its directories, its records and the mappings file to the one
+//!   rule, and is refused where it cannot read it. Each step opens the
+//!   state directory once and reaches its
 //!   records through that descriptor.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
@@ -142,7 +147,7 @@ use super::bringup::{
 use super::dma::DmaPolicy;
 use super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::watchdog::Supervisor;
-use crate::bind::{HeldDirectory, Mappings, OwnerLock, private_state_dir};
+use crate::bind::{HeldDirectory, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::device::connect::hold;
 use crate::storage::{
@@ -633,13 +638,16 @@ impl Record {
     }
 
     /// The pairs of `state`'s record `name` and the key of its last pair;
-    /// `None` for an absent or unreadable record, for one that another
-    /// user owns or can write, for one that gives a key twice and for one
-    /// of another format.
-    fn read(state: &HeldDirectory, name: &str) -> Option<(BTreeMap<String, String>, String)> {
+    /// `None` for an absent or unreadable record, for one whose owner
+    /// `trusted` does not admit or that another user can write, for one
+    /// that gives a key twice and for one of another format.
+    fn read(
+        state: &HeldDirectory,
+        name: &str,
+        trusted: Trusted,
+    ) -> Option<(BTreeMap<String, String>, String)> {
         let name = OsStr::new(name);
-        let user = std::fs::metadata("/proc/self").ok()?.uid();
-        let admitted = |entry: &std::fs::Metadata| owned(entry, user);
+        let admitted = |entry: &std::fs::Metadata| owned(entry, trusted);
         let bytes = Mappings::read_bytes_in(state, name, RECORD_BYTES, admitted).ok()?;
         let text = String::from_utf8(bytes).ok()?;
         let mut pairs = BTreeMap::new();
@@ -656,11 +664,11 @@ impl Record {
     }
 }
 
-/// Whether `entry`, a record or the mappings file, is one that root or
-/// `user` owns and no other user can write: the rule WORDS holds the
-/// directories to, for the file a step takes its facts from.
-fn owned(entry: &std::fs::Metadata, user: u32) -> bool {
-    [0, user].contains(&entry.uid()) && entry.mode() & 0o022 == 0
+/// Whether `entry`, a record or the mappings file, is one that an owner
+/// `trusted` admits owns and no other user can write: the rule WORDS
+/// holds the directories to, for the file a step takes its facts from.
+fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
+    trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
 }
 
 /// How one start ended, as its end record holds it.
@@ -823,13 +831,14 @@ impl End {
             .with("ok", self.ok())
     }
 
-    /// The end record of `state`, where it is whole and its verdict agrees
+    /// The end record of `state`, held to `trusted`'s rule of owner, where
+    /// it is whole and its verdict agrees
     /// with its facts: a record that names a start as ok whose own counts,
     /// backing pages, release or stage say otherwise, or the reverse, is
     /// none the writer made, and neither is one whose last pair is not its
     /// verdict, that names no run or that holds no page size or no backing.
-    fn read(state: &HeldDirectory) -> Option<Self> {
-        let (pairs, last) = Record::read(state, END)?;
+    fn read(state: &HeldDirectory, trusted: Trusted) -> Option<Self> {
+        let (pairs, last) = Record::read(state, END, trusted)?;
         let text = |key: &str| pairs.get(key).map(String::as_str);
         let asked = |key: &str| match text(key)? {
             "unasked" => Some(None),
@@ -1290,21 +1299,35 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     u8::from(!ok)
 }
 
-/// Refuses `directory` unless only root and this process's user own and
-/// can write it and every directory above it.
-fn private(directory: &Path) -> Result<(), String> {
+/// The rule of trust one step holds its directories, its records and the
+/// mappings file to: root and this process's user, each only where it
+/// differs from the kernel's overflow user ID. A step reads it once.
+///
+/// # Errors
+///
+/// The line of a user or an overflow user ID that cannot be read.
+fn trust() -> Result<Trusted, String> {
     let own = std::fs::metadata("/proc/self");
-    let owner = own.map_err(|error| format!("this process's user: {error}"))?;
-    private_state_dir(directory, owner.uid()).map_err(|entry| {
+    let own = own.map_err(|error| format!("this process's user: {error}"))?;
+    Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
+}
+
+/// Refuses `directory` unless only owners `trusted` admits own and can
+/// write it and every directory above it.
+fn private(directory: &Path, trusted: Trusted) -> Result<(), String> {
+    trusted.canonical(directory).map(drop).map_err(|entry| {
         format!("{entry:?} is to stand, owned and writable by root and this user alone")
     })
 }
 
 /// The state directory `state` names, admitted as [`private`] and held
-/// open, so each record of the step is reached through one descriptor.
-fn held(state: &Path) -> Result<HeldDirectory, String> {
-    private(state)?;
-    HeldDirectory::open(state).map_err(|error| error.to_string())
+/// open, so each record of the step is reached through one descriptor,
+/// with the rule of trust it was admitted by.
+fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
+    let trusted = trust()?;
+    private(state, trusted)?;
+    let held = HeldDirectory::open(state).map_err(|error| error.to_string())?;
+    Ok((held, trusted))
 }
 
 /// Takes the lock of `directory`, which a refusal names as `what`. Where
@@ -1344,10 +1367,11 @@ fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), 
     if !words.state.is_dir() {
         return Err(format!("--state names no directory: {:?}", words.state));
     }
-    private(&words.state).map_err(|refused| format!("--state: {refused}"))?;
+    let trusted = trust()?;
+    private(&words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
     let directory = words.mappings.parent();
     let directory = directory.ok_or("--mappings names no directory")?;
-    private(directory).map_err(|refused| format!("the mappings' directory: {refused}"))?;
+    private(directory, trusted).map_err(|refused| format!("the mappings' directory: {refused}"))?;
     // RECORDS: a `check` holds the state directory's lock and a `stop` holds none, so only the state directory's lock is waited for. A mappings' directory that is another directory has a lock neither of them takes, and a holder of it, a binding or another client's start, refuses this start at once; where the two are one directory its lock is the state directory's.
     let one = std::fs::metadata(&words.state)
         .map_err(|error| format!("the state directory: {error}"))
@@ -1372,9 +1396,8 @@ fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), 
     }
     // RECORDS: the mappings file chooses the devices, so it is held to the directories' rule of owner and mode. Its directory admits no other user's write, so the entry this look reads is the one the read behind it opens.
     let entry = lock.directory().link_metadata(OsStr::new("mappings"));
-    let user = std::fs::metadata("/proc/self").map(|own| own.uid());
-    if let (Ok(entry), Ok(user)) = (entry, user)
-        && !(entry.is_file() && owned(&entry, user))
+    if let Ok(entry) = entry
+        && !(entry.is_file() && owned(&entry, trusted))
     {
         return Err(
             "the mappings file is to be a regular file that root or this user owns and no other user can write"
@@ -1441,11 +1464,11 @@ pub(crate) fn native(
 /// that met its rule then ends at 1.
 fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     let state = held(state);
-    let before = state.as_ref().map(|state| {
+    let before = state.as_ref().map(|(state, trusted)| {
         let named = |(ready, _): (BTreeMap<String, String>, String)| ready.get("run").cloned();
-        let run = Record::read(state, READY).and_then(named);
+        let run = Record::read(state, READY, *trusted).and_then(named);
         let run = run.filter(|run| !run.is_empty());
-        (state, run, state.link_metadata(OsStr::new(END)))
+        (state, *trusted, run, state.link_metadata(OsStr::new(END)))
     });
     let ran = Command::new(program).args(arguments).status();
     let before = match before {
@@ -1460,7 +1483,7 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
         Ok(status) => return failed(format_args!("the stop's words ended at {status}")),
         Err(error) => return failed(format_args!("the stop's words did not run: {error}")),
     }
-    let Some((state, run, stood)) = before else {
+    let Some((state, trusted, run, stood)) = before else {
         return 1;
     };
     match stood {
@@ -1479,7 +1502,7 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
             "no whole ready record stood ahead of the stop's words: the end record behind them is bound to no start",
         );
     };
-    match End::read(state) {
+    match End::read(state, trusted) {
         Some(end) if end.run != run => failed(format_args!(
             "the end record is another start's than the one that was up: {end:?}"
         )),
@@ -1503,17 +1526,19 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// names the first of these that fails.
 /// The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 /// After process exit, `check` compares the host's count with the first count.
-/// `state` is the state directory the step holds the lock of, or the
+/// `state` is the state directory the step holds the lock of, with the
+/// rule of trust it admitted the directory by, which the end record is
+/// held to as well, or the
 /// reason code of a step that could not: `check:state` for a directory it
 /// could not admit or lock, `check:running` where another holder has the
 /// lock: a start, which keeps it until its process exits, or another
 /// `check` at that moment.
 pub(crate) fn check(
-    state: Result<&HeldDirectory, &'static str>,
+    state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
     out: &mut dyn Write,
 ) -> u8 {
-    let end = state.map(End::read);
+    let end = state.map(|(state, trusted)| End::read(state, trusted));
     let host = counts();
     let reason = match (end, &host) {
         (Err(refused), _) => Some(refused),
@@ -1578,19 +1603,23 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
         } => stop(&state, &program, &arguments),
         Step::Check { state } => {
             // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
-            let lock = private(&state)
+            let lock = trust()
+                .and_then(|trusted| private(&state, trusted).map(|()| trusted))
                 .map_err(|refused| (refused, "check:state"))
-                .and_then(|()| {
-                    OwnerLock::acquire(&state).map_err(|error| match error.kind() {
+                .and_then(|trusted| {
+                    let lock = OwnerLock::acquire(&state).map_err(|error| match error.kind() {
                         std::io::ErrorKind::WouldBlock => (
                             "another holder has the lock: a start of this client has not exited, or another check runs"
                                 .to_owned(),
                             "check:running",
                         ),
                         _ => (error.to_string(), "check:state"),
-                    })
+                    })?;
+                    Ok((lock, trusted))
                 });
-            let state = lock.as_ref().map(OwnerLock::directory);
+            let state = lock
+                .as_ref()
+                .map(|(lock, trusted)| (lock.directory(), *trusted));
             // The line stands ahead of the refusal's line on the error stream.
             let out = &mut std::io::stdout();
             let status = check(state.map_err(|(_, code)| *code), &mut counts, out);
