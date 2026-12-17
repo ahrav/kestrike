@@ -28,7 +28,10 @@ pub(super) fn rows(member: &str) -> Vec<Value> {
     recorded_tests::rows(text, member).unwrap()
 }
 
-/// `Born` represents one `families` entry in `tests/quint_starts/born_in_rust.json`.
+/// `Born` represents one `families` entry in `tests/quint_starts/born_in_rust.json`, the list of the
+/// families with no row recorded from the Python runner. `cases` is the count the entry states, which
+/// the cases of this module hold to the runner's declarations; `tests/quint_starts/mod.rs` states what a
+/// listed family owes.
 pub(crate) struct Born {
     pub(crate) family: String,
     pub(crate) cases: usize,
