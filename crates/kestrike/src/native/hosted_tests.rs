@@ -1358,6 +1358,13 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
             "backing pages spelled another way",
             other("backing=1\n", "backing=01\n"),
         ),
+        // No valid configuration backs an arena with no page. This record's counts stay flat across the arena's stage and the environment's, so its verdict is the one they would give a backing of zero.
+        (
+            "backing pages of zero behind a count the arena's stage left flat",
+            other("backing=1\n", "backing=0\n")
+                .replacen("arena=2048kB:9,", "arena=2048kB:10,", 1)
+                .replacen("environment=2048kB:9,", "environment=2048kB:10,", 1),
+        ),
     ];
     for (what, text) in unmade {
         std::fs::write(served.join("end"), text).unwrap();

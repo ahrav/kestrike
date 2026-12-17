@@ -202,7 +202,8 @@
 //! that root or the step's user owns and no other user can write, each key once,
 //! each count spelled as above, and an `ok` that agrees with the record's
 //! other pairs and, in an `end` record, stands last, so a record cut short
-//! reads as none. An `end` record without `page` or `backing`, or whose
+//! reads as none. An `end` record without `page` or `backing`, with a
+//! `backing` of `0`, which no valid `--pool` words give, or whose
 //! `ok` is not what those two pairs and its counts give, reads as none too. No step judges the stages' times: they are for the
 //! reader of the record.
 //! The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.

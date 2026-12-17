@@ -86,7 +86,8 @@
 //!   that root or the process's user owns and no other user can write,
 //!   each key once, each count as the writer spells it, and a verdict
 //!   that agrees with the record's own facts, its page size and backing
-//!   pages among them. An end record's verdict is
+//!   pages among them, and no backing of zero pages, which no valid
+//!   configuration gives. An end record's verdict is
 //!   its last pair, so a record cut short holds none and reads as no
 //!   record. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
@@ -597,12 +598,13 @@ fn page_of(value: &str) -> Option<HugepageSize> {
 }
 
 /// The backing a record value holds: `Some(None)` for [`UNBACKED`], and
-/// `None` for a count of pages spelled another way than the writer's.
+/// `None` for a count of pages spelled another way than the writer's and
+/// for a count of zero, which no valid configuration backs an arena with.
 fn backing_of(value: &str) -> Option<Option<u64>> {
     if value == UNBACKED {
         return Some(None);
     }
-    let pages = number::<u64>(value).filter(|pages| pages.to_string() == value);
+    let pages = number::<u64>(value).filter(|pages| *pages != 0 && pages.to_string() == value);
     pages.map(Some)
 }
 
