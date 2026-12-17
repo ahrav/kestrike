@@ -905,7 +905,7 @@ fn failing_reports() -> Vec<(&'static str, Report, &'static str)> {
     };
     let lost = || {
         Some(Failed {
-            write: 3,
+            write: 5,
             start: 5 * UNIT,
             len: PIECE as u32,
             given: 0,
@@ -922,7 +922,7 @@ fn failing_reports() -> Vec<(&'static str, Report, &'static str)> {
         ("a lost piece", observing(9, lost(), None), UNSTORED),
         (
             "a lost piece, then a refused read",
-            observing(4, lost(), refused),
+            observing(6, lost(), refused),
             UNSTORED,
         ),
         ("a refused read", observing(4, None, refused), UNREAD),
@@ -977,7 +977,7 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
     });
     assert_eq!(stated, members, "the report's members");
     let lost: Value = serde_json::from_str(failing_reports()[0].1.line().trim_end()).unwrap();
-    let piece = json!({ "write": 3, "start": 5 * UNIT, "len": PIECE, "given": 0 });
+    let piece = json!({ "write": 5, "start": 5 * UNIT, "len": PIECE, "given": 0 });
     assert_eq!(lost["failed"], piece, "a failed piece's members");
     let attached = Report {
         road: Road::Attach,
@@ -5381,4 +5381,47 @@ fn a_scratch_directory_under_a_set_group_id_base_is_of_mode_0700_exactly() {
     std::fs::write(scratch.path().join(WRITES), record(&lines)).unwrap();
     let (_, (ok, reason)) = read_back(scratch.path(), (0, &bytes), None);
     assert_eq!((ok, reason.as_str()), (true, "Warm"));
+}
+
+/// A report's failed piece is one of the pieces it states read: the reads take the replay's plan in its
+/// order, so a report that counts four pieces read and states the sixth as failed is no report of a reading
+/// of the record, and neither is one whose failed piece is no piece of the plan. The check reads
+/// `check:reading` beside each, and `check:completed-write` beside a report whose failed piece is among
+/// the pieces it counts read.
+#[test]
+fn a_failed_piece_outside_the_pieces_a_report_states_read_is_no_report_of_the_record() {
+    let failed = |piece: u64| Failed {
+        write: piece,
+        start: piece * UNIT,
+        len: PIECE as u32,
+        given: 0,
+    };
+    let (fifth, seventh) = (
+        Some("the piece at byte 16384: Other errno 52"),
+        Some("the piece at byte 24576: Other errno 52"),
+    );
+    let nowhere = Failed {
+        start: 9 * UNIT,
+        ..failed(8)
+    };
+    let rows = [
+        ("the fourth of four read", 4, failed(3), fifth, UNSTORED),
+        ("the sixth, with four read", 4, failed(5), fifth, UNREAD),
+        ("the sixth of six read", 6, failed(5), seventh, UNSTORED),
+        ("the last of nine read", 9, failed(8), None, UNSTORED),
+        (
+            "a piece of no plan, with nine read",
+            9,
+            nowhere,
+            None,
+            UNREAD,
+        ),
+    ];
+    for (what, read, failed, unread, fact) in rows {
+        let scratch = Scratch::new();
+        let dir = &scratch.path().join("state");
+        evidenced(dir, Some(&observing(read, Some(failed), unread)));
+        let (result, _) = checked(dir, None, &passing_cell());
+        assert_eq!(verdict(&result), (false, fact), "{what}");
+    }
 }

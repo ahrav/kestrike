@@ -1139,14 +1139,24 @@ impl Report {
     /// those compared by piece, each
     /// attach's profile, and as unjudged the replay's own count with the pieces the reads found to hold
     /// neither image. Only a piece under a write the profile does not qualify can read so, so the report
-    /// counts no more of them than the pieces it read hold such pieces. A report that states another of these
+    /// counts no more of them than the pieces it read hold such pieces. A piece it states as failed is one of
+    /// the pieces it states read: the reads take the replay's plan in its order, so the failed piece is, by
+    /// its write, its place and its extent, a compared piece among the first of the plan, as many as the
+    /// report counts read with those it counts read with no image. A report that states another of these
     /// is no report of a reading of that record.
     pub(crate) fn states(&self, replay: &Replay) -> bool {
         let (whole, by_piece) = compared(&replay.judged);
         let read = usize::try_from(self.observed.read).unwrap_or(usize::MAX);
         let open = (replay.judged.iter().take(read)).filter(|piece| piece.unqualified);
         let due = (replay.judged.len() + replay.touched.len()) as u64;
+        let touched = usize::try_from(self.observed.touched).unwrap_or(usize::MAX);
+        let failed = (self.observed.failed.as_ref()).is_none_or(|failed| {
+            let (plan, given) = (replay.plan(), failed.given as usize);
+            let mut asked = plan.iter().take(read.saturating_add(touched));
+            asked.any(|piece| piece.failed(given).as_ref() == Some(failed))
+        });
         self.overlapped == replay.overlapped
+            && failed
             && self.due == due
             && self.observed.touched <= replay.touched.len() as u64
             && self.whole == whole
