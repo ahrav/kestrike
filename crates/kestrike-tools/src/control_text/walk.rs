@@ -394,9 +394,13 @@ fn unweighed(source: &Path, attributes: &str) -> PathError {
     PathError::new(source, io::Error::new(io::ErrorKind::InvalidData, words))
 }
 
+/// Each declaration of one name in one scope text as one walk reads it, with the run of
+/// attributes its header owns.
+type Children = Rc<[(String, Child)]>;
+
 struct Scanned {
     scan: Scan,
-    names: HashMap<Walk, HashMap<String, Rc<[(String, Child)]>>>,
+    names: HashMap<Walk, HashMap<String, Children>>,
 }
 
 /// The declarations of each name in each scope text, read once: a text's masked code and inline
@@ -430,13 +434,13 @@ impl Declared {
 
     /// Each declaration of `name` in `body` as `walk` reads it, with the run of attributes its
     /// header owns.
-    fn children(&mut self, body: &str, name: &str, walk: Walk) -> Rc<[(String, Child)]> {
+    fn children(&mut self, body: &str, name: &str, walk: Walk) -> Children {
         let scanned = self.scanned(body);
         let known = scanned.names.get(&walk).and_then(|names| names.get(name));
         if let Some(children) = known {
             return Rc::clone(children);
         }
-        let children: Rc<[(String, Child)]> = declarations(body, &scanned.scan, name, walk)
+        let children: Children = declarations(body, &scanned.scan, name, walk)
             .into_iter()
             .map(|(run, declaration)| {
                 let child = match declaration {

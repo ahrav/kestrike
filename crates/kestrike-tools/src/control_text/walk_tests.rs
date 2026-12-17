@@ -930,7 +930,7 @@ fn a_strict_walk_takes_a_path_from_one_whole_direct_attribute_alone() {
         assert_eq!(listed.unwrap(), [""], "{name}");
     }
     let listed = listing_walk(first(), &["direct"], &mut Declared::default());
-    assert_eq!(listed.unwrap(), [other.clone()]);
+    assert_eq!(listed.unwrap(), std::slice::from_ref(&other));
     let read = walk(first(), &["nested"], &mut Declared::default());
     assert_eq!(read.unwrap(), [other]);
 }

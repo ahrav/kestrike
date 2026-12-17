@@ -10,7 +10,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use super::{GENERATED, KEYWORDS, LIMIT, list, list_within, spliced, spliced_with};
+use super::{GENERATED, KEYWORDS, LIMIT, Module, list_within, spliced, spliced_with};
 use crate::control_text::declarations::nested;
 use crate::control_text::roots::read_source;
 use crate::control_text::{Reader, Start};
@@ -20,6 +20,16 @@ use crate::rust_text::code_text;
 const TOOLS_INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));\n";
 const CASES_INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/cases.rs\"));\n";
 const TOOLS: &str = "kestrike-tools";
+
+/// The script's own call: the listed directory is the file the list is read for, and the
+/// ceiling is the limit of a root.
+fn list(
+    directory: &Path,
+    skip: &str,
+    taken: &[&str],
+) -> Result<Vec<Module>, crate::ownership::PathError> {
+    list_within(directory, skip, taken, directory, LIMIT)
+}
 
 fn written(top: &Path, files: &[(&str, &str)]) {
     for (name, text) in files {

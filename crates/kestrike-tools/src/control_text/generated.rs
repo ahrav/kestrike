@@ -5,11 +5,12 @@
 //! and `cases.rs`, which `src/tools/mod.rs` and `tests/tools.rs` include. No checkout holds those
 //! two files, so a walk of the sources reaches no tool's module and no case of the test
 //! executable `tools`. [`spliced`] declares the script's modules in the place of each of the two
-//! includes, and [`list`] restates the script's rule for the entries of one directory, with the
-//! script's own three parameters and its refusals.
+//! includes, and [`list_within`] restates the script's rule for the entries of one directory, with the
+//! script's own three parameters and its refusals, beside the file the list is read for and a
+//! ceiling on the list of entry names it keeps.
 //!
 //! The script and this file state one rule twice, and a maintainer who edits it in one edits it
-//! in the other. Three kinds of case hold the two together. One compares the modules of [`list`]
+//! in the other. Three kinds of case hold the two together. One compares the modules of [`list_within`]
 //! with the declarations the script wrote for the build under test, which covers the entries the
 //! checkout holds. One holds the keyword list and each call's directory, skipped entry and
 //! reserved names to the script's text. The planted cases hold each refusal to a sentence written
@@ -70,31 +71,25 @@ fn is_module_name(id: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-/// `list` returns the modules the build script declares for `directory`, in ascending order of
+/// `list_within` returns the modules the build script declares for `directory`, in ascending order of
 /// their entry names' bytes: the script's `list`, with its parameters. `skip` names the one entry
 /// left out, the file that includes the declarations, and `taken` the module names that file
 /// reserves. An entry whose name starts with `.` is passed over, and so is every entry that is
 /// neither a directory, a link to one, nor named `*.rs`. Each other entry is a module: a regular
 /// file `<id>.rs`, or a directory `<id>/` that holds a regular file `mod.rs`, where `<id>` matches
-/// `[a-z][a-z0-9_]*`.
+/// `[a-z][a-z0-9_]*`. The scratch list of entry names is bound: each name is charged its slot
+/// and its bytes ahead of being kept.
 ///
 /// # Errors
 ///
-/// `list` returns the listing's or a status lookup's error with its path, and an `InvalidData`
+/// `list_within` returns the listing's or a status lookup's error with its path, and an `InvalidData`
 /// error with the entry's path and the script's reason for the first entry, in the order of the
 /// names, that the script refuses: a name outside UTF-8, a link, a directory with no regular file
 /// `mod.rs`, an entry that is neither a regular file nor a directory, a module name outside the
 /// pattern, a keyword or a name of `taken`, and a file beside the directory of the same module.
 /// A `directory` whose path is outside UTF-8 is refused the same way, since the script names each
-/// root as text. `FileTooLarge` with `directory` where the entry names held for sorting pass
-/// [`LIMIT`] bytes, as [`list_within`] charges them.
-pub(super) fn list(directory: &Path, skip: &str, taken: &[&str]) -> Result<Vec<Module>, PathError> {
-    list_within(directory, skip, taken, directory, LIMIT)
-}
-
-/// [`list`] with a ceiling on its scratch list of entry names: each name is charged its slot
-/// and its bytes ahead of being kept, and a listing that passes `ceiling` bytes is refused with
-/// `FileTooLarge` at `at`, the file a caller reads the list for.
+/// root as text. `FileTooLarge` with `at`, the file a caller reads the list for, where the
+/// entry names kept for sorting pass `ceiling` bytes.
 pub(super) fn list_within(
     directory: &Path,
     skip: &str,
@@ -275,7 +270,7 @@ impl Generated {
     ///
     /// # Errors
     ///
-    /// The errors of [`list`], and `FileTooLarge` with `at`, the including file, for a list of
+    /// The errors of [`list_within`], and `FileTooLarge` with `at`, the including file, for a list of
     /// entry names or a text of declarations that passes `ceiling` bytes.
     fn declarations(&self, package: &Path, at: &Path, ceiling: u64) -> Result<String, PathError> {
         let visibility = if self.public { "pub " } else { "" };
@@ -316,7 +311,7 @@ impl Generated {
 ///
 /// # Errors
 ///
-/// `spliced` returns the error of [`list`] for the directory an include stands for.
+/// `spliced` returns the error of [`list_within`] for the directory an include stands for.
 /// `FileTooLarge` with `path` where the list of the directory's entry names, the declarations,
 /// or the file's text with the declarations in place of its includes passes [`LIMIT`] bytes;
 /// the text is charged ahead of each include's declarations being appended.

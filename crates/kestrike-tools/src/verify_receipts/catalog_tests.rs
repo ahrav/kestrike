@@ -1829,7 +1829,7 @@ fn a_record_of_a_lane_that_runs_one_library_is_asked_of_that_library_s_file_alon
         of_record(&judged_in(&LIBRARY_SOURCES, inventory, records), "r")
     };
     let held = lane(r#"["m::t"]"#, &[control("m::t", "assert!(library())")]);
-    assert_eq!(judged(&inventory, &held), [unknown.clone()]);
+    assert_eq!(judged(&inventory, &held), std::slice::from_ref(&unknown));
     let outside = lane(r#"["deep::nested", "only::binary"]"#, &[]);
     let untested = |test: &str| {
         let place = "is no #[test] fn under its module path in the library of the k sources";
