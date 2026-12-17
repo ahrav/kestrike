@@ -31,11 +31,11 @@ pub(super) const TAPE: &str =
 pub(super) const FIRST_US: u64 = 5_000_000;
 pub(super) const STEP_US: u64 = 250;
 
-/// A state directory of the calling case alone, in a root of the case's own. The root is a directory that this value makes under a base that `cell_form::scratch_checked` takes: only root and the cases' own user can rename an entry on the way to such a base. The fixture holds the root by a descriptor it opens on it, following no link, and takes the root only where its owner, read through that descriptor, is the user the check trusts: mode 0700 admits whoever owns the root, and the owner of an entry can rename it in a sticky parent, so a root that a file system hands to another account is that account's to enter and to move. Under a base the check takes, a root that the trusted user owns keeps its name and never moves. The state directory is the root's one child at first, made through the root's descriptor: a case that renames the state directory away vacates a name inside that root, which no other user can take. Both directories are set to mode 0700 behind their making, each through a descriptor on it and neither by its name, whatever a base that hands its group down adds to it. The drop removes what stands in the root, through the root's descriptor, and then the root at its name where that name still holds the directory behind the descriptor.
+/// A state directory of the calling case alone, in a root of the case's own. The root is a directory that this value makes under a base that `cell_form::scratch_checked` takes: only root and the cases' own user can rename an entry on the way to such a base. The fixture holds the root by a descriptor that names it and reads nothing of it, opened with no following of a link: that open takes none of the root's permission bits, so the fixture rests on no bit that the caller's umask leaves or takes. It takes the root only where its owner, read through that descriptor, is the user the check trusts: mode 0700 admits whoever owns the root, and the owner of an entry can rename it in a sticky parent, so a root that a file system hands to another account is that account's to enter and to move. Under a base the check takes, a root that the trusted user owns keeps its name and never moves. The state directory is the root's one child at first, made through the root's descriptor: a case that renames the state directory away vacates a name inside that root, which no other user can take. Both directories are set to mode 0700 behind their making, each through a descriptor on it and neither by its name, ahead of every open that reads or enters them, whatever a base that hands its group down adds to the mode and whatever the caller's umask takes from it. The drop removes what stands in the root, through the root's descriptor, and then the root at its name where that name still holds the directory behind the descriptor.
 pub(super) struct Dir {
     root: PathBuf,
     dir: PathBuf,
-    /// The descriptor on the root, opened as a directory with no following of a link.
+    /// The descriptor that names the root, opened as a directory with no following of a link; it reads nothing of the root.
     held: std::fs::File,
 }
 
@@ -55,20 +55,22 @@ impl Dir {
 
     /// A state directory in a root made under `base`, or the path that `cell_form::scratch_checked` refuses `base` with, with nothing made under it, or the path of a root that is not `owner`'s. `owner` is the user the root is trusted to, taken as `scratch::checked` takes its user, so a case hands another user than its own.
     ///
-    /// The root is made by one exclusive `mkdir` and opened as a directory with no following of a link, and its owner and its mode are read through that descriptor and by no name. A root that cannot be opened so, whose owner is not `owner`, or that does not read mode 0700 behind the fixture's setting of it through the descriptor is refused with the root's path: the fixture removes the root where its name still holds the directory it opened, which is empty and its own making, and leaves every other entry as it stands. A root whose state directory cannot be made is removed again by the drop.
+    /// The root is made by one exclusive `mkdir` and named by a descriptor that follows no link and reads nothing of it ([`directory`](Self::directory)), and its owner and its mode are read through that descriptor and by no name. The mode is set through the descriptor ahead of every open that reads the root or enters it, so the fixture does not rest on what the caller's umask left of the mode the `mkdir` asked for. A root that cannot be named so, whose owner is not `owner`, or that does not read mode 0700 behind the fixture's setting of it through the descriptor is refused with the root's path and removed. A root that was named is removed where its name still holds the directory behind the descriptor, which is empty and the fixture's own making, and every other entry stays as it stands. A root that could not be named is removed at its name, which takes an empty directory there and leaves any other entry. A root whose state directory cannot be made is removed again by the drop.
     fn rooted_for(base: &Path, owner: u32) -> Result<Self, PathBuf> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-        // Whether the directory behind `held` is `owner`'s and reads mode 0700 once it is set through `held`.
+        // Whether the directory behind `held` is `owner`'s and reads mode 0700 once it is set through `held`, by that descriptor's path: a descriptor that reads nothing of its directory sets no mode itself.
         let private = |held: &std::fs::File| -> std::io::Result<bool> {
             if held.metadata()?.uid() != owner {
                 return Ok(false);
             }
-            held.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+            std::fs::set_permissions(within(held), std::fs::Permissions::from_mode(0o700))?;
             Ok(held.metadata()?.mode() & 0o7777 == 0o700)
         };
         let base = cell_form::scratch_checked(base)?;
         let root = crate::scratch::own_dir(&base, "io2", 0o700);
         let Ok(held) = Self::directory(&root) else {
+            // Nothing tells a root that could not be named from another entry at its name: an empty directory there is removed, and any other entry stays.
+            let _ = std::fs::remove_dir(&root);
             return Err(root);
         };
         if !private(&held).unwrap_or(false) {
@@ -89,10 +91,10 @@ impl Dir {
         Ok(own)
     }
 
-    /// Opens `path` as a directory, following no link at its last name.
+    /// Names the directory at `path` by a descriptor that reads nothing of it (`O_PATH`), following no link at its last name. The open takes none of the directory's permission bits, so it stands whatever mode the directory has; what stands in the directory is reached through the descriptor's path, behind the fixture's setting of the mode.
     fn directory(path: &Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
-        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
         let mut options = std::fs::OpenOptions::new();
         options.read(true).custom_flags(flags).open(path)
     }
