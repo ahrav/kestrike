@@ -3600,6 +3600,7 @@
             "storage::checkpoint::tests::publish_and_confirm_refuse_another_tenure_or_checkpoint_before_any_request",
             "storage::checkpoint::tests::publish_unacknowledged",
             "storage::checkpoint::tests::random_schedules_never_reserve_an_exposed_slot",
+            "storage::checkpoint::tests::saturation::a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut",
             "storage::checkpoint::tests::saturation::a_record_spilling_past_the_open_block_counts_against_the_queue_bound",
             "storage::checkpoint::tests::saturation::a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint",
             "storage::checkpoint::tests::saturation::an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint",
