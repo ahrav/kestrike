@@ -2355,8 +2355,8 @@ enum Region {
 
 /// `region` is where the piece at byte `start` lies by `layout`.
 fn region(layout: &Layout, start: u64) -> Region {
-    let (units, slots) = ({ layout.units }, u64::from({ layout.slots }));
-    let slotted = FIRST_SLOT_UNIT + slots * u64::from({ layout.slot_units });
+    let (units, slots) = ({ layout.units }, u64::from(layout.slots));
+    let slotted = FIRST_SLOT_UNIT + slots * u64::from(layout.slot_units);
     match start / UNIT {
         unit if unit < FIRST_SLOT_UNIT => Region::Root,
         unit if unit < slotted => Region::Checkpoint,
