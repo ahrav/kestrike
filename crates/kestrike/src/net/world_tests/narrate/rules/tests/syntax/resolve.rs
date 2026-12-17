@@ -336,6 +336,39 @@ impl Corpus {
             .any(|module| group.starts_with(module.as_str()))
     }
 
+    /// `conditional_glob` returns true if a module-scope glob in the parent
+    /// of a conditional module on `target`'s path can supply a same-named
+    /// module. An unresolved glob source can supply any module name.
+    fn conditional_glob(&self, file: usize, target: &str) -> bool {
+        self.conditional_modules
+            .iter()
+            .filter(|module| target.starts_with(module.as_str()))
+            .any(|module| {
+                let module = module.strip_suffix('/').unwrap_or(module);
+                let (parent, name) = match module.rsplit_once('/') {
+                    Some((parent, name)) => (format!("{parent}/"), name),
+                    None => (String::new(), module),
+                };
+                self.events().any(|(other, at, event)| match event {
+                    Event::PathImport {
+                        name: imported,
+                        source,
+                        block: None,
+                        ..
+                    } if imported == "*"
+                        && self.same_root(file, other)
+                        && self.group(other, &at.inline) == parent =>
+                    {
+                        self.qualify(other, at, source).is_none_or(|glob| {
+                            self.module_names.contains(&format!("{glob}{name}/"))
+                                || self.reexports(&glob, name)
+                        })
+                    }
+                    _ => false,
+                })
+            })
+    }
+
     fn guarded(&self, file: usize) -> bool {
         let group = &self.modules[&self.files[file].path];
         self.guarded.iter().any(|module| group.starts_with(module))
@@ -898,26 +931,6 @@ impl<'a> Solver<'a> {
                 &format!("cannot resolve rule constant path {}", path.join("::")),
             );
         };
-        // A module under an undecided `cfg` stands in some builds alone, and
-        // in the others a glob's module of the path's first segment can take
-        // the path, so the two tie.
-        if let Some(target) = &qualified
-            && self.corpus.conditional_module(target)
-            && !matches!(prefix[0].as_str(), "crate" | "self" | "super")
-            && self
-                .corpus
-                .imports(file, site, "*", true, true)
-                .any(|(at, source)| {
-                    self.corpus.qualify(file, at, source).is_none_or(|glob| {
-                        self.corpus
-                            .module_names
-                            .contains(&format!("{glob}{}/", prefix[0]))
-                            || self.corpus.reexports(&glob, &prefix[0])
-                    })
-                })
-        {
-            return self.error(file, sink, &format!("ambiguous rule constant {name}"));
-        }
         let imported = prefix.is_empty()
             && self
                 .corpus
@@ -943,6 +956,30 @@ impl<'a> Solver<'a> {
                 .all(|target| target.as_ref() == Some(&first))
                 .then_some(first)
         });
+        // An undecided `cfg` can remove a module along the rule constant
+        // path. A glob in the conditional module's parent can supply the
+        // module's name, and for a relative path a glob in the read's scope
+        // can supply the first path segment; either makes the read ambiguous.
+        if let Some(target) = &qualified
+            && self.corpus.conditional_module(target)
+            && (self.corpus.conditional_glob(file, target)
+                || prefix.first().is_some_and(|first| {
+                    !matches!(first.as_str(), "crate" | "self" | "super")
+                        && self
+                            .corpus
+                            .imports(file, site, "*", true, true)
+                            .any(|(at, source)| {
+                                self.corpus.qualify(file, at, source).is_none_or(|glob| {
+                                    self.corpus
+                                        .module_names
+                                        .contains(&format!("{glob}{first}/"))
+                                        || self.corpus.reexports(&glob, first)
+                                })
+                            })
+                }))
+        {
+            return self.error(file, sink, &format!("ambiguous rule constant {name}"));
+        }
         // A block's glob import stands nearer than the module's items and an
         // outer named import, so its module's declaration ties the module's
         // own, and a named import beside it fails the scan.

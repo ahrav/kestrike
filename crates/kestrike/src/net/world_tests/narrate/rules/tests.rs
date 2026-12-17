@@ -6977,6 +6977,34 @@ fn a_conditional_module_ties_with_a_glob_module_of_its_name() {
             &["lib.rs:2:40: ambiguous rule constant RULE_TEXT"],
         );
     }
+    let globs = "mod alternatives { pub mod chosen { pub const RULE_TEXT: &str = \"actual\"; } } use alternatives::*;";
+    let declaration = "#[cfg(not(unix))] mod chosen { include!(\"frag.rs\"); }";
+    for (run, place) in [
+        (
+            "#[cfg(unix)] pub fn run() -> Failure { Failure::Violation(0, self::chosen::RULE_TEXT) }",
+            "2:40",
+        ),
+        (
+            "#[cfg(unix)] pub fn run() -> Failure { Failure::Violation(0, crate::chosen::RULE_TEXT) }",
+            "2:40",
+        ),
+        (
+            "#[cfg(unix)] mod child { pub fn run() -> Failure { Failure::Violation(0, super::chosen::RULE_TEXT) } }",
+            "2:52",
+        ),
+        (
+            "#[cfg(unix)] mod child { use super::chosen::RULE_TEXT; pub fn run() -> Failure { Failure::Violation(0, RULE_TEXT) } }",
+            "2:82",
+        ),
+    ] {
+        let source = format!("{globs}\n{run}\n{declaration}");
+        assert_ast_refusals(
+            &ast_fixture(&[("lib.rs", source.as_str()), ("frag.rs", decoy)], false).scan(),
+            &[&format!(
+                "lib.rs:{place}: ambiguous rule constant RULE_TEXT"
+            )],
+        );
+    }
 }
 
 #[test]
