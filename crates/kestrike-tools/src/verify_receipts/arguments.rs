@@ -78,7 +78,8 @@ pub(super) fn refused(message: String) -> Output {
 
 /// `taken_as_values` tells whether the command's reader takes each of `words` as a value: not as
 /// an option of its table, an unknown option, a prefix of several options or the `--` that ends
-/// the options.
+/// the options. Its one caller, the pointer rule's reading of a judge, is compiled on Linux alone.
+#[cfg(target_os = "linux")]
 pub(super) fn taken_as_values(words: &[&str]) -> bool {
     let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, OPTIONS);
     let value = |word: &&str| matches!(reader.reads(OsStr::new(word)), Ok(Reads::Value));
