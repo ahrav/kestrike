@@ -1238,16 +1238,26 @@ unsafe fn timed<D: Disk>(
 
 /// What the case reads, checks and reserves ahead of the attach, apart from the samples path: the plan, the tape
 /// the plan runs, the commands it asks the driver to hold, [`queue`] of the plan's concurrency, and the rows'
-/// storage of [`part_rows`] for that tape, plan and queue.
+/// storage of [`part_rows`] for that tape, plan and queue. `plan` and `tape` load the two texts, as [`loaded`]
+/// does. The plan's text is loaded, read and judged ahead of the tape's load, so a plan out of form is refused
+/// whatever stands at the tape's path, and each text is dropped where its reading ends, the tape's ahead of the
+/// reservation of the rows' storage.
 ///
 /// # Errors
 ///
-/// In this order: what [`Plan::read`] refuses of `plan` and [`Tape::of`] of `tape`, a `commit` that is not 40
-/// lowercase hexadecimal digits, a plan that sets `raw_flush`, so a flushed plan attaches no volume, and no
-/// memory for the rows.
-fn admitted(plan: &str, tape: &str, commit: &str) -> Result<(Plan, Tape, u32, Vec<Stamp>), String> {
-    let plan = Plan::read(plan)?;
-    let tape = Tape::of(tape, &plan)?;
+/// In this order: a plan's text that `plan` does not load and what [`Plan::read`] refuses of it, a tape's text
+/// that `tape` does not load and what [`Tape::of`] refuses of it, a `commit` that is not 40 lowercase
+/// hexadecimal digits, a plan that sets `raw_flush`, so a flushed plan attaches no volume, and no memory for
+/// the rows.
+fn admitted(
+    plan: impl FnOnce() -> Result<String, String>,
+    tape: impl FnOnce() -> Result<String, String>,
+    commit: &str,
+) -> Result<(Plan, Tape, u32, Vec<Stamp>), String> {
+    // Each text lives to the end of its statement: the plan's is read and dropped ahead of the tape's load, and
+    // the tape's ahead of the reservation below.
+    let plan = Plan::read(&plan()?)?;
+    let tape = Tape::of(&tape()?, &plan)?;
     if !hexadecimal(commit, 40) {
         return Err("KESTRIKE_RAW_COMMIT is not 40 lowercase hexadecimal digits".to_owned());
     }
@@ -1257,6 +1267,15 @@ fn admitted(plan: &str, tape: &str, commit: &str) -> Result<(Plan, Tape, u32, Ve
     let depth = queue(plan.concurrency);
     let rows = reserved(part_rows(tape.open.len(), plan.saturation_s, depth))?;
     Ok((plan, tape, depth, rows))
+}
+
+/// Loads the text of the file at `path`, which the environment value `name` names.
+///
+/// # Errors
+///
+/// A file that is not read whole as UTF-8 text, with `name` and the error.
+fn loaded(name: &str, path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|error| format!("{name}: {error}"))
 }
 
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
@@ -1276,17 +1295,16 @@ fn the_raw_volume_is_timed() {
     let var = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module's text"))
     };
-    let text = |name: &str| {
-        std::fs::read_to_string(var(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
-    };
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
     placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
     let commit = var("KESTRIKE_RAW_COMMIT");
-    // The texts are dropped where this statement ends, ahead of the attach.
+    let (plan, tape) = (var("KESTRIKE_RAW_PLAN"), var("KESTRIKE_RAW_TAPE"));
+    // The tape's file is opened only behind a plan that reads, and each text is dropped inside the call, ahead
+    // of the reservation of the rows' storage and of the attach.
     let inputs = admitted(
-        &text("KESTRIKE_RAW_PLAN"),
-        &text("KESTRIKE_RAW_TAPE"),
+        || loaded("KESTRIKE_RAW_PLAN", Path::new(&plan)),
+        || loaded("KESTRIKE_RAW_TAPE", Path::new(&tape)),
         &commit,
     );
     let (plan, tape, depth, rows) = inputs.unwrap_or_else(|reason| panic!("{reason}"));

@@ -10,8 +10,9 @@ use super::super::super::owner_tests::pool;
 use super::{
     ACK, DATA, End, FILL, HIT, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT, PLACE, PLAN, Pinger,
     Plan, READY, REPLY, Request, SCAN, SLOTS, STRIPE, Settled, Stamp, Stamped, Tape, admitted,
-    created, datagrams, hexadecimal, identity, observe, part, part_rows, pinger_word, placed,
-    placed_below, reserved, room, run, stamp, stamped, totals, unrecovered, vacant, verdict,
+    created, datagrams, hexadecimal, identity, loaded, observe, part, part_rows, pinger_word,
+    placed, placed_below, reserved, room, run, stamp, stamped, totals, unrecovered, vacant,
+    verdict,
 };
 use crate::net::datagram::{
     DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received,
@@ -558,19 +559,25 @@ fn the_tape_of_a_plan_holds_the_open_rows_inside_its_steady_seconds() {
     );
 }
 
+/// [`admitted`] for texts a case holds: each loader hands over a copy of its text.
+fn admitted_of(plan: &str, tape: &str, commit: &str) -> Result<(Plan, Tape, Vec<Stamp>), String> {
+    admitted(|| Ok(plan.to_owned()), || Ok(tape.to_owned()), commit)
+}
+
 /// What the pinger fixes ahead of its port, beside the samples path: it reads the plan and the tape the plan
 /// runs and reserves the rows of a part for them. Each input it refuses is refused by its own sentence, one bad
 /// input at a time and in this order: the plan, the tape, the commit, the rows.
 #[test]
 fn the_inputs_are_read_checked_and_reserved_ahead_of_the_port() {
-    let (read, rows, storage) = admitted(PLAN_TEXT, TAPE_TEXT, COMMIT).unwrap();
+    let (read, rows, storage) = admitted_of(PLAN_TEXT, TAPE_TEXT, COMMIT).unwrap();
     assert_eq!((read, rows), (plan(), tape()));
     assert_eq!(storage.len(), 300_000, "each row touched");
     let longer = PLAN_TEXT.replace("saturation_s 1", "saturation_s 2");
-    let (read, _, storage) = admitted(&longer, TAPE_TEXT, COMMIT).unwrap();
+    let (read, _, storage) = admitted_of(&longer, TAPE_TEXT, COMMIT).unwrap();
     assert_eq!((read.saturation_s, storage.len()), (2, 600_000));
-    let refused =
-        |plan: &str, tape: &str, commit: &str| admitted(plan, tape, commit).map(drop).unwrap_err();
+    let refused = |plan: &str, tape: &str, commit: &str| {
+        admitted_of(plan, tape, commit).map(drop).unwrap_err()
+    };
     let unbounded = PLAN_TEXT.replace("concurrency 2", "concurrency 0");
     let striped = PLAN_TEXT.replace("241011", "524289");
     let (ahead, _) = TAPE_TEXT.split_once("{\"section\":\"open\"").unwrap();
@@ -592,6 +599,82 @@ fn the_inputs_are_read_checked_and_reserved_ahead_of_the_port() {
     assert_eq!(refused(&unbounded, &long, short), concurrency);
     assert_eq!(refused(&striped, &long, short), open);
     assert_eq!(refused(&striped, TAPE_TEXT, short), commit);
+}
+
+/// The plan is loaded, read and judged ahead of the tape's load. A plan out of form beside a tape path that
+/// names no file is refused with the plan's reason, and the tape's loader is not called; the plan that reads
+/// beside that path is refused with the tape's path's error, and a plan path that names no file with the
+/// plan's.
+#[test]
+fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
+    let dir = scratch("raw-wire-loaded");
+    let absent = dir.join("absent.tape");
+    let unbounded = PLAN_TEXT.replace("concurrency 2", "concurrency 0");
+    let called = Cell::new(0);
+    let tape = || {
+        called.set(called.get() + 1);
+        loaded("KESTRIKE_RAW_TAPE", &absent)
+    };
+    let refused = admitted(|| Ok(unbounded), tape, COMMIT).map(drop);
+    assert_eq!(
+        refused.unwrap_err(),
+        "the plan's concurrency is outside 1 to 1024"
+    );
+    assert_eq!(called.get(), 0, "the tape's path is not opened");
+    let unloaded = "No such file or directory (os error 2)";
+    let refused = admitted(|| Ok(PLAN_TEXT.to_owned()), tape, COMMIT).map(drop);
+    assert_eq!(
+        refused.unwrap_err(),
+        format!("KESTRIKE_RAW_TAPE: {unloaded}")
+    );
+    assert_eq!(called.get(), 1);
+    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"));
+    let refused = admitted(plan, tape, COMMIT).map(drop);
+    assert_eq!(
+        refused.unwrap_err(),
+        format!("KESTRIKE_RAW_PLAN: {unloaded}")
+    );
+    assert_eq!(called.get(), 1, "no tape behind a plan that is not loaded");
+    cleared(&[], &[&dir]).unwrap();
+}
+
+/// A tape of the fixture's sections whose open section holds `rows` rows at eight a second, of which a plan of
+/// one steady second keeps the first eight: a text of many bytes that reads into few rows.
+fn long_tape(rows: u64) -> String {
+    let opening = "{\"section\":\"open\",\"rows\":8,\"rate\":8}\n";
+    let (ahead, behind) = TAPE_TEXT.split_once(opening).unwrap();
+    let (_, behind) = behind.split_once("{\"section\":\"saturation\"").unwrap();
+    let mut text = format!("{ahead}{{\"section\":\"open\",\"rows\":{rows},\"rate\":8}}\n");
+    for index in 0..rows {
+        text.push_str(&format!("[{},\"get\",2,1,1]\n", index * 125_000));
+    }
+    text + "{\"section\":\"saturation\"" + behind
+}
+
+/// Each text is dropped where its reading ends, ahead of the reservation of the rows' storage. A tape of
+/// 50,000 open rows, of which the plan's one steady second keeps eight, is a text above a megabyte that reads
+/// into a few hundred bytes of rows. The most bytes live on the case's thread while the inputs are admitted,
+/// above those live before, stay below the rows' storage and the tape's text together: the text is not live
+/// while the storage is reserved and touched.
+#[test]
+fn the_tape_s_text_is_dropped_ahead_of_the_rows_reservation() {
+    let tape = long_tape(50_000);
+    let storage = 300_000 * size_of::<Stamp>();
+    assert!(tape.len() > 1_000_000, "a tape of {} bytes", tape.len());
+    crate::instrument::reset_peak();
+    let before = crate::instrument::live_bytes();
+    let inputs = admitted_of(PLAN_TEXT, &tape, COMMIT);
+    let grown = crate::instrument::peak_bytes().wrapping_sub(before);
+    let (_, read, rows) = inputs.unwrap();
+    assert_eq!(
+        (read.open.len(), rows.capacity() * size_of::<Stamp>()),
+        (8, storage)
+    );
+    assert!(
+        (storage..storage + tape.len()).contains(&grown),
+        "{grown} bytes live at the most, with a storage of {storage} and a text of {}",
+        tape.len()
+    );
 }
 
 /// EXCHANGE: an object is the DATA datagrams of its body and metadata bytes in payloads of 8,192 bytes, the last
