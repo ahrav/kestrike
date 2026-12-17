@@ -160,10 +160,18 @@
 //!   at the hit's sample, the tenure's clock orders it behind the hit, or an
 //!   invalidation covered it ahead of the hit: a hit that only the
 //!   live-only member explains passes, a wrong pass.
-//! - A recorded expiry or eviction of a live-only entry's label in the
-//!   activated tenure shows that the tenure held the member, yet only a hit
-//!   or an expired lookup is read as a restore: with no restore row and no
-//!   such lookup the history passes, a wrong pass.
+//! - A recorded expiry of a live-only entry's label in the activated
+//!   tenure shows that the tenure held the member, yet only a hit or an
+//!   expired lookup is read as a restore: with no restore row and no such
+//!   lookup the history passes, a wrong pass. A recorded eviction of the
+//!   label there passes the same way, and it is a wrong pass as well behind
+//!   the tenure's first restore from the cut. Ahead of that restore, or
+//!   where the tenure restores nothing from the cut, the rules above read
+//!   an eviction of a required entry as a refusal at recovery, and whether
+//!   the pass is wrong there is open: read as that refusal, the row records
+//!   the omission the class asks for, and the pass is right; read as the
+//!   eviction of a member the load installed, it shows that the tenure held
+//!   the member, and the pass is wrong.
 //! - [`excluded_by_unknown`] drops each cancelled or timed-out row whole,
 //!   its clock sample with it, and classes the entry again on what remains.
 //!   A dropped sample can be the one that ruled out a witnessed publication,
