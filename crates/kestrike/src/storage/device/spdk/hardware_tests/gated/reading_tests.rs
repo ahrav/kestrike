@@ -941,7 +941,8 @@ fn nine_pieces() -> Vec<u8> {
 
 /// NEVER-UNREAD at the check: under an instant the gated check passes the cell's passing result only beside
 /// the whole report of the start it judges and the writes record that report states. No report, an entry that
-/// is no report, a record that states another count, and each failing report print the fact with `ok` false. A
+/// is no report, a record that states another count, a report that states of its record what the check's
+/// replay of it does not give, and each failing report print the fact with `ok` false. A
 /// reading over a writes record that is missing, of another cycle, does not replay, or stands behind a later
 /// start's tenure leaves a report that states why and reads `check:reading`. Words that name no cycle read the
 /// same. Under the control arm the check prints the cell's verdict beside any of them and no `READING` line.
@@ -979,6 +980,65 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     let (result, tags) = checked(dir, None, &cell);
     assert_eq!(verdict(&result), (true, "Warm"), "the whole report");
     assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
+    // The report states of its record what the check's own replay of that record gives. The record of nine
+    // completed writes has no piece under a later write, no piece left unjudged and no attach's line, so a
+    // report that reads every piece and states one of them is no report of its reading: `check:reading`.
+    let stated = whole_report();
+    let neither = Observed {
+        neither: 1,
+        ..stated.observed.clone()
+    };
+    let contradicting = [
+        (
+            "a piece read as neither image where no write lies over one",
+            Report {
+                unjudged: 1,
+                observed: neither,
+                ..stated.clone()
+            },
+        ),
+        (
+            "a piece left unjudged",
+            Report {
+                unjudged: 1,
+                ..stated.clone()
+            },
+        ),
+        (
+            "a piece under two unresolved writes",
+            Report {
+                overlapped: 1,
+                ..stated.clone()
+            },
+        ),
+        (
+            "a write compared whole",
+            Report {
+                whole: vec![8],
+                ..stated.clone()
+            },
+        ),
+        (
+            "a write compared by piece",
+            Report {
+                by_piece: vec![8],
+                ..stated.clone()
+            },
+        ),
+        (
+            "an attach's profile",
+            Report {
+                profiles: vec![Value::Null],
+                ..stated.clone()
+            },
+        ),
+    ];
+    for (what, report) in contradicting {
+        assert_eq!(report.fact(&start(2), DECLARED), None, "{what}: by itself");
+        state::publish(dir, READING, report.line().as_bytes()).unwrap();
+        reads(what, UNREAD, true);
+    }
+    state::publish(dir, READING, whole.as_bytes()).unwrap();
     // A report is one start's own: beside a start record of the same ordinal that another start left, the
     // whole report reads `check:reading`.
     let another = start_record(&base(dir), 2, SECOND_BOOT, (2, None, None), true);

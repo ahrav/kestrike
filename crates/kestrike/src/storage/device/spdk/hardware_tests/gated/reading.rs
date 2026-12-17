@@ -17,7 +17,8 @@
 //!   states the start and the count of pieces the writes record states when the check replays it, and in
 //!   which every one of those pieces was read and read back as an image the record admits. The gated check
 //!   hands it a record only where that record is, by the digest of its bytes, the one the report states the
-//!   reading replayed, and of the instant the check's words name. A report of
+//!   reading replayed, of the instant the check's words name, and replays to the counts, the lists of
+//!   compared writes and the profiles the report states ([`Report::states`]). A report of
 //!   another start, one that states another record, a piece neither road read and a record that did not
 //!   replay read `check:reading`, as the gated `check` reads a report that is missing or does not parse. A
 //!   piece that read short or as no admitted image reads `check:completed-write`. A record replays for a
@@ -767,6 +768,24 @@ impl Report {
         self.writer.is_none()
             || self.observed.unread.is_some()
             || self.observed.read != self.settled
+    }
+
+    /// Whether the report states of the record what `replay`, the check's own replay of it, gives: the count
+    /// of the pieces under two unresolved writes, the writes compared whole and those compared by piece, each
+    /// attach's profile, and as unjudged the replay's own count with the pieces the reads found to hold
+    /// neither image. Only a piece under a write the profile does not qualify can read so, so the report
+    /// counts no more of them than the pieces it read hold such pieces. A report that states another of these
+    /// is no report of a reading of that record.
+    pub(crate) fn states(&self, replay: &Replay) -> bool {
+        let (whole, by_piece) = compared(&replay.judged);
+        let read = usize::try_from(self.observed.read).unwrap_or(usize::MAX);
+        let open = (replay.judged.iter().take(read)).filter(|piece| piece.unqualified);
+        self.overlapped == replay.overlapped
+            && self.whole == whole
+            && self.by_piece == by_piece
+            && self.profiles == replay.profiles
+            && self.observed.neither <= open.count() as u64
+            && replay.unjudged.checked_add(self.observed.neither) == Some(self.unjudged)
     }
 
     /// `fact` is the first fact of this report that fails the start `checked`, or `None` where every piece
