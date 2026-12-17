@@ -202,11 +202,13 @@ pub struct Unbegun<'a, D: Disk> {
     pub refusal: Option<RecoveryRefusal>,
     /// What the sequence's fencer released.
     pub device: Release<'a, D>,
-    /// The role the records named for the host, `None` where the incarnation ended ahead of its role read or on
-    /// an unwind of the caller's code ahead of the sequence.
+    /// The role the records named for the host, `None` where the incarnation ended ahead of its role read, on an
+    /// unwind of the caller's code ahead of the sequence, or on a volume read that returned another volume's
+    /// record ([`MISREAD`]).
     pub role: Option<Role>,
-    /// The role a park behind this end waits in. `None` where the incarnation ended ahead of its role read or on
-    /// an unwind of the caller's code ahead of the sequence, through an exit that does not park.
+    /// The role a park behind this end waits in. `None` where the incarnation ended ahead of its role read, on an
+    /// unwind of the caller's code ahead of the sequence, or on a volume read that returned another volume's
+    /// record ([`MISREAD`]), each through an exit that does not park.
     pub parking: Option<Parking>,
     /// The [`held_status`] of a restart held behind its bump, whether the bump's reply is unknown or the bump was
     /// refused as unsent, where its hand-over failed on every
@@ -1355,8 +1357,8 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// ahead of its first recorded view has an ending status with no entry. `None` for every other end with no
     /// served tenure, whose park publishes nothing.
     parks_on: Option<Status>,
-    /// The role a park behind this end waits in. `None` for the ends ahead of a role read, whose exits do not
-    /// park.
+    /// The role a park behind this end waits in. `None` for an end ahead of [`begin`] and for an end of [`begin`]
+    /// that carries none ([`Unbegun::parking`]), whose exits do not park.
     parking: Option<Parking>,
 }
 
