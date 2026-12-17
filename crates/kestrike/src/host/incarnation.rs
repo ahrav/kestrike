@@ -901,8 +901,11 @@ pub enum Incarnated<S, L, Z, T> {
 /// left the owner in, publishes its ending status behind the hook ([`Duties::end_turn`]), so a park behind it
 /// carries that turn's entry; that holds for a turn the duties ended as well, where the state the hook left
 /// names another exit than the one the duties' status was built under, or the hook changed the serving
-/// machine's state, its withdrawal cause or its flip request, and the status built behind the hook replaces
-/// theirs.
+/// machine's state, its withdrawal cause or its flip request, or what the entry's refusal and withhold are
+/// decided from: the window's start, end or last close, the authority's recorded refusal, or an input of the
+/// availability withhold (the last refresh, the first or the latest failed read, the peer's read time), which
+/// is compared by its inputs since the withhold itself is judged at a clock reading. The status built behind
+/// the hook then replaces theirs.
 /// Duties with no status link publish none, and a park behind them carries the
 /// exit's label and no entry. A serving turn reads the stop request once, behind the hook: a turn that reads it
 /// set publishes its ending status too and ends the tenure, [`Exit::Stopped`] where no exit of the owner's
@@ -1235,12 +1238,18 @@ where
         // read ends the tenure one turn later.
         let stops = AtomicBool::new(false);
         // What a status reports of the serving machine beside its ages: the state, the withdrawal cause and the
-        // flip request.
+        // flip request; and what its entry's refusal and withhold are decided from at the status's clock reading:
+        // the window's start, end and last close, the authority's recorded refusal, and the withhold's inputs
+        // (the last refresh, the first and the latest failed read and the peer's read time), which stand here for
+        // the withhold, since that is judged against the reading. No reading here takes a clock sample.
         let standing = |owner: &Owner<'s, 'a, 'm, P, D, T>| {
             (
                 owner.authority_state(),
                 owner.authority_withdrawal(),
                 owner.authority_flip(),
+                owner.serving_window(),
+                owner.authority_refusal(),
+                owner.withhold(),
             )
         };
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
@@ -1250,8 +1259,8 @@ where
                 at(Point::DutyEnds);
             }
             // Where the duties built this turn's ending status, the exit the owner's state named as their turn
-            // left it, and the serving machine's state, withdrawal cause and flip request, none of which reads
-            // a clock: the hook's work is judged against them. They are read behind the duties' turn and not at
+            // left it, and what `standing` reads of the serving machine, none of which reads a clock: the hook's
+            // work is judged against them. They are read behind the duties' turn and not at
             // their build; no poll of the owner stands between the two, and the owner's state moves in a poll.
             // A turn that ends no tenure reads nothing here.
             let built = duties.ending_status().is_some();
@@ -1262,9 +1271,10 @@ where
             // the hook ended by its exit, on a turn that reads the stop request set, and on a turn the state the
             // hook left names an exit. A status the duties built ahead of the hook stands, their exit ahead of
             // the hook's, unless that state names another exit than the one their status was built under, which
-            // outranks theirs, or the hook changed the serving machine's state, its withdrawal cause or its flip
-            // request, which the status's phase and entry report: the status of the state the hook left then
-            // replaces the earlier one. The serving loop
+            // outranks theirs, or the hook changed what `standing` reads: the serving machine's state, its
+            // withdrawal cause or its flip request, which the status's phase and entry report, or the window, the
+            // recorded refusal or an input of the withhold, from which the entry's refusal and withhold are
+            // decided. The status of the state the hook left then replaces the earlier one. The serving loop
             // reads the owner's state once more behind the record's write; an exit that only that read shows
             // ends the turn on the ending status as it stands here, which is none where this turn built none.
             let stop = stopping.load(Ordering::Acquire);

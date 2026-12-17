@@ -26,6 +26,7 @@ use crate::failover::serving::{Cause as Withdrawal, Event, State};
 use crate::failover::sim::host;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::takeover::tests::{c_host, c_pair, rewrite};
+use crate::failover::withhold::Withhold;
 use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs as Turn, RESTART_GRACE_US, STALE_US, Synced};
 use crate::host::cause::Cause;
@@ -198,6 +199,10 @@ fn admitted<S, L>(
     Ok(())
 }
 
+/// What a case's hook applies to the authority in a turn, from the state of the duties' open and the withhold's
+/// inputs as the turn's duties left them.
+type Applying = Box<dyn FnMut(Open, Withhold) -> Vec<Event>>;
+
 /// What a case runs at a reading of the turn clock behind a bring-up that ended short: it takes the device's
 /// control and the reading's count.
 type Draining = Box<dyn FnMut(&SimControl, u32)>;
@@ -214,10 +219,9 @@ struct Drive<'d> {
     /// The hook of the first serving turn withdraws the authority for a recorded force detach, returns no exit
     /// and sets no stop: the state it leaves the owner in ends the tenure with a request to retire.
     detached: bool,
-    /// The hook withdraws the authority for the cause this returns in a turn, and withdraws nothing in a turn
-    /// for which it returns none. It is given the state of the duties' open; the hook returns no exit and sets
-    /// no stop in any turn.
-    withdrawing: Option<Box<dyn FnMut(Open) -> Option<Withdrawal>>>,
+    /// The hook applies to the authority, in order, the events this returns in a turn, and none in a turn for
+    /// which it returns none; the hook returns no exit and sets no stop in any turn.
+    applying: Option<Applying>,
     /// Holds the hook back until the owner has an entry to report: its turns return no exit and set no stop
     /// before the first serving turn whose owner holds a recorded view.
     entered: bool,
@@ -276,6 +280,8 @@ struct Drive<'d> {
     untrusted: bool,
     /// The caller's vetting step.
     vet: Vet,
+    /// The tenure's serving clock.
+    clock: Box<dyn ServingClock>,
     /// The exit label of the volume's last end that the run is started with ([`Announce::ended`]).
     ended: Option<Label>,
 }
@@ -288,7 +294,7 @@ impl Drive<'_> {
             halted: false,
             hooked: None,
             detached: false,
-            withdrawing: None,
+            applying: None,
             entered: false,
             start: Start::Starts,
             connecting: Box::new(|| {}),
@@ -316,6 +322,7 @@ impl Drive<'_> {
             stops_in_park: None,
             untrusted: false,
             vet: Box::new(admitted),
+            clock: Box::new(ZeroClock),
             ended: None,
         }
     }
@@ -389,7 +396,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         halted,
         mut hooked,
         detached,
-        mut withdrawing,
+        mut applying,
         entered,
         start,
         mut connecting,
@@ -417,6 +424,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         stops_in_park,
         untrusted,
         vet,
+        clock,
         ended,
     } = drive;
     let (disk, control) = world.driver();
@@ -494,7 +502,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             arena: &arena,
             clock: &*steps,
         },
-        clock: Box::new(ZeroClock),
+        clock,
         recovery: &mut status,
         attachment: Attachment {
             clock: physical,
@@ -632,10 +640,11 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 owner.authority_event(Event::Withdraw(Withdrawal::ForceDetach), now);
                 return never;
             }
-            if let Some(withdraws) = withdrawing.as_mut() {
-                if let Some(cause) = withdraws(duties.open()) {
-                    owner.authority_event(Event::Withdraw(cause), now);
-                    over.set(true);
+            if let Some(applies) = applying.as_mut() {
+                let events = applies(duties.open(), owner.withhold());
+                over.set(!events.is_empty());
+                for event in events {
+                    owner.authority_event(event, now);
                 }
                 return never;
             }
@@ -3063,24 +3072,24 @@ fn a_hook_that_changes_the_exit_of_a_turn_the_duties_ended_parks_on_the_status_b
         let (unwinding, settled) = (log.clone(), log.clone());
         let ended = Rc::new(Cell::new(false));
         let fired = Rc::clone(&ended);
-        let withdraws = move |open| {
+        let withdraws = move |open, _| {
             if open != Open::Stopped {
                 unwinding.unwind.set(true);
-                return None;
+                return Vec::new();
             }
             settled.unwind.set(false);
             fired.set(true);
             if freed {
                 drop(freeing.borrow_mut().take());
             }
-            Some(Withdrawal::ForceDetach)
+            vec![Event::Withdraw(Withdrawal::ForceDetach)]
         };
         let stopped = Rc::new(Cell::new(None));
         let taking = Rc::clone(&stopped);
         let drive = Drive {
             log,
             entered: true,
-            withdrawing: Some(Box::new(withdraws)),
+            applying: Some(Box::new(withdraws)),
             started: Box::new(move || {
                 if held {
                     *holding.borrow_mut() = Some(Box::new(link.status.hold()));
@@ -3144,37 +3153,64 @@ fn a_hook_that_changes_the_exit_of_a_turn_the_duties_ended_parks_on_the_status_b
     }
 }
 
+/// A serving clock that reads what a case set it to.
+#[derive(Clone, Default)]
+struct Set(Rc<Cell<u64>>);
+
+impl ServingClock for Set {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0.get())
+    }
+}
+
 /// What the status cell held of a tenure whose duties ended a turn unwound while the owner served, with the
-/// hook of that turn withdrawing the authority for `withdrawal`: the tenure's exit, the status the hook took
-/// from the cell ahead of its withdrawal, which is the duties' build, and the status the cell held at the
-/// caller's stop, which is a build behind the hook.
-fn ended_unwound_under(withdrawal: Option<Withdrawal>) -> (Exit, Option<Status>, Option<Status>) {
+/// hook of that turn applying to the authority the events `events` returns for the withhold's inputs as the
+/// duties left them: the tenure's exit, the status the hook took from the cell ahead of its events, which is
+/// the duties' build, and the status the cell held at the caller's stop, which is a build behind the hook. The
+/// serving clock reads zero until the hook arms the unwind and `late_us` from then on, so the duties' last
+/// refresh of the withhold is `late_us` old at the turn they end.
+fn ended_unwound_applying(
+    late_us: u64,
+    mut events: impl FnMut(Withhold) -> Vec<Event> + 'static,
+) -> (Exit, Option<Status>, Option<Status>) {
     let (world, log) = (World::warm(false), MemLog::default());
     let link: &'static Link = Box::leak(Box::default());
     let (unwinding, settled) = (log.clone(), log.clone());
     let built = Rc::new(Cell::new(None));
     let (taken, stopped) = (Rc::clone(&built), Rc::new(Cell::new(None)));
     let taking = Rc::clone(&stopped);
-    let withdraws = move |open| {
+    let clock = Set::default();
+    let late = clock.clone();
+    let applies = move |open, withhold| {
         if open != Open::Stopped {
             unwinding.unwind.set(true);
-            return None;
+            late.0.set(late_us);
+            return Vec::new();
         }
         settled.unwind.set(false);
         taken.set(link.status.take());
-        withdrawal
+        events(withhold)
     };
     let drive = Drive {
         log,
         entered: true,
-        withdrawing: Some(Box::new(withdraws)),
+        applying: Some(Box::new(applies)),
         stopping: Box::new(move || taking.set(link.status.take())),
+        clock: Box::new(clock),
         ..Drive::plain()
     };
     let ran = incarnation(&world, link, drive);
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(ending.unpublished.is_none(), "{:?}", ending.unpublished);
     (ending.exit, built.take(), stopped.take())
+}
+
+/// [`ended_unwound_applying`] with a hook that withdraws the authority for `withdrawal`, under a serving clock
+/// that stands at zero.
+fn ended_unwound_under(withdrawal: Option<Withdrawal>) -> (Exit, Option<Status>, Option<Status>) {
+    ended_unwound_applying(0, move |_| {
+        withdrawal.map(Event::Withdraw).into_iter().collect()
+    })
 }
 
 /// A hook that withdraws the authority on the turn the duties ended, for a cause that names no exit, leaves the
@@ -3217,6 +3253,90 @@ fn a_hook_that_changes_nothing_on_a_turn_the_duties_ended_leaves_their_status_bu
     let built = built.expect("the cell took the status the duties built");
     assert_eq!(built.phase, Phase::Serving);
     assert_eq!(last, None, "no status was built behind the hook");
+}
+
+/// A hook that closes the window on the turn the duties ended has the status built again, though the serving
+/// machine keeps its state, its withdrawal cause and its flip request: the duties end the turn unwound while
+/// the owner serves and its read gate admits, so their entry reads no refusal, and the hook of that turn
+/// expires the window at the serving clock's reading. The status the cell holds at the caller's stop is built
+/// behind the hook, still `Serving`, and its entry carries the read gate's refusal.
+#[test]
+fn a_hook_that_expires_the_window_on_a_turn_the_duties_ended_has_the_status_built_behind_it() {
+    let (exit, built, last) = ended_unwound_applying(0, |_| vec![Event::Expire { now: 0 }]);
+    assert_eq!(exit, Exit::Rerun(Rerun::Unwound), "the duties' exit");
+    let built = built.expect("the cell took the status the duties built");
+    let entry = built.entry.expect("the duties' status has an entry");
+    assert_eq!(
+        (built.phase, entry.serving, entry.refusal, entry.withheld),
+        (Phase::Serving, Some(State::Serving), None, false),
+        "the duties' build, ahead of the hook"
+    );
+    // The tenure's last status: the one built behind the hook, and the duties' own where none was.
+    let last = last.unwrap_or(built);
+    let entry = last.entry.expect("the tenure's last status has an entry");
+    assert_eq!(
+        (last.phase, entry.serving, entry.withdrawal, entry.flip),
+        (Phase::Serving, Some(State::Serving), None, false),
+        "the hook changed no state, no withdrawal cause and no flip request"
+    );
+    assert_eq!(
+        (entry.refusal, entry.withheld),
+        (Some(crate::failover::report::Refusal::Admission), false),
+        "the tenure's last entry carries the refusal of the window the hook closed"
+    );
+}
+
+/// A hook that moves the withhold's inputs on the turn the duties ended has the status built again. The serving
+/// clock stands more than `W` past the duties' last refresh at that turn, with no failed read and no peer's read
+/// recorded, so the duties' entry is not withheld; the hook records a failed read behind the refresh and a
+/// peer's read more than `M` behind that, which withholds at the same reading. The status the cell holds at
+/// the caller's stop is built behind the hook and its entry is withheld, with no refusal. In the control row
+/// the hook applies the peer's read time the withhold already holds, which changes no input: the duties'
+/// status stands, built and published once, under the same clock.
+#[test]
+fn a_hook_that_moves_the_withhold_s_inputs_on_a_turn_the_duties_ended_has_the_status_built_behind_it()
+ {
+    use crate::failover::withhold::{M_US, W_US};
+    for moves in [true, false] {
+        let (exit, built, last) = ended_unwound_applying(2 * W_US, move |withhold| {
+            let refreshed = withhold.refreshed_at().expect("the duties' refresh");
+            assert_eq!(
+                (withhold.failed_at(), withhold.peer_read_at(), refreshed),
+                (None, None, 0),
+                "premise: a refresh at the clock's zero, no failed read and no peer's read"
+            );
+            let failed = refreshed + 1;
+            match moves {
+                true => vec![
+                    Event::ReadFailed { sent_at: failed },
+                    Event::Peer {
+                        read_at: Some(failed + M_US + 1),
+                    },
+                ],
+                false => vec![Event::Peer { read_at: None }],
+            }
+        });
+        assert_eq!(exit, Exit::Rerun(Rerun::Unwound), "{moves}");
+        let built = built.expect("the cell took the status the duties built");
+        let entry = built.entry.expect("the duties' status has an entry");
+        assert_eq!(
+            (built.phase, entry.serving, entry.refusal, entry.withheld),
+            (Phase::Serving, Some(State::Serving), None, false),
+            "{moves}: the duties' build, ahead of the hook"
+        );
+        if !moves {
+            assert_eq!(last, None, "no status was built behind the hook");
+            continue;
+        }
+        // The tenure's last status: the one built behind the hook, and the duties' own where none was.
+        let last = last.unwrap_or(built);
+        let entry = last.entry.expect("the tenure's last status has an entry");
+        assert_eq!(
+            (last.phase, entry.serving, entry.refusal, entry.withheld),
+            (Phase::Serving, Some(State::Serving), None, true),
+            "the tenure's last entry is withheld by the inputs the hook moved"
+        );
+    }
 }
 
 /// The point of a duties' exit runs once for a tenure the duties end, on the serving turn whose duties returned
