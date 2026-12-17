@@ -292,14 +292,16 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
-    /// `Instance` when the host reports no instance or boot. `Binding` when the file mismatches the host's instance
-    /// or boot, when `record` names another instance, and when the file holds no device entry of `record`'s volume.
+    /// `Instance` when the host shows no instance and boot as the binder stamps them
+    /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's
+    /// mount table cannot be read or checked. `Binding` when the file mismatches the host's instance or boot, when
+    /// `record` names another instance, and when the file holds no device entry of `record`'s volume.
     pub(crate) fn restart_authority(
         &self,
         host: &Host,
         record: LocalRecord,
     ) -> Result<Result<AttachAuthority, AdmissionError>, super::MappingsError> {
-        let Some((instance, boot)) = host.instance_and_boot() else {
+        let Some((instance, boot)) = host.shown_instance_and_boot() else {
             return Ok(Err(AdmissionError::Instance));
         };
         let mut mappings = self.mappings()?;
@@ -534,10 +536,11 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
-    /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for a host whose instance or
-    /// boot ID cannot be read, an instance `metadata` does not confirm and an assignment that names another
-    /// instance; `Volume` for a mappings file that cannot be read or holds no NVMe mapping and `Binding` for one
-    /// that is not of this instance and boot; and the admission checks' errors.
+    /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for a host that shows no
+    /// instance and boot as the binder stamps them (an ID file that cannot be read, a mount over an ID's lookup, a
+    /// mount table that cannot be read or checked), an instance `metadata` does not confirm and an assignment
+    /// that names another instance; `Volume` for a mappings file that cannot be read or holds no NVMe mapping and
+    /// `Binding` for one that is not of this instance and boot; and the admission checks' errors.
     pub fn admitted_binding(
         &self,
         host: &Host,
@@ -555,7 +558,7 @@ impl OwnerLock {
     ///
     /// The state directory check can report `OverflowUser` or `StateDirectory`.
     ///
-    /// `StateDirectory`, `HostKey` and `Assignment` for the state directory, host key and assignment, and `Instance` for an instance `metadata` does not confirm; the admission checks' errors; `Binding` for a mappings file that names another instance or boot; `Record` when no `authority` file exists; `RecordCodec(Length)` for an `authority` file that cannot be inspected or read or is not a private regular file of at most one sector, and `RecordCodec` for a sector that fails decoding; `Binding` for a record bound to another instance, volume or attachment; `Key` for a record that holds another key incarnation than the assignment; `Retained` for a refused attachment.
+    /// `StateDirectory`, `HostKey` and `Assignment` for the state directory, host key and assignment, and `Instance` for a host that shows no instance and boot, as [`admitted_binding`](Self::admitted_binding) states, and for an instance `metadata` does not confirm; the admission checks' errors; `Binding` for a mappings file that names another instance or boot; `Record` when no `authority` file exists; `RecordCodec(Length)` for an `authority` file that cannot be inspected or read or is not a private regular file of at most one sector, and `RecordCodec` for a sector that fails decoding; `Binding` for a record bound to another instance, volume or attachment; `Key` for a record that holds another key incarnation than the assignment; `Retained` for a refused attachment.
     pub(crate) fn prepare_authority(
         &self,
         host: &Host,
@@ -582,7 +585,7 @@ impl OwnerLock {
     ///
     /// The state directory check can report `Admission(OverflowUser)` or `Admission(StateDirectory)`.
     ///
-    /// `Admission` with `StateDirectory`, `HostKey`, `Assignment` or `Instance` for the state directory, host key, assignment and metadata service; the admission checks' errors; `Unattached` for a mapped device the driver's attach refuses before its connect, ahead of the record read and any write; `Retained` for a refused attachment, before any write; `AttemptConsumed` when `attempt > 0`, before the record read and any write; `RecordCodec(Length)` for a record file that exists and cannot be read; `Key`; `Entropy`; `RecordCodec`; or `DurableWrite`. `Cas` with `cas`'s error after the record is written.
+    /// `Admission` with `StateDirectory`, `HostKey`, `Assignment` or `Instance` for the state directory, host key, assignment and metadata service, and with `Instance` for a host that shows no instance and boot, as [`admitted_binding`](Self::admitted_binding) states; the admission checks' errors; `Unattached` for a mapped device the driver's attach refuses before its connect, ahead of the record read and any write; `Retained` for a refused attachment, before any write; `AttemptConsumed` when `attempt > 0`, before the record read and any write; `RecordCodec(Length)` for a record file that exists and cannot be read; `Key`; `Entropy`; `RecordCodec`; or `DurableWrite`. `Cas` with `cas`'s error after the record is written.
     pub fn prepare_fresh<C>(
         &mut self,
         host: &Host,
@@ -656,8 +659,9 @@ impl OwnerLock {
     ///
     /// The state directory check can report `OverflowUser` or `StateDirectory`.
     ///
-    /// `StateDirectory`, `HostKey`, `Assignment` and `Instance`, and the admission checks' errors; `Unattached` for a
-    /// mapped device the driver's attach refuses before its connect, ahead of the record read; `Key` for a `key`
+    /// `StateDirectory`, `HostKey`, `Assignment` and `Instance`, the last also for a host that shows no instance and
+    /// boot, as [`admitted_binding`](Self::admitted_binding) states, and the admission checks' errors; `Unattached`
+    /// for a mapped device the driver's attach refuses before its connect, ahead of the record read; `Key` for a `key`
     /// whose incarnation is not the assignment's, `Retained` for a refused attachment, `Key` for a record of this
     /// binding with another key incarnation, `Key` for a record of this binding whose key has `key`'s incarnation
     /// under another epoch, and `Key` for a retained key of another epoch that no kept record of this binding holds,
@@ -696,13 +700,19 @@ impl OwnerLock {
         Ok(record)
     }
     /// The binding the admission checks admit: the instance against the instance metadata, the mappings file's instance, boot and volume, the deletion observation and the AZ.
+    ///
+    /// The host's instance and boot are the pair the binder stamps (`Host::shown_instance_and_boot`): `binding`
+    /// returns `Instance` where the host shows no such pair, for an ID file that cannot be read, a mount over an
+    /// ID's lookup or a mount table that cannot be read or checked.
     fn binding(
         &self,
         host: &Host,
         metadata: &dyn Metadata,
         assignment: &AuthenticatedAssignment,
     ) -> Result<(Binding, NvmeBinding), AdmissionError> {
-        let (instance, boot) = host.instance_and_boot().ok_or(AdmissionError::Instance)?;
+        let (instance, boot) = host
+            .shown_instance_and_boot()
+            .ok_or(AdmissionError::Instance)?;
         if metadata
             .get("instance-id")
             .map_err(|_| AdmissionError::Instance)?
@@ -843,6 +853,10 @@ impl crate::failover::single_reach::HoldSource for FreshRecords<'_> {
 }
 
 impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
+    /// `persist` holds the holder, the binding and the instance metadata to the host's instance, and the mappings
+    /// file to its instance and boot, as the binder stamps them (`Host::shown_instance_and_boot`). Ahead of its
+    /// write of the local record it returns `Instance` where the host shows no such pair: an ID's file cannot be
+    /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked.
     fn persist(
         &mut self,
         holder: &crate::failover::poll::Holder,
@@ -852,7 +866,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         let owner = self.lock.check_authority_directory()?;
         let (instance, boot) = self
             .host
-            .instance_and_boot()
+            .shown_instance_and_boot()
             .ok_or(AdmissionError::Instance)?;
         if instance != holder.instance.as_str()
             || self.binding.instance != instance

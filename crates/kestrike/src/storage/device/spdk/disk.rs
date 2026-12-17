@@ -122,7 +122,9 @@ pub enum SpdkAttachError {
     ReservationLimits,
     /// The lock's directory holds no well-formed mappings file.
     Mappings,
-    /// The mappings file was written on another instance or during another boot, or the host's IDs are unreadable.
+    /// The mappings file was written on another instance or during another boot, or the host shows no instance and
+    /// boot to hold it to: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table
+    /// cannot be read or checked.
     Stale,
     /// An earlier attach in this process connected to the recorded address.
     AlreadyAttached,
@@ -737,6 +739,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `Checked::Mapped`, the caller supplies the mapped device entry its admission checked. If the device entry of
     /// this second read differs from that entry in any field, `connect_locked` returns `AdmissionError::Binding`
     /// before taking the device lock or connecting, so the check and the connect use one device entry.
+    ///
+    /// `connect_locked` holds the file to the running host by the instance and boot the binder stamps
+    /// (`Host::shown_instance_and_boot`). Ahead of the device lock it takes and of the connect, it returns `Stale`
+    /// where the file names another instance or boot and where the host shows no such pair: an ID's file cannot be
+    /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
@@ -764,7 +771,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
-        let (instance, boot) = host.instance_and_boot().ok_or(SpdkAttachError::Stale)?;
+        let (instance, boot) = host
+            .shown_instance_and_boot()
+            .ok_or(SpdkAttachError::Stale)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| SpdkAttachError::Stale)?;
