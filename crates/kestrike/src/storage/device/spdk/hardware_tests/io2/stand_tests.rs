@@ -337,7 +337,7 @@ fn a_tenure_whose_admitted_directory_was_not_read_is_refused_ahead_of_every_step
     );
 }
 
-/// The tenure is held to one admitted directory. The cell's values of a tenure can state the admitted directory beside the descriptor the tenure is lent, and the two could differ: values built for one directory, and a tenure asked for at another directory's path with a descriptor of that directory, which the lock taken by the path would match. Where the cell's values hold the numbers, such a tenure is refused ahead of its bind, by its own words: the kind's steps are asked for no lock, `run` is not called, no lock goes into custody, and both directories keep every entry and byte. The form for a cell whose values hold no numbers agrees with every numbers, and there the tenure is held to the numbers it reads from the descriptor alone.
+/// The tenure is held to one admitted directory. The cell's values of a tenure can state the admitted directory beside the descriptor the tenure is lent, and the two could differ: values built for one directory, and a tenure asked for at another directory's path with a descriptor of that directory, which the lock taken by the path would match. Where the cell's values hold the numbers, such a tenure is refused ahead of its bind, by its own words: the kind's steps are asked for no lock, `run` is not called, no lock goes into custody, and both directories keep every entry and byte. The form for a cell whose values hold no numbers agrees with every numbers, and there the tenure is held to the numbers it reads from the descriptor alone. That form is told by its bytes, which are the start form's where the module is laid over the start commit's tree, and by nothing the compiled form lacks: a form for this tree's cell that lost the comparison of the numbers fails the case here, at the values that are not told apart, and does not pass as the other form.
 #[test]
 fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_its_bind() {
     const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
@@ -354,16 +354,14 @@ fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_it
     let held = (other.path(), stated);
     let of = tenures(held, &binding, &plan.shape, scope, u64::MAX, BOOT, &Locking);
     let told_apart = asked.is_some_and(|asked| !agreed(&of, asked));
-    let numbered = include_str!("cell_form.rs").contains("\n    of.admitted == admitted\n");
+    let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
     assert!(stated.is_some() && asked.is_some() && stated != asked);
-    assert_eq!(
-        told_apart, numbered,
-        "the form whose values hold the numbers"
-    );
-    if !numbered {
+    if start_form {
+        assert!(!told_apart, "the form whose values hold no numbers");
         assert!(stated.is_some_and(|stated| agreed(&of, stated)));
         return;
     }
+    assert!(told_apart, "the form whose values hold the numbers");
     let (mut io, mut custody, mut ran) = (None, None, 0);
     let ended = tenured(
         &of,
