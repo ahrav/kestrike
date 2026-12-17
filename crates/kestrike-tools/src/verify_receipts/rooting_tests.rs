@@ -14,12 +14,21 @@ const CLOSED: &str = "[package]\nname = \"far\"\nautotests = false\n";
 const FLAT: &[&str] = &["tests/probe.rs"];
 
 fn planted(top: &Path, manifest: &str, files: &[&str]) -> Result<Rooting, Fault> {
+    placed(top, manifest, files, "probe")
+}
+
+fn placed(top: &Path, manifest: &str, files: &[&str], target: &str) -> Result<Rooting, Fault> {
     written(top, &[("crates/far/Cargo.toml", manifest.as_bytes())]);
     for file in files {
         let name = format!("crates/far/{file}");
         written(top, &[(name.as_str(), b"#[test]\nfn runs() {}\n")]);
     }
-    rooting(top, "far", "probe")
+    rooting(top, "far", target)
+}
+
+fn asked(manifest: &str, files: &[&str], target: &str) -> Result<Rooting, Fault> {
+    let scratch = Scratch::new("rooting-asked");
+    placed(&scratch.0, manifest, files, target)
 }
 
 fn rooted(manifest: &str, files: &[&str]) -> Result<Rooting, Fault> {
@@ -405,6 +414,77 @@ fn a_name_that_starts_with_a_dot_is_no_discovered_target() {
     assert_eq!(hidden(&["tests/.probe.rs"]), Ok(Rooting::Unbuilt));
     assert_eq!(hidden(&["tests/.probe/main.rs"]), Ok(Rooting::Unbuilt));
     assert_eq!(rooted(OPEN, FLAT), Ok(Rooting::Tests));
+}
+
+#[test]
+fn a_table_of_the_target_s_key_with_required_features_is_unread() {
+    let featured = |kind: &str, name: &str, features: &str| {
+        format!("\n[[{kind}]]\nname = \"{name}\"\nrequired-features = {features}\n")
+    };
+    let required = |kind: &str, name: &str| {
+        unread(&format!(
+            "gives the {kind} target {name} required features, which no reader evaluates"
+        ))
+    };
+    let untyped = |kind: &str, name: &str| {
+        unread(&format!(
+            "gives the {kind} target {name} a required-features member that is no array"
+        ))
+    };
+    let net = "[\"net\"]";
+    let own = format!("{OPEN}{}", featured("test", "probe", net));
+    let found = rooted(&own, FLAT).unwrap();
+    assert_eq!(found, required("test", "probe"));
+    let words = "the manifest of far gives the test target probe required features, which no \
+                 reader evaluates";
+    let refusal = found.refusal("far", "probe", "a cited test");
+    assert_eq!(refusal.as_deref(), Some(words));
+    let spelled = format!("{OPEN}{}", featured("test", "pro-be", net));
+    let flat: &[&str] = &["tests/pro_be.rs"];
+    assert_eq!(
+        asked(&spelled, flat, "pro_be"),
+        Ok(required("test", "pro-be"))
+    );
+    let binary = format!("{OPEN}{}", featured("bin", "pro-be", net));
+    assert_eq!(
+        asked(&binary, flat, "pro_be"),
+        Ok(required("bin", "pro-be"))
+    );
+    let kit = format!(
+        "[package]\nname = \"far-kit\"\n{}",
+        featured("bin", "far-kit", net)
+    );
+    assert_eq!(library("far-kit", &kit), Ok(required("bin", "far-kit")));
+    let rows = [
+        (featured("test", "probe", "[5]"), required("test", "probe")),
+        (
+            featured("test", "probe", "\"net\""),
+            untyped("test", "probe"),
+        ),
+        (featured("bin", "probe", "5"), untyped("bin", "probe")),
+        (
+            format!(
+                "{}path = \"tests/probe.rs\"\n",
+                featured("test", "probe", net)
+            ),
+            required("test", "probe"),
+        ),
+        (featured("test", "probe", "[]"), Rooting::Tests),
+        (
+            format!(
+                "{}path = \"tests/probe.rs\"\n",
+                featured("test", "probe", "[]")
+            ),
+            Rooting::Tests,
+        ),
+        (featured("test", "other", net), Rooting::Tests),
+        (featured("bin", "other", "5"), Rooting::Tests),
+        (featured("example", "probe", net), Rooting::Tests),
+    ];
+    for (tables, expected) in rows {
+        let manifest = format!("{OPEN}{tables}");
+        assert_eq!(rooted(&manifest, FLAT), Ok(expected), "{manifest}");
+    }
 }
 
 /// `rooting` returns [`Rooting::Unread`] for automatic discovery beside a `[[test]]` table of

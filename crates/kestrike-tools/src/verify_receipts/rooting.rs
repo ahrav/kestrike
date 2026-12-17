@@ -107,6 +107,9 @@ struct Declared {
     binary: bool,
     /// The paths that `[[test]]` tables of other names write.
     claimed: Vec<Claim>,
+    /// The first clause [`featured`] returns for a `[[test]]` or `[[bin]]` table whose name,
+    /// with `_` for each `-`, equals the target.
+    gated: Option<String>,
 }
 
 fn member<'a, 'i>(table: &'a DeTable<'i>, key: &str) -> Option<&'a DeValue<'i>> {
@@ -138,6 +141,21 @@ fn discovery(package: &DeTable<'_>, key: &str) -> Result<bool, String> {
     }
 }
 
+/// `featured` supplies the reason for [`Rooting::Unread`] when the `[[kind]]` table `name`
+/// holds a `required-features` member containing a nonempty array or a value of another type.
+fn featured(table: &DeTable<'_>, kind: &str, name: &str) -> Option<String> {
+    match member(table, "required-features") {
+        None => None,
+        Some(DeValue::Array(features)) if features.is_empty() => None,
+        Some(DeValue::Array(_)) => Some(format!(
+            "gives the {kind} target {name} required features, which no reader evaluates"
+        )),
+        Some(_) => Some(format!(
+            "gives the {kind} target {name} a required-features member that is no array"
+        )),
+    }
+}
+
 fn declared(text: &str, target: &str) -> Result<Declared, String> {
     let document = DeTable::parse(text).map_err(|error| error.message().to_owned())?;
     let tables = document.get_ref();
@@ -160,6 +178,7 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
     let mut found = Vec::new();
     let mut binary = false;
     let mut claimed = Vec::new();
+    let mut gated = None;
     for kind in ["test", "bin"] {
         let unread = || format!("{kind} is no array of tables");
         let items = match member(tables, kind) {
@@ -174,6 +193,9 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
             let Some(DeValue::String(name)) = member(table, "name") else {
                 return Err(format!("a [[{kind}]] table holds no name that is a string"));
             };
+            if gated.is_none() && name.replace('-', "_") == target {
+                gated = featured(table, kind, name);
+            }
             if name.as_ref() != target {
                 let path = match written(table) {
                     Written::Absent => continue,
@@ -201,6 +223,7 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
         tables: found,
         binary,
         claimed,
+        gated,
     })
 }
 
@@ -413,6 +436,10 @@ fn library(declared: &Declared, target: &str) -> Rooting {
 /// makes [`components`] return `None`, or whose `path` member has another TOML type, yields
 /// [`Rooting::Unread`] before file inference. The clause names the table in both cases and
 /// includes the path value when it is a string.
+/// A `[[test]]` or `[[bin]]` table whose name, with `_` for each `-`, equals `target` and
+/// whose `required-features` member holds a nonempty array or a value of another type yields
+/// [`Rooting::Unread`] with a clause that names the table, ahead of the library's lookup and
+/// of discovery.
 ///
 /// # Errors
 ///
@@ -436,6 +463,9 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
             Fault::new("RuntimeError", words)
         })?
         .map_err(|words| Fault::new("ValueError", text!(spelled(&manifest), ": ", words)))?;
+    if let Some(clause) = &declared.gated {
+        return Ok(Rooting::Unread(clause.clone()));
+    }
     if names_library(krate, target) {
         return Ok(library(&declared, target));
     }
