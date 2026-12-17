@@ -1,0 +1,564 @@
+# Hosted client
+
+Read this before you link the hosted client into a service, or change a file under `crates/kestrike/src/native/hosted/` or `crates/kestrike/src/net/driver/`. It states what a service may rely on: the calls, each outcome, the instants, the buffers and copies, each field of `Config`, and what production use still needs from outside this code.
+
+## What the hosted client is
+
+A service calls `start(Config)` once in its process, takes a `Handle` for each thread, submits gets, puts and invalidates, reads one `Completion` for each request, and ends with `Runtime::stop`. Every public name stands in `kestrike::native::hosted`. No public type has a generic parameter or a lifetime.
+
+Three parts do the work:
+
+- **The handle** (`crates/kestrike/src/native/hosted/handle.rs`) and its lock (`crates/kestrike/src/native/hosted/lock.rs`): one mutex over a fixed completion table (`crates/kestrike/src/net/driver/table.rs`) that every handle and the polling thread share. A handle owns no native memory.
+- **The polling thread**, named `kestrike-client` (`crates/kestrike/src/native/hosted/runtime.rs`): it runs the dataplane's bring-up (`crates/kestrike/src/native/bringup.rs`), owns every value that is not `Send`, turns the request driver, and runs the ordered release at the stop.
+- **The request driver** (`crates/kestrike/src/net/driver/mod.rs`): one engine client for one owner endpoint. It reads no clock, starts no thread and touches no device; the polling thread passes it the time and calls its turn.
+
+This runtime serves one owner endpoint: one peer, one engine client, one slot. Every key goes to that endpoint.
+
+| Value | Width |
+| --- | --- |
+| A key | `[u8; 32]` |
+| An instant | `u64` microseconds on the runtime's one monotonic clock |
+| A length, a time to live, a key epoch, an endpoint's index | `u32` |
+| A cache version, a generation, a count | `u64` |
+| A wire status | `u16` |
+| An outcome, a refusal cause | `u8` |
+
+`Option` marks what can be absent. The number 0 never does.
+
+### What production use still needs
+
+The hosted client opens no production gate, constructs none and adds none of its own. Linking it changes nothing about which builds can serve. Its own cases run over the bring-up's scripted stages and over a simulated link, and no run on a device stands behind this guide. These controls stand outside it, and each stays closed in a default build:
+
+- **An owner to talk to.** An owner's host composition takes a `HostGate` (`crates/kestrike/src/host/gate.rs`). Its constructors `HostGate::qualified` and `HostGate::serving` compile in the crate's test builds alone, and `HostGate::lab` compiles only under the cfg `kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file sets. So no shipped binary starts an owner process, and a hosted client in production has no owner to reach.
+- **A standby and a takeover.** The reconciler's automated writes take a `StandbyGate`, and the operator's steps (the release of a hold, a retirement flip) take an `OperatorRelease` (`crates/kestrike/src/failover/reconcile.rs`). `StandbyGate::qualified` and `OperatorRelease::diagnosed` are `#[cfg(test)]`; `StandbyGate::lab` compiles under `kestrike_lab` alone. So no production path moves a shard to another owner.
+- **The decision to open a gate.** `docs/runbooks/failover/RB-activation.md` holds each condition of activation that no code enforces. Its step that decides to open the gate is marked TWO-PERSON-REQUIRED. No change to the hosted client changes or signs that record.
+- **Containment from outside.** A start or a stop that cannot prove its port stopped holds the process and its memory ([Containment](#containment-and-the-boot)). Ending that process is safe only after the host or the device is confirmed contained by a control outside this code. The runtime gives no such confirmation.
+- **One process, no fork.** The runtime belongs to the process that calls `start` ([No fork](#no-fork-across-the-runtimes-life)). The service's own process model has to keep that.
+
+To check the first two: `grep -n 'cfg(test)\|cfg(kestrike_lab)' crates/kestrike/src/host/gate.rs crates/kestrike/src/failover/reconcile.rs`. The source rule in `crates/kestrike/src/gates_closed_tests.rs` holds those attributes.
+
+## `start`, `stop` and the drop
+
+```rust
+pub fn start(config: Config) -> Result<Runtime, StartError>;
+impl Runtime {
+    pub fn handle(&self) -> Handle;
+    pub fn stages(&self) -> &[(bringup::Stage, u64)];   // microseconds each bring-up stage took
+    pub fn stop(self) -> StopReport;
+}
+```
+
+`start` checks `Config`, charges the completion table's buffers, spawns the polling thread and returns once the bring-up has lent that thread its transport and receive view and the driver is built. It waits for no session: with no owner reachable, `start` still returns, and a request then ends `OwnerUnavailable`.
+
+`Runtime` is the one owner and is not `Clone`. `Runtime::stop` closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`. It then ends the polling thread's loop, which returns from the bring-up's body so that the ordered release runs, joins the thread, ends each request that has no terminal as `Stopped` behind the proven port stop, and returns the report. The driver has no closing call of its own and needs none: the transport is lent to the driver by a mutable borrow, so the port goes back to the bring-up's release whatever the driver holds or answers.
+
+Dropping a `Runtime` stops it the same way and discards the report. A service that wants to see the report calls `stop`. `stop` resumes a panic of the polling thread on its caller; the drop leaves it with that thread.
+
+Behind a stop, completions, the clock and the counters stay readable through any handle. A `Lent` and a `Completion` held across the stop stay valid, and a `put` through that `Lent` is refused `Stopped`.
+
+### `StartError`
+
+| Case | When | What ran |
+| --- | --- | --- |
+| `Config(ConfigError)` | A check of the configuration refused it, or the lock or the read of its mappings did. `ConfigError::field` names the field. | No native step. No stage was acquired, and the corrected value starts in the same process. |
+| `Started` | A second start in the process, also after a stop, or while a start is under way. | No native step. |
+| `Stage(Box<StageRefusal>)` | A stage refused. `StageRefusal` holds `stage`, `cause`, `release` and `times`. `stage` is `Thread`, `Dataplane(..)` with the bring-up's stage, `Memory` or `Driver`; `cause` is the stage's own error, a `Failure`. | The polling thread is joined and the bring-up's ordered release ran; `release` holds its stages in order, or the stage it is held at, and `times` the microseconds each completed bring-up stage took. |
+
+The stages the hosted start adds around the bring-up's own: `Thread`, where the operating system refused the polling thread or its core is unreadable; `Memory`, the client's memory behind the bring-up's last stage (the release board, the source slots, the shard routes); `Driver`, the build of the request driver with its engine client and its request table over the lent transport. A refusal at `Memory` or `Driver` stands behind every bring-up stage, so the release that follows it stops the port with its proof and releases every pool, the registration and the arena in order.
+
+### `StopReport`
+
+`StopReport` holds two fields. `outcome` reads `Stopped`, the outcome of each request that had no terminal, behind the port's proven stop. It is absent where the release shows no proven stop: those requests got no outcome of the stop and end at their own deadlines. `release` is the bring-up's release: its stages in order where it ran to its end, or the stage it is held at with the cause. Only a release that ran to its end, behind a proven stop, freed what the start acquired. A release held at a stage releases nothing behind that stage for the life of the process, the arena stays mapped, and the lock of the mappings' directory stays with the process.
+
+### One start in a process, and which failed starts may be tried again
+
+A process starts one runtime. A second `start` returns `Started`, also after a `stop` that returned, and takes no step.
+
+Whether a failed start may be corrected and tried again in the same process turns on one point: the place where the environment's initialization spends the start's reservation of the process's one native environment. `Environment::initialize_reserved` (`crates/kestrike/src/native/env.rs`) spends it once the environment's own configuration checks pass, ahead of its first native call. The stage's name alone does not tell the two sides apart:
+
+- **Ahead of that point, the start is unspent and may be tried again:** every `Config` refusal, a mappings file of another host or another boot among them; a refused thread; an arena that failed with its rollback complete; and an environment stage that refused its configuration, where the arena's release then ran to its end.
+- **Behind that point, a retry needs a fresh process:** an environment stage that failed in or behind its initialization, and every later stage, `Memory` and `Driver` included. A later `start` in that process returns `Started`.
+- **Latched with nothing spent:** a start that ends with a mapping kept (an arena whose rollback the kernel refused to unmap, or an arena release that held behind a refused environment configuration) keeps its reservation, and so does a start that unwinds. A later `start` in that process returns `Started`.
+
+### Containment and the boot
+
+The bring-up's supervisor is the parking one. Where the port's stop stays unproven, or the teardown watchdog expires, the supervisor is asked to contain and parks the asking thread. The polling thread then never returns from the bring-up, so the `start` or the `stop` that waits on it does not return, and an implicit stop on drop does not either.
+
+On a contained start or stop, the process and the memory it holds stay alive until the host or the device is confirmed contained from outside. Neither the return of a call nor the drop of a handle or of the `Runtime` is that confirmation. A release that returns with a stage held keeps that stage's memory for the life of the process as well. A recovery of the transport that asks for containment while the runtime serves parks the polling thread the same way: admission stays open, no further turn runs, and each request then ends `Expired` at its deadline through `take` or `wait`.
+
+This start runs over the native stages with no mark of the boot, and a hosted client whose port stop stays unproven leaves none. So these limits hold:
+
+- A client that cannot prove its port stopped parks with its memory held. While the parked process lives it keeps the lock of its mappings' directory (and the program `kestrike-client` the lock of its state directory), and a start beside it cannot proceed.
+- A service unit's stop timeout ends that hold before the host is contained. Once the process ends, nothing keeps a later start on the same boot from taking the same hugepage pool. Ending the unit does not prove that the device stopped writing to memory.
+- The limit holds for a start that fails as for one that served, whoever asked for containment.
+- The rule for the client program on a lab host: "A cycle whose stop stays unproven ends the run on that boot, and the host is rebooted before a further serve." The same holds for a linked `start`: reboot the host before a further start.
+- A release freed every hugepage only where it followed a proven stop. No device run of the unproven path stands behind these sentences.
+
+**Stated ahead of its code.** A mark of the boot is laid ahead of a start's first use of the arena or a device, kept unless the stop is proved, and read by a later start on that boot, which is refused before it takes the arena or touches a device. This start has no such mark and makes no such refusal. It runs the bring-up's own entry over the native stages and adds no path around the arena's stage, so a mark read there binds it.
+
+### No fork across the runtime's life
+
+The runtime belongs to one process: the one that calls `start`. Create every other process the service needs before `start`. From that call until the process exits, do not fork it. A `Config` refusal ahead of any native step opens no such window. A failed start behind a native step, a returned `stop` and a containment all leave the window open.
+
+Copying the process's address space in that window is outside the contract. That covers `fork`, a clone with a separate address space, a child that runs a new program at once, and a library call that forks to start a program. A call on an inherited `Handle` may never return. An inherited `Runtime` is neither stopped nor dropped: a drop is itself a stop. A copy that ends through a normal exit can run the native libraries' cleanup on the device its parent still serves. Neither process can count on undisturbed service or release. The runtime detects and refuses none of this. Creating processes first does not let them start several runtimes on one binding: the second-start refusal and the lock of the mappings' directory still apply.
+
+The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) does not start through `start`: its words `serve` and `start-fail` run the bring-up on the calling thread with a caller stage of their own, and build no request driver and no `Handle`. It records a start in an end record and judges it with `check`. The records of a client that stops and of a client whose start fails share one precondition: between the first count of free hugepages and the `check`, no copy of the starting process lives, and no process but it holds the state directory's lock. A count below the level shows a deficit of the host and names no stage and no copy. `check:running` says that some process holds the lock, which need not be the serving one.
+
+## `Config`
+
+`Config` is one owned value. `start` checks it ahead of any native step and refuses with a `ConfigError`, whose `field()` names the field, a nested one by its path. The checks call the arena's validator (`BufferConfig::validate`) and the engine's endpoint validator (`EndpointConfig::validate`) and copy neither. They add only the bounds no validator holds.
+
+### Fields
+
+| Field | Meaning | Refused as `Config`, by the field named |
+| --- | --- | --- |
+| `dataplane.pools` | The arena's pools, each a kind, a count and a buffer length: the packet kinds `PacketReceive` and `PacketHeader`, and the `ReadResponse` buffers that a put's fragments leave from. | `dataplane.pools`: the arena's validator refuses the pools (no pool, a kind twice, a zero count or length, a buffer length that is no power of two of at least 4,096 bytes dividing the page size, a backing that overflows); a packet kind is missing; a receive buffer's data room is shorter than one whole frame; the arena holds no `ReadResponse` buffer. |
+| `dataplane.page` | The hugepage size that backs the arena: 2 MiB or 1 GiB. | |
+| `dataplane.nodes` | The NUMA nodes the arena binds to. | `dataplane.nodes`: an empty mask. |
+| `dataplane.reserve` | Receive buffers the view keeps from data use. | `dataplane.reserve`: a reserve at or above the receive pool's count. |
+| `dataplane.descriptors` | Descriptors of the payload pool. | None ahead of a native step; see below. |
+| `dataplane.batch` | Datagrams one transport call carries at most. | None ahead of a native step; see below. |
+| `dataplane.port` | This host's base UDP port. The transport sends from the 8 consecutive ports that start there. | |
+| `dataplane.hugepage_dir` | The hugepage mount the native environment uses. | |
+| `dataplane.dma` | Whether this host may run with no IOMMU (`allow_no_iommu`). | |
+| `dataplane.recovery` | The deadline of each in-place recovery of the port. | |
+| `dataplane.teardown` | The deadline of the release's watched steps together. It bounds when containment is asked, not how long a release takes or when `stop` returns. | |
+| `dataplane.peers` | Each peer's address and base UDP port. This runtime takes one peer. | `clients`: any count of peers but one. |
+| `dataplane.engine_bytes` | The bytes the start may charge: the limit of its one budget. | `entries`: the table's buffers do not fit ([The table's memory](#the-tables-memory)). |
+| `mappings` | The absolute path of the `mappings` file in the state directory that `kestrike-bind` wrote for this host's network device. The start holds that directory's lock while the dataplane is up. | `mappings`: a relative path, or one whose last component is not `mappings`. At the start: the lock could not be taken, the file could not be read, or it records another host's or another boot's devices. |
+| `principal`, `key`, `key_epoch` | The principal the runtime authenticates as, its key and the key's epoch. The key stays out of every printed form of `Config`. | `principal`: the client's own `principal` differs from it. |
+| `clients` | The engine's `ClientConfig`, one for every peer in the dataplane's order. This runtime takes one. | `clients`: any count but one. |
+| `clients[0].endpoint` | The owner endpoint's identifier, which every tag's domain names. | |
+| `clients[0].caps` | This end's request-slot cap (`slots`) and window cap (`window`), met against the owner's at the handshake. | `clients.caps`: `slots` of zero or above 65,536. |
+| `clients[0].fetch` | `retry_us` and `attempts`, the get's retry ladder ([A get that ends `Failed`](#a-get-that-ends-failed)); `window`, the fragments each get's window holds, clamped to `1..=4096`; `boxes`, the receive boxes the client may promise. | None ahead of a native step; see below. |
+| `clients[0].upload` | `retry_us` and `attempts`: the wait before a put's control frame is sent again, and the resends before a silent owner ends the put. | |
+| `clients[0].bootstrap_retry_us`, `bootstrap_attempts` | The wait between handshake resends, and the resends for one opening. | `clients.bootstrap_attempts`: a count not above the engine's 2 CONFIRM repeats (`CONFIRM_REPEATS`), with which a handshake that an owner's restart interrupted could never start afresh. |
+| `clients[0].batch` | Datagrams one poll receives at most, and request frames one poll stages at most. | `clients.batch`: zero, or above `dataplane.reserve`. |
+| `entries` | Requests the handle holds at once: the entries of the completion table and of the driver's. | `entries`: fewer than `clients[0].caps.slots`; or the buffers do not fit the budget. |
+| `metadata_cap`, `body_cap` | The caps every get asks with and every put's lengths stay within. Each entry owns one buffer of both. | |
+| `idle_sleep_us` | The longest the polling thread sleeps between two turns while it holds no request: the period at which an idle runtime services its device. Zero polls without sleeping. | |
+
+The first failing check decides, in this order: the arena, the mappings path, the count of clients and peers, the principal, the endpoint's shape, the bootstrap attempts, the `ReadResponse` pool, the entries against the slots, the entries' bytes against the budget.
+
+### Refusals behind the reservation
+
+Some checks need what a start acquires, so they refuse on the polling thread, behind the native stages, as `StartError::Stage`. Custody is released in order, and a retry needs a fresh process.
+
+- **A zero `dataplane.descriptors`** is refused at the bring-up's payload pool stage. `Config` holds no validator of its own for it.
+- **A zero `dataplane.batch`** is refused at the bring-up's burst stage.
+- **A `ReadResponse` buffer shorter than one fragment of 8,192 bytes** is refused where the source slots are taken, at `Memory`.
+- **The engine client's own checks** refuse at `Driver`: a `clients[0].batch` above the 64 INVALIDATED frames the engine keeps between two turns; a `caps.window` outside `1..=4096`; a `fetch.boxes` below the clamped `fetch.window`; a receive pool whose data cap is below `fetch.boxes`; a reserve below the port's receive ring plus the batch; a budget that does not hold the driver's table, the request table or the client.
+
+### The table's memory
+
+The completion table's memory is process heap, allocated once at the start: `entries` buffers of `metadata_cap + body_cap` bytes each, every entry at both caps whether or not a request uses it, beside the entries' fixed fields. `start` charges that product, `entries × (metadata_cap + body_cap)` bytes, first, to its one budget of `dataplane.engine_bytes`, ahead of the table's allocation and of any native step. A product that overflows, or that passes the budget, is refused as `Config` naming `entries`, with nothing allocated and no stage called. The bring-up's stages, the client's memory and the driver charge the same budget behind it. Nothing charges the buffers a second time, on a lend or elsewhere.
+
+### The receive ring and the reserve
+
+A configuration meets `ring + batch <= reserve < receive count`. Here `ring` is the started port's receive ring, `batch` is `clients[0].batch`, `reserve` is `dataplane.reserve`, and the receive count is the count of the `PacketReceive` pool.
+
+- **The right half** is refused as `Config` naming `dataplane.reserve`, ahead of any native step.
+- **The left half** is refused at the `Driver` stage, behind the reservation: the engine client reads the ring from the started port, and no field of `Config` states it. The native port asks for the largest power of two that is at most half the receive count, within the device's maximum, and the device may adjust the count.
+
+The request driver's cases run over a simulated link whose ring is the link's own. Of such a scene: "The link's default ring and the scene's poll schedule are inputs. Passing this scene establishes neither the reserve needed at a started native port nor how many polls fit before a reply on the pair."
+
+### Sizing a get: the window and the boxes
+
+For each get, `W` is the smaller of the client's effective fetch window (`fetch.window` clamped to `1..=4096`) and the window of the session then active, fixed at the get's admission. The session window is the smaller of the windows the two ends advertise. A later session can change `W` for later gets, up to the client's own fetch window.
+
+- `start` refuses a client whose `fetch.boxes` is below its own clamped fetch window, whatever the owner offers, and a receive pool whose data cap (the receive count less the reserve) is below `fetch.boxes`. Both refuse at `Driver`.
+- A get reserves `W` receive boxes at admission, before its size is known, and keeps them until its engine request retires.
+- "With `n` other gets each holding a window of `W` boxes and no other reservation, a get is admitted at once only where `(n+1)W` is at most the client's boxes, beside a free entry, a wire slot and a request place. The owner's binding, the room in the peer's share and in the owner's table, and a free device command are separate limits; admission is no promise of latency."
+- A full window covers at most `8192 × W` new payload bytes, metadata plus body. The figure is a size, with no rate and no gain attached.
+- A free `Handle` entry reserves no wire slot, no request place at the peer and no device read. An engine with no room refuses nothing at the handle: the request waits in its entry until a turn's engine call admits it, or until its deadline.
+- After a get closes, each fragment lease still held by the engine's caller reserves a receive box until that caller drops the lease. The engine's caller here is the request driver. It copies each fragment into the entry's buffer and drops the lease before it takes the next, so no fragment lease outlives the turn that takes it, and the public `Handle` hands out none.
+- The client's own identities for requests on the wire come from one board, which grants 2^48 − 1 of them (`GENERATION_LIMIT`) over the client's life. When they are spent, the engine refuses each get and put as request pressure, so the handle still accepts them and they expire unsent. To the service this looks like pressure. The owner's status for a retired identity, 22 (`CounterExhausted`), is another thing and is not what the service sees here.
+
+### Sizing a put: the source slots
+
+One client's uploads share `N` source slots, with no reservation for a submitter. `N` is the count of source slots the one engine client receives at its build from the arena's `ReadResponse` pool: one for every `ReadResponse` buffer of `dataplane.pools`, up to the 65,536 that a frame's slot index names. `start` takes them at `Memory`. No field of `Config` states `N`: a service sets it only through the count of the `ReadResponse` pool. A hosted client puts, so it needs at least one usable source slot, and `Config` refuses an arena with no `ReadResponse` buffer. The engine itself admits a client with no source slot, which can only read. A count of descriptors is no count of sources.
+
+- For one put, the distinct DATA fragments sent and not yet receipted cannot exceed the smallest of `N`, the owner's put window, the negotiated session window and the object's fragment count. Other uploads, or slots the device still holds, can leave that put fewer.
+- One upload can hold up to `N` supplied fragments in source slots, fragments at or above its current grant among them.
+- The driver supplies puts in entry order. A ready put that takes each free slot can leave a later put without a slot until the earlier one supplies its last fragment. The later put's deadline has to allow for that wait.
+- Every datagram of one put leaves from the one source port its request's wire slot selects.
+
+### The polling thread's periods
+
+Between two turns the polling thread waits on the table's lock. A submit, a cancel and a stop wake it at once. Otherwise it wakes no later than the earliest of three times:
+
+1. the time the driver's turn returned;
+2. while a request is outstanding, the turn's time plus the smaller of `OUTSTANDING_PERIOD_US`, 100 microseconds, and `idle_sleep_us`;
+3. while it holds no request, the turn's time plus `idle_sleep_us`.
+
+The driver's returned time is a hint and no bound on the sleep. A request that waits for local buffer capacity, a receive box or a source slot the device has yet to return, is offered again by a later turn, and nothing wakes the driver for it. So the thread never sleeps to the returned time alone.
+
+While a request is outstanding the thread wakes for local work, or by the earlier of the driver's hint and its own period, and by design never later than the earliest outstanding deadline, which the driver's hint includes. No readiness signal tells the thread that the device holds a datagram, so a reply waits for the next turn, and `OUTSTANDING_PERIOD_US` bounds that wait from the thread's side. The runtime's own thread turns at its timed wait and promises no bound between two turns: the operating system schedules it, and no scheduling is promised. A service that starves the polling thread pays in repeated frames and not in wrong results: an owner whose retry interval passes before the client's next turn sends again what was not lost, and the get still ends as a clean hit.
+
+The engine expires gets ahead of reading a turn's receive batch. So a get whose reply is receivable just ahead of its deadline can end by that reply on one schedule of turns and `Expired` on another. `Expired` does not show that the peer failed to answer.
+
+An idle runtime still services its device. Every turn of the client calls the transport's reclaim, which services the port. The port's periodic check, its timers and its reset-cause counters, runs on the first service and on every 64th after it (`CAUSE_TURNS`). An idle driver may return no time, so with no request live the wait is bound by `idle_sleep_us` alone. For a wanted spacing `T` of the check, budget the gap `G` between turns so that `64 × G` is at most `T`: gaps of 5 ms space the check 320 ms apart, and gaps of 20 ms space it 1.28 s apart. A sleep's argument promises no cadence.
+
+## The handle's calls
+
+```rust
+impl Handle {                       // Send + Sync + Clone
+    pub fn now_us(&self) -> u64;
+    pub fn get(&self, key: [u8; 32], intended_us: u64, deadline_us: u64) -> Result<Submitted, Refused>;
+    pub fn invalidate(&self, key: [u8; 32], low: u64, high: u64, intended_us: u64, deadline_us: u64) -> Result<Submitted, Refused>;
+    pub fn lend(&self) -> Result<Lent, Refused>;
+    pub fn take(&self, ticket: Ticket) -> Taken;
+    pub fn wait(&self, ticket: Ticket) -> Taken;
+    pub fn cancel(&self, ticket: Ticket) -> bool;
+    pub fn counters(&self) -> Counters;
+}
+impl Lent {
+    pub fn write(&mut self, bytes: &[u8]) -> bool;
+    pub fn written(&self) -> usize;
+    pub fn put(self, key: [u8; 32], version: u64, metadata_len: u32, body_len: u32, ttl_ms: u32, intended_us: u64, deadline_us: u64) -> Result<Submitted, Refused>;
+}
+```
+
+A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded. `wait` alone blocks, and no longer than its request's deadline. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
+
+### The clock and a deadline
+
+`now_us` reads the runtime's one monotonic clock, in microseconds. The clock starts at the runtime's start and reads zero there. A deadline is an absolute instant on that clock. Form it by a checked addition of a positive wait to this runtime's `now_us()`. It is never read off another clock, and it is never a duration alone. The handle checks a deadline from below alone: one not after the call is refused `Invalid`, and it checks no upper bound.
+
+`intended_us` is the caller's own instant. The runtime carries it to the completion unread and keeps it in no order.
+
+### `get` and `invalidate`
+
+`get` asks for the key's object with the configuration's caps. `invalidate` asks the owner to invalidate the key's cache versions `low..=high`. Each takes a free entry and queues the request for the polling thread.
+
+### `lend`, `Lent::write` and `put`
+
+`lend` reserves one entry and lends its buffer for writing, with no ticket. The loan reserves an entry and names no key: it grants no ticket and no claim on a key, and it starts no fill that a get can join. The put's `attempted_us` is its `lend`'s.
+
+A `Lent` is written through `Lent::write` alone. Each call copies the caller's bytes into the entry's one buffer, contiguous from its start, metadata first and then the body, behind what this loan already wrote. It returns false, with nothing copied, where the bytes pass the room left of `metadata_cap + body_cap`. The runtime counts the bytes written so, from zero on every loan, whatever an earlier loan left in the buffer; `written` reads the count. The `Lent` hands out no slice and no pointer, so no byte reaches the buffer unseen. The copy runs outside the lock.
+
+`put` consumes the `Lent` and submits the first `metadata_len + body_len` bytes written on this loan for `key` at cache `version`, to live `ttl_ms` milliseconds. Declared lengths below the written count are admitted: the put publishes that prefix. A `Lent` dropped unused returns its entry.
+
+### Refusals
+
+| No. | Cause | When |
+| --- | --- | --- |
+| 1 | `Busy` | The table holds no free entry. `Counters::busy` counts it. |
+| 2 | `Invalid` | A deadline not after the call; `low > high`; a put's length above its cap; a zero time to live; a put whose declared lengths, summed by a checked addition, pass the bytes written on this loan. |
+| 3 | `Stopped` | Admission is closed: the runtime stopped. A `put` through a `Lent` taken ahead of the stop is refused so too. |
+| 4 | reserved | The number is kept for a containment. This runtime answers no call with it. |
+
+A closed runtime answers `Stopped` first. A `get` or an `invalidate` then answers `Busy` ahead of `Invalid`, since it takes its entry first. A `put` holds its entry already and answers `Invalid`.
+
+A refusal starts no request and issues no ticket. It changes nothing but the count of `Busy` refusals. Retry `Invalid` with a new deadline only for a request whose shape is known to be valid. On a refused `put` the entry returns to the table, and the bytes the caller wrote into the loan are gone with it: the next loan counts from zero. A refusal's `attempted_us` is the call's own entry, for a put its `lend`'s. The caller holds the operation's identity and keeps the first `attempted_us` across busy tries.
+
+## Tickets
+
+`Ticket { entry: u32, generation: u64 }` names one request: its entry and the entry's generation at the submit. `take` reads without waiting, `wait` blocks until the terminal or the deadline, and `cancel` gives the request up.
+
+| Ticket's state | `take` | `wait` | `cancel` |
+| --- | --- | --- | --- |
+| Pending | `Pending`; at or after the deadline it writes `Expired` and returns it | Blocks until the terminal or the deadline, then as `take`; it never answers `Pending` | True; the request ends once, unread |
+| Published | `Done(Completion)`: the completion leaves the table, once | The same | True; the completion is discarded, a cancelled put's among them |
+| Taken, cancelled, or of another generation | `Gone` | `Gone` | False |
+
+Behind a stop the same rows hold, a pending request being ended first.
+
+A ticket is kept until `take` or `wait` returns `Done` for it, or until `cancel` is called. A ticket let go does neither, so its entry stays occupied until the table is destroyed, and a service that loses every ticket reads `Busy` on an idle runtime.
+
+An unread completion stays readable through any handle of the runtime, one obtained later too. The table is discarded once the `Runtime` and every handle are gone. An entry is used again once its completion or its `Lent` was dropped, or its cancelled request ended, and the engine's request retired. Each request an entry takes behind a ticketed one bears the next generation, so no ticket reads another request's completion. At its last generation an entry is retired and takes no further request.
+
+A ticket is valid with the runtime that issued it alone. Another runtime's handle looks the ticket up in its own table: where that table's entry stands at another generation the ticket reads `Gone` and cancels nothing, and where it stands at the same generation the ticket names that runtime's own request. A process starts one runtime, so no handle in it meets another runtime's ticket.
+
+### Cancel
+
+`cancel` returns true where this call cancelled the request. No `take` follows it: the ticket reads `Gone`.
+
+- "A cancel gives up interest in a request; it reserves no place for a replacement at the peer, and a fresh get can read pressure while the owner still drains the cancelled one."
+- A successful cancel discards this ticket's answer and does not confirm that the owner stopped the put; the cancelled put may still publish or have published; a service that must learn the outcome keeps the ticket to its deadline and does not cancel; there is no final take behind a discard, also where the owner answers; the count of late results rises when a cancelled put's answer arrives, which is no fault.
+- The polling thread acts on the cancel in its next turn. A cancelled get or invalidate ends there; an invalidate that was sent may have applied. A put the engine has not admitted never starts. For a put the engine holds, the engine sends a PUT CANCEL only where it has not settled the put and a send call was offered a frame of it, and the put then ends inside the engine as the owner's reply settles it, or unsettled.
+
+## Completions
+
+`Taken::Done(Completion)` hands the caller the request's one completion. It holds its entry, and for a complete get the entry's buffer with the object's bytes, until it drops. Its accessors: `outcome()`, `status()`, `endpoint()`, `bytes()`, `metadata_len()`, `body_len()`, `allocation()`, `intended_us()`, `attempted_us()`, `admitted_us()`, `decided_us()`, `end_us()`.
+
+### Outcomes
+
+| No. | Outcome | Of | Written when | The caller knows |
+| --- | --- | --- | --- | --- |
+| 1 | `Complete` | get | Every fragment arrived whole | The bytes, both lengths, and the allocation where the driver observed it |
+| 2 | `Missing` | get | The owner holds no live object for the key | No object. A miss elects no reader of the origin |
+| 3 | `Published` | put | The owner published this attempt | Published |
+| 4 | `Acknowledged` | invalidate | The INVALIDATED that names the request, its key and its interval, under its session | Applied at the cache |
+| 5 | `NotStarted` | put | No send call was offered a frame of it | Not published |
+| 6 | `Failed` | all | Get: the engine's failure with its status, any copied prefix discarded. Put: the owner settled that this attempt did not publish. Invalidate: sent and still pending in the turn in which the driver sees a later session become active | Get: no byte. Put: not published. Invalidate: it may have applied |
+| 7 | `Pressure` | get | The owner refused under pressure before the engine handed out any byte | Refused; a fresh get may be submitted later |
+| 8 | `Unknown` | put | A frame may have reached the owner, and no reply settled the attempt | It may be published; the runtime never sends it again |
+| 9 | `OwnerUnavailable` | all | The engine's admission refused it unsent: no session, or no route that admits the session's tenure | No send call reported a frame of it taken |
+| 10 | `Expired` | all | The deadline, ahead of any published engine result | Get: no byte. Put, invalidate: it may have applied |
+| 11 | `Cancelled` | get, invalidate | The driver's ending of a cancelled get or invalidate | The handle's `cancel` discards the answer, so no completion read through a handle carries it. A cancelled put ends in a put's outcome |
+| 12 | `Stopped` | all | The stop, for a request that had no terminal | A put the engine admitted, or whose admission is not known, may be published; an invalidate may have applied |
+| 13 | reserved | | The number is kept for a containment | |
+
+An object with no byte is a hit: it ends `Complete` with zero bytes, both lengths zero and no allocation, and never `Missing`. A partial get gives no byte.
+
+For an invalidate, `OwnerUnavailable` says less than unsent where a transport reports no datagram taken for a post it may have placed: an INVALIDATE the driver offered before may have reached the owner.
+
+Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` and status 3 is `Contended`. Outcome 7 is `Pressure` and status 7 is `RequestPressure`. Outcome 9 `OwnerUnavailable` says nothing was sent, and status 19 `OwnerUnavailable` is a reason of a failed request. Outcome 10 `Expired` is the caller's deadline, and status 2 `Expired` is an object whose life has passed.
+
+### Status and endpoint
+
+`status()` is `Option<u16>` and `endpoint()` is `Option<u32>`. `take` and `wait` pass both through as the driver's terminal gives them.
+
+- "the status is the engine's retained reason, which can be local; the endpoint names a retained deciding peer, and its absence does not mean silence."
+- "a status is the engine's retained reason and can be local, as on a failed get with no endpoint, and a failed put's status is the owner's."
+- Only a get that ends `Pressure` or `Failed` and a put that ends `Failed` carry a status. A `Missing` get carries none, whichever status the owner gave. An `Unknown` put carries neither a status nor an endpoint, also where the owner's own reply said it could not tell, and its publication is unresolved.
+- Absence is `None` and never the number 0. It means that the driver did not observe the fact, never that the owner gave no status or sent no reply. A reader infers nothing from an absent endpoint.
+- The endpoint is present where a reply of the owner decided the request: a `Complete` or `Missing` get, a `Pressure` get, a get the owner's own error failed, a `Published` or `Failed` put, an `Acknowledged` invalidate. It is absent where the deadline, a cancel, an admission refusal, the stop or the engine itself decided: a spent retry ladder, an ended session, a route that stopped admitting the session, an object above the get's caps.
+
+| Status | Name | Where this guide names it |
+| --- | --- | --- |
+| 1, 2 | `Missing`, `Expired` | A get ends `Missing` under either; a put whose life passed before its publication ends `Failed` with 2 |
+| 3 | `Contended` | A failed put; a get refused under pressure |
+| 5 | `ObjectPressure` | A failed put; a get refused under pressure |
+| 7 | `RequestPressure` | A failed put; a get refused under pressure |
+| 11 | `TooLarge` | A get whose object is above the caps |
+| 17, 18 | `TimedOut`, `Cancelled` | 17: a get the owner ended at its own longest wait. Both: the statuses a settled give-up of a put can carry, which is stated ahead of its code |
+| 19 | `OwnerUnavailable` | A get whose retry ladder ran out unanswered |
+| 20 | `SessionMismatch` | A get whose session ended |
+| 22 | `CounterExhausted` | The owner's status for a retired wire identity |
+| 26 | `PermissionDenied` | A put by a principal that may not change |
+| 27 | `AttemptExhausted` | A put on an index shard whose fill serials are spent |
+
+### Instants
+
+| Accessor | What it gives |
+| --- | --- |
+| `intended_us()` | The caller's own instant, as the submit gave it |
+| `attempted_us()` | The entry of the submitting call, for a put its `lend`'s |
+| `admitted_us()` | `Option<u64>`: the time of the turn whose engine call admitted the request |
+| `decided_us()` | The time of the deciding turn, or the clock read of the `wait`, the `take` or the stop that wrote the terminal; never the deadline |
+| `end_us()` | The clock read behind the deciding turn; equal to `decided_us()` where a `wait`, a `take` or the stop wrote the terminal |
+
+- Where present, `attempted_us <= admitted_us <= decided_us <= end_us`. `intended_us` stands in no order.
+- A terminal is written once, under the lock, by whoever comes first, and it stays: the polling thread at the end of the deciding turn; a `wait` or a `take` at or after the deadline; the stop. The last two stamp both instants with their own clock read. A later engine result is dropped and counted in `late_results`.
+- "Where present, `admitted_us` is the time the client's engine admitted the request: not its first send, not the owner's admission and not the start of device work. Absent means unknown, never that there was none." It is absent where the terminal came ahead of the polling thread's publication of the admission, and also where the engine never admitted the request.
+- A request still in its entry at its deadline never starts. A put the owner settled is decided in the turn that reads the owner's result; an `Unknown` put in the local turn that finds its retries spent or its session ended.
+
+### Buffers and copies
+
+- Each entry owns one heap buffer of the metadata cap plus the body cap, allocated at the start. No request allocates, and no engine lease leaves the polling thread.
+- A buffer moves with its request: it stands in its entry, with a `Lent`, with the polling thread, or in a `Completion`. No call copies an object byte under the lock. A dropped `Lent` and a dropped `Completion` each return their entry once, in their drop.
+- A get costs one copy: the polling thread copies each fragment from its receive box into the entry's buffer, and `bytes()` reads that buffer in place, metadata then body.
+- Only a written prefix of the entry's one preallocated buffer may be published. A put costs one copy through the `Lent`'s write call, two where the caller's bytes stand elsewhere. The polling thread then copies each fragment from the entry's buffer into a source slot that the device reads.
+- A completion gives what the wire carries, under the engine's names, with three exceptions: the allocation of an object with no byte, which the driver does not observe; the status of a `Missing` get; and the status and the endpoint of an `Unknown` put.
+
+### Timely hits
+
+"A `Complete` stays readable once. A service counts a timely hit only where the caller took exact bytes ahead of the request's original deadline; a completion decided in time and taken late is none."
+
+## Gets
+
+A completed get gives the object's bytes and both lengths, and the manifest's allocation where the driver observed it. It gives neither the object's cache version nor how long the owner will still serve it: a get reports no remaining life and returns no token of the source's view. A service that keeps the bytes sets its own bound on their reuse.
+
+### `Missing`
+
+- `Missing` returns no object and elects no reader of the origin; a caller that reads its origin coordinates those reads itself ([A service's own reads of the origin](#a-services-own-reads-of-the-origin)).
+- A get that finds a fill of the key whose upload is granted and ready, or a publication of the key that is still mapped, joins it and is no miss. So "elects no reader" speaks of a get ahead of any such fill.
+- What may happen: two gets of one key ahead of any fill may each get a ticket and each end `Missing`; where the local table is full, a get is refused as `Busy` instead.
+- "A get may read a live incumbent, miss on one that has expired but is still mapped, or join a fill once absence is proved; `Missing` does not say that nobody is refreshing the key."
+- "Joining shares a producer, not its bytes, its device read or its success: each joined reader makes its own read under its own deadline and caps. A service that wants one cache read for several callers groups them before the get and hands out the bytes, not the ticket, which is taken once."
+- "A miss must fund the scan of its shard's whole fill table and the join beside its own work; where the budget does not, no get can join a fill, and raising the follower caps changes nothing." The budget is the owner's work allowance for one lookup.
+
+### `Pressure`
+
+- "a get can end in pressure with its owner's status while the session is healthy; the caller may submit a fresh get later". Pressure on a get is a specified result and no guaranteed depth.
+- A session's negotiated slots cap what is sent. They are no credits of the owner's share for one peer, and records that still drain count against that share.
+- Outcome 7 belongs only to a get that the owner refuses under pressure before the engine hands out any byte, never to a put. A get refused behind copied fragments ends `Failed` with that status and gives no byte.
+
+### A get that ends `Failed`
+
+A failed get returns no bytes. Its status is the engine's retained reason, and its endpoint is present only where the owner's own error decided it.
+
+- A get that was sent can end `Failed` with status 19 (`OwnerUnavailable`) or status 20 (`SessionMismatch`) ahead of its deadline while its owner lives. In the first case the get's retries were spent, as they can be behind another peer's open fill of the key. In the second a new session replaced the one the get went out on, the session's send sequence was spent, or the route stopped admitting its tenure. A service treats either as a miss and reads neither status as the owner's health.
+- **The retry ladder** is the time after which an owner counts as silent. The client sends the GET, waits `fetch.retry_us`, and resends at most `fetch.attempts` times; each wait is double the one before, for the first 3 doublings (`RETRY_DOUBLINGS`). A START, a DATA fragment the window holds or a grant advance restarts the count. A full ladder with no such progress, the wait behind the last resend included, ends the get `Failed` with status 19 and no endpoint.
+- An object above `metadata_cap` or `body_cap` ends the get `Failed` with status 11 (`TooLarge`) and no endpoint.
+
+**A get parked behind a fill, stated ahead of its code.** The rules below are the contract's. In this engine the owner sends no answer to the resent GET frames of a parked get, so a parked get can spend its ladder as the first bullet above says, and `start` passes `fetch.retry_us` and `fetch.attempts` to the engine with no check of their own.
+
+- A get can park only behind an already open fill of the same key. On absence, an owner with joins off answers `Missing` at once. Until it ends, a parked get holds its entry, its session slot, one request place in the owner's share for that peer and one follower place.
+- At the fill's end the get reads the object (`Complete` with the bytes on success), receives the producer's failure with its status, or ends `Missing`. Parking does not promise publication.
+- At the owner's longest wait, counted from admission, the get ends `Failed` with the owner's timed-out status (17) and its endpoint. A still-pending get ends `Expired` at the caller's deadline, is discarded unread on the caller's cancel, or ends `Failed` if its session ends.
+- While the follower is live, the owner answers each GET frame it takes for that request, first or duplicate, at most once and never on a timer. A delivered, authenticated answer for that request, key and session resets only this get's count of unanswered resends. It does not shorten the next resend interval or extend either wait bound.
+- Only a full ladder with no such answer ends the parked get `Failed` with the status of an owner that does not answer (19) and no endpoint. The ladder includes the wait after the last resend. So the ladder says that an owner is silent, apart from how long a parked get waits.
+- A parked wait is bound by the caller's deadline, by the owner's longest wait, and by the owner's three follower caps: the total, the count for one peer and the count for one fill. The client's two ladder values are `fetch.retry_us` and `fetch.attempts`.
+
+## Puts
+
+The engine begins each put with the owner once. Neither the driver nor the handle sends a put again by itself; the engine's resends of frames inside one upload are another thing.
+
+### A put's life
+
+`ttl_ms` is the object's life. Every positive life is accepted, and a life of zero alone is refused, as `Invalid`. A put's life counts from the owner's reservation, not from the call or the lend:
+
+- "the end is the owner's storage-clock sample at the first accepted PREPARE plus the life, rounded down to a whole second, so the life is a ceiling from that sample, the object can end up to one second sooner, and a life under one second may have no instant at which it can be published."
+- A put with a positive life may end `Failed` with the owner's status 2 (`Expired`): its life had passed, and the object was not published. That is apart from the caller's expiry, outcome 10, behind which the object may be published. The first holds "only where the owner's reply writes the terminal; a deadline, a cancel or a stop that comes first writes its own."
+- "The words promise no ceiling counted from the call or the lend and state no bound on the excess beyond this: it lies within the put's deadline."
+
+### How a put ends
+
+A put ends `Published` or `Failed` where the owner's result settles it ahead of the deadline, `NotStarted` where no send call was offered a frame of it, `Unknown` where a frame may have reached the owner and no reply settled it, `Expired` at its deadline, `OwnerUnavailable` where admission refused it unsent, and `Stopped` at the stop. `NotStarted` still means the runtime offered no frame of the put to a send call. No outcome name, number or reserved value changes.
+
+In this engine, an upload that has offered a frame can spend its retries and report `Unknown` without asking the owner for settlement.
+
+**Stated ahead of its code.** A later change of the engine seeks settlement of that same put within the caller's deadline, before it reports `Unknown`. It starts no fresh write to settle the old one, and no fixed round-trip bound holds for settlement. With that change, if settlement runs out unanswered before the deadline, the put ends `Unknown` in that turn, not `Failed` or `NotStarted`. If a timely reply confirms that the runtime's PUT CANCEL ended the live put, `Failed` carries the owner's status and endpoint. PUT CANCEL allows `TimedOut` (17) or `Cancelled` (18); there the status describes the runtime's give-up, not a cancel by the caller. The engine's settlement does not discard the caller's ticket. None of this is the behaviour of the engine this runtime turns.
+
+### A put that ends `Failed`
+
+"`Failed` means the owner settled that this attempt did not publish. The completion carries the deciding endpoint and the owner's wire status. The status names the refusal class. A caller may submit a fresh PUT later, but that is a new write. The status alone does not say to retry or predict when, if ever, a new PUT will succeed."
+
+- "Did not publish" belongs to a put alone. A failed get returns no bytes. A failed invalidate may have applied.
+- Not every refusal the owner sends ends `Failed`. The driver returns `Failed` for a put only if it reads the result of a matching, conclusive PUT ERROR before the deadline. If the deadline wins while the engine holds the refusal, the driver returns `Expired` and counts the late result. A lost reply can leave the put `Unknown` or `Expired`.
+- Local pressure when the driver offers a put to the engine leaves it waiting in its entry without a completion. When the owner's `RequestPressure` reply decides the put, the driver returns `Failed` with status 7. Outcome 7 (`Pressure`) is never a put's.
+
+| Wire status | Examples of causes with that status |
+| --- | --- |
+| 3 `Contended` | A busy gate, a spent work budget, a volume starting up, a superseded attempt, an invalidate covering the version, or a saturated coverage page that excludes every version of the key |
+| 5 `ObjectPressure` | A suffix log that refuses publication, a full key chain, or a terminal shard |
+
+- These are examples and no diagnosis. Each number groups causes a fresh put can clear with causes it cannot, and the number does not tell the caller which it faces.
+- The service bounds fresh puts by count or time. On status 3 it uses a version above those invalidated for the key and pauses between tries. If those tries reach the bound, it stops putting the key, serves from origin, and counts and reports the refusal.
+- The service orders each fresh put for the key, a retry included, with the writes from all its writers. Neither the driver nor the handle keeps a refused BEGIN for another offer or resubmits a put on its own.
+- Status 26 (`PermissionDenied`) is the owner's status for a principal that may not change objects ([Permission](#permission-to-change-is-not-session-health)).
+- Status 27 (`AttemptExhausted`) is about a storage index shard, not about the named key. Once it comes, no key that the owner places on that index shard can start a new fill in that storage instance. Gets and invalidates still work.
+
+### `Unknown` and `Expired`
+
+> A frame may have reached the owner. The attempt may still be held; it may have published. This outcome confirms neither publication nor its absence. The runtime will not start the write again.
+
+> The owner may still hold this attempt. A fresh put can fail on the peer's share or on the key; it is not a query of the first put.
+
+- When the upload retry budget is shorter than a placement or priming wait, a put can end `Unknown` with a live owner. This can happen on a lossless link. `Unknown` does not prove that the owner is dead. `Expired` on a put says nothing of what its owner settled.
+- A nonempty put can end `Unknown` even if the client never sent all the fragments the owner needs to publish it. A prepared empty put can publish without DATA.
+- `Unknown` carries no status or endpoint, even when the owner answers that it has no evidence of the outcome.
+- Do not read `Unknown` as permission to retry blindly. The service orders a fresh put with the key's other writers. A get completion carries no cache version, so a get does not tell which write it read.
+- "This attempt may have published; the runtime never restarts it, and a new submit is a new write, not a receipt lookup or conditional replace."
+
+### A new submit is a new write
+
+"a new submit is a new write and no conditional replace; a service orders its fills across its writers; only a receipt that names a request acknowledges it, so a service shares one logical purge before it submits." These sentences say what may happen, not what must.
+
+A service that replaces an object submits the invalidate that covers the older versions before the newer fill: a later invalidate removes by key, whatever version stands.
+
+### Versions
+
+Writers and invalidators of a key share its versions, counted from 1. Version 0 stays an accepted input.
+
+- A put at version 0 is refused with status 3 once any interval of the key is held, acknowledged or not.
+- A put at a nonzero version is refused with status 3 while an interval holds that version.
+- A saturated coverage page refuses every version of the key.
+- Status 3 alone is no instruction to retry.
+
+One example, in order, on one key:
+
+| Step | Call | Ends |
+| --- | --- | --- |
+| 1 | `invalidate(key, 5, 5, ..)` | `Acknowledged` |
+| 2 | a put at version 0 | `Failed`, status 3 |
+| 3 | a put at version 6 | `Published` |
+
+Step 2 is a fenced zero and no local refusal. The put got a ticket and a completion with the owner's status and endpoint: the held interval excludes version 0. A local refusal is a `Refused` with a cause and no ticket. Nothing in step 2 says to put version 0 again; the service chose a version above the invalidated one for step 3.
+
+## Invalidates
+
+`invalidate(key, low, high, ..)` asks the owner to invalidate the key's versions `low..=high`. The engine sends each INVALIDATE once, and neither the driver nor the handle sends one again. Two invalidates of one key and interval leave one behind the other, each in the turn that ends the one before it.
+
+### What an invalidate removes and fences
+
+- A newly held invalidate removes the key's current object whatever its version and ends the key's fill in flight; `low..=high` is the interval it fences from then on. One whose key and interval match an invalidate still held removes nothing anew; an error removes nothing; a read already holding the object finishes with it.
+- Rely on the fence for the interval, not on removal outside it. Ending the fill revokes its right to publish; the owner need not destroy the fill at that instant. The hold fences the interval in this tenure; submitting an invalidate alone does not make the fence durable.
+- When the owner's reply for the revocation decides the put, the put ends `Failed` with status 3 (`Contended`). A service may put a version outside the interval again as a new write, with no promise that every such version can refill. Other intervals can still exclude that version. Any held interval for the key excludes version 0. If the key's coverage page saturates, it excludes every version of the key. An invalidate is no receipt for a prior put.
+
+### Receipts
+
+- `Acknowledged` is written only on the INVALIDATED that names the request. The named receipt confirms that the invalidate was applied at the cache. It does not cancel a read of the origin that the service itself has in flight, and it does not fence bytes that the service hands from such a read to its own callers.
+- Only `Acknowledged` tells the caller that the owner applied the invalidate. A timeout does not prove that the owner did not apply it. For a sent invalidate that ends `Failed`, `Expired` or by a cancel, no status tells the caller whether it took effect: read each as "may have applied".
+- "Only a receipt naming this request acknowledges it; an identical same-session call can expire despite coverage, and a fresh call can evict an uncovered refill."
+- An invalidate whose session was replaced ends `Failed`, in the turn in which the driver sees the later session become active. An invalidate whose session ended with no later session active by its deadline ends `Expired` there.
+- Which of the three endings a sent invalidate gets rests on one premise: the engine takes no CHALLENGE that echoes a CONFIRM, which rests on an owner that answers a CONFIRM with a READY alone and on a client boot nonce that no earlier client bore. Where the premise fails, one receive batch can hide an activation from the request driver. Its session generation then stays one below the engine's count, and an invalidate sent earlier ends `Failed` one activation late, or `Expired`, or by its cancel. None of the three endings has a meaning the other two lack on whether the invalidate applied.
+
+### Permission to change is not session health
+
+A principal that may read and may not change gets its put ended `Failed` with status 26 (`PermissionDenied`), the owner's status for a denied change. Its invalidate ends `Expired` with no status, since the owner drops it unanswered. A service checks the principal's grant for puts and invalidates at each endpoint, apart from its credentials, its session and its route.
+
+### A service that only invalidates
+
+Suppose the owner restarts in place, the route still admits the old session's tenure, and the client has admitted no get or put since the restart.
+
+> An expired purge may have applied; expiry proves neither that it did nor that it did not. While the old session is still up locally and the route is unchanged, another invalidate alone need not reconnect.
+
+The new owner drops an INVALIDATE of the old session without applying it. The contract promises no recovery to a service that only purges. This runtime opens a session from idle alone ([Which session policy this runtime has](#which-session-policy-this-runtime-has)), so here neither a further invalidate nor a get opens a session again; the `Handle` has no call that does, and a process starts one runtime. The remedy by a get of the purge's own key belongs to the hosted session policy, which is stated ahead of its code, and is left out of this guide until that policy's own case over the link shows the limit.
+
+## A service's own reads of the origin
+
+The client elects no reader of the origin. A loan is no claim on a key, a miss elects no reader, and the receipt of an invalidate does not reach a read of the origin that the service itself has in flight. What a service may rely on is the fence, and a grouping rule of its own.
+
+**The fence.** The owner holds a put's version against the invalidates' coverage, at the put's begin and again at its publication. That is the fence a hosted service has. It is not the engine's rule that an origin read starts behind the grant, which a loan cannot give. So a service names the version of a read from its ordered view of the source before it reads, takes bytes and version from one snapshot, and lets its versions follow its source's order across every writer and invalidator of the key. Version 0 is refused while an interval of the key is held, and a get returns no token of the source's view.
+
+**The grouping rule.** A service may read independently. Where it shares work:
+
+- It groups origin reads by the key and an ordered view of the source, never by the key alone or by a ticket's generation.
+- The new group starts with the source's change, no later than the submit of the invalidate that reports it and never as late as its receipt. A caller admitted behind the change joins no group that started before it.
+- A late old result finishes its own group and neither satisfies nor overwrites the new one. No old read or its bytes is relabelled as current.
+- A put of the old read that ends `Failed` with status 3 is the fence at work and no instruction to try again.
+- A service that cannot observe its source's changes gets no read-after-update from this rule.
+
+Nothing in the client orders two runtimes: grouping across processes is the service's, or it accepts the duplicate reads.
+
+What may happen, and no predicted history: two gets of one key ahead of any fill may each get a ticket and each end `Missing`; a get that finds a ready fill or a still-mapped publication of the key joins it; a full local table refuses as `Busy`.
+
+## Sessions and recovery
+
+### Which session policy this runtime has
+
+The request driver opens a session on its own only from `SessionState::Idle`: its first turn sends the HELLO, and `start` waits for no answer. A caller of the driver can start a fresh opening with `Driver::open_session`; the `Handle` has no call for it. An opening that spends its resends ends failed, and with no session active a request then ends `OwnerUnavailable`. A late CHALLENGE still reopens that handshake.
+
+The READY that replaces a session ends what the session before it held unsettled: its gets end `Failed` with status 20, its puts end `Unknown`, or `NotStarted` where no frame of one was offered, and its sent invalidates end `Failed`. The driver counts the activations it saw (`Driver::session_generation`), under the premise stated under [Receipts](#receipts).
+
+**Stated ahead of its code.** The hosted session policy opens again with backoff after an opening ends failed, and on silence, on a lost session and on a route that stopped admitting the tenure. Its two configuration values, the backoff ceiling and the silence floor, are no fields of this `Config`. This runtime has no reopen loop, and none of the policy's triggers is this driver's. Every opening the policy calls for uses the base flow in both directions. Under its per-peer silence rule, a dead flow does not register as silence while another flow from that peer delivers datagrams.
+
+### Recovery in place depends on the base flow
+
+On the native transport, the base flow in each direction runs from the sender's base port (source offset 0) to the peer's base port.
+
+- Every opening uses that flow in both directions: HELLO and CONFIRM from the client, CHALLENGE and READY from the owner. An ordinary INVALIDATE and its INVALIDATED receipt use the same base flow in their respective directions. "Ordinary" means request numbers 1 through 2^48 − 1, inclusive.
+- Loss of the base flow in either direction prevents a new session for as long as the loss lasts, whether at the initial start or on an owner restart in place. An existing active session can still serve while its route admits it.
+- For an ordinary invalidate, INVALIDATED and a replacing READY travel on one flow, which preserves the owner's send order when both are delivered. That order is the ground of an acknowledgment's precision: a receipt from a replaced session cannot acknowledge the invalidate.
+- After its predecessor retires, a fresh serial GET takes the lowest free wire slot for the peer at admission. That can be the slot its predecessor just released. A GET sent in a datagram of its own uses the outbound flow of that slot's flow pair. The first 64 DATA fragments of the reply, by fragment index, use the return flow for the GET's own wire slot. A packed GET leaves on the flow of its datagram's first frame. Each later stripe of the reply leaves one flow further, wrapping within the owner's source-port range.
+- If the preceding GET has not retired, a fresh GET to that peer can be admitted only on another free slot. The owner can refuse a fresh GET whose wire slot it still binds.
+- The evidence for the lab pair includes neither a run nor a provider statement showing that one of its flows can fail while the others carry traffic. The contract promises neither recovery over another flow nor a retry on another slot or flow.
+
+## Counters
+
+`Handle::counters()` returns an owned snapshot. The table's part is read at the call; the engine's part is as the last finished turn of the polling thread left it. The counters stay readable behind a stop.
+
+| Field | What it counts |
+| --- | --- |
+| `fetch: Option<FetchReport>` | The engine's fetch counters over the client's life; absent until a turn has finished |
+| `refusals: Option<AdmissionRefusals>` | The engine's refusals of a get at admission, by cause: `no_session`, `receive_pressure`, `request_pressure`, `unrouted`; absent until a turn has finished |
+| `entries_in_use: u32` | Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return |
+| `busy: u64` | Calls refused `Busy` |
+| `late_results: u64` | Results dropped behind a terminal: a result the polling thread published behind a caller's expiry, a cancel or the stop, and the driver's own count as of the last finished turn |
+
+- "The snapshot sums the engine's reports over all clients. Each admission-refusal field counts refused offers of a get for that cause, repeat offers of one waiting get among them; it counts neither requests nor callers, nor `Busy` calls that got no ticket, lost packets or the peer's refusals." This runtime runs one client, so the sum is that client's report.
+- A dropped result that reads `Expired`, `Cancelled`, `NotStarted` or `OwnerUnavailable` is not counted late: it carries no result of the owner. A cancelled put's answer counts when it arrives, which is no fault. The count says of no request whether it took effect.
+- The snapshot holds no row for a peer, no report of the native transport, no key epoch and no count of decided rekeys.
+
+### What the native transport's report counts
+
+The native transport keeps a report of its own, `BurstReport` (`crates/kestrike/src/native/burst.rs`), which this snapshot does not carry. Of its counts:
+
+- `sources` counts datagrams built to send, by this host's source-port offset, before device acceptance.
+- `received` is one total of the datagrams the port returns, before validation.
+- `dropped` counts drops by reason.
+- No count is by the peer's source-port offset, so the report shows neither a quiet peer offset nor delivery on a particular peer offset.
