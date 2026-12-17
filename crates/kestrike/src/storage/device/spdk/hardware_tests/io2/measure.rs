@@ -307,7 +307,7 @@ pub(super) fn retired_earlier(
     (whole, ended)
 }
 
-/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links nested one in another, or by where the path leads through links. Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved, and so is a path with a level that cannot be read for another reason than a missing entry: the check holds what it cannot read as taken. The cell's own check of the inputs reserves the names its run writes, and this name is none of them. The check compares paths and not directories, so an input reached through a second mount of the state directory passes it; a cell's host mounts the state directory once.
+/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links nested one in another, or by where the path leads through links. Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved, and so is a path with a level that cannot be read for another reason than a missing entry: the check holds what it cannot read as taken. The cell's own check of the inputs reserves the names its run writes, and this name is none of them. The check compares paths and not directories, so an input that reaches the entry at the name by another spelling passes it: through a second mount of the state directory, by a name the directory folds onto this one, or as a hard link. A run compares each input with the entries at its names by their numbers ahead of the retirement ([`aliased_input`]).
 pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     fn missing(error: &std::io::Error) -> bool {
         use std::io::ErrorKind::{NotADirectory, NotFound};
@@ -410,6 +410,38 @@ pub(super) fn colliding_input(
             .then_some(*name)
     };
     given(targets.as_ref(), inputs).iter().find_map(taken)
+}
+
+/// The variable of the first input that is, by its device and inode numbers, the entry at a name the run retires or stages in `held`, the held form of the admitted directory: the record's, the samples' and the capture samples' names, each also with the suffix `.tmp` of its staging file. The two checks by path ([`reserved_input`], [`colliding_input`]) compare spellings, so an input that reaches such an entry by another spelling passes both, and the retirement would then remove it as an earlier run's output. Here an input is read where its path leads and at the path itself, and each entry at its name with no link followed, so an input reached through a second mount of the state directory or by a name the directory folds onto the entry's is refused, and so is a hard link of the entry, which is a safe refusal. A run makes the comparison under the admission's lock, ahead of the retirement, so it reads the entries the retirement is about to remove; an entry that takes a name behind the comparison is not seen by it. An input with nothing at its path has no numbers and passes, as another file does; an input that cannot be read for another reason is held as taken, and a name that cannot be read refuses the run by the state's variable. The targets path is read from `var`, as [`reserved_input`] reads it.
+pub(super) fn aliased_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    held: &Path,
+) -> Option<&'static str> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    use std::os::unix::fs::MetadataExt;
+    let numbers = |entry: &std::fs::Metadata| (entry.dev(), entry.ino());
+    let mut named = Vec::new();
+    for name in [record::RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        for entry in [held.join(name), held.join(format!("{name}.tmp"))] {
+            match std::fs::symlink_metadata(entry) {
+                Ok(entry) => named.push(numbers(&entry)),
+                Err(error) if error.kind() == NotFound => {}
+                Err(_) => return Some("KESTRIKE_CELL_STATE"),
+            }
+        }
+    }
+    let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
+    let aliased = |(name, path): &(&'static str, Option<&PathBuf>)| {
+        let path = (*path)?;
+        let reads = [std::fs::metadata(path), std::fs::symlink_metadata(path)];
+        let taken = reads.iter().any(|read| match read {
+            Ok(input) => named.contains(&numbers(input)),
+            Err(error) => !matches!(error.kind(), NotFound | NotADirectory),
+        });
+        taken.then_some(*name)
+    };
+    given(targets.as_ref(), inputs).iter().find_map(aliased)
 }
 
 /// The refusal of a run whose identity record, read in the directory its owner lock holds, is not the run's own.
@@ -1002,6 +1034,10 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     };
     // The inputs are held against the admitted directory once more behind the admission, ahead of the retirement of an earlier run's files.
     if let Some(name) = held_input(var, &inputs, &lock) {
+        return usage(name);
+    }
+    // Those checks compare paths. Still under the admission's lock, each input is held by its numbers against the entries at the names the run retires or stages in the admitted directory.
+    if let Some(name) = aliased_input(var, &inputs, &binding::held_state(&lock)) {
         return usage(name);
     }
     // The run's identity line, which the admission held the locked directory to; the final lock is held to it again.

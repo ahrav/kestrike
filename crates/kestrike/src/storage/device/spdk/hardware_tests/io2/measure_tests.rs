@@ -991,6 +991,89 @@ fn an_input_at_a_name_the_cell_s_run_writes_in_the_held_directory_is_refused() {
     );
 }
 
+/// The checks of an input by its path compare spellings, and the retirement acts on the directory's entries. So ahead of the retirement each input is held by its device and inode numbers against the entries at the names the run retires or stages in the admitted directory: the record's, the samples' and the capture samples', each also with the suffix of its staging file. An input that is a hard link of the entry at such a name, which both checks by path pass since it is spelled outside the state directory, is refused by its variable's name, each of the six variables by its own, and the entry stays as it stands. An input that is another file is admitted, with an earlier run's file at each of those names and with none, and so is an input with nothing at its path. A name that cannot be read refuses the run by the state's variable.
+#[test]
+fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_its_variable() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::aliased_input;
+    let (state, outside) = (Dir::new(), Dir::new());
+    let own = |name: &str| {
+        let path = outside.path().join(name);
+        std::fs::write(&path, format!("the operator's {name}\n")).unwrap();
+        path
+    };
+    let given = Inputs {
+        state: state.path().to_owned(),
+        wc_manifest: own("wc-manifest"),
+        workload: own("workload.json"),
+        tools: own("tools"),
+        top: own("top"),
+        shape: Some(own("shape")),
+        ..inputs(state.path(), false)
+    };
+    let targets = own("targets.json");
+    let var =
+        |name: &str| (name == "KESTRIKE_CELL_TARGETS").then(|| targets.clone().into_os_string());
+    let by_path = || reserved_input(&var, &given).or_else(|| colliding_input(&var, &given));
+    let held = state.path();
+    assert_eq!(
+        aliased_input(&var, &given, held),
+        None,
+        "an empty directory"
+    );
+    let rows: [(&str, &Path); 6] = [
+        ("KESTRIKE_CELL_WC_MANIFEST", &given.wc_manifest),
+        ("KESTRIKE_CELL_WORKLOAD", &given.workload),
+        ("KESTRIKE_CELL_TOOLS", &given.tools),
+        ("KESTRIKE_CELL_TOP", &given.top),
+        ("KESTRIKE_CELL_TARGETS", &targets),
+        ("KESTRIKE_CELL_SHAPE", given.shape.as_deref().unwrap()),
+    ];
+    let names = [RECORD, SAMPLES, CAPTURE_SAMPLES];
+    let staged = names.map(|name| format!("{name}.tmp"));
+    let mut refusals = 0;
+    for (at, name) in names
+        .into_iter()
+        .chain(staged.iter().map(String::as_str))
+        .enumerate()
+    {
+        let entry = held.join(name);
+        std::fs::write(&entry, "an earlier run's\n").unwrap();
+        assert_eq!(
+            aliased_input(&var, &given, held),
+            None,
+            "another file: {name}"
+        );
+        std::fs::remove_file(&entry).unwrap();
+        let (variable, input) = rows[at];
+        std::fs::hard_link(input, &entry).unwrap();
+        let before = entries(held);
+        assert_eq!(by_path(), None, "premise: both checks by path pass: {name}");
+        assert_eq!(aliased_input(&var, &given, held), Some(variable), "{name}");
+        assert_eq!(entries(held), before, "the entry stays: {name}");
+        std::fs::remove_file(&entry).unwrap();
+        refusals += 1;
+    }
+    assert_eq!(refusals, 6, "each name, and each variable by its own");
+
+    let missing = Inputs {
+        workload: outside.path().join("no-file"),
+        ..given.clone()
+    };
+    std::fs::write(held.join(RECORD), "an earlier run's\n").unwrap();
+    assert_eq!(
+        aliased_input(&var, &missing, held),
+        None,
+        "nothing at the path"
+    );
+    let unread = outside.path().join("workload.json").join("below-a-file");
+    assert_eq!(
+        aliased_input(&var, &given, &unread),
+        Some("KESTRIKE_CELL_STATE"),
+        "a name that cannot be read"
+    );
+}
+
 /// An admitted run removes the capture samples an earlier run left, and leaves an entry at the name that is no regular file where it stands, refusing the run by the name.
 #[test]
 fn an_earlier_run_s_capture_samples_are_removed_and_another_entry_at_the_name_refuses() {
@@ -1557,7 +1640,7 @@ fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone
     );
 }
 
-/// The driver holds its inputs against the admitted directory inside the admission's probe and once more ahead of the retirement of an earlier run's files, by its source: the probe handed to the one admission is [`probing`] over the run's inputs, a refusal it kept ends the run by the input's variable, and the check of the inputs through the admission's lock stands once behind the admission, ahead of the one call of the retirement. No device-free case can run the driver, so its text is held.
+/// The driver holds its inputs against the admitted directory inside the admission's probe and once more ahead of the retirement of an earlier run's files, by its source: the probe handed to the one admission is [`probing`] over the run's inputs, a refusal it kept ends the run by the input's variable, and the check of the inputs through the admission's lock stands once behind the admission, with the comparison of the inputs' numbers behind it, each ahead of the one call of the retirement. No device-free case can run the driver, so its text is held.
 #[test]
 fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retirement() {
     let source = include_str!("measure.rs");
@@ -1566,14 +1649,15 @@ fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retiremen
     let probed = "let probe = probing(var, &inputs, &held_refused, |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let entry = entered(&inputs.base(), 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
     let check =
         "if let Some(name) = held_input(var, &inputs, &lock) {\n        return usage(name);\n    }";
+    let numbers = "if let Some(name) = aliased_input(var, &inputs, &binding::held_state(&lock)) {\n        return usage(name);\n    }";
     let retirement = "= retired_earlier(&held, ";
-    for text in [probed, check, retirement] {
+    for text in [probed, check, numbers, retirement] {
         assert_eq!(driver.matches(text).count(), 1, "{text}");
     }
     assert_eq!(driver.matches("retired_earlier(").count(), 1);
     assert_eq!(driver.matches("entered(").count(), 1, "one admission");
     let at = |text: &str| driver.find(text).expect("counted above");
-    assert!(at(probed) < at(check) && at(check) < at(retirement));
+    assert!(at(probed) < at(check) && at(check) < at(numbers) && at(numbers) < at(retirement));
 }
 
 /// The run's inputs are held against the directory the admission's owner lock holds inside the admission's probe, ahead of every change the admission makes there. An input at the name of the cell's claim mark in the locked directory, which the cell's admission removes as a stale mark, refuses the run by its variable's name: the device is not read, the cell's admission is refused at its probe, and the input keeps its bytes, with every other entry of the directory. With no such input the probe reads the device and the run is admitted.
