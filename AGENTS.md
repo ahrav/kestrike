@@ -81,7 +81,10 @@ block device.
   A run that names its ledgers reads those alone and holds the list to no
   base, and no run reads a ledger that neither the list nor the command
   names: a change that adds a ledger adds its path to the list in the same
-  change, and the author's run for it is the one with no `--ledger`.
+  change, and the author's run for it is the one with no `--ledger`. A
+  ledger whose path a later change adds to the list enters with that change,
+  whatever file the base holds there: each of its rows reads `open` and each
+  lane-backed property `unchecked`, or the change is refused.
   `bash scripts/tool.sh verify-receipts -h` states what the two kinds of
   ledger hold. The pointer rule refuses, by name, an entry whose link to a
   record of `verification/obligations.json` does not resolve, a held status
@@ -89,7 +92,8 @@ block device.
   record file, its check at a commit the head reaches and, among its record's
   tests, a `tlc` case that the Quint runner lists as expecting `ok` with no
   mutation and no recipe (the rule reads that declaration and no run of the
-  lane), or over a case of its record that the lane withholds from credit or
+  lane), or over a case of its record that the lane withholds from credit,
+  that the Quint runner does not list or
   whose expected outcome is not the entry the lane pins for it, a
   row that reads `credited` over such a case of a `quint` record, a held
   property one of whose
