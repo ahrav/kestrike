@@ -8,8 +8,8 @@ the limit of a tenure's captures. A row restates what its cited places say and d
 promise that the places do not make.
 The cited places were read at commit `399ab7e0aeaf7f3ef0cbe5ae0a84754e452f64ac`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
-citation of one of the three resolves in the tree of that change, and every other place resolves at the commit
-above, except that a row which names the commit it was read at resolves at the commit it names.
+citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
+at the commit above, except that a row which names the commit it was read at resolves at the commit it names.
 
 A guarantee names the assumptions it rests on by their names in `docs/storage-assumptions.md`. It carries no
 class: a class belongs to the claim that a later change holds against it. Two premises that a guarantee can
@@ -499,10 +499,9 @@ the case:
 - The model's index leaves the case open. `quint/README.md`, the cross-model joins: the projection
   "leaves open whether" "a committed, unacknowledged INVALIDATE removes its entry from S".
 
-The decision reads the case as an invalidation. Two rules of the code carry parts of that reading, each for
-what it names; a checkpoint whose capture pass took a snapshot without the object, as a later pass of the
-removing tenure does, carries the removal itself; and one boundary ends the reading after a crash or a host
-loss.
+The decision reads the case as an invalidation. Fenced coverage and a whole removal record each carry what
+they name; a checkpoint that recovery loads can also reflect this removal in its start-of-pass membership.
+UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
 
 - **Left out by the fenced coverage.** A version is left out after a recovery where the recovering tenure's
   fenced coverage excludes it: by an acknowledged invalidation, or by a coverage write that committed whether
@@ -544,13 +543,12 @@ loss.
   stand in the sealed suffix and no coverage write of theirs committed
   (`crates/kestrike/src/net/owner.rs`, `Owner::drain`:
   "Entering `DrainStage::Mutations` drops the held INVALIDATEs unacknowledged").
-- **Left out by a checkpoint whose capture pass took a snapshot without the object.** An object is left out
-  as well where the recovery loads a checkpoint whose capture pass took a snapshot without the object, which
-  is so of a pass that the removing tenure starts behind the removal: that checkpoint omits the
-  object, whether or not the INVALIDATE left a coverage write or a removal record, and the decision on an
-  invalidation whose outcome is unknown holds for it (`docs/DECISIONS.md`, the decision that opens
-  "An INVALIDATE that was never acknowledged":
-  "An object is also left out where the checkpoint that the recovery loads was taken by a capture pass whose snapshot does not hold the object, which is so of a pass that the removing tenure starts behind the removal: that checkpoint omits the object, and the entry of 2026-12-15 on an invalidation whose outcome is unknown holds for it.").
+- **Left out by a checkpoint that reflects the removal.** If the checkpoint this recovery loads captured the
+  membership after this INVALIDATE removed the incarnation, with that removal reflected in its start-of-pass
+  snapshot, the load does not restore that incarnation. Neither a coverage write nor a removal record is
+  needed for that result (`docs/DECISIONS.md`, the decision of 2026-12-17 that opens
+  "After a crash or an unplanned host loss":
+  "Where the pass whose checkpoint the recovery loads captured the membership that this removal left, the entry of 2026-12-15 on an invalidation whose outcome is unknown holds for the removed incarnation at that load.").
   A capture reproduces the membership as it stood when its pass started
   (`crates/kestrike/src/storage/recovery/capture.rs`, the module's documentation:
   "One capture pass reproduces the membership as it stood at `t0`, the `insert_step` reading when the pass started, while insertions and removals continue."),
@@ -578,9 +576,16 @@ loss.
   "an unrecorded member of the snapshot makes the pass unpublishable. A recorded removal lies at or above the"
   "pass's cut, which every record after the start does, so a replay from the cut excludes the member and the"
   "pass stays publishable."). The absence of both does not establish installation.
-- **UNRECORDED-INVALIDATE.** An INVALIDATE that was never acknowledged and left neither a committed coverage
-  write nor a whole removal record is not an invalidation after a crash or a host loss: the earlier version may
-  be served again, with its exact bytes, until the client's resend is acknowledged.
+- **UNRECORDED-INVALIDATE.** After a crash or an unplanned host loss, behind a successful fence of every
+  coverage page and on an installable recovery, an INVALIDATE is not an invalidation where the owner never
+  acknowledged it, no coverage write that carries its entry committed ahead of the successor's fence, the
+  recovery reads no whole record of its removal in the suffixes from the cut, and no checkpoint the recovery
+  loads reflects that removal in its start-of-pass membership. If recovery restores the earlier binding, a
+  reader may again receive that version's exact published bytes. The checkpoint case concerns the snapshot at
+  the start of the pass, not the time its checkpoint published. Restoration from a suffix requires the record
+  that inserted the earlier binding to be whole and ahead of its suffix's first hole. The checkpoint history
+  is a source reading of the owner as test builds alone compose it, not an observed history; no attach ran.
+  Applying it to a deployed owner assumes DEPLOYED-COMPOSITION, an external assumption.
   - Consequence: a reader can see a miss in the old tenure and then the earlier bytes after the recovery. The
     owner removes the object ahead of the coverage write (`crates/kestrike/src/net/owner.rs`,
     `Owner::invalidate_interval`: it "removes `key`'s object and revokes its current attempt" and
@@ -670,9 +675,9 @@ loss.
       an unread block, or a record still open at its suffix's end, which is damage
       (`crates/kestrike/src/storage/recovery/mod.rs`, row `suffix-damage`:
       "A record still open at the suffix's end is damage.").
-    - A checkpoint whose capture pass took a snapshot without the object, as a pass that the removing tenure
-      starts behind the removal does, published ahead of the crash. The object stays out, by the rule above
-      on such a checkpoint.
+    - The removing tenure started a pass after the removal and published its checkpoint before the crash. If
+      recovery loads that checkpoint, whose snapshot reflects the departure of the removed incarnation, it
+      does not restore that incarnation.
       A removal during the pass leaves the object in the checkpoint the pass publishes if it was a member when
       the pass started: the checkpoint alone does not exclude it by that removal, but replay of the removal's
       whole record from the cut excludes its incarnation
@@ -793,7 +798,8 @@ takes out of the membership the entries that accounted damage excludes: the memb
 "less the entries that an acknowledged invalidation, an expiry, a tombstone on the frontier at or above the cut or accounted damage excludes".
 The entry of 2026-12-15 on a recovery under corruption names the present behavior as provisional:
 "Until that decision the recovery behavior of 2026-12-15 stands". So this record states the behavior of the
-commit it was read at, under a decision that names that behavior as provisional. At the end of 2026-12-15
+base at `b36a341437d3` as provisional under corruption. The guarantees keep that date unless amended by
+decision; the later wording of the close clause does not move it. At the end of 2026-12-15
 (UTC), the date the decisions give for the guarantees and the provisional recovery behavior, the index in
 `crates/kestrike/src/storage/mod.rs` already named the close case and, for a service call that observed
 admission closed under the gate, `reusable` in `crates/kestrike/src/storage/recovery/durable.rs` admitted a
@@ -818,7 +824,7 @@ assumptions are that row's lists, with what the grid's rules give beside every l
 | Event | The guarantee it rests on | Assumptions |
 | --- | --- | --- |
 | After a crash that follows an acknowledged invalidation, the object stays invalidated across restarts and transfers. | The row of an acknowledged invalidation. The coverage only grows (`quint/README.md`, the coverage model's `CoverageNeverDecreases`: "No page's fence or blocked set shrinks across its committed writes"), each next tenure fences every page before it serves (step 9 of `crates/kestrike/src/failover/restart.rs` and of `crates/kestrike/src/failover/takeover.rs`), and the warm load omits what the fenced coverage covers (RETAINED-OR-REFUSED). The same coverage refuses a later FILL of a covered version (`Fencing::admits`, which the section on the fifth exclusion cites). | Those of the row of an acknowledged invalidation. |
-| An invalidation whose outcome is unknown at a crash or at a transfer is treated as an invalidation. | The fifth exclusion. The statement rests on a decision and on no line of code: the decision of 2026-12-15 in `docs/DECISIONS.md` that opens "An invalidation whose outcome is unknown at a crash or at a transfer". The rules of the fifth exclusion, left out by the fenced coverage and left out by a removal record, carry it where the invalidation left a committed coverage write or a whole removal record, each for what it names; a checkpoint whose capture pass took a snapshot without the object, as a later pass of the removing tenure does, leaves the object out, as the rule on such a checkpoint states; and after a crash or a host loss UNRECORDED-INVALIDATE ends it. At a planned transfer the boundary's point on a planned transfer states what the code does with an INVALIDATE that left neither; how a decision reads that case is "not stated". | For the coverage rule, those of the row of an acknowledged invalidation. For the removal record, those of the row of an acknowledged mutation, in the column of the crash, the host loss or the planned handoff that the recovery follows. For the checkpoint whose capture pass took a snapshot without the object, those of the row of a published checkpoint, in the same column. The client's part of UNRECORDED-INVALIDATE. |
+| An invalidation whose outcome is unknown at a crash or at a transfer is treated as an invalidation. | The fifth exclusion rests on the decision of 2026-12-15 in `docs/DECISIONS.md` that opens "An invalidation whose outcome is unknown at a crash or at a transfer". A coverage write that commits the request's entry carries its interval forward; the load omits versions the successor's fenced coverage excludes. A record of this removal read whole in the suffixes from the cut excludes the incarnation it names. A loaded checkpoint reflects the removal if its start-of-pass snapshot omits that incarnation as a result of the removal. Neither the removal record nor the checkpoint bars a later FILL by itself. After a crash or an unplanned host loss, behind a successful fence of every coverage page and on an installable recovery, UNRECORDED-INVALIDATE ends the decision's reading for an INVALIDATE that the owner never acknowledged and that reached none of these three inputs. At a planned transfer the boundary states what happens when the INVALIDATE left neither a committed coverage write nor a whole removal record in the sealed suffix; how a decision reads that case is "not stated". | Use the assumptions of the acknowledged-invalidation row for fenced coverage, the acknowledged-mutation row for the removal record and the published-checkpoint row for the checkpoint, in the column for the recovery event. The checkpoint history is a source reading of the owner as test builds alone compose it, not a run; no attach ran. Applying it to a deployed owner assumes DEPLOYED-COMPOSITION, an external assumption. The client's part of UNRECORDED-INVALIDATE applies. |
 | Over a corrupted or unreadable checkpoint unit or journal block, recovery serves correct bytes alone and accounts each lost object to the damage. | The read's checks (`crates/kestrike/src/storage/mod.rs`, the module's index of invariants: "IDENTITY-BEFORE-BYTES: a volume read exposes payload bytes only as chunks whose crc32c matched the header's table"), the locality of a failed unit's loss (`crates/kestrike/src/storage/checkpoint.rs`, `RootNamedByStore`: "loses only the entries with a row on it (`LossIsFaultLocal`)"), and the rows of the section on losses, which name the cause of each loss. `docs/DECISIONS.md` holds the open question of what a recovery keeps beside the damage: "Whether a recovery under corruption keeps the objects that the damage leaves untouched is decided from evidence". One damaged block is accounted otherwise: where a suffix's first hole is a block at or above the certified end that did not pass its identity and crc checks, with no block of its suffix behind it that passed them, the replay classes the hole as the unflushed tail and not as damage, as the section on losses states. A damaged block behind an earlier hole of its suffix takes no class of its own: the first hole carries the class, and where that hole is damage the load refuses. | Those of the rows of an acknowledged mutation and of a published checkpoint, in the grid's column for the crash, the host loss or the planned handoff that the recovery follows. |
 | After a planned handoff whose transfer write lands, the successor recovers exactly the eligible membership. | The cells of an acknowledged mutation and of a published checkpoint across a planned handoff: `HandoffCutIsExact`, with THE CUT RULE of `crates/kestrike/src/failover/planned/machine.rs` as the order that the withdrawal keeps. The membership is the one that the section on the membership at the withdrawal defines, with the differences it names. The transfer write preserves the checkpoint, cut and ancestry already in the certified record. The successor must still restart and load; replay, damage and conversion govern what it can install. The model permits a different recovered set only if replay reports damage and an LSN in the half-open interval from the cut to the prior head was damaged (`quint/suffix.qnt`, `HandoffCutIsExact`: "or (damage and damagedLsns.exists(l => l >= cut and l < prior._4)))"). For a target that completes restart and warm load with no failed unit or reported damage, the withdrawal membership, with its coverage exclusions already taken, stands less live-only bindings and pairs permanently expired at the load. The expiry bound is the earliest reading less one second on stepped time, saturating at zero, and the earliest reading itself on smeared time. Separately, a failed data unit costs its rows; only a load that can still commit installs its otherwise eligible survivors, as that section states with the two decisions it stands on. | Those of the two cells. |
 | Where the transfer write is refused or its outcome is unknown, ownership follows the shard record as read after the outcome. | `crates/kestrike/src/host/duties_roll.rs`, TRANSFER-OFF-POLL: after a refused or unknown outcome the duties feed the machine only "the shard record of a view submitted after that outcome: a record naming this tenure ends in one same-host" "restart ([`Rerun::Planned`]), and a later tenure ends [`Exit::Deposed`]". `docs/runbooks/failover/RB-handoff.md`, the section on what the code does: "After a refused or unknown transfer the owner reads the record from a view issued after the outcome: its own" tenure restarts once. `docs/runbooks/failover/RB-unknown-write.md`, the section on what the code does: "A planned transfer write that returns unknown leaves the outgoing owner withdrawn. It reads the shard record" from a view issued after the outcome. A transfer of unknown outcome can still commit behind that read. The restart's own bump settles it where the bump is acknowledged or fails its version condition, and a bump that times out or loses its acknowledgment refuses with no session: `crates/kestrike/src/failover/restart.rs`, NoEpochReuse, says that "the session comes only from the acknowledged success of this attempt's own bump" and that "no later read of the shard record licenses proceeding", and `quint/README.md`, the tenure model's run `handoffUnknownUncommittedRestarts`, that "The reply is lost with the transfer undecided; `h1`'s restart bumps first, the transfer fails its condition on `E`". `quint/README.md`, the tenure model's `NoEmissionAfterTransfer`: "No attempt takes a command action under the tenure it transferred". | STORE-CONTRACT; for the restart's recovery, what the column of a crash names. Where the transfer of unknown outcome committed, the target's recovery is that of the event above. |

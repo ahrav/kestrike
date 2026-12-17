@@ -6,8 +6,9 @@ and the deployment assumption. A row restates what its cited places say and deci
 promise that the places do not make. The cited places were read at commit
 `399ab7e0aeaf7f3ef0cbe5ae0a84754e452f64ac`, for the device kind `ebs`. One change adds this record,
 `docs/durability-guarantees.md` and the section of decisions that names them, so a citation of one of the three
-resolves in the tree of that change, and every other place resolves at the commit above. The guarantees that
-rest on these rows stand in `docs/durability-guarantees.md`. The decisions that name both records stand in
+resolves in the tree that holds the citing text, and every other place resolves at the commit above, except
+that a row which names the commit it was read at resolves at the commit it names. The guarantees that rest on
+these rows stand in `docs/durability-guarantees.md`. The decisions that name both records stand in
 `docs/DECISIONS.md` under the heading "Checkpoint and recovery correctness".
 
 Two premises that a guarantee can rest on stand outside the rows. The preservation model's lineage registrant
