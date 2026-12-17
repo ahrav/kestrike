@@ -800,6 +800,10 @@ pub(crate) fn gated_client(
     Ok((client, (shard, host, NAMESPACE)))
 }
 
+/// What a lab client's requests name: the store's one shard, its owner's host and its namespace.
+#[cfg(kestrike_lab)]
+type Named = (Shard, Host, Namespace);
+
 /// The file store's client for a lab owner, over the store directory of the locked state directory, with the
 /// store's one shard, its owner's host and its namespace. It is the test build's gated client with no scripted
 /// wrapper: it preserves the shard record's presence and contents and creates no record, so a store with no
@@ -877,7 +881,7 @@ pub fn lab_client<'l>(
     (
         &'l OwnerLock,
         Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
-        (Shard, Host, Namespace),
+        Named,
     ),
     String,
 > {
