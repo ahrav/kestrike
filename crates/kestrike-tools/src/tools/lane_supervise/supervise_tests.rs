@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Cleared, End, Grace, Kernel, Mark, REAP, Request, TIMED_OUT, UNREAD, cleared, pinned, piped,
-    probed, reporting, run, settled, stated, stopped, supervised,
+    piped_through, probed, reporting, run, settled, stated, stopped, supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -1616,6 +1616,55 @@ fn a_pipe2_that_returns_0_and_writes_no_descriptor_is_refused_and_owns_nothing()
     // SAFETY: `fcntl` with `F_GETFD` takes a descriptor number and reads no memory.
     let flags = unsafe { libc::fcntl(0, libc::F_GETFD) };
     assert_ne!(flags, -1, "descriptor 0 is closed");
+}
+
+#[test]
+fn a_pipe_that_lacks_a_flag_the_tool_asked_is_refused_and_both_its_ends_are_closed() {
+    if !alone("a_pipe_that_lacks_a_flag_the_tool_asked_is_refused_and_both_its_ends_are_closed") {
+        return;
+    }
+    let both = libc::O_CLOEXEC | libc::O_NONBLOCK;
+    for flags in [0, libc::O_NONBLOCK, libc::O_CLOEXEC, both] {
+        let numbers = Cell::new([-1; 2]);
+        let made = piped_through(|ends| {
+            // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
+            let answer = unsafe { libc::pipe2(ends.as_mut_ptr(), flags) };
+            numbers.set(*ends);
+            answer
+        });
+        // SAFETY: `fcntl` with `F_GETFD` needs only the descriptor number, passed by value.
+        let open =
+            |descriptor: libc::c_int| unsafe { libc::fcntl(descriptor, libc::F_GETFD) } != -1;
+        let [read, write] = numbers.get();
+        assert!(
+            read >= 0 && write >= 0,
+            "premise: a pipe under flags {flags:#x}"
+        );
+        match made {
+            Ok(_) => {
+                assert_eq!(flags, both, "a pipe under flags {flags:#x} is taken");
+                assert!(
+                    open(read) && open(write),
+                    "an end of the taken pipe is closed"
+                );
+            }
+            Err(refused) => {
+                assert_ne!(
+                    flags, both,
+                    "the pipe with both flags is refused: {refused}"
+                );
+                assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+                let closed = !open(read) && !open(write);
+                assert!(
+                    closed,
+                    "an end of the pipe under flags {flags:#x} stays open"
+                );
+            }
+        }
+    }
+    crate::process_support::call_answered(libc::SYS_fcntl, libc::EPERM);
+    let unread = piped().expect_err("a pipe whose flags cannot be read");
+    assert_eq!(unread.raw_os_error(), Some(libc::EPERM), "{unread}");
 }
 
 #[test]

@@ -687,9 +687,41 @@ pub(super) struct Request<'a> {
 }
 
 fn piped() -> io::Result<(File, OwnedFd)> {
-    let mut ends = [-1; 2];
     // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
-    if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+    piped_through(|ends| unsafe {
+        libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK)
+    })
+}
+
+/// `flags` reads the flag word of `descriptor` that `query` names, `F_GETFL` or `F_GETFD`.
+///
+/// # Errors
+///
+/// `flags` returns the OS error of a failed `fcntl`.
+fn flags(descriptor: libc::c_int, query: libc::c_int) -> io::Result<libc::c_int> {
+    // SAFETY: `fcntl` with `F_GETFL` or `F_GETFD` needs only the descriptor number and the
+    // query, passed by value.
+    match unsafe { libc::fcntl(descriptor, query) } {
+        -1 => Err(io::Error::last_os_error()),
+        flags => Ok(flags),
+    }
+}
+
+/// `piped_through` returns the two ends of the pipe that `make` opens. `make` follows `pipe2`'s
+/// convention: on success it writes the read and write descriptors to `ends`, in that order, and
+/// returns 0. Both returned ends are nonblocking and close-on-exec.
+///
+/// # Errors
+///
+/// `piped_through` returns the OS error of a `make` that returns nonzero and of a failed flag
+/// query. It returns `ErrorKind::InvalidData` where `make` returns 0 and `ends` holds fewer than
+/// two distinct descriptors, or an end lacks `O_NONBLOCK` or `FD_CLOEXEC`. `piped_through` closes
+/// both ends if a flag query fails or either end lacks a required flag.
+fn piped_through(
+    make: impl FnOnce(&mut [libc::c_int; 2]) -> libc::c_int,
+) -> io::Result<(File, OwnedFd)> {
+    let mut ends = [-1; 2];
+    if make(&mut ends) != 0 {
         return Err(io::Error::last_os_error());
     }
     if ends[0] < 0 || ends[1] < 0 || ends[0] == ends[1] {
@@ -698,9 +730,20 @@ fn piped() -> io::Result<(File, OwnedFd)> {
             "pipe2 returned 0 and gave no two descriptors",
         ));
     }
-    // SAFETY: `pipe2` returned 0 and left two distinct nonnegative numbers in `ends`, which
-    // `piped` exclusively owns until it transfers them to `File` and `OwnedFd`, respectively.
-    Ok(unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+    // SAFETY: `from_raw_fd` relies on `make` transferring exclusive ownership of both live
+    // descriptors on success.
+    let owned = unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    for end in ends {
+        let nonblocking = flags(end, libc::F_GETFL)? & libc::O_NONBLOCK != 0;
+        let closing = flags(end, libc::F_GETFD)? & libc::FD_CLOEXEC != 0;
+        if !nonblocking || !closing {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "pipe2 returned 0 and left an end that blocks or stays open across execve",
+            ));
+        }
+    }
+    Ok(owned)
 }
 
 /// `reporting` adds to `command` a hook that writes the child's process ID to a pipe, and returns
