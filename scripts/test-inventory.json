@@ -72,6 +72,7 @@
         "storage::grace_model::negative_control_a_relaxed_right_release_races_the_reader_last_reuse",
         "storage::grace_model::negative_control_a_relaxed_right_release_reuses_under_a_read",
         "storage::grace_model::negative_control_a_relaxed_service_sighting_reuses_under_a_read",
+        "storage::grace_model::negative_control_a_return_that_skips_the_reuse_returns_the_slot_twice",
         "storage::grace_model::negative_control_an_anchor_exchange_without_acquire_reuses_under_a_read",
         "storage::grace_model::negative_control_an_uncharged_busy_attempt_fails",
         "storage::grace_model::negative_control_certifying_from_an_incomplete_pass_fails",
@@ -83,6 +84,7 @@
         "storage::grace_model::negative_control_weakening_the_pin_point_fails",
         "storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot",
         "storage::grace_model::terminal_band_retirements_close_before_any_recycled_admission",
+        "storage::grace_model::the_return_without_reuse_plant_skips_the_anchor_last_reuse_alone",
         "storage::grace_model::two_collectors_hand_the_cursor_off_and_publish_only_a_complete_pass"
       ]
     },
@@ -4340,6 +4342,8 @@
             "storage::recovery::delta_replay_tests::control_inserts_dropped_behind_a_hole_and_not_named_fail_the_replay_table_s_dropped_inserts",
             "storage::recovery::delta_replay_tests::entries_of_one_level_sharing_a_unit_or_slot_are_both_withheld_and_adjacent_spans_are_kept",
             "storage::recovery::delta_replay_tests::keys_of_one_wordwise_xor_are_searched_in_a_logarithmic_count_of_comparisons",
+            "storage::recovery::delta_replay_tests::pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_identity_and_names_no_damage",
+            "storage::recovery::delta_replay_tests::pins_that_the_replay_today_names_no_damage_under_a_replace_with_a_malformed_pair_that_is_then_removed",
             "storage::recovery::delta_replay_tests::the_patch_fate_of_a_base_entry_equals_its_batch_resolve_fate",
             "storage::recovery::delta_replay_tests::the_patch_supersedes_a_partial_or_second_block_overlap_and_keeps_an_adjacent_extent",
             "storage::recovery::delta_tests::a_block_of_another_lsn_session_or_shard_fails_identity_before_its_payload",

@@ -375,7 +375,7 @@ impl Drop for ReplayScratch {
 
 /// `temp_base` supplies the root for test scratch trees.
 pub(crate) fn temp_base() -> PathBuf {
-    crate::scratch::temp_base(euid(), super::prepare_state_dir)
+    crate::scratch::temp_base(euid())
 }
 
 pub(crate) fn euid() -> u32 {
