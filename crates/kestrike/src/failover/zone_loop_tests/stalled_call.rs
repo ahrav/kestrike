@@ -7,6 +7,7 @@ use crate::failover::zone_loop::evidence::StatusCheck;
 use crate::failover::zone_loop::plan::{LISTED_STANDBY, Step};
 use crate::failover::zone_loop::sources::Attacher;
 use crate::failover::zone_loop::status::ShardState;
+use crate::host::inputs::peers;
 
 use super::actuate::{After, Cell, Faults, Hook, Loop};
 use super::config::config_of;
@@ -70,11 +71,12 @@ fn owner_check(cell: &Cell) -> Option<Result<(), Mismatch>> {
         host: shard.owner,
         instance: instance(shard.owner.get()),
     };
+    let bound = peers(&holder, &held, |host| Some(instance(host.get()))).unwrap();
     let reads = Reads {
         shard: Some(&shard),
         volume: Some(&held),
         listed: Some(&listed),
-        peers: &[],
+        peers: &bound,
     };
     owner_listing(&holder, &reads)
 }
