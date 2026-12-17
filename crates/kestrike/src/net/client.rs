@@ -408,14 +408,14 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         }
     }
 
-    /// Ends a pending opening and leaves the active session; a client with no opening pending is left as it is. The waiting bootstrap frame is discarded and the state reads [`SessionState::Failed`]. The session table draws the next bootstrap sequence for a HELLO that is never sent, which also drops the pending handshake, so no CHALLENGE or READY that answers a frame of the ended opening echoes the last sequence, and none reopens or completes it; the next [`session`](Self::session) starts a handshake of its own.
+    /// Ends a pending opening and leaves the active session; a client with no opening pending is left as it is. The waiting bootstrap frame is discarded and the state reads [`SessionState::Failed`]. The session table draws the next bootstrap sequence for a HELLO that is never sent, which also drops the pending handshake, so no CHALLENGE or READY that answers a frame of the ended opening echoes the last sequence, and none reopens or completes it; the next [`session`](Self::session) starts a handshake of its own. At the session table's last bootstrap sequence that draw retires the peer, which ends the active session too, as the next opening's own draw would.
     pub fn abandon_opening(&mut self) {
         if self.state != SessionState::Opening {
             return;
         }
         self.bootstrap = None;
         self.state = SessionState::Failed;
-        // A refusal here is a retired peer or a spent bootstrap sequence, for which no reply is accepted either.
+        // A refusal here is a retired peer or a spent bootstrap sequence, for which no reply is accepted either. At the table's last bootstrap sequence the draw itself retires the peer, which ends the active session too, as the next opening's own draw would.
         let _unsent = self.sessions.hello(OWNER);
     }
 

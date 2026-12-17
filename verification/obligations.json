@@ -4474,7 +4474,8 @@
         "net::driver_tests::sessions::a_put_its_session_ends_inside_a_turns_offers_sets_the_silence_deadline_in_that_turn",
         "net::driver_tests::sessions::an_invalidate_held_unoffered_shows_the_policy_no_refusal_until_the_turn_that_offers_it",
         "net::driver_tests::sessions::the_turn_that_opens_returns_its_own_time_behind_a_send_its_poll_refused",
-        "net::driver_tests::sessions::the_driver_opens_again_behind_a_lost_first_train_and_serves"
+        "net::driver_tests::sessions::the_driver_opens_again_behind_a_lost_first_train_and_serves",
+        "net::driver_tests::sessions::an_earlier_session_serves_through_the_backoff_and_the_scheduled_opening_replaces_it"
       ],
       "controls": [
         {
@@ -4518,6 +4519,10 @@
         {
           "test": "net::driver_tests::sessions::negative_control_with_an_exponent_never_reset_the_second_relaunch_backs_off_above_its_floor",
           "violation": "the second relaunch found the backoff above its floor"
+        },
+        {
+          "test": "net::driver_tests::sessions::negative_control_a_cancel_weighed_as_a_wait_shows_silence_behind_a_cancelled_get",
+          "violation": "a cancelled get showed silence"
         }
       ],
       "reference": "the times of the rounds whose driver turn sent a HELLO toward the owner, decoded from the link after every turn and apart from the driver's own state, against times the case computes from the first request's admission and deadline, the fixtures' silence floor of 3 ms, bootstrap retry interval of 5 ms and opening time of 25 ms; the engine's fetch counters for a get its wait ended, and the BEGIN request fields on the link for a put; each later put's and get's terminal against the put's seeded bytes, which the case holds apart from the driver; the first control reports no silent request to the policy (Plant::SilenceOff), and no HELLO leaves behind the first stop; the second holds the report to gets (Plant::SilenceOfGetsAlone) in the history of puts alone, with the same result; the third judges a get as sent by the client's lifetime counts, the GETs decided against the first GET frames taken, in place of the request's own bit (Plant::LifetimeCounts), and the third get of the distinguishing history reads as unsent beside the first two; the fourth keeps the count of failed openings across an activating READY (Plant::ExponentKept), and the second relaunch's one failed opening is followed by the ceiling of four opening times; an owner relaunched in place is the simulated owner closed, drained and shut down and a new one started on the same link address, and net::driver_tests::sessions::an_owner_drops_every_frame_of_a_session_it_does_not_hold shows that it refuses each frame of its predecessor's session and answers none; these histories are the simulation part of a client's service after an owner's restart at one address: a takeover, a host pair and a run on a device are no part of this record, and it writes no row of an enrollment ledger; the runs are over the simulated link and the simulated owner on heap arenas, on one thread and in simulated time"

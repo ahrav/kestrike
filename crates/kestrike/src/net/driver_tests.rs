@@ -99,6 +99,8 @@ pub(super) enum Plant {
     LifetimeCounts,
     /// An activating READY leaves the count of failed openings as it was.
     ExponentKept,
+    /// A get the caller's cancel ended is weighed as one the engine's wait ended.
+    CancelAsWait,
 }
 
 thread_local! {

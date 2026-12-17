@@ -44,7 +44,7 @@ pub enum Outcome {
     Pressure = 7,
     /// A put that may be published; the driver never sends it again.
     Unknown = 8,
-    /// An operation the driver ended with no send call that reported a frame of it taken: the engine held no session or no route for it, or its key names no slot. For an invalidate that says less than unsent where a transport reports no datagram taken for a post it may have placed: an INVALIDATE the driver offered before may have reached the owner, and a repeat under a new request field may evict again.
+    /// An operation the driver ended with no send call that reported a frame of it taken: the engine held no session or no route for it, or its key names no slot. It is a refusal at admission and no reading that the owner is dark: an opening in flight or a backoff of the session policy is no refusal by itself, since the engine admits under an earlier session while one serves, and a request an earlier session admitted ends by its own ending. For an invalidate that says less than unsent where a transport reports no datagram taken for a post it may have placed: an INVALIDATE the driver offered before may have reached the owner, and a repeat under a new request field may evict again.
     OwnerUnavailable = 9,
     /// An operation its deadline ended ahead of any terminal; a put or an invalidate may have applied. An invalidate whose session ended with no later session active by its deadline ends so.
     Expired = 10,
@@ -453,6 +453,8 @@ impl Operation {
             Engine::Get { id, .. } => match client.terminal(id)?.decided_by {
                 Decider::Session => return Some(Signal::Lost),
                 Decider::Wait => first_taken(client, id),
+                #[cfg(test)]
+                Decider::Cancel if planted(Plant::CancelAsWait) => first_taken(client, id),
                 Decider::Owner | Decider::Cancel => false,
             },
             Engine::Put { id, .. } => client.put_outcome(id) == Some(UploadOutcome::Unknown),
