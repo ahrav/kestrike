@@ -334,8 +334,10 @@ The reading takes one of two roads to the device, and its report states which:
 The start takes the first road. A reservation the first tenure left standing can refuse the kernel's read:
 every reservation of the cache is of the exclusive type, under which a registrant that does not hold has no
 access. Where the node does not open, is another device's, refuses a read or gives no answer in time, the
-start's report states the reason as `unread` and the start goes on to its bind; the reading's outcome ends no
-`start`. The
+start's report states the reason as `unread`. The start then goes on to its bind, and the reading's outcome
+ends no `start`, with two exceptions that the paragraphs below state: a reading that still holds its
+admission to the node at the end of the start's wait, and a report that did not publish and could be neither
+cut nor removed. The
 report keeps what the node's reads had observed by then, a piece that read short or with other bytes among
 it: the end of the start's wait erases no observation, and beside a failed piece the owner takes no second
 road. Reads that had observed every piece when the wait ended are a whole reading. The wait has two parts.
@@ -346,9 +348,16 @@ to its return, and nothing takes it back from the kernel; the reading lets the n
 answers. The start waits the second part, the last eighth, for that answer, so a reading that is slow but
 moving has let the node go ahead of the bind, and its report holds what it observed up to the stop. Where no
 answer comes inside that eighth, the report says that the reading may hold the node, and the node stays open
-until that read returns. The bind
-step's own check for users of the device then finds the namespace open in the start's process and refuses it
-as in use: a node that holds one read past a quarter of the limit is the one case in which a `start` ends
+until that read returns.
+
+The reading opens and reads the node under an admission that it shares with the start, under one lock. It
+takes the admission ahead of its open and gives it back once it has let the node go, and the end of the wait
+for the reads closes the gate. A reading that comes to the gate behind that close opens nothing. One that
+was admitted and has not answered by the end of the last eighth still holds its admission, wherever it
+stands: ahead of its open, inside it, inside a read or between two. The bind step then refuses by itself,
+with the reading's reason and ahead of the binder's own check, so no bind starts beside a reading that may
+yet open or read the node. A node that holds one read past a quarter of the limit, and a reading that was
+let through and then stood still, are the cases in which a `start` ends
 behind its reading, by its bind's refusal, with the report stating the pieces unread.
 
 The owner of a start whose reading left something unread finds its own start's report with no piece failed,

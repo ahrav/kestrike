@@ -1657,12 +1657,21 @@ impl Prebind {
     /// it and answers. The start waits the last eighth of the bound for that answer, so a reading that is slow
     /// but moving has let the node go ahead of the bind, and its report holds what the thread observed up to
     /// the stop. A thread that gave no answer inside that eighth may still hold the node open: the report says
-    /// so, and the binder's check for users of the device then refuses the bind that follows.
+    /// so.
     ///
-    /// It returns `None`, and the start goes on to its bind, in every case but one: where the report did not
+    /// The thread opens and reads the node under an admission it shares with the start ([`Gate`]): it takes
+    /// the admission ahead of its open and gives it back once it has let the node go, and the stop closes the
+    /// gate. A thread that reaches the gate behind the stop opens nothing. One that was admitted and has not
+    /// answered by the end of the wait still holds its admission, whether it stands ahead of its open,
+    /// inside it, inside a read or between two: the start then goes no further.
+    ///
+    /// It returns `None`, and the start goes on to its bind, in every case but two. Where the report did not
     /// publish and the entry at its name could be neither cut to no byte nor removed
-    /// ([`Unpublished::stands`]), it returns the reason, and the bind step refuses with it. An entry may then
+    /// ([`Unpublished::stands`]), it returns the reason, and the bind step refuses with it: an entry may then
     /// stand that the check would judge with no proof of a published report, so no owner is launched over it.
+    /// And where the reading's thread still holds its admission at the end of the wait, it returns that
+    /// reason, and the bind step refuses with it: no bind starts beside a thread that may open or read the
+    /// node.
     pub(crate) fn read(&self, host: &Host, dir: &Path, serial: &str) -> Option<String> {
         let Some(ordinal) = last_start(dir).ok().filter(|ordinal| *ordinal > 0) else {
             told(format_args!(
@@ -1680,36 +1689,37 @@ impl Prebind {
         let (host, namespace, serial) = (host.clone(), self.namespace.clone(), serial.to_owned());
         let (open, bound, wait) = (Arc::clone(&self.open), self.bound, Arc::clone(&self.wait));
         let cap = self.bytes;
+        let gate = Arc::new(Gate::default());
+        let (admitting, stopping) = (Arc::clone(&gate), Arc::clone(&gate));
         let read = move |settled: &[Judged]| {
             let (settled, count) = (settled.to_vec(), settled.len() as u64);
-            // What the reads have observed, and whether the start still waits for them.
-            let seen = Arc::new(Mutex::new((Observed::default(), true)));
+            // What the reads have observed so far.
+            let seen = Arc::new(Mutex::new(Observed::default()));
             let noted = Arc::clone(&seen);
             let reading = move || {
-                let waited = || noted.lock().unwrap_or_else(PoisonError::into_inner).1;
-                if !waited() {
+                // The thread opens and reads the node only under its admission, which the start's close of
+                // the gate refuses or finds out: a thread that was let through here and is yet to open is as
+                // much the bind's to wait out as one inside a read.
+                if !admitting.admit() {
                     return Observed::default();
                 }
-                match node(&host, &namespace, (&serial, cap), open) {
+                let observed = match node(&host, &namespace, (&serial, cap), open) {
                     // A wait that ended while the node opened begins no read: the node is let go unread.
-                    Ok(_) if !waited() => Observed::default(),
+                    Ok(_) if !admitting.open() => Observed::default(),
                     Ok(mut node) => watched(&mut node, &settled, &mut |so_far| {
-                        let mut seen = noted.lock().unwrap_or_else(PoisonError::into_inner);
-                        seen.0 = so_far.clone();
-                        seen.1
+                        *noted.lock().unwrap_or_else(PoisonError::into_inner) = so_far.clone();
+                        admitting.open()
                     }),
                     Err(why) => Observed::unread(why),
-                }
+                };
+                // The node is let go by here, and the thread opens and reads nothing further.
+                admitting.release();
+                observed
             };
-            let stop = || seen.lock().unwrap_or_else(PoisonError::into_inner).1 = false;
+            let stop = || stopping.close();
             within(reading, bound, &wait, stop).unwrap_or_else(|stopped| {
                 // The thread's own answer holds each observation up to the stop; without one, what it noted.
-                let noted = || {
-                    seen.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0
-                        .clone()
-                };
+                let noted = || seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let by_then = stopped.ended.unwrap_or_else(noted);
                 match by_then.read == count || by_then.unread.is_some() {
                     true => by_then,
@@ -1730,9 +1740,60 @@ impl Prebind {
         };
         let taken = taken(dir, &under, read);
         told_of(&taken);
-        (taken.err())
+        let unproven = (taken.err())
             .filter(Unpublished::stands)
-            .map(|_| format!("{READING}: {UNPROVEN}"))
+            .map(|_| format!("{READING}: {UNPROVEN}"));
+        // The thread answers behind its release, so an admission that is still out is a thread that gave no
+        // answer by the end of the wait.
+        let admitted = gate.out().then(|| format!("{READING}: {ADMITTED}"));
+        unproven.or(admitted)
+    }
+}
+
+/// Why a start goes no further behind a reading whose thread gave no answer inside the start's wait.
+const ADMITTED: &str = "the reading's thread still holds its admission to the kernel's node behind the \
+                        start's wait: it may open, read or hold the node, and no bind starts beside it";
+
+/// The admission to the kernel's node that a start and its reading's thread share. The thread takes it ahead
+/// of its open of the node and gives it back once it has let the node go; the start closes the gate where its
+/// wait for the reads ends, and reads at the end of its wait whether the admission is out. One lock holds
+/// both, so the two decisions are one: a thread that was admitted is seen by the start, wherever it stands
+/// between its admission and its release, and a thread that comes to the gate behind the close is refused and
+/// opens nothing.
+#[derive(Default)]
+pub(crate) struct Gate(Mutex<(bool, bool)>);
+
+impl Gate {
+    /// The gate's two facts under its lock: whether it is closed, and whether the admission is out.
+    fn held(&self) -> std::sync::MutexGuard<'_, (bool, bool)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `admit` takes the admission and returns `true`; behind the close it takes none and returns `false`.
+    pub(crate) fn admit(&self) -> bool {
+        let mut held = self.held();
+        held.1 = !held.0;
+        held.1
+    }
+
+    /// Whether the gate is open: the thread begins a read of the node only where it is.
+    pub(crate) fn open(&self) -> bool {
+        !self.held().0
+    }
+
+    /// `release` gives the admission back: the thread has let the node go and begins nothing more.
+    pub(crate) fn release(&self) {
+        self.held().1 = false;
+    }
+
+    /// `close` closes the gate: the start's wait for the reads has ended.
+    pub(crate) fn close(&self) {
+        self.held().0 = true;
+    }
+
+    /// Whether the admission is out: a thread took it and has not given it back.
+    pub(crate) fn out(&self) -> bool {
+        self.held().1
     }
 }
 

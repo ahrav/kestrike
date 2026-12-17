@@ -34,10 +34,10 @@ use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::reading::{
-    self, Driven, Failed, Found, Judged, Medium, Observed, Open, Owed, Prebind, READING, Report,
-    Retained, Road, Settled, Start, UNREAD, UNSTORED, Under, Unpublished, Untaken, Wait, alike,
-    compared, direct, launched, node, observed, refusal, replay, replay_within, replayed, standing,
-    timed,
+    self, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed, Prebind, READING,
+    Report, Retained, Road, Settled, Start, UNREAD, UNSTORED, Under, Unpublished, Untaken, Wait,
+    alike, compared, direct, launched, node, observed, refusal, replay, replay_within, replayed,
+    standing, timed,
 };
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -4129,6 +4129,103 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
     let report = standing(&state).unwrap().expect("the start's report");
     assert_eq!(report.observed.read, 0, "nothing was read");
     assert_eq!(report.fact(&start(2), Some((1, 3))), Some(UNREAD));
+}
+
+/// The start and its reading's thread share one admission to the kernel's node. The gate admits a thread
+/// ahead of its close and none behind it, and the close finds an admission that is out. So a thread that was
+/// let through and then stood still, here inside its open of the node, keeps the bind from starting: at the
+/// end of the start's wait the admission is still out, the bind step refuses with the reading's reason, ahead
+/// of the binder's own bind, and the report states that the thread may hold the node. Let go behind that, the
+/// open returns to a closed gate: the thread asks the node for no read and lets it go.
+#[test]
+fn a_reading_s_thread_that_still_holds_its_admission_keeps_the_bind_from_starting() {
+    let gate = Gate::default();
+    assert!(gate.open() && !gate.out(), "a new gate");
+    assert!(gate.admit() && gate.out(), "admitted ahead of the close");
+    gate.close();
+    assert!(
+        !gate.open() && gate.out(),
+        "the close finds the admission out"
+    );
+    gate.release();
+    assert!(!gate.out(), "given back");
+    assert!(
+        !gate.admit() && !gate.out(),
+        "behind the close, no admission"
+    );
+
+    let scratch = Scratch::new();
+    let (host, state) = (hosted(&scratch), scratch.path().join("state"));
+    state_dir(&state);
+    let bytes = piece(3);
+    let lines = [write(0, 0, &bytes), completed(0, true)];
+    std::fs::write(state.join(WRITES), record(&lines)).unwrap();
+    started(&state, 2);
+    // The node's double: its open stands still, behind the thread's admission, until the case lets it go.
+    let (entered, opening) = mpsc::channel::<()>();
+    let (release, released) = mpsc::channel::<()>();
+    let (going, gone) = mpsc::channel::<()>();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (medium, starts) = (Arc::new(bytes.clone()), Arc::clone(&asked));
+    let held = Mutex::new(Some((entered, released, going)));
+    let open: Open = Arc::new(move |_: &Path| {
+        let (entered, released, going) = held.lock().unwrap().take().expect("one open");
+        entered.send(()).unwrap();
+        let _ = released.recv();
+        let (medium, starts) = (Arc::clone(&medium), Arc::clone(&starts));
+        Ok(Found {
+            rdev: libc::makedev(259, 1),
+            block: true,
+            read: Box::new(move |into, start| {
+                let _held_until_the_node_goes = &going;
+                starts.lock().unwrap().push(start);
+                direct_unit(into, start)?;
+                let from = start as usize;
+                into.copy_from_slice(&medium[from..from + into.len()]);
+                Ok(into.len())
+            }),
+        })
+    });
+    // The wait's first part ends, with no answer, once the thread stands in its open; the second ends with
+    // none at once.
+    let opening = Mutex::new(opening);
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let wait: Wait = Arc::new(move |_, _| {
+        if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            opening.lock().unwrap().recv().unwrap();
+        }
+        None
+    });
+    let node = Prebind {
+        open,
+        wait,
+        ..prebind(&host, &[], Fault::None)
+    };
+    let binder = Binder::new(host.clone(), state.clone());
+    let worded = Worded(
+        Cased(binder, Given::default()),
+        Armed::Later(HELD, 1),
+        Some(node),
+    );
+    let bound = Steps::bind(&worded, SERIAL, &manifest(&scratch), false);
+    let refused = bound.expect_err("a scratch host binds nothing");
+    assert!(
+        refused.why.contains(READING) && refused.why.contains("still holds its admission"),
+        "the bind step refuses beside a thread that may yet open the node: {refused:?}"
+    );
+    let report = standing(&state).unwrap().expect("the start's report");
+    let why = report.observed.unread.as_deref().expect("the reason");
+    assert!(why.contains("it may hold the node"), "{why}");
+    assert_eq!(report.observed.read, 0);
+    release.send(()).unwrap();
+    let let_go = gone.recv_timeout(Duration::from_secs(20));
+    assert_eq!(
+        let_go,
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "the thread lets the node go"
+    );
+    let none: Vec<u64> = Vec::new();
+    assert_eq!(*asked.lock().unwrap(), none, "no read behind the close");
 }
 
 /// A start's kind builds the reading for a start that finds its cycle's record, and for no other. With no

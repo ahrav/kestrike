@@ -282,9 +282,10 @@ impl Steps for Worded {
     /// A start that finds its cycle's writes record reads the device through the kernel's node here, ahead of
     /// the driver bind, which takes the node away. [`worded`] builds the reading for such a start alone. The
     /// reading's outcome stands in its report and ends no bind here. Two cases end a start behind its
-    /// reading. A read that holds the node past the start's wait leaves the node open, and the binder's own
-    /// check for users of the device then refuses the bind. And a report that did not publish, whose entry
-    /// the reading could neither cut to no byte nor remove, refuses the bind here, with the reading's reason:
+    /// reading, each by this step's refusal with the reading's reason, ahead of the binder's own bind. A
+    /// reading whose thread still holds its admission to the node at the end of the start's wait: the thread
+    /// may open, read or hold the node, and no bind starts beside it. And a report that did not publish, whose
+    /// entry the reading could neither cut to no byte nor remove:
     /// the check would judge that entry with no proof of a published report.
     fn bind(
         &self,
@@ -293,8 +294,8 @@ impl Steps for Worded {
         allow_no_iommu: bool,
     ) -> Result<Option<Recorded>, Unbound> {
         if let Some(ahead) = &self.2 {
-            let unproven = ahead.read(Reads::host(&self.0), Steps::state_dir(&self.0), serial);
-            if let Some(why) = unproven {
+            let refused = ahead.read(Reads::host(&self.0), Steps::state_dir(&self.0), serial);
+            if let Some(why) = refused {
                 return Err(Unbound {
                     why,
                     unrestored: false,
