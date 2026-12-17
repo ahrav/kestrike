@@ -20,11 +20,11 @@ use crate::storage::device::ReservationLimits;
 use crate::storage::device::connect::{self, Unready, file_size_signal_blocked, hold, stop};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use crate::storage::{
-    BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, Disk, EngineBudget,
-    FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform, Native, NodeMask,
-    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, Released, SegmentV2,
-    ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig, TickConfig,
-    ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
+    AttachError, AttachShape, BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale,
+    CpuSet, Disk, EngineBudget, FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform,
+    Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig,
+    Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig,
+    TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
 };
 
 pub const SMOKE_BOUND: BoundConfig = BoundConfig {
@@ -146,8 +146,10 @@ fn operator_serving(
     })
 }
 
+pub(super) const SHAPE: AttachShape = AttachShape::EBS;
+
 pub(super) const SPDK: SpdkConfig = SpdkConfig {
-    queue_depth: 8,
+    queue_depth: SHAPE.table_depth as u32,
     timeout_io_us: 30_000_000,
     timeout_admin_us: 30_000_000,
 };
@@ -195,10 +197,8 @@ const FEED: FeedContract = FeedContract {
 const CLOCK_READ_ATTEMPTS: u32 = 4;
 /// The widest suspend bracket a bounded-clock reading admits.
 const CLOCK_BRACKET_NS: u64 = 1_000_000;
-const BUFFER: u32 = 16384;
 const METADATA_CAP: usize = 64;
 const DRAIN_PASSES: usize = 64;
-const READ_OPS: u32 = 4;
 const OBJECT_RIGHTS: usize = 8;
 
 /// Refuses a configuration no run can carry out: a zero run closes before
@@ -208,6 +208,8 @@ const OBJECT_RIGHTS: usize = 8;
 /// it cannot acquire, and a ledger capacity above the leases every slot's
 /// rights and every read operation can hold at once is never reached and
 /// would size the ledger past what the address space allocates.
+///
+/// The next read needs one ledger entry beyond the `pressure` leases, `SHAPE.read_ops` live reads, and one open fill.
 ///
 /// # Errors
 ///
@@ -225,10 +227,21 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
             config.pressure, config.capacity
         ));
     }
+    let read_ops = SHAPE.read_ops as usize;
+    let held = config
+        .pressure
+        .checked_add(read_ops + 1)
+        .ok_or("pressure: past the address space")?;
+    if config.capacity <= held {
+        return Err(format!(
+            "capacity: {} at or below the {held} entries that {} leases, the attach shape's {read_ops} read operations and one fill hold at once",
+            config.capacity, config.pressure
+        ));
+    }
     let reachable = bound
         .slots
         .checked_mul(OBJECT_RIGHTS)
-        .and_then(|leases| leases.checked_add(READ_OPS as usize))
+        .and_then(|leases| leases.checked_add(read_ops))
         .ok_or("slots: past the address space")?;
     if config.capacity > reachable {
         return Err(format!(
@@ -291,12 +304,12 @@ pub(super) fn arena_with<P: Platform>(
         PoolSpec {
             kind: PoolKind::ReadResponse,
             count: 16,
-            buffer_len: BUFFER,
+            buffer_len: SHAPE.buffer_bytes,
         },
         PoolSpec {
             kind: PoolKind::ReceiveWrite,
             count: 8,
-            buffer_len: BUFFER,
+            buffer_len: SHAPE.buffer_bytes,
         },
         PoolSpec {
             kind: PoolKind::Maintenance,
@@ -335,7 +348,7 @@ pub(super) fn storage(
 ) -> Result<Storage<LinuxPlatform>, String> {
     admit(config, bound)?;
     let validated = storage_config(config, bound, recovery(core)?)?;
-    storage_indexed(&validated, bound)
+    storage_indexed(&validated, bound, LinuxPlatform)
 }
 
 pub(super) fn storage_config(
@@ -357,10 +370,10 @@ pub(super) fn storage_config(
         metadata_units: bound.metadata_units,
         slot_count: bound.slots,
         alloc_search_words: crate::storage::work_bound(units, bound.slots, record_units),
-        read_ops: READ_OPS,
-        read_commands: 4,
-        read_ahead: 0,
-        metadata_commands: 1,
+        read_ops: SHAPE.read_ops,
+        read_commands: SHAPE.read_commands,
+        read_ahead: SHAPE.read_ahead,
+        metadata_commands: SHAPE.metadata_commands,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,
@@ -409,10 +422,11 @@ pub(super) fn storage_config(
     validate(&storage_config)
 }
 
-fn storage_indexed(
+pub(super) fn storage_indexed<P: Platform>(
     validated: &ValidatedConfig,
     bound: &BoundConfig,
-) -> Result<Storage<LinuxPlatform>, String> {
+    platform: P,
+) -> Result<Storage<P>, String> {
     let fills = [4];
     let limits = [bound.slots];
     let index = IndexConfig {
@@ -435,7 +449,7 @@ fn storage_indexed(
         validated,
         index,
         &PlacementConfig { control_home: 0 },
-        LinuxPlatform,
+        platform,
     )
     .map_err(|failure| match failure.cleanup {
         Cleanup::Complete => format!("storage: {:?}", failure.error),
@@ -450,7 +464,6 @@ fn storage_indexed(
 /// The operator supplies KESTRIKE_N_RESV as 2. The Extended Report for KESTRIKE_N_REG registrants must fit one arena hugepage.
 /// KESTRIKE_T_REPORT and KESTRIKE_T_PA are positive, in the owner's clock unit.
 /// KESTRIKE_N_RETRY must be positive. The run validates every reservation and serving input, including KESTRIKE_SERVING_WINDOW_US, KESTRIKE_REPORT_PERIOD_US and KESTRIKE_CLOCK_ERROR_US, before it takes the owner lock.
-/// The depth-8 soak reserves four read slots, one metadata slot and two reservation slots, leaving one fill-write slot.
 ///
 /// `receipt` opens the receipt once this run holds the owner lock and its
 /// state directory passed the state-directory rule, given the locked state
@@ -891,8 +904,40 @@ fn ready<N: Native>(
     })
 }
 
+pub(super) fn admitted<P: Platform, D: Disk>(
+    storage: &Storage<P>,
+    arena: &BufferArena<P>,
+    disk: &D,
+) -> Result<(), String> {
+    SHAPE
+        .admit(storage, arena, disk, SHAPE.table_depth)
+        .map_err(|refusal| format!("attach shape: {refusal:?} of {SHAPE:?}"))
+}
+
+pub(super) fn attach<'s, 'a, P: Platform, D: Disk>(
+    storage: &'s Storage<P>,
+    arena: &'a BufferArena<P>,
+    disk: D,
+    clock: Box<dyn PhysicalClock>,
+    authority: ServingAuthority,
+) -> Result<Volume<'s, 'a, P, D>, (AttachError, D)> {
+    Volume::attach(
+        storage,
+        arena,
+        disk,
+        clock,
+        authority,
+        SHAPE.table_depth,
+        TICK,
+        &mut EngineBudget::new(1 << 24),
+    )
+}
+
 /// On a reader-registration or volume-attach failure the driver comes back,
 /// so the caller can stop the controller.
+///
+/// If `SHAPE.admit` refuses the shape, `run` returns `disk` so the caller can
+/// stop the controller.
 fn run<'l, N: Native, P: Platform, W: Write>(
     storage: &Storage<P>,
     arena: &BufferArena<P>,
@@ -902,6 +947,9 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     run: Duration,
     receipt: W,
 ) -> (Outcome, SpdkDisk<'l, N>) {
+    if let Err(refused) = admitted(storage, arena, &disk) {
+        return (Err(refused), disk);
+    }
     let reader = match storage.register() {
         Ok(reader) => reader,
         Err(error) => return (Err(format!("reader: {error:?}")), disk),
@@ -916,16 +964,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         Ok(clock) => clock,
         Err(error) => return (Err(format!("clock: {error:?}")), disk),
     };
-    let volume = match Volume::attach(
-        storage,
-        arena,
-        disk,
-        Box::new(clock),
-        authority,
-        SPDK.queue_depth as u16,
-        TICK,
-        &mut EngineBudget::new(1 << 24),
-    ) {
+    let volume = match attach(storage, arena, disk, Box::new(clock), authority) {
         Ok(volume) => volume,
         Err((error, disk)) => return (Err(format!("volume: {error:?}")), disk),
     };

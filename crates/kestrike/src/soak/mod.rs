@@ -172,7 +172,7 @@ pub const SMOKE: SoakConfig = SoakConfig {
     seed: 1,
     keys: NonZeroU8::new(32).unwrap(),
     body_cap: 200_000,
-    capacity: 12,
+    capacity: 16,
     pressure: 4,
     cut_every: 64,
     patience: Duration::from_secs(30),
