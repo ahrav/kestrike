@@ -30,7 +30,7 @@ use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
     Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
 };
-use crate::failover::zone_loop::directory::Color;
+use crate::failover::zone_loop::directory::{Color, DirectoryState};
 use crate::failover::zone_loop::sources::Delivery;
 use crate::failover::zone_loop::sources::RequestSink;
 use crate::host::link::{Inbound, Link, Request};
@@ -164,9 +164,9 @@ pub(crate) struct Handed {
 }
 
 /// The planned handoff's transfer through the deploy phase, in [`Scenario::PlannedHandoff`]: the round the gate
-/// admitted it, the shard, the outgoing owner's host and the target, the round the sink handed it to the outgoing
-/// owner's tenure, and the round the fleet ended that tenure after its duties stopped on the transfer, with the
-/// tenure.
+/// admitted it, the shard, the outgoing owner's host and the target, the directory state the admitting tick's survey
+/// read for the target, the round the sink handed it to the outgoing owner's tenure, and the round the fleet ended
+/// that tenure after its duties stopped on the transfer, with the tenure.
 ///
 /// [`Scenario::PlannedHandoff`]: super::hosts::Scenario::PlannedHandoff
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +175,9 @@ pub(crate) struct Transfer {
     pub(crate) shard: u32,
     pub(crate) from: u64,
     pub(crate) to: u64,
+    /// The state of the target's entry in the zone view of the survey the admitting tick actuated. `None` where that
+    /// survey holds no zone view or its view lists no entry of the target.
+    pub(crate) target_state: Option<DirectoryState>,
     pub(crate) handed: Option<u64>,
     pub(crate) stopped: Option<(u64, crate::oracle::Tenure)>,
     /// The first recovery the loop read of the target as the shard's owner: the round of the first tick at which
@@ -1205,11 +1208,15 @@ impl<'c> Fleet<'c> {
             }
             (log.admitted).push((round, zone.0, host, shard.get()));
             if let crate::failover::rollout::ActionKind::Transfer { target } = action.kind {
+                let target_state = (survey.observation().zone.as_ref().ok())
+                    .and_then(|view| view.hosts.iter().find(|seen| seen.entry.host == target))
+                    .map(|seen| seen.entry.state);
                 (log.transfers).push(Transfer {
                     round,
                     shard: shard.get(),
                     from: host,
                     to: target.get(),
+                    target_state,
                     handed: None,
                     stopped: None,
                     recovered: None,
