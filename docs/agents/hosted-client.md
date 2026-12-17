@@ -4,7 +4,7 @@ Read this before you link the hosted client into a service, or change a file und
 
 ## What the hosted client is
 
-A service calls `start(Config)` once in its process, takes a `Handle` for each thread, submits gets, puts and invalidates, reads one `Completion` for each request, and ends with `Runtime::stop`. Every public name stands in `kestrike::native::hosted`. No public type has a generic parameter or a lifetime.
+A service calls `start(Config)` once in its process, takes a `Handle` for each thread, submits gets, puts and invalidates, reads one `Completion` for each request, and ends with `Runtime::stop`. The calls and the types they return stand in `kestrike::native::hosted`, a completion's `Outcome` among them. The engine's and the bring-up's own types that `Config`, the counters and a start's report carry keep their own paths: `ClientConfig`, `FetchReport` and `AdmissionRefusals` under `kestrike::net`, `PoolSpec`, `HugepageSize` and `NodeMask` under `kestrike::storage`, and the bring-up's `Stage`, `Release` and `DmaPolicy` under `kestrike::native`. This guide writes the bring-up's stage as `bringup::Stage`, apart from the start's own `Stage`. No public type of the hosted client has a generic parameter or a lifetime.
 
 Three parts do the work:
 
@@ -19,7 +19,9 @@ This runtime serves one owner endpoint: one peer, one engine client, one slot. E
 | A key | `[u8; 32]` |
 | An instant | `u64` microseconds on the runtime's one monotonic clock |
 | A length, a time to live, a key epoch, an endpoint's index | `u32` |
-| A cache version, a generation, a count | `u64` |
+| A cache version, a generation, a count of refusals or of late results | `u64` |
+| The entries in use | `u32` |
+| The bytes written on a loan | `usize` |
 | A wire status | `u16` |
 | An outcome, a refusal cause | `u8` |
 
@@ -29,7 +31,7 @@ This runtime serves one owner endpoint: one peer, one engine client, one slot. E
 
 The hosted client opens no production gate, constructs none and adds none of its own. Linking it changes nothing about which builds can serve. Its own cases run over the bring-up's scripted stages and over a simulated link, and no run on a device stands behind this guide. These controls stand outside it, and each stays closed in a default build:
 
-- **An owner to talk to.** An owner's host composition takes a `HostGate` (`crates/kestrike/src/host/gate.rs`). Its constructors `HostGate::qualified` and `HostGate::serving` compile in the crate's test builds alone, and `HostGate::lab` compiles only under the cfg `kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file sets. So no shipped binary starts an owner process, and a hosted client in production has no owner to reach.
+- **An owner to talk to.** An owner's host composition takes a `HostGate` (`crates/kestrike/src/host/gate.rs`). Its constructors `HostGate::qualified` and `HostGate::serving` compile in the crate's test builds alone, and `HostGate::lab` compiles only under the cfg `kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file sets; the lane script sets it for its lab lint and lab test steps alone. So no shipped binary starts an owner process, and a hosted client in production has no owner to reach.
 - **A standby and a takeover.** The reconciler's automated writes take a `StandbyGate`, and the operator's steps (the release of a hold, a retirement flip) take an `OperatorRelease` (`crates/kestrike/src/failover/reconcile.rs`). `StandbyGate::qualified` and `OperatorRelease::diagnosed` are `#[cfg(test)]`; `StandbyGate::lab` compiles under `kestrike_lab` alone. So no production path moves a shard to another owner.
 - **The decision to open a gate.** `docs/runbooks/failover/RB-activation.md` holds each condition of activation that no code enforces. Its step that decides to open the gate is marked TWO-PERSON-REQUIRED. No change to the hosted client changes or signs that record.
 - **Containment from outside.** A start or a stop that cannot prove its port stopped holds the process and its memory ([Containment](#containment-and-the-boot)). Ending that process is safe only after the host or the device is confirmed contained by a control outside this code. The runtime gives no such confirmation.
@@ -61,7 +63,7 @@ Behind a stop, completions, the clock and the counters stay readable through any
 | Case | When | What ran |
 | --- | --- | --- |
 | `Config(ConfigError)` | A check of the configuration refused it, or the lock or the read of its mappings did. `ConfigError::field` names the field. | No native step. No stage was acquired, and the corrected value starts in the same process. |
-| `Started` | A second start in the process, also after a stop, or while a start is under way. | No native step. |
+| `Started` | A second start in the process whose configuration passes, also after a stop, or while a start is under way. The configuration's checks run first, so a refused configuration reads `Config` here too. | No native step. |
 | `Stage(Box<StageRefusal>)` | A stage refused. `StageRefusal` holds `stage`, `cause`, `release` and `times`. `stage` is `Thread`, `Dataplane(..)` with the bring-up's stage, `Memory` or `Driver`; `cause` is the stage's own error, a `Failure`. | The polling thread is joined and the bring-up's ordered release ran; `release` holds its stages in order, or the stage it is held at, and `times` the microseconds each completed bring-up stage took. |
 
 The stages the hosted start adds around the bring-up's own: `Thread`, where the operating system refused the polling thread or its core is unreadable; `Memory`, the client's memory behind the bring-up's last stage (the release board, the source slots, the shard routes); `Driver`, the build of the request driver with its engine client and its request table over the lent transport. A refusal at `Memory` or `Driver` stands behind every bring-up stage, so the release that follows it stops the port with its proof and releases every pool, the registration and the arena in order.
@@ -72,7 +74,7 @@ The stages the hosted start adds around the bring-up's own: `Thread`, where the 
 
 ### One start in a process, and which failed starts may be tried again
 
-A process starts one runtime. A second `start` returns `Started`, also after a `stop` that returned, and takes no step.
+A process starts one runtime. A second `start` returns `Started`, also after a `stop` that returned, and takes no native step.
 
 Whether a failed start may be corrected and tried again in the same process turns on one point: the place where the environment's initialization spends the start's reservation of the process's one native environment. `Environment::initialize_reserved` (`crates/kestrike/src/native/env.rs`) spends it once the environment's own configuration checks pass, ahead of its first native call. The stage's name alone does not tell the two sides apart:
 
@@ -219,7 +221,7 @@ impl Lent {
 }
 ```
 
-A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded. `wait` alone blocks, and no longer than its request's deadline. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
+A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` also takes the lock of the engine's last report, for one copy. `wait` alone blocks, and no longer than its request's deadline. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
 
 ### The clock and a deadline
 
@@ -337,11 +339,11 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 | `intended_us()` | The caller's own instant, as the submit gave it |
 | `attempted_us()` | The entry of the submitting call, for a put its `lend`'s |
 | `admitted_us()` | `Option<u64>`: the time of the turn whose engine call admitted the request |
-| `decided_us()` | The time of the deciding turn, or the clock read of the `wait`, the `take` or the stop that wrote the terminal; never the deadline |
-| `end_us()` | The clock read behind the deciding turn; equal to `decided_us()` where a `wait`, a `take` or the stop wrote the terminal |
+| `decided_us()` | The time of the deciding turn, or the clock read of the `wait`, the `take`, the stop or the turn's first section that wrote the terminal; never the deadline |
+| `end_us()` | The clock read behind the deciding turn; equal to `decided_us()` where a `wait`, a `take`, the stop or a turn's first section wrote the terminal |
 
 - Where present, `attempted_us <= admitted_us <= decided_us <= end_us`. `intended_us` stands in no order.
-- A terminal is written once, under the lock, by whoever comes first, and it stays: the polling thread at the end of the deciding turn; a `wait` or a `take` at or after the deadline; the stop. The last two stamp both instants with their own clock read. A later engine result is dropped and counted in `late_results`.
+- A terminal is written once, under the lock, by whoever comes first, and it stays: the polling thread at the end of the deciding turn; the polling thread at the start of a turn, for a request still queued at or past its deadline, which ends `Expired` unsent; a `wait` or a `take` at or after the deadline; the stop. The last three stamp both instants with one clock read of their own. A later engine result is dropped and counted in `late_results`.
 - "Where present, `admitted_us` is the time the client's engine admitted the request: not its first send, not the owner's admission and not the start of device work. Absent means unknown, never that there was none." It is absent where the terminal came ahead of the polling thread's publication of the admission, and also where the engine never admitted the request.
 - A request still in its entry at its deadline never starts. A put the owner settled is decided in the turn that reads the owner's result; an `Unknown` put in the local turn that finds its retries spent or its session ended.
 
@@ -381,7 +383,7 @@ A completed get gives the object's bytes and both lengths, and the manifest's al
 A failed get returns no bytes. Its status is the engine's retained reason, and its endpoint is present only where the owner's own error decided it.
 
 - A get that was sent can end `Failed` with status 19 (`OwnerUnavailable`) or status 20 (`SessionMismatch`) ahead of its deadline while its owner lives. In the first case the get's retries were spent, as they can be behind another peer's open fill of the key. In the second a new session replaced the one the get went out on, the session's send sequence was spent, or the route stopped admitting its tenure. A service treats either as a miss and reads neither status as the owner's health.
-- **The retry ladder** is the time after which an owner counts as silent. The client sends the GET, waits `fetch.retry_us`, and resends at most `fetch.attempts` times; each wait is double the one before, for the first 3 doublings (`RETRY_DOUBLINGS`). A START, a DATA fragment the window holds or a grant advance restarts the count. A full ladder with no such progress, the wait behind the last resend included, ends the get `Failed` with status 19 and no endpoint.
+- **The retry ladder** is the time after which an owner counts as silent. The client sends the GET, waits `fetch.retry_us`, and resends at most `fetch.attempts` times; each wait is double the one before, for the first 3 doublings (`RETRY_DOUBLINGS`). A START, a DATA fragment that moves the receipt base or a grant advance restarts the count; any other fragment the window holds restarts the wait and leaves the count. A full ladder with no such progress, the wait behind the last resend included, ends the get `Failed` with status 19 and no endpoint.
 - An object above `metadata_cap` or `body_cap` ends the get `Failed` with status 11 (`TooLarge`) and no endpoint.
 
 **A get parked behind a fill, stated ahead of its code.** The rules below are the contract's. In this engine the owner sends no answer to the resent GET frames of a parked get, so a parked get can spend its ladder as the first bullet above says, and `start` passes `fetch.retry_us` and `fetch.attempts` to the engine with no check of their own.
