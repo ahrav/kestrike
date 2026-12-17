@@ -5,18 +5,44 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::tools::starting_fixtures::{RECIPE_SEED, RECIPES, SEEDS, STEPS};
 
 const STATE: &str = "startingCase::starting::st";
+const COMMITTED: &str = "crates/kestrike/src/host/starting_replay_fixtures";
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn committed() -> Vec<(String, Object)> {
-    let directory = top().join("crates/kestrike/src/host/starting_replay_fixtures");
-    let mut traces: Vec<(String, Object)> = fs::read_dir(&directory)
+    read(&top().join(COMMITTED))
+}
+
+fn declared() -> Vec<String> {
+    let names = RECIPES.iter().map(|row| row.0);
+    let names = names.chain(SEEDS.iter().map(|row| row.0));
+    let mut declared: Vec<String> = names.map(|name| format!("{name}.itf.json")).collect();
+    declared.sort();
+    declared
+}
+
+fn read(directory: &Path) -> Vec<(String, Object)> {
+    let declared = declared();
+    let mut found: Vec<String> = fs::read_dir(directory)
         .expect("the fixture directory lists")
         .map(|entry| {
-            let path = entry.expect("the fixture directory lists").path();
-            let file = path.file_name().unwrap().to_str().unwrap().to_owned();
+            let file = entry.expect("the fixture directory lists").file_name();
+            file.into_string().expect("a fixture is named in UTF-8")
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found, declared,
+        "the fixture names differ from the declared names"
+    );
+    let mut traces: Vec<(String, Object)> = declared
+        .iter()
+        .map(|file| {
+            let path = directory.join(file);
+            let kind = fs::symlink_metadata(&path).expect("a fixture's type reads");
+            assert!(kind.is_file(), "{file} is a regular file");
             let name = file
                 .strip_suffix(".itf.json")
                 .expect("a fixture ends in .itf.json");
@@ -113,4 +139,49 @@ fn each_seeded_trace_starts_an_incarnation_ahead_of_its_first_stop_request() {
             "{name}: {events:?}"
         );
     }
+}
+
+fn refusal(directory: &Path) -> String {
+    let caught = std::panic::catch_unwind(|| read(directory));
+    let caught = caught.expect_err("the reader refuses the directory");
+    match caught.downcast::<String>() {
+        Ok(message) => *message,
+        Err(other) => (*other.downcast::<&str>().expect("a panic message")).to_owned(),
+    }
+}
+
+/// Parsing an empty fixture would fail; opening the dangling stray link would also fail. The
+/// name-mismatch panic distinguishes name validation from both failures. Following the declared link
+/// would read its committed trace, and the reader would then fail on the next entry, an empty fixture.
+#[cfg(unix)]
+#[test]
+fn an_undeclared_entry_and_a_declared_link_are_refused_ahead_of_every_open() {
+    use std::os::unix::fs::symlink;
+
+    use crate::pre_push_checks::push::fresh;
+
+    let declared = declared();
+    let scratch = |linked: Option<&str>| {
+        let scratch = fresh(&std::env::temp_dir(), "starting-fixtures-");
+        for file in declared.iter().filter(|file| Some(file.as_str()) != linked) {
+            fs::write(scratch.join(file), "").expect("a scratch entry is written");
+        }
+        scratch
+    };
+    let extra = scratch(None);
+    symlink("absent", extra.join("stray.itf.json")).expect("the stray link is made");
+    let names = refusal(&extra);
+    fs::remove_dir_all(&extra).expect("the scratch directory is removed");
+    let first = declared[0].as_str();
+    let link = scratch(Some(first));
+    let target = top().join(COMMITTED).join(first);
+    symlink(target, link.join(first)).expect("the declared link is made");
+    let kind = refusal(&link);
+    fs::remove_dir_all(&link).expect("the scratch directory is removed");
+    assert!(
+        names.contains("the fixture names differ from the declared names"),
+        "{names}"
+    );
+    assert!(names.contains("stray.itf.json"), "{names}");
+    assert_eq!(kind, format!("{first} is a regular file"));
 }
