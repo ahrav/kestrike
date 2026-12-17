@@ -376,7 +376,7 @@ fn full_sweep(
         Start::Owner => pressed(full.press, || {
             replaying(|| restart_made(&left.store, &left.media, full.quiet))
         }),
-        Start::Fresh | Start::Table(..) => {
+        Start::Fresh | Start::Table(..) | Start::Host(..) => {
             let again = Start::Table(left.table.0.clone(), left.table.1);
             pressed(full.press, || {
                 made(full.quiet, || {

@@ -352,6 +352,34 @@ pub(crate) fn staged_restart_made_as<R>(
     )
 }
 
+/// [`staged_restart_as`] whose recovery sequence reaches the store through a [`Stopping`] handle, so a
+/// [`WRITE_RACE`] runs its step ahead of one of the sequence's writes. `body` takes the `Live` stage or, for a
+/// bring-up short of `Live`, the [`Short`] pair.
+pub(crate) fn staged_restart_raced_as<R>(
+    identity: crate::host::recover_tests::Identity,
+    (volume, registry): ((Shared, Media), Control),
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    let recovered = volume.0.clone();
+    staged_reading_by(
+        (registry, identity.pair, false),
+        volume,
+        (|| storage(1), 0, TRUSTED),
+        move |disk, arena, fencing_clock, serving| {
+            let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+            let reached = crate::host::recover_tests::reached_over(&recovered);
+            tenure(crate::host::recover_tests::restarted_over(
+                identity,
+                (Stopping(recovered.clone()), reached),
+                (disk, arena, fencing_clock),
+                serving,
+                &mut attempts,
+            ))
+        },
+        body,
+    )
+}
+
 /// What [`Stopping`] does at its next writes: the count of writes it still passes on, whether the write behind them
 /// commits, and the step that runs at that write.
 pub(crate) type WriteStop = (u64, bool, Box<dyn FnMut()>);
@@ -360,15 +388,15 @@ pub(crate) type WriteStop = (u64, bool, Box<dyn FnMut()>);
 pub(crate) type WriteRace = (u64, Box<dyn FnMut()>);
 
 thread_local! {
-    /// The stop the single-reach stage's store clients take, once.
+    /// The stop the [`Stopping`] store handles take, once.
     pub(crate) static WRITE_STOP: RefCell<Option<WriteStop>> = const { RefCell::new(None) };
-    /// The step the single-reach stage's store clients run, once, ahead of the write whose number counts down to
-    /// zero here. The write is then sent as the client issued it.
+    /// The step the [`Stopping`] store handles run, once, ahead of the write whose number counts down to zero
+    /// here. The write is then sent as the client issued it.
     pub(crate) static WRITE_RACE: RefCell<Option<WriteRace>> = const { RefCell::new(None) };
 }
 
-/// The store of a single-reach stage's sequence, label writes and fallback. It forwards each request to the shared
-/// store. Under a [`WRITE_STOP`] it counts the writes down, forwards the stopped write where the stop commits it,
+/// The store of a single-reach stage's sequence, label writes and fallback, and of the sequence of
+/// [`staged_restart_raced_as`]. It forwards each request to the shared store. Under a [`WRITE_STOP`] it counts the writes down, forwards the stopped write where the stop commits it,
 /// runs the stop's step and unwinds, as a process that ends at that write. Under a [`WRITE_RACE`] it counts the
 /// writes down and runs the race's step ahead of the write that reaches zero, as another writer that commits
 /// between this client's read and its write.

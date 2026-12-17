@@ -42,6 +42,8 @@ mod single_reach_tests;
 
 #[path = "duties_generation_tests.rs"]
 mod generation_tests;
+#[path = "duties_handoff_cut_tests.rs"]
+mod handoff_cut_tests;
 #[path = "duties_roll_cut_tests.rs"]
 mod roll_cut_tests;
 
@@ -115,6 +117,11 @@ struct Left {
     rolled: [Option<u64>; 3],
     /// The store writes the tenure's duties had issued when the roll first read due, and at the tenure's end.
     stores: (Option<u64>, u64),
+    /// The number, counted from zero, of the duties' first store write that names another owner, once issued.
+    transfer: Option<u64>,
+    /// The device writes the tenure had submitted at the end of the turn that issued that store write, and at the
+    /// tenure's end.
+    emitted: Option<(usize, usize)>,
     pool: Pooled,
 }
 
@@ -210,6 +217,55 @@ thread_local! {
     static RESERVES: RefCell<BTreeMap<String, u64>> = const { RefCell::new(BTreeMap::new()) };
     /// The FILL publications refused `Superseded` since the map was last taken, by object.
     static SUPERSEDED: RefCell<BTreeMap<u8, u64>> = const { RefCell::new(BTreeMap::new()) };
+    /// While set, a tenure's duties take authenticated requests, the tenure delivers the one request the value
+    /// names and mutates on through the request's drain.
+    static HANDOFF: Cell<Option<Handoff>> = const { Cell::new(None) };
+    /// While set, the write [`HALT`] names is parked in the store with its reply lost, and the process ends there:
+    /// the write applies, under its version condition, when the store's parked writes are released.
+    static PARK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The planned request a tenure under [`HANDOFF`] receives.
+#[derive(Clone, Copy, Debug)]
+struct Handoff {
+    /// The acknowledged mutations after which the request is delivered; at zero it arrives at the tenure's first
+    /// read of its record, ahead of its open.
+    at: usize,
+    /// The serving rounds after which the request is delivered whatever the tenure acknowledged.
+    by: u64,
+    /// Whether the request asks for a same-host restart; otherwise it asks for a transfer to the standby the
+    /// tenure's record names.
+    restart: bool,
+    /// The mutations past the delivery after which a tenure that has not exited stops mutating.
+    span: usize,
+    /// Whether a transfer request names C where the tenure's record names no standby.
+    foreign: bool,
+}
+
+/// Runs `body` with [`HANDOFF`] set to `handoff`.
+fn handing<R>(handoff: Handoff, body: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            HANDOFF.set(None);
+        }
+    }
+    let _reset = Reset;
+    HANDOFF.set(Some(handoff));
+    body()
+}
+
+/// Runs `body` with [`PARK`] set.
+fn parking<R>(body: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PARK.set(false);
+        }
+    }
+    let _reset = Reset;
+    PARK.set(true);
+    body()
 }
 
 /// Runs `body` with [`HALT`] set to `halt`.
@@ -308,6 +364,8 @@ enum Planted {
     Payload,
     /// The cut's copy of the store holds each coverage page at the page's first version.
     Pages,
+    /// A parked store write applies at the record's stored version, whatever version it expected.
+    Unconditional,
 }
 
 thread_local! {
@@ -388,7 +446,7 @@ fn damage(left: &Left) {
             }
             *left.store.0.borrow_mut() = rebuilt;
         }
-        Some(Planted::Replay(_)) | None => {}
+        Some(Planted::Replay(_) | Planted::Unconditional) | None => {}
     }
 }
 
@@ -420,6 +478,9 @@ enum Start {
     /// A tenure over a device one host reaches: the single-reach fresh sequence while the shard record stands at
     /// `E = 0`, and the single-reach restart above it.
     Single,
+    /// A restart of the restart fixtures' owner, or of the named standby where the flag is set, over the
+    /// reservation table an earlier tenure of the volume left.
+    Host(bool, Vec<Registrant>, u8),
 }
 
 fn table_of(registry: &Control) -> (Vec<Registrant>, u8) {
@@ -430,7 +491,7 @@ fn table_of(registry: &Control) -> (Vec<Registrant>, u8) {
 fn registry_of(start: &Start) -> Control {
     match start {
         Start::Owner | Start::Fresh | Start::Single => crate::host::recover_tests::own_holds(),
-        Start::Table(entries, rtype) => {
+        Start::Table(entries, rtype) | Start::Host(_, entries, rtype) => {
             let registry = crate::storage::gate_fixture::registry();
             registry.borrow_mut().entries = entries.clone();
             registry.borrow_mut().rtype = *rtype;
@@ -566,9 +627,31 @@ struct Faulty {
     /// the write otherwise.
     halted: Rc<RefCell<Option<(Shared, Media)>>>,
     media: Media,
+    /// The number of the first write that names another owner than the stored shard record.
+    transfer: Rc<Cell<Option<u64>>>,
 }
 
 impl Faulty {
+    /// Whether `write` on `key` is a shard-record write that names another owner than the stored record.
+    fn transfers(&self, key: &Key, write: &crate::storage::store::Write) -> bool {
+        use crate::failover::records::Record;
+        let (crate::storage::store::Write::Exact { value, .. }, Key::Shard(_)) = (write, key)
+        else {
+            return false;
+        };
+        let stored = self
+            .inner
+            .0
+            .borrow()
+            .current(key)
+            .map(|item| item.value.clone());
+        let owner = |bytes: &[u8]| ShardRecord::decode(bytes).ok().map(|record| record.owner);
+        match (owner(value), stored.and_then(|bytes| owner(&bytes))) {
+            (Some(next), Some(before)) => next != before,
+            _ => false,
+        }
+    }
+
     /// Whether `write` on `key` is a shard-record write that names another checkpoint than the stored record.
     fn publishes(&self, key: &Key, write: &crate::storage::store::Write) -> bool {
         let crate::storage::store::Write::Exact { value, .. } = write else {
@@ -641,10 +724,17 @@ impl crate::storage::store::Store for Faulty {
         }
         let nth = self.writes.get();
         self.writes.set(nth + 1);
+        if self.transfer.get().is_none() && self.transfers(key, write) {
+            self.transfer.set(Some(nth));
+        }
         let halt = HALT
             .get()
             .filter(|(at, _)| *at == nth && self.halted.borrow().is_none());
         let outcome = match halt {
+            Some(_) if PARK.get() => {
+                self.inner.schedule(Arm::Hold);
+                self.inner.write(key, write)
+            }
             Some((_, false)) => crate::storage::store::Outcome::Unknown,
             Some((_, true)) | None => self.inner.write(key, write),
         };
@@ -708,7 +798,10 @@ fn tenure(
     acquire: &Start,
     cut: Option<(u64, u64)>,
 ) -> Result<Left, String> {
-    let identity = crate::host::recover_tests::Identity::owner();
+    let identity = match acquire {
+        Start::Host(true, ..) => crate::host::recover_tests::Identity::standby(),
+        _ => crate::host::recover_tests::Identity::owner(),
+    };
     let registry = registry_of(acquire);
     let left = Rc::new(RefCell::new(None::<Left>));
     let taken = Rc::clone(&left);
@@ -722,8 +815,10 @@ fn tenure(
                 writes: Rc::new(Cell::new(0)),
                 halted: Rc::new(RefCell::new(None)),
                 media: stage.media.clone(),
+                transfer: Rc::new(Cell::new(None)),
             };
             let (writes, halted) = (Rc::clone(&faulty.writes), Rc::clone(&faulty.halted));
+            let transfer = Rc::clone(&faulty.transfer);
             let stores_due = Cell::new(None::<u64>);
             let stuck = Cell::new((0u64, true));
             let mut bounds = wide();
@@ -736,11 +831,20 @@ fn tenure(
             if let Some(volume) = crate::host::recover_reach_tests::succeeding() {
                 duties.records.holder.volume = volume;
             }
-            if roll.is_some() {
+            let handoff = HANDOFF.get();
+            if roll.is_some() || handoff.is_some() {
                 duties = duties.rolling(super::super::roll_tests::deadline());
             }
+            if handoff.is_some() {
+                duties = duties.requesting(
+                    super::super::transfer_tests::key(),
+                    super::super::roll_tests::deadline(),
+                );
+            }
+            let leaves = roll.is_some() || handoff.is_some();
+            let mut delivered = None::<usize>;
             let phases = Cell::new([None::<u64>; 3]);
-            if matches!(acquire, Start::Owner) {
+            if matches!(acquire, Start::Owner | Start::Host(..)) {
                 duties.records = crate::host::duties::tests::records_for(identity.host);
             }
             let published = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {
@@ -792,6 +896,10 @@ fn tenure(
                 reserves: RESERVES.with_borrow(BTreeMap::clone),
                 ..pool.borrow().clone()
             };
+            let control = stage.rounds.control.clone();
+            let submitted = || control.accepted(Operation::Write);
+            let emitted = Cell::new(None::<usize>);
+            let emitted_of = || emitted.get().map(|at| (at, submitted()));
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
@@ -865,6 +973,8 @@ fn tenure(
                             stuck: stuck.get(),
                             rolled: phases.get(),
                             stores: (stores_due.get(), writes.get()),
+                            transfer: transfer.get(),
+                            emitted: emitted_of(),
                             pool: pooled(),
                         });
                         dead.set(true);
@@ -910,19 +1020,28 @@ fn tenure(
                             stuck: stuck.get(),
                             rolled: phases.get(),
                             stores: (stores_due.get(), writes.get()),
+                            transfer: transfer.get(),
+                            emitted: emitted_of(),
                             pool: pooled(),
                         });
                         dead.set(true);
                         return None;
                     }
-                    if roll.is_some() {
-                        if stores_due.get().is_none() && duties.roll_due() {
+                    if transfer.get().is_some() && emitted.get().is_none() {
+                        emitted.set(Some(submitted()));
+                    }
+                    if leaves {
+                        let due = match handoff {
+                            Some(_) => delivered.is_some(),
+                            None => duties.roll_due(),
+                        };
+                        if stores_due.get().is_none() && due {
                             stores_due.set(Some(writes.get()));
                         }
                         let round = span.get().1;
                         let mut seen = phases.get();
                         let reads = [
-                            duties.roll_due(),
+                            due,
                             owner.draining().is_some(),
                             owner.authority_report().state != State::Serving,
                         ];
@@ -973,7 +1092,7 @@ fn tenure(
                     ));
                     // A drain of the mutations drops each held INVALIDATE unacknowledged, so a rolling tenure counts the
                     // entries its duties adopted as acknowledged.
-                    match roll {
+                    match leaves.then_some(()) {
                         Some(_) => {
                             let mut adopted = adopted.borrow_mut();
                             adopted.extend(duties.acknowledged().iter().map(|entry| entry.0));
@@ -999,6 +1118,31 @@ fn tenure(
                         let before = floors.get().1;
                         floors.set((done, if own.certified == durable { done } else { before }));
                     }
+                    // A request due at no mutation arrives at the tenure's first read, ahead of its open.
+                    if let Some(handoff) = handoff
+                        && delivered.is_none()
+                        && (handoff.at == 0 || duties.open == Open::Opened)
+                        && !ended.get()
+                        && (mutations >= handoff.at
+                            || span.get().1 >= span.get().0.saturating_add(handoff.by))
+                        && let Some(record) = duties.read.as_ref().map(|read| *read.value())
+                    {
+                        use crate::failover::planned::Kind;
+                        let kind = match (handoff.restart, record.standby) {
+                            (true, _) => Some(Kind::Restart),
+                            (false, Some(target)) => Some(Kind::Transfer { target }),
+                            (false, None) if handoff.foreign => {
+                                let target = crate::failover::takeover::tests::c_host();
+                                Some(Kind::Transfer { target })
+                            }
+                            (false, None) => None,
+                        };
+                        if let Some(kind) = kind {
+                            let bytes = super::super::transfer_tests::sealed(&record, kind, 1);
+                            duties.deliver(&bytes);
+                            delivered = Some(mutations);
+                        }
+                    }
                     if duties.open != Open::Opened || ended.get() {
                         return exit;
                     }
@@ -1016,11 +1160,14 @@ fn tenure(
                     };
                     let mutating = mutating
                         && !standstill.is_some_and(|(_, refusals)| histories.get() >= refusals);
-                    let mutating = match roll {
-                        Some((refusals, _)) => histories.get() < refusals,
-                        None => mutating,
+                    let mutating = match (roll, handoff) {
+                        (Some((refusals, _)), _) => histories.get() < refusals,
+                        (None, Some(handoff)) => {
+                            delivered.is_none_or(|at| mutations < at + handoff.span)
+                        }
+                        (None, None) => mutating,
                     };
-                    let leaving = roll.is_some()
+                    let leaving = leaves
                         && (owner.draining().is_some()
                             || owner.authority_report().state != State::Serving);
                     if let (Some(_), Some(ledger)) =
@@ -1162,6 +1309,18 @@ fn tenure(
                         owner.authority_event(Event::Withdraw(Cause::Planned), now);
                         return Some(Exit::Rerun(crate::host::Rerun::Planned));
                     }
+                    // The planted abrupt transfer names the standby owner in the turn of an acknowledged mutation,
+                    // before that mutation's block seals and with no certify.
+                    if ABRUPT.get() && delivered.is_some() && acked.borrow().len() != before {
+                        crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+                            owner: record.standby.unwrap_or(record.owner),
+                            standby: None,
+                            attempts: record.attempts + 1,
+                            ..record
+                        });
+                        owner.authority_event(Event::Withdraw(Cause::Planned), now);
+                        return Some(Exit::Stopped);
+                    }
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
                     ended.set(!mutating && idle && !probing.get());
                     read_pool(span.get().1);
@@ -1174,7 +1333,9 @@ fn tenure(
             if dead.get() {
                 return Ok(None);
             }
-            let planned = roll.is_some() && served.exit == Exit::Rerun(crate::host::Rerun::Planned);
+            let planned = (roll.is_some()
+                && served.exit == Exit::Rerun(crate::host::Rerun::Planned))
+                || handoff.is_some();
             if served.exit != Exit::Stopped && !disturbed && !planned {
                 return Err(format!("the tenure ended {:?}", served.exit));
             }
@@ -1207,6 +1368,8 @@ fn tenure(
                 stuck: stuck.get(),
                 rolled: phases.get(),
                 stores: (stores_due.get(), writes.get()),
+                transfer: transfer.get(),
+                emitted: emitted_of(),
                 pool: pooled(),
             }))
         };
@@ -1215,7 +1378,10 @@ fn tenure(
                 let make = MADE.get().expect("a storage to make");
                 staged_over_on(volume, registry, make, served)
             }
-            (Start::Owner, false) => staged_restart_as(identity, (volume, registry), served),
+            (Start::Owner | Start::Host(..), false) => {
+                staged_restart_as(identity, (volume, registry), served)
+            }
+            (Start::Host(..), true) => unreachable!("a handoff tenure runs on the plain storage"),
             (Start::Owner, true) => staged_over_on(
                 volume,
                 registry,
@@ -1336,6 +1502,13 @@ fn restart_over(store: &Shared, media: &Media, wide: bool, acquire: &Start) -> O
                 MADE.get().unwrap_or(plain_storage),
                 read_keys,
             ),
+            (Start::Host(standby, ..), _) => {
+                let identity = match standby {
+                    true => crate::host::recover_tests::Identity::standby(),
+                    false => crate::host::recover_tests::Identity::owner(),
+                };
+                staged_restart_as(identity, (volume, registry), read_keys)
+            }
             (Start::Single, _) => staged_single(
                 volume,
                 MADE.get().unwrap_or(plain_storage),
@@ -1755,6 +1928,9 @@ fn sweep(
             let again = match &acquire {
                 Start::Owner => Start::Owner,
                 Start::Fresh | Start::Table(..) => Start::Table(left.table.0.clone(), left.table.1),
+                Start::Host(standby, ..) => {
+                    Start::Host(*standby, left.table.0.clone(), left.table.1)
+                }
                 Start::Single => Start::Single,
             };
             let (opened, behind) = match (shape.returned, shape.takeover) {

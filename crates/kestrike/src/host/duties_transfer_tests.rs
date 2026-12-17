@@ -143,7 +143,7 @@ pub(super) fn planted(plant: Plant) -> bool {
     PLANTED.with(Cell::get) == Some(plant)
 }
 
-fn with_plant<T>(plant: Plant, body: impl FnOnce() -> T) -> T {
+pub(super) fn with_plant<T>(plant: Plant, body: impl FnOnce() -> T) -> T {
     PLANTED.with(|cell| cell.set(Some(plant)));
     let out = body();
     PLANTED.with(|cell| cell.set(None));
