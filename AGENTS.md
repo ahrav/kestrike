@@ -180,6 +180,22 @@ block device.
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
   pre-push hook runs those cases on the pushed tips that need them.
+- Before pushing a change to the step-record checker under
+  `crates/kestrike-tools/src/tools/activation_records/`, to its cases and
+  fixtures under `crates/kestrike-tools/tests/activation_records/`, or to
+  `docs/runbooks/failover/RB-activation.md`, run
+  `cargo test -p kestrike-tools --lib --test tools -- activation_records::`.
+  Its cases hold the tool `activation-records` to a table of fixture records,
+  to a record an agent signed and to a record with a step ahead absent, and
+  read the checkout's own runbook, which must mark one step by its Effect
+  item and hold none of the constructs the reader takes no runbook with
+  (`bash scripts/tool.sh activation-records -h` lists them). After a change
+  to `runbook.rs` of that directory, also run
+  `cargo test -p kestrike-tools --test tools -- readiness_words readiness_routing readiness_access`:
+  the readiness word tables cut a step and a field through its `step_span`
+  and `field_span`. No hook row starts either command, and the cases are
+  compiled on Linux alone: on another host the commands select no case, so
+  run them on a Linux host before the push.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over `kestrike` takes many

@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 //! These tests compare native suffix CLI runs with recorded Python results for the lane roster and refusals.
+//! The row `reach-short-trace` holds the native refusal of a reach twin's two-state trace.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -19,29 +20,46 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use regex::Regex;
 
 use crate::process_support::{Pinned, Stat, records};
+use crate::quint_check::head_read;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
 const DOCUMENT: &str = include_str!("../src/quint_check/suffix_run_recorded.json");
 const PROVENANCE: &str = r#"{
-    "commit":"55d814257f45cc3fc5cd8444d9f1dc23cfb3da57",
+    "commit":"89124748728a9a149164b043544583082d89f2f3",
+    "over":{
+        "commit":"0bfaba22bc25f1423b80b7ae1a0d2228402707c0",
+        "paths":[
+            "quint/join_check.py",
+            "quint/joins.qnt",
+            "quint/preserve.qnt",
+            "quint/preserve_check.py",
+            "quint/suffix.qnt",
+            "quint/suffix_check.py",
+            "quint/watermark.qnt",
+            "quint/watermark_check.py"
+        ]
+    },
     "python":"3.9.25",
-    "command":"python3 -I -B quint/check.py",
+    "command":"LC_ALL=C.UTF-8 python3 -I -B record_suffix_runs.py <overlay tree> <the document it replaces> --roster",
     "blobs":{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
-        "quint/suffix_check.py":"affdea84804d1b9c08f43dbb7fddf5cd15fc9aa9",
+        "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"54c961184b31c8818fe891fbcf13a110dd3d4df9"
+        "quint/suffix.qnt":"54790127e25dac81b54c3fdfbb7812527b3c68bd"
     }
 }"#;
-const ROSTER_LEN: usize = 98;
+const ROSTER_LEN: usize = 120;
 const MAX_FILE: u64 = 1 << 20;
 const SHORT_REACH_PROBE: &str = "3d5af1fefb770ca0f200258f4b47a053f237363bc7401c3df4078a35c8891be0";
+const SHORT_REACH_CASE: &str = "suffix-run-tombLost-reached";
+const SHORT_REACH_REFUSAL: &str =
+    "suffix-run-tombLost-reached: the violation's trace holds 2 states, not states 1 to 9 in order";
 const REFUSAL_PROBES: &str = "584b7766a823b389e6c080ebe1d4c74c31e9c801d114003f1d33ef0af2f11e7e";
 const QUINT_STAND_IN: &str = "f4629d9cc53fe8334d243437e0f8a5464b7d5903d9350d9726cd20d97d404362";
 const LABELS: &[&str] = &[
     "roster",
-    "inherited-short-reach",
+    "reach-short-trace",
     "typecheck-nonzero",
     "typecheck-error-word",
     "ok-nonzero",
@@ -188,32 +206,20 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
         return Err("suffix lane case roster differs".into());
     }
     let short_reach = object(&rows[1]);
-    if !probe_names(short_reach).eq(["suffix-run-tombLost-reached"]) {
-        return Err("short-reach compatibility case differs".into());
+    if !probe_names(short_reach).eq([SHORT_REACH_CASE]) {
+        return Err("short-reach case differs".into());
     }
     let probe = &array(field(short_reach, "probes"))[0];
     if hexdigest(json::text(probe).as_bytes()) != SHORT_REACH_PROBE {
-        return Err("short-reach compatibility probe differs from the recording".into());
+        return Err("short-reach probe differs from the recording".into());
     }
-    let record = object(field(short_reach, "record"));
-    let [result] = array(field(record, "results")) else {
-        return Err("short-reach compatibility row needs one result".into());
-    };
-    let result = object(result);
-    if field(result, "case") != field(object(probe), "name") {
-        return Err("short-reach result names a different case".into());
-    }
-    if number(field(short_reach, "status")) != 0 {
-        return Err("short-reach recording has a nonzero exit".into());
-    }
-    if field(record, "complete") != &Value::Bool(true) {
-        return Err("short-reach recording is incomplete".into());
-    }
-    if field(record, "failure") != &Value::Null {
-        return Err("short-reach recording reports a failure".into());
-    }
-    if number(field(result, "trace")) != 2 {
-        return Err("short-reach result does not record a two-state trace".into());
+    check_short_reach_refusal(document, short_reach)?;
+    for row in rows.iter().map(object) {
+        let label = text(field(row, "label"));
+        let native = row.get("stderr").is_some();
+        if native != (label == LABELS[1]) || native == row.get("python_stderr_tail").is_some() {
+            return Err(format!("{label}: the row's diagnostic has another source"));
+        }
     }
     let mut primary = Vec::new();
     for row in &rows[2..] {
@@ -236,6 +242,36 @@ fn checked_rows(document: &Object) -> Result<&[Value], String> {
     }
     Ok(rows)
 }
+
+fn check_short_reach_refusal(document: &Object, row: &Object) -> Result<(), String> {
+    let record = object(field(row, "record"));
+    if !array(field(record, "results")).is_empty() {
+        return Err("short-reach row credits a result".into());
+    }
+    if number(field(row, "status")) != 1 {
+        return Err("short-reach row exits with another status than 1".into());
+    }
+    if field(record, "complete") != &Value::Bool(false) {
+        return Err("short-reach row records a complete run".into());
+    }
+    let mut failure = Object::new();
+    failure.insert("case", Value::String(SHORT_REACH_CASE.into()));
+    failure.insert("reason", Value::String(SHORT_REACH_REFUSAL.into()));
+    if field(record, "failure") != &Value::Object(failure) {
+        return Err("short-reach row holds another failure than the two-state refusal".into());
+    }
+    let line = format!("quint-check: {SHORT_REACH_REFUSAL}\n");
+    if row.get("stderr") != Some(&Value::String(line.into())) {
+        return Err("short-reach row holds another diagnostic than the two-state refusal".into());
+    }
+    let commit = text(field(object(field(document, "recorded")), "commit"));
+    let named = |note: &str| note.contains(&format!("`{}`", LABELS[1])) && note.contains(commit);
+    if !matches!(document.get("note"), Some(note @ Value::String(_)) if named(text(note))) {
+        return Err("the note names another row or commit than the short-reach row's".into());
+    }
+    Ok(())
+}
+
 fn check_pass_seconds(stdout: &str, record: &Value) -> Result<(), String> {
     let Some(Value::Array(results)) = object(record).get("results") else {
         return Err("results.json is missing its results array".into());
@@ -410,14 +446,16 @@ fn argv_words(path: &Path) -> Result<Vec<String>, String> {
         .collect()
 }
 
-fn check_git_args(words: &[String], source: &Path) -> Result<(), String> {
-    let source = source.to_str().unwrap();
+fn check_git_args(words: &[String], top: &Path) -> Result<(), String> {
+    let source = top.to_str().unwrap();
     if words
         != [
-            "4",
+            "6",
             "-C",
             source,
-            "rev-parse",
+            "show-ref",
+            "--verify",
+            "--hash",
             "HEAD",
             "5",
             "-C",
@@ -533,7 +571,10 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         &base.join("quint"),
         "#!/bin/sh\nset -eu\nif [ \"$1\" != --version ]; then printf '%s\\n' \"${PWD##*/}\" >> \"$SUFFIX_PROBES/quint-starts\"; fi\nexec \"${0%/*}/quint-reply\" \"$@\"\n",
     );
-    executable(&base.join("git-reply"), text(field(document, "git")));
+    executable(
+        &base.join("git-reply"),
+        &head_read(text(field(document, "git"))),
+    );
     executable(
         &base.join("git"),
         "#!/bin/sh\nset -eu\nprintf '%s\\0' \"$#\" \"$@\" >> \"$SUFFIX_PROBES/git-argv\"\nexec \"${0%/*}/git-reply\" \"$@\"\n",
@@ -575,7 +616,7 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         &base.join("python-started"),
         "the native selection tried to start Python",
     )?;
-    check_git_args(&argv_words(&probes.join("git-argv"))?, &top.join("quint"))?;
+    check_git_args(&argv_words(&probes.join("git-argv"))?, &top)?;
     let stdout = String::from_utf8(child.stdout).map_err(|e| e.to_string())?;
     let stderr = String::from_utf8(child.stderr).map_err(|e| e.to_string())?;
     let record = read_json(&out.join("results.json"), &"results.json".into(), MAX_FILE)
@@ -604,16 +645,20 @@ fn compare(expected: &Object, actual: &Observation) -> Result<usize, String> {
         return Err("stdout differs".into());
     }
     // Python prints exception frames and a class tag. The Rust CLI emits the failure reason.
-    let tail = text(field(expected, "python_stderr_tail"));
-    let stderr = if status == 1 {
-        let reason = tail
-            .strip_prefix("RuntimeError: ")
-            .ok_or("unknown Python refusal class")?;
-        format!("quint-check: {reason}\n")
-    } else if tail.is_empty() {
-        String::new()
+    let stderr = if let Some(native) = expected.get("stderr") {
+        text(native).to_owned()
     } else {
-        return Err("unexpected Python stderr".into());
+        let tail = text(field(expected, "python_stderr_tail"));
+        if status == 1 {
+            let reason = tail
+                .strip_prefix("RuntimeError: ")
+                .ok_or("unknown Python refusal class")?;
+            format!("quint-check: {reason}\n")
+        } else if tail.is_empty() {
+            String::new()
+        } else {
+            return Err("unexpected Python stderr".into());
+        }
     };
     if actual.stderr != stderr {
         return Err(format!(
@@ -667,7 +712,7 @@ fn replay(
 }
 
 #[test]
-fn native_suffix_matches_each_frozen_python_run() {
+fn native_suffix_matches_each_recorded_run() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let document = object(&parsed);
     assert_eq!(
@@ -731,7 +776,7 @@ fn rejects_wrong_provenance_missing_row_and_zero_executions() {
     );
     assert_eq!(
         replay(original, |_| Ok(None)),
-        Err("executed 0 suffix cases, expected 130".into())
+        Err("executed 0 suffix cases, expected 152".into())
     );
 }
 
@@ -832,7 +877,7 @@ fn refuses_a_substituted_stimulus_before_starting_the_cli() {
 }
 
 #[test]
-fn refuses_the_roster_probe_as_a_short_reach_compatibility_probe() {
+fn refuses_the_roster_probe_as_the_short_reach_probe() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let mut changed = object(&parsed).clone();
     let Some(Value::Array(rows)) = changed.get_mut("rows") else {
@@ -840,19 +885,19 @@ fn refuses_the_roster_probe_as_a_short_reach_compatibility_probe() {
     };
     let probe = array(field(object(&rows[0]), "probes"))
         .iter()
-        .find(|probe| text(field(object(probe), "name")) == "suffix-run-tombLost-reached")
+        .find(|probe| text(field(object(probe), "name")) == SHORT_REACH_CASE)
         .unwrap()
         .clone();
     let Value::Object(row) = &mut rows[1] else {
         panic!("recording row")
     };
-    assert_eq!(text(field(row, "label")), "inherited-short-reach");
+    assert_eq!(text(field(row, "label")), "reach-short-trace");
     row.insert("probes", Value::Array(vec![probe]));
     assert_eq!(
         replay(&changed, |_| panic!(
             "substituted short-reach probe must not run"
         )),
-        Err("short-reach compatibility probe differs from the recording".into())
+        Err("short-reach probe differs from the recording".into())
     );
 }
 
@@ -865,68 +910,74 @@ fn refuses_each_changed_short_reach_verdict_field() {
         (
             "record",
             "results",
-            Value::Array(Vec::new()),
-            "short-reach compatibility row needs one result",
-        ),
-        (
-            "result",
-            "case",
-            Value::String("suffix-safety".into()),
-            "short-reach result names a different case",
+            json::parse_unique(r#"[{"case":"suffix-run-tombLost-reached","trace":2}]"#).unwrap(),
+            "short-reach row credits a result",
         ),
         (
             "row",
             "status",
-            Value::Integer(1u64.into()),
-            "short-reach recording has a nonzero exit",
+            Value::Integer(0u64.into()),
+            "short-reach row exits with another status than 1",
         ),
         (
             "record",
             "complete",
-            Value::Bool(false),
-            "short-reach recording is incomplete",
+            Value::Bool(true),
+            "short-reach row records a complete run",
+        ),
+        (
+            "record",
+            "failure",
+            Value::Null,
+            "short-reach row holds another failure than the two-state refusal",
         ),
         (
             "record",
             "failure",
             json::parse_unique(r#"{"case":"suffix-run-tombLost-reached","reason":"refused"}"#)
                 .unwrap(),
-            "short-reach recording reports a failure",
+            "short-reach row holds another failure than the two-state refusal",
         ),
         (
-            "result",
-            "trace",
-            Value::Integer(3u64.into()),
-            "short-reach result does not record a two-state trace",
+            "row",
+            "stderr",
+            Value::String("quint-check: refused\n".into()),
+            "short-reach row holds another diagnostic than the two-state refusal",
+        ),
+        (
+            "document",
+            "note",
+            Value::String("Every row is the frozen record.".into()),
+            "the note names another row or commit than the short-reach row's",
+        ),
+        (
+            "row",
+            "python_stderr_tail",
+            Value::String("".into()),
+            "reach-short-trace: the row's diagnostic has another source",
         ),
     ];
     for (scope, key, replacement, reason) in controls {
         let mut changed = original.clone();
-        let Some(Value::Array(rows)) = changed.get_mut("rows") else {
-            panic!("recording rows");
-        };
-        let Value::Object(row) = &mut rows[1] else {
-            panic!("short-reach row");
-        };
-        let target = if scope == "row" {
-            row
+        if scope == "document" {
+            changed.insert(key, replacement);
         } else {
-            let Some(Value::Object(record)) = row.get_mut("record") else {
-                panic!("short-reach record");
+            let Some(Value::Array(rows)) = changed.get_mut("rows") else {
+                panic!("recording rows");
             };
-            if scope == "result" {
-                let Some(Value::Array(results)) = record.get_mut("results") else {
-                    panic!("short-reach results");
-                };
-                let Value::Object(result) = &mut results[0] else {
-                    panic!("short-reach result");
-                };
-                result
+            let Value::Object(row) = &mut rows[1] else {
+                panic!("short-reach row");
+            };
+            let target = if scope == "row" {
+                row
             } else {
+                let Some(Value::Object(record)) = row.get_mut("record") else {
+                    panic!("short-reach record");
+                };
                 record
-            }
-        };
-        target.insert(key, replacement);
+            };
+            target.insert(key, replacement);
+        }
         assert_eq!(
             replay(&changed, |_| panic!(
                 "a changed verdict must not launch the CLI"
@@ -935,6 +986,20 @@ fn refuses_each_changed_short_reach_verdict_field() {
             "{scope}.{key}"
         );
     }
+    let mut changed = original.clone();
+    let Some(Value::Array(rows)) = changed.get_mut("rows") else {
+        panic!("recording rows");
+    };
+    let Value::Object(frozen) = &mut rows[2] else {
+        panic!("a frozen refusal row");
+    };
+    frozen.insert("stderr", Value::String("quint-check: refused\n".into()));
+    assert_eq!(
+        replay(&changed, |_| panic!(
+            "a changed row must not launch the CLI"
+        )),
+        Err("typecheck-nonzero: the row's diagnostic has another source".into())
+    );
 }
 
 #[test]
@@ -1004,10 +1069,12 @@ fn refuses_a_dangling_python_source_link_instead_of_treating_it_as_absent() {
 #[test]
 fn refuses_a_git_status_that_omits_the_untracked_files_flag() {
     let words = [
-        "4",
+        "6",
         "-C",
         "quint",
-        "rev-parse",
+        "show-ref",
+        "--verify",
+        "--hash",
         "HEAD",
         "4",
         "-C",
@@ -1120,9 +1187,8 @@ fn start_suffix_signal_run(base: &Path) -> (SuffixSignalRun<'_>, [Stat; 2]) {
     use std::process::Stdio;
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let document = object(&parsed);
-    for name in ["git", "java"] {
-        executable(&base.join(name), text(field(document, name)));
-    }
+    executable(&base.join("git"), &head_read(text(field(document, "git"))));
+    executable(&base.join("java"), text(field(document, "java")));
     executable(
         &base.join("python3"),
         "#!/bin/sh\n: > \"$REPLAY_HOME/python-started\"\nexit 73\n",
