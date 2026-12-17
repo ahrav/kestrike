@@ -19,7 +19,7 @@ use super::cell_form;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
     Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, UNHELD,
-    captured, held_form, held_form_with, identity, thread_cpu_us,
+    admitted_pinned_by, captured, held_form, held_form_with, identity, thread_cpu_us,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
@@ -1861,6 +1861,37 @@ fn a_stand_with_no_lock_at_the_admission_that_states_one_later_is_cut_ahead_of_i
     assert!(ran.open.is_none() && ran.spans.is_empty());
     assert!(entries(elsewhere.path()) == before, "the other directory");
     assert!(before.len() >= 3, "premise: a furnished directory");
+}
+
+/// The tenure's admission takes its pin only where both of its reads of the admitted directory gave numbers and the two are equal: the read from the pin's own descriptor and the read through the lock. Two reads that both fail are no agreement: the admission is cut by the words of a lock that does not hold the admitted directory, as it is where either read fails alone and where the two give other numbers. Where both give the directory's numbers the pin is taken.
+#[test]
+fn an_admission_whose_two_reads_of_the_directory_both_fail_takes_no_pin() {
+    let (plan, dir) = (plan(), Dir::new());
+    let lock = OwnerLock::acquire(dir.path()).expect("premise: the lock");
+    let held = identity(&lock).expect("premise: the lock's directory");
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let stand = Locked {
+        sim: Sim::shaped(&arena, &plan.shape),
+        lock: &lock,
+        named: dir.path(),
+        behind: None,
+        calls: Vec::new(),
+    };
+    let pinned = |of_pin: Option<(u64, u64)>, of_lock: Option<(u64, u64)>| {
+        let admitted = admitted_pinned_by(&stand, dir.path(), |_, _| (of_pin, of_lock));
+        admitted.map(|(_, pin)| pin.is_some())
+    };
+    let other = (held.0, held.1 + 1);
+    for (of_pin, of_lock) in [
+        (None, None),
+        (Some(held), None),
+        (None, Some(held)),
+        (Some(held), Some(other)),
+    ] {
+        let refused = Err(Cut::new(UNHELD));
+        assert_eq!(pinned(of_pin, of_lock), refused, "{of_pin:?} {of_lock:?}");
+    }
+    assert_eq!(pinned(Some(held), Some(held)), Ok(true));
 }
 
 /// The count of this process's descriptors that stand open on the directory of the device and inode numbers `held`.

@@ -115,7 +115,7 @@ pub(crate) fn admitted<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<PathBu
 }
 
 /// A descriptor of the tenure's own on the directory it admitted through its stand's owner lock, opened by the path that lock holds. The numbers the tenure holds its stand's lock to are read from this descriptor at each check, and while it stands open the directory's inode passes to no other directory, whatever the stand does with its lock.
-struct Pin(std::fs::File);
+pub(super) struct Pin(std::fs::File);
 
 impl Pin {
     /// The device and inode numbers of the pinned directory, read from the descriptor ([`numbers_of`]).
@@ -126,12 +126,25 @@ impl Pin {
 
 /// [`admitted`] with the tenure's [`Pin`] on the directory the stand's owner lock holds, where it holds one. The directory and the pin are taken from one lock, at one ask of the stand: a stand that stated another lock at a second ask would have its tenure hold itself to a directory that passed no admission. A lock whose directory cannot be opened, or gives no numbers by that descriptor or by the lock's own, is cut with [`UNHELD`].
 fn admitted_pinned<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<(PathBuf, Option<Pin>), Cut> {
+    admitted_pinned_by(stand, dir, |pin, lock| (pin.numbers(), identity(lock)))
+}
+
+/// [`admitted_pinned`] with `read` in the place of its two reads of the directory's numbers, the one from the pin's descriptor and the one through the lock's own: a case hands reads that fail. Each is read once. The pin is taken only where both gave numbers and the two are equal: a read that gave none is cut with [`UNHELD`], the admission's words for a directory it could not read, whatever the other gave, so two reads that both failed are no agreement.
+pub(super) fn admitted_pinned_by<'a, S: Stand<'a>>(
+    stand: &S,
+    dir: &Path,
+    read: impl FnOnce(&Pin, &OwnerLock) -> (Option<(u64, u64)>, Option<(u64, u64)>),
+) -> Result<(PathBuf, Option<Pin>), Cut> {
     match stand.lock() {
         Some(lock) => {
             let dir = held_form(lock, dir)?;
             let pin = std::fs::File::open(&dir).ok().map(Pin);
-            let pin = pin.filter(|pin| pin.numbers().is_some() && pin.numbers() == identity(lock));
-            Ok((dir, Some(pin.ok_or_else(|| Cut::new(UNHELD))?)))
+            let agreed =
+                |pin: &Pin| matches!(read(pin, lock), (Some(pinned), Some(held)) if pinned == held);
+            Ok((
+                dir,
+                Some(pin.filter(agreed).ok_or_else(|| Cut::new(UNHELD))?),
+            ))
         }
         None => Ok((stand.admits(dir)?, None)),
     }
