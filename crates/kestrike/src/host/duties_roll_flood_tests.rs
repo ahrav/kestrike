@@ -137,6 +137,15 @@ pub(super) fn flood_duties<'w>(
     shape: Shape,
     identity: Identity,
 ) -> CaptureDuties<'w> {
+    flood_duties_under(stage, shape, identity, policy_every(NEVER))
+}
+
+pub(super) fn flood_duties_under<'w>(
+    stage: &Stage<'w>,
+    shape: Shape,
+    identity: Identity,
+    policy: crate::storage::CapturePolicy,
+) -> CaptureDuties<'w> {
     let limits = SuffixLimits {
         flush_ns: shape.flush_ns,
         ..wide().limits
@@ -156,7 +165,7 @@ pub(super) fn flood_duties<'w>(
         bounds,
         periods().with_step(step),
     );
-    let duties = duties.capturing(policy_every(NEVER), EngineBudget::unlimited());
+    let duties = duties.capturing(policy, EngineBudget::unlimited());
     let cap = shape.deadline_us.map_or(deadline(), |cap_us| {
         crate::failover::planned::Deadline::new(cap_us).expect("a positive cap")
     });

@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::Ordering;
 
 use super::Open;
-use super::capture::nanos;
+use super::capture::{Pass, nanos};
 use super::capture_tests::published;
-use super::roll_flood_tests::{Shape, flood_duties, printing};
+use super::roll_flood_tests::{Shape, flood_duties, flood_duties_under, printing};
+use super::step_tests::NEVER;
 use super::tests::Filling;
 use crate::host::recover_tests::{Identity, own_holds};
 use crate::host::serve::loop_tests::{ROUND_US, TestOwner, staged_restart_made_as};
@@ -24,7 +25,10 @@ use crate::storage::owner_fixture::{TestPlatform, set_clock};
 use crate::storage::page_coverage::Interval;
 use crate::storage::store::sim::Shared;
 use crate::storage::warm_sim::{region, storage_changed};
-use crate::storage::{CacheVersion, Decision, Storage, VolumeWatermarks, WorkBudget};
+use crate::storage::{
+    CacheVersion, CaptureConfig, CapturePolicy, Decision, EngineBudget, Storage, VolumeWatermarks,
+    WorkBudget,
+};
 
 /// In `Mode::Expiry`, doomed residents expire at the one-second mark on the tenure's clock.
 const DEADLINE_NS: u64 = 1_000_000_000;
@@ -64,6 +68,9 @@ struct Wave {
     held_clock: bool,
     wire: bool,
     burst: u64,
+    side_cap: usize,
+    ceiling_ns: u64,
+    on_walk: bool,
 }
 
 impl Wave {
@@ -84,6 +91,9 @@ impl Wave {
             held_clock: false,
             wire: false,
             burst: 1,
+            side_cap: 0,
+            ceiling_ns: NEVER,
+            on_walk: false,
         }
     }
 }
@@ -154,6 +164,9 @@ struct Seen {
     trace: String,
     dry: u64,
     invalidated: u64,
+    abandoned: u64,
+    side_peak: usize,
+    walks: u64,
     captures: u64,
     roll_starts: u32,
     exit: Option<Exit>,
@@ -237,7 +250,26 @@ fn tenure(
     }));
     staged_restart_made_as(identity, (volume, own_holds()), marked, |mut stage| {
         super::roll_tests::reset();
-        let mut duties = flood_duties(&stage, shape.flood, identity);
+        let mut duties = match shape.side_cap {
+            0 => flood_duties(&stage, shape.flood, identity),
+            side_cap => {
+                let config = CaptureConfig {
+                    n_max: 1 << 12,
+                    slot_bound: 1 << 12,
+                    byte_trigger: u64::MAX,
+                    time_ceiling_ns: shape.ceiling_ns,
+                    paced_unit_ns: 100_000,
+                    fast_unit_ns: 100_000,
+                    decision_ns: 1,
+                    max_removals_per_second: 1,
+                    q_cap: side_cap,
+                    extent_words: 1 << 12,
+                };
+                let policy = CapturePolicy::new(config, 0, &mut EngineBudget::unlimited())
+                    .expect("a side list at or above the policy's floor");
+                flood_duties_under(&stage, shape.flood, identity, policy)
+            }
+        };
         if shape.flood.round_trip > 0 {
             duties.lane.inline_mut().hold();
         }
@@ -259,6 +291,7 @@ fn tenure(
         let mut filling: Filling<'_> = None;
         let mut target: Option<(u64, Vec<u8>)> = None;
         let (mut run, mut stuck) = (0_u64, 0_u64);
+        let mut walked = 0_u64;
         let mut turn = 0_u64;
         let mut wired: Option<Wired> = None;
         let mut retiring: Vec<RequestId> = Vec::new();
@@ -403,6 +436,16 @@ fn tenure(
                 let mut seen = seen.borrow_mut();
                 seen.turns = turn;
                 last_turn.set(turn);
+                let pass = duties.capture.as_ref().map(|capture| &capture.pass);
+                walked = match pass {
+                    Some(Pass::Walking { counter, .. }) => {
+                        let saved = storage.capture_side_len(*counter).unwrap_or(0);
+                        seen.side_peak = seen.side_peak.max(saved);
+                        seen.walks += u64::from(walked == 0);
+                        walked + 1
+                    }
+                    _ => 0,
+                };
                 if duties.open == Open::Opened {
                     seen.opened_at.get_or_insert(turn);
                 }
@@ -490,10 +533,15 @@ fn tenure(
                     return None;
                 }
                 for _ in 0..shape.burst {
-                    let serial = seen.invalidated;
-                    if shape.mode != Mode::Invalidated || serial >= seen.loaded {
+                    let taken = seen.invalidated;
+                    let held = shape.on_walk && walked != 2;
+                    if shape.mode != Mode::Invalidated || taken >= seen.loaded || held {
                         break;
                     }
+                    let serial = match shape.on_walk {
+                        true => seen.loaded - 1 - taken,
+                        false => taken,
+                    };
                     let version = CacheVersion(0);
                     let interval = Interval::new(version, version).expect("one version");
                     let mut budget = WorkBudget::new(1024);
@@ -571,6 +619,7 @@ fn tenure(
         seen.dry = (seen.dry).max(seen.turns - dry_from.get().unwrap_or(seen.turns));
         seen.exit = Some(served.exit);
         seen.captures = published(&duties);
+        seen.abandoned = duties.captures().abandoned.unwrap_or(0);
         seen.roll_starts = super::roll_tests::starts();
         match failure.into_inner() {
             Some(failure) => Err(failure),
@@ -671,8 +720,15 @@ fn chained(name: &str, shape: Wave, behind: u64) -> Vec<Seen> {
                     }
                     _ => String::new(),
                 };
+                let passes = match shape.side_cap {
+                    0 => String::new(),
+                    side_cap => format!(
+                        " side_cap={side_cap} ceiling_ns={} walks={} side_peak={} abandoned={}",
+                        shape.ceiling_ns, seen.walks, seen.side_peak, seen.abandoned,
+                    ),
+                };
                 println!(
-                    "OUTSIDE expiry-wave {tag} tenure={at} {}{taken}",
+                    "OUTSIDE expiry-wave {tag} tenure={at} {}{taken}{passes}",
                     seen.row()
                 );
                 let shown: String = seen.trace.chars().take(240).collect();
@@ -810,6 +866,47 @@ fn outside_wave_prints_the_fills_beside_invalidated_residents() {
             }
         }
     }
+}
+
+fn passing(mode: Mode, side_cap: usize, turns: u64) -> Wave {
+    let mut shape = Wave::new(mode, 55, 1, FLUSH_10_MS);
+    (shape.low_units, shape.window) = (4, 300);
+    (shape.side_cap, shape.ceiling_ns) = (side_cap, DEADLINE_NS + turns * 100_000);
+    shape
+}
+
+#[test]
+fn outside_wave_prints_a_capture_pass_beside_the_removals() {
+    if !printing() {
+        return;
+    }
+    waved("pass", passing(Mode::Held, 2, 20));
+    for turns in [0, 20, 36, 37, 38, 39, 40, 45] {
+        waved("pass", passing(Mode::Expiry, 2, turns));
+    }
+    for side_cap in [2, 1 << 12] {
+        for burst in [2, 3, 18] {
+            let mut shape = passing(Mode::Invalidated, side_cap, 20);
+            (shape.on_walk, shape.burst) = (true, burst);
+            waved("pass", shape);
+        }
+    }
+}
+
+#[test]
+fn one_turns_invalidates_ahead_of_a_walk_abandon_a_pass_whose_side_list_is_the_policys_floor() {
+    let mut shape = passing(Mode::Invalidated, 2, 20);
+    (shape.on_walk, shape.burst) = (true, 18);
+    let floor = waved("pass", shape);
+    assert_eq!((floor.invalidated, floor.walks), (18, 1), "{}", floor.row());
+    assert_eq!((floor.abandoned, floor.captures), (1, 0), "{}", floor.row());
+    shape.side_cap = 1 << 12;
+    let wide = waved("pass", shape);
+    assert_eq!((wide.abandoned, wide.captures), (0, 1), "{}", wide.row());
+    assert!(wide.side_peak > 2, "{}", wide.row());
+    let swept = waved("pass", passing(Mode::Expiry, 2, 40));
+    assert_eq!((swept.removed, swept.abandoned, swept.captures), (55, 0, 1));
+    assert!((1..=2).contains(&swept.side_peak), "{}", swept.row());
 }
 
 #[test]
