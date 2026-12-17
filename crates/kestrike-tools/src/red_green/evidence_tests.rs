@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use std::cell::Cell;
 use std::fs::{self, DirBuilder, OpenOptions};
 #[cfg(target_os = "linux")]
 use std::io;
@@ -137,10 +139,30 @@ impl Lease {
     /// `take` panics if opening `path` fails or [`write_leased`] panics.
     pub(crate) fn take(path: &Path) -> Option<Self> {
         let file = fs::File::open(path).expect("the leased file opens");
-        if !write_leased(&file, path) {
-            return None;
-        }
-        Some(Self(std::thread::spawn(move || {
+        write_leased(&file, path).then(|| Self::holding(file))
+    }
+
+    /// # Panics
+    ///
+    /// `take_behind_refusal` panics if opening `path` fails, if [`write_leased_within`] panics or
+    /// if `at_first_refusal` panics.
+    pub(crate) fn take_behind_refusal(
+        path: &Path,
+        at_first_refusal: impl FnOnce(),
+    ) -> Option<Self> {
+        let file = fs::File::open(path).expect("the leased file opens");
+        let at_first_refusal = Cell::new(Some(at_first_refusal));
+        let networked = |file: &fs::File| {
+            if let Some(act) = at_first_refusal.take() {
+                act();
+            }
+            on_a_network_file_system(file)
+        };
+        write_leased_within(&file, path, LEASE_WAIT, &networked).then(|| Self::holding(file))
+    }
+
+    fn holding(file: fs::File) -> Self {
+        Self(std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(30);
             while Instant::now() < deadline {
                 // SAFETY: `file` is owned by this thread and open for each call.
@@ -154,7 +176,7 @@ impl Lease {
                 std::thread::sleep(Duration::from_millis(1));
             }
             false
-        })))
+        }))
     }
 
     /// Whether a lease break began and the lease was released.
