@@ -2055,6 +2055,52 @@ fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
     );
 }
 
+/// A start refuses a mappings file whose own entry is a proc mount of the host's mount table, ahead of both
+/// locks. The file is a whole inventory that the rule of owner admits, and the stand-in table names its
+/// entry, `mappings` in the admitted mappings' directory, and nothing else of the client as a proc mount:
+/// the start ends with the proc refusal, takes neither lock, and the records an earlier start left stand
+/// byte for byte. The control, the same client under a table that does not name the entry, starts: it takes
+/// both locks, removes the earlier records under them and is given the inventory.
+#[test]
+fn a_start_refuses_a_mappings_entry_that_is_a_proc_mount_ahead_of_both_locks() {
+    let client = Client::new("serve", false);
+    let entry = client.bound.join("mappings");
+    let inventory = mappings(false);
+    inventory.write(&entry).unwrap();
+    let host = |name: &str, mount: Option<&Path>| {
+        let proc = client.root.join(name);
+        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
+        let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
+        let mount = mount.map(|at| {
+            let at = at.to_str().expect("a scratch path of plain text");
+            assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
+            format!("26 25 0:25 / {at} rw,relatime - proc proc rw\n")
+        });
+        let table = format!("{own}{}", mount.unwrap_or_default());
+        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
+        Host {
+            proc,
+            ..Host::system()
+        }
+    };
+    let admit = |host: &Host| super::hosted::admitted_on(host, &client.start, Duration::ZERO);
+    let stood = files(&client.state);
+    let refused = admit(&host("proc-entry", Some(&entry))).map(drop);
+    let left = (files(&client.state), names(&client.bound));
+    let started = admit(&host("proc-plain", None));
+    let proc = "is an entry of a proc file system, which reads as another file to another process";
+    assert_eq!(refused, Err(format!("--mappings: {entry:?} {proc}")));
+    assert_eq!(left.0, stood, "the earlier records stand byte for byte");
+    assert_eq!(left.1, ["mappings"], "no lock of the mappings' directory");
+    assert!(!stood.is_empty(), "the premise: an earlier start's records");
+    let (_locks, given, run) = started.expect("the control: the entry unmarked");
+    assert_eq!(given, inventory, "the control is given the inventory");
+    assert!(!run.trim().is_empty(), "the control has its identity");
+    assert_eq!(names(&client.state), ["bind.lock"], "the control's records");
+    let locked = names(&client.bound);
+    assert_eq!(locked, ["bind.lock", "mappings"], "the control's locks");
+}
+
 /// The mappings file's rule of owner and mode judges the file whose bytes
 /// a start decodes. The case's witness gets the metadata the rule judges
 /// and, at that moment, renames over the `mappings` entry another

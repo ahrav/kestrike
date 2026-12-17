@@ -183,7 +183,7 @@ use super::bringup::{
 use super::dma::DmaPolicy;
 use super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::watchdog::Supervisor;
-use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
+use crate::bind::{HeldDirectory, Host, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
@@ -1395,23 +1395,44 @@ fn trust() -> Result<Trusted, String> {
     Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
 }
 
+/// Whether `path`, as spelled, is at or below `/proc` or a proc mount point
+/// of `mounts`.
+fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
+    path.starts_with("/proc") || mounts.iter().any(|mount| path.starts_with(mount))
+}
+
 /// Refuses `directory` unless only owners `trusted` admits own and can
 /// write it and every directory above it, and unless its path reads no
 /// entry of a proc file system of `host`'s mount table: such an entry, as
 /// `/proc/self/cwd`, names another directory to each process that reads
-/// it.
-fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<(), String> {
+/// it. Returns the admitted directory's canonical path.
+fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, String> {
     let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
     let admitted = trusted.canonical_outside_proc(directory, &mounts);
-    admitted.map(drop).map_err(|entry| {
-        if entry.starts_with("/proc") || mounts.iter().any(|mount| entry.starts_with(mount)) {
+    admitted.map_err(|entry| {
+        if in_proc(&mounts, &entry) {
             return format!(
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             );
         }
         format!("{entry:?} is to stand, owned and writable by root and this user alone")
     })
+}
+
+/// Refuses `entry`, the canonical path of an admitted directory joined
+/// with one name, where it is at or below a proc mount point of `host`'s
+/// mount table, as a proc file mounted on the entry is: it reads as
+/// another file to each process that opens it.
+fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
+    let mounts = host.proc_mounts();
+    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
+    if in_proc(&mounts, entry) {
+        return Err(format!(
+            "{entry:?} is an entry of a proc file system, which reads as another file to another process"
+        ));
+    }
+    Ok(())
 }
 
 /// The state directory `state` names, admitted as [`private`] and held
@@ -1479,7 +1500,8 @@ fn stoppable() -> std::io::Result<()> {
 }
 
 /// What stands ahead of a start over the process's native stages: the two
-/// directories admitted as private, their locks, RECORDS under the locks,
+/// directories admitted as private, the mappings file's entry held to the
+/// proc rule, their locks, RECORDS under the locks,
 /// the mappings and the start's identity. The state directory's lock is
 /// waited for up to `wait`.
 ///
@@ -1492,7 +1514,8 @@ pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings
 }
 
 /// [`admitted`] with `host` as the host whose mount table names the proc
-/// file systems that neither directory's path may read an entry of.
+/// file systems that neither directory's path, nor the mappings file's
+/// entry in its admitted directory, may read an entry of.
 pub(crate) fn admitted_on(
     host: &Host,
     words: &Start,
@@ -1505,8 +1528,11 @@ pub(crate) fn admitted_on(
     private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
     let directory = words.mappings.parent();
     let directory = directory.ok_or("--mappings names no directory")?;
-    private(host, directory, trusted)
+    let parent = private(host, directory, trusted)
         .map_err(|refused| format!("the mappings' directory: {refused}"))?;
+    // WORDS: the mappings file's own entry is held to the proc rule here, ahead of both locks. The records are removed under the locks and ahead of the entry's open, so a refusal there would cost them.
+    outside_proc(host, &parent.join(MAPPINGS_NAME))
+        .map_err(|refused| format!("--mappings: {refused}"))?;
     // RECORDS: a `check` holds the state directory's lock and a `stop` holds none, so only the state directory's lock is waited for. A mappings' directory that is another directory has a lock neither of them takes, and a holder of it, a binding or another client's start, refuses this start at once; where the two are one directory its lock is the state directory's.
     let one = std::fs::metadata(&words.state)
         .map_err(|error| format!("the state directory: {error}"))
@@ -1717,7 +1743,7 @@ pub(crate) fn check(
 fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn Write) -> u8 {
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
     let lock = trust()
-        .and_then(|trusted| private(&Host::system(), state, trusted).map(|()| trusted))
+        .and_then(|trusted| private(&Host::system(), state, trusted).map(|_| trusted))
         .map_err(|refused| (refused, "check:state"))
         .and_then(|trusted| {
             let lock = OwnerLock::acquire(state).map_err(|error| match error.kind() {
