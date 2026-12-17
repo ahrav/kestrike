@@ -31,8 +31,8 @@ use crate::storage::warm_sim::{
     suffix_block, tenure_replacing,
 };
 use crate::storage::{
-    BufferArena, CaptureEntry, EngineBudget, INLINE_RECOVERY, IO_UNIT, MetadataOutcome, Operation,
-    PoolKind, Readiness, Storage, WorkBudget,
+    BufferArena, CaptureEntry, EngineBudget, IO_UNIT, MetadataOutcome, Operation, PoolKind,
+    Readiness, Storage, WorkBudget,
 };
 
 /// The bytes of object `n`: four metadata bytes, then a body of `fill`.
@@ -245,13 +245,9 @@ pub(crate) fn turns(control: &SimControl) -> impl FnMut() -> u64 {
     }
 }
 
-/// Runs `body` with the recovery helpers inline, so the bootstrap's ticks do not depend on thread timing.
-pub(crate) fn inline<R>(body: impl FnOnce() -> R) -> R {
-    let was = INLINE_RECOVERY.with(|inline| inline.replace(true));
-    let result = body();
-    INLINE_RECOVERY.with(|inline| inline.set(was));
-    result
-}
+/// Runs `body` with the recovery helpers inline, so the bootstrap's ticks do not depend on thread timing. The
+/// storage fixture's helper restores the flag's prior value when `body` returns or unwinds.
+pub(crate) use crate::storage::warm_sim::inline;
 
 fn resident_units(storage: &Storage<TestPlatform>) -> Vec<u64> {
     let mut facts = Vec::new();
