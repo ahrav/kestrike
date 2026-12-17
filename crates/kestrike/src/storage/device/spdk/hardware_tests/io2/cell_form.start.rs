@@ -88,3 +88,60 @@ macro_rules! forward_located {
     () => {};
 }
 pub(super) use forward_located;
+
+/// `serial_shown` opens `path` with `O_NOFOLLOW` and reads from the descriptor it verifies as a regular file on the same mount as `sys`. If `sys` is a mount root, the mount must be sysfs. The attribute must contain valid UTF-8 and fit within 4,096 bytes. A failed check or I/O error yields `None`. Callers compare the serial exactly, so `serial_shown` removes one final line feed if present, then trims trailing ASCII spaces.
+pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    /// `mount` returns the mount ID of `file` and whether `file` is the root of that mount.
+    fn mount(file: &File) -> Option<(u64, bool)> {
+        let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+        let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
+        let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
+        // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
+        let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
+        if result != 0 {
+            return None;
+        }
+        // SAFETY: a zero result means the kernel filled the whole record.
+        let found = unsafe { found.assume_init() };
+        let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
+        let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
+        known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
+    }
+    fn on_sysfs(file: &File) -> bool {
+        let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: `found` is writable for one `statfs` record.
+        if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+            return false;
+        }
+        // SAFETY: a zero result means the kernel filled the whole record.
+        let found = unsafe { found.assume_init() };
+        found.f_type == libc::SYSFS_MAGIC
+    }
+    const LIMIT: u64 = 4096;
+    let root = File::open(sys).ok()?;
+    let (base, mounted) = mount(&root)?;
+    if mounted && !on_sysfs(&root) {
+        return None;
+    }
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.read(true).custom_flags(flags).open(path).ok()?;
+    if !file.metadata().ok()?.is_file() || mount(&file)?.0 != base {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    let mut field = String::from_utf8(bytes).ok()?;
+    if field.ends_with('\n') {
+        field.pop();
+    }
+    field.truncate(field.trim_end_matches(' ').len());
+    Some(field)
+}

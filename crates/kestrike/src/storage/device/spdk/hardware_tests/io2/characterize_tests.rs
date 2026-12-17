@@ -2094,18 +2094,19 @@ fn a_regular_file_at_the_node_s_name_is_refused_though_the_host_shows_its_number
     );
 }
 
-/// The node's check holds one open of the node the tool is handed to the probed volume, by that open's own number. Over a host whose kernel shows the number 259:1 under the name and the probe's serial under that number, an open that gives a block device of that number is admitted and its number returned. The same open is refused where the kernel shows another number under the name, though the probe's serial stands under the open's number: the name was given another volume. It is refused where the serial under the open's number is another volume's, though the number under the name agrees: a receipt of that number would otherwise pass for the probed serial. An open that gives no block device and a name that does not open are refused. Each open is of the entry of the host's device directory that the tool is handed.
+/// The node's check holds one open of the node the tool is handed to the probed volume, by that open's own number. Over a host whose kernel shows the number 259:1 under the name and the probe's serial under that number, an open that gives a block device of that number is admitted and its number returned. The same open is refused where the kernel shows another number under the name, though the probe's serial stands under the open's number: the name was given another volume. It is refused where the serial under the open's number is another volume's, though the number under the name agrees: a receipt of that number would otherwise pass for the probed serial. An open that gives no block device and a name that does not open are refused. Each open is of the entry of the host's device directory that the tool is handed. The serial is compared as an identity's text: with the name, the block type and the number of the admitted node, an attribute that holds the probe's serial behind a leading space or a leading tab, ahead of a tab, or ahead of two line feeds is refused, and the kernel's own form of the field, the probe's serial padded with spaces ahead of one line feed, is admitted.
 #[test]
 fn a_node_is_held_to_the_probed_volume_by_the_number_and_the_serial_of_its_own_open() {
     let root = Dir::new();
     let host = Host::rooted(root.path(), INSTANCE, BOOT);
     let serial = "vol0123456789abcdef";
     let sys = root.path().join("sys");
-    let shows = |number: &str, serial: &str| {
+    let shows_as = |number: &str, text: &str| {
         let device = sys.join("dev/block").join(number).join("device");
         std::fs::create_dir_all(&device).unwrap();
-        std::fs::write(device.join("serial"), format!("{serial}\n")).unwrap();
+        std::fs::write(device.join("serial"), text).unwrap();
     };
+    let shows = |number: &str, serial: &str| shows_as(number, &format!("{serial}\n"));
     let named = |number: &str| {
         std::fs::create_dir_all(sys.join("block/nvme1n1")).unwrap();
         std::fs::write(sys.join("block/nvme1n1/dev"), format!("{number}\n")).unwrap();
@@ -2144,6 +2145,22 @@ fn a_node_is_held_to_the_probed_volume_by_the_number_and_the_serial_of_its_own_o
         refusal,
         "a name that does not open"
     );
+    let refused = Err(refusal.to_owned());
+    for (text, why) in [
+        (format!(" {serial}\n"), "a leading space"),
+        (format!("\t{serial}\n"), "a leading tab"),
+        (format!("{serial}\t\n"), "a trailing tab"),
+        (format!("{serial}\n\n"), "a second line feed"),
+    ] {
+        shows_as("259:1", &text);
+        assert_eq!(check(Some((NODE, true))), refused, "{why}");
+    }
+    shows_as("259:1", &format!("{serial:<24}\n"));
+    assert_eq!(
+        check(Some((NODE, true))),
+        Ok(NODE),
+        "the serial padded with spaces ahead of one line feed"
+    );
     shows("259:1", "vol0000000000000000");
     assert_eq!(
         check(Some((NODE, true))).unwrap_err(),
@@ -2156,6 +2173,38 @@ fn a_node_is_held_to_the_probed_volume_by_the_number_and_the_serial_of_its_own_o
         Ok(other),
         "the volume under its new number"
     );
+}
+
+/// `serial_shown` requires a sysfs filesystem when the supplied root is a mount root. A rooted host may supply a `sys` directory within another filesystem; attributes must stay on that directory's mount.
+#[test]
+fn the_serial_s_read_takes_a_bounded_regular_file_on_the_mount_of_the_host_s_sysfs() {
+    use super::cell_form::serial_shown;
+    let online = Path::new("/sys/devices/system/cpu/online");
+    let text = std::fs::read_to_string(online).unwrap();
+    let (real, version) = (Path::new("/sys"), Path::new("/proc/version"));
+    assert!(text.ends_with('\n') && std::fs::read(version).is_ok());
+    assert_eq!(
+        serial_shown(real, online).as_deref(),
+        text.strip_suffix('\n')
+    );
+    assert_eq!(serial_shown(real, version), None, "another mount");
+    let other = serial_shown(Path::new("/proc"), version);
+    assert_eq!(other, None, "a mount's root that is no sysfs");
+    let root = Dir::new();
+    let sys = root.path().join("sys");
+    let at = |name: &str| sys.join(name);
+    std::fs::create_dir_all(at("dir")).unwrap();
+    std::fs::write(at("whole"), "a".repeat(4095) + "\n").unwrap();
+    std::fs::write(at("long"), "a".repeat(4096) + "\n").unwrap();
+    std::fs::write(at("bytes"), [0xff, b'\n']).unwrap();
+    std::os::unix::fs::symlink(at("whole"), at("link")).unwrap();
+    std::os::unix::fs::symlink("/sys/devices/system/cpu", at("away")).unwrap();
+    assert_eq!(serial_shown(&sys, &at("whole")), Some("a".repeat(4095)));
+    assert!(std::fs::read(at("away/online")).is_ok(), "premise");
+    for refused in ["long", "bytes", "link", "dir", "absent", "away/online"] {
+        assert_eq!(serial_shown(&sys, &at(refused)), None, "{refused}");
+    }
+    assert_eq!(serial_shown(&at("absent"), &at("whole")), None);
 }
 
 /// The node's check reads no byte of the volume: the source of the characterization names neither the cell's read of an unrecorded volume, which reads the node's first block, nor a positioned read, nor the flag of a direct open. The check's own open returns the attributes of its descriptor and nothing else, which its type holds.
@@ -2215,15 +2264,32 @@ fn a_receipt_of_another_invocation_ends_the_run_ahead_of_the_judge() {
     }
 }
 
-/// The node is held to the probed volume again behind `fio-run`, ahead of the judge. A stand-in `fio-run` ends with exit 0 and a receipt of the probed number; where the check behind it then gives another number, as a name that the kernel gave another volume during the run would, and where it refuses the node, as a name that shows another serial under the same number would, the run ends with exit 1 and no line, the judge is not started, and the mark leaves, since the end of `fio-run` was read. With the check giving the number of the run's start the same stand-in prints the eight lines.
+/// The node is held to the probed volume again behind `fio-run`, ahead of the judge. A stand-in `fio-run` ends with exit 0 and a receipt of the probed number; where the check behind it then gives another number, as a name that the kernel gave another volume during the run would, and where it refuses the node, as a name that shows another serial under the same number would, the run ends with exit 1 and no line, the judge is not started, and the mark leaves, since the end of `fio-run` was read. With the check giving the number of the run's start the same stand-in prints the eight lines. Two rows hand the run the node's own check, `node_of`, over a host that shows the receipt's number under the name and under an open of that number: where the serial under that number is the probe's behind a leading space the run ends as refused, and where it is the probe's padded with spaces ahead of one line feed the run prints the eight lines.
 #[test]
 fn a_node_that_shows_another_volume_behind_fio_run_ends_the_run_ahead_of_the_judge() {
+    const SERIAL: &str = "vol0123456789abcdef";
     let another = || Ok(NODE + 1);
     let refused = || {
         Err("KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read".to_owned())
     };
+    let showing = |text: &str| {
+        let root = Dir::new();
+        let sys = root.path().join("sys");
+        let device = sys.join("dev/block/259:1/device");
+        std::fs::create_dir_all(&device).unwrap();
+        std::fs::create_dir_all(sys.join("block/nvme1n1")).unwrap();
+        std::fs::write(sys.join("block/nvme1n1/dev"), "259:1\n").unwrap();
+        std::fs::write(device.join("serial"), text).unwrap();
+        (Host::rooted(root.path(), INSTANCE, BOOT), root)
+    };
+    let held = |host: &Host| node_of(host, (SERIAL, "nvme1n1"), &|_| Some((NODE, true)));
+    let hosts = (
+        showing(&format!(" {SERIAL}\n")),
+        showing(&format!("{SERIAL:<24}\n")),
+    );
+    let (spaced, padded) = (|| held(&hosts.0.0), || held(&hosts.1.0));
     type Check<'c> = &'c dyn Fn() -> Result<u64, String>;
-    let rows: [(Check<'_>, Option<&str>); 3] = [
+    let rows: [(Check<'_>, Option<&str>); 5] = [
         (
             &another,
             Some("the node at the device's name shows another device number behind fio-run"),
@@ -2235,6 +2301,13 @@ fn a_node_that_shows_another_volume_behind_fio_run_ends_the_run_ahead_of_the_jud
             ),
         ),
         (&same_node, None),
+        (
+            &spaced,
+            Some(
+                "KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read, behind fio-run",
+            ),
+        ),
+        (&padded, None),
     ];
     for (node, cut) in rows {
         let state = Dir::new();

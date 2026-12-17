@@ -63,15 +63,15 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
-   "sha256": "37d16fc5a99c7555f1bde9bf5efc66c8e25ad82eba7f8af2ac79f7957dd9fbf8"
+   "sha256": "2ef3d50ce3b78c3d64fa419f7550702b090c0758c3d1801776dfc165175d329f"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.start.rs",
-   "sha256": "3cf8a873a84d4cc49dcb79ec59721caf9158debf6d0da5f4d0f829622b93ef85"
+   "sha256": "de18894f29ec82f28a105ce854254b38b54cf99c6d3c09e56a25fae2a078d62d"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs",
-   "sha256": "80ebda54470223afaf985848295a53acc0f02ec9aa7d103140ad315324dd0d6c"
+   "sha256": "a6cdee3d10df7e8515d5d32a8d2b9cc0bad55865117c4e12e6e78fa8b0616be7"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/judged.rs",

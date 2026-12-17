@@ -100,3 +100,8 @@ mod located_tests {
         assert_eq!(Reads::located(&steps, SERIAL).err(), binder_s);
     }
 }
+
+/// The serial that the kernel shows at `path`, an attribute below the sysfs root `sys`, as the cell's `shown_identity` reads it: one final line feed and the trailing ASCII spaces are taken off and every other byte stays, a leading space, a tab and a second line feed among them, so a caller compares the text whole with a probed serial. The start form of this file states the same read itself, since the start commit's cell has no such item.
+pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
+    measure::shown_identity(sys, path)
+}
