@@ -689,11 +689,15 @@ impl Interrupted {
     /// record names another word than the hold's, `streaming` among them, and of a start that stands behind an
     /// earlier start, as [`instants::earlier`] finds one. Only an owner that was armed with a held instant holds,
     /// at that instant's word, its command lodges the armed record ahead of its tenure, and a tenure behind an
-    /// earlier start arms no hold. It returns an error for a record, an answer's and a hold's alike, that names
-    /// a range where its start holds no armed record with a held instant: the watch takes the ranges of a fill
-    /// in flight only while a held instant is armed.
-    /// An answer to an ask stands with no armed record, since a fill with no instant asks, and names a range
-    /// only beside the armed record of a held instant.
+    /// earlier start arms no hold.
+    ///
+    /// A record that names a range, an answer's and a hold's alike, is a claim that the watch of its start was
+    /// armed, as a hold's record is: the watch takes the ranges of a fill in flight only while it is armed. So
+    /// `read` returns an error for such a record where its start holds no armed record with a held instant,
+    /// where its start stands behind an earlier start, as for a hold's record, and where the record states no
+    /// fill in flight. An answer to an ask stands with no armed record, since a fill with no instant asks, and
+    /// names a range only where an armed watch could have written it. [`Interrupted::halved`] holds the third
+    /// condition of the arming, the count of acknowledged acts, for a reader that has the count of keys.
     ///
     /// `read` adds the ordinal and accepted-open context to errors from `started`.
     fn read(dir: &Path, base: &Base, last: u64) -> Result<Option<Self>, String> {
@@ -722,7 +726,8 @@ impl Interrupted {
         }
         let armed = Armed::read(dir, base, ordinal)?;
         let name = record_name("instant", ordinal);
-        if let Some(hold) = record.as_ref().filter(|record| record.ask.is_none()) {
+        let hold = record.as_ref().filter(|record| record.ask.is_none());
+        if let Some(hold) = hold {
             let Some(armed) = &armed else {
                 return Err(format!(
                     "{name} states a hold, and start {ordinal} holds no armed record"
@@ -735,21 +740,33 @@ impl Interrupted {
                     armed.instant.word()
                 ));
             }
-            if let Some((before, _)) = instants::earlier(dir, base, ordinal)? {
-                return Err(format!(
-                    "{name} states a hold, and start {ordinal} stands behind start {before}, where a tenure \
-                     arms no hold"
-                ));
-            }
         }
+        let ranged = record.as_ref().filter(|record| !record.ranges.is_empty());
         let held = armed.as_ref().is_some_and(|armed| armed.instant.held());
-        if !held
-            && record
-                .as_ref()
-                .is_some_and(|record| !record.ranges.is_empty())
-        {
+        if !held && ranged.is_some() {
             return Err(format!(
                 "{name} names a range, and start {ordinal} holds no armed record of a held instant"
+            ));
+        }
+        // A hold's record and a record that names a range each claim that the watch of the start was armed.
+        let claim = match (hold, ranged) {
+            (Some(_), _) => Some("states a hold"),
+            (None, Some(_)) => Some("names a range"),
+            (None, None) => None,
+        };
+        if let Some(claim) = claim
+            && let Some((before, _)) = instants::earlier(dir, base, ordinal)?
+        {
+            return Err(format!(
+                "{name} {claim}, and start {ordinal} stands behind start {before}, where a tenure arms no hold"
+            ));
+        }
+        let filling = |record: &Record| {
+            (record.in_flight.as_ref()).is_some_and(|flight| flight.op == Op::Fill.word())
+        };
+        if ranged.is_some_and(|record| !filling(record)) {
+            return Err(format!(
+                "{name} names a range and states no fill in flight, whose ranges alone a watch takes"
             ));
         }
         Ok(Some(Self {
@@ -819,6 +836,31 @@ impl Interrupted {
 
     fn instant(&self) -> Option<Instant> {
         self.armed.as_ref().map(|armed| armed.instant)
+    }
+
+    /// `halved` holds the start's record to the count of acknowledged acts at which a watch over `keys` keys is
+    /// armed, half of them, as [`instants::Watch::armed`] reads it: a hold's record and a record that names a
+    /// range are each written by an armed watch alone, on a turn that counts no fewer acknowledged acts than
+    /// the turn that armed it. `reuse` and `check` call it with their exercise's count of keys, which the
+    /// owner's command hands its watch, for each interrupted start whose record they read.
+    ///
+    /// # Errors
+    ///
+    /// `halved` returns an error for a hold's record and for a record that names a range where the record
+    /// counts fewer acknowledged acts than half of `keys`.
+    fn halved(&self, keys: u64) -> Result<(), String> {
+        let claims = |record: &&Record| record.ask.is_none() || !record.ranges.is_empty();
+        let early = |record: &&Record| record.acked < keys / 2;
+        match self.record.as_ref().filter(claims).filter(early) {
+            None => Ok(()),
+            Some(record) => Err(format!(
+                "{} states a hold or names a range behind {} acknowledged acts, and a watch over {keys} keys \
+                 is armed behind {}",
+                record_name("instant", self.ordinal),
+                record.acked,
+                keys / 2
+            )),
+        }
     }
 
     /// The count of the ranges that the start's hold names: 0 for a start whose record is an answer to an ask,
@@ -997,6 +1039,9 @@ pub(crate) fn reusing<C: Call>(
         clean(dir, last, &opening, base)?;
         let (_, stands) = commands::patterned(exercise, &workload)?;
         let interrupted = Interrupted::read(dir, base, last)?;
+        if let Some(interrupted) = &interrupted {
+            interrupted.halved(exercise.keys)?;
+        }
         Ok((pattern, last, opening, interrupted, stands))
     });
     let (pattern, last, opening, interrupted, stands) = match taken {
@@ -1588,7 +1633,8 @@ fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
 /// start's own. `reuse` publishes its record behind an accepted open alone, so a reuse record at a start whose
 /// open was refused, and one at an ordinal that holds no open record, is no record of a `reuse` of the cycle: it
 /// is passed over ahead of its read, whatever it names. Behind an interrupted start the record is the
-/// start's own as [`admitted`] reads it against the start that [`Interrupted::read`] finds behind it. Where the
+/// start's own as [`admitted`] reads it against the start that [`Interrupted::read`] finds behind it, whose
+/// record [`Interrupted::halved`] holds to `keys`. Where the
 /// start stands behind no interrupted start, in the pattern's own tenure and behind a clean stop, the record is
 /// its own where it is the one that [`reusing`] writes there: it names no earlier start and no range, and its
 /// counts are those [`written`] holds. A hit with other bytes in a record of either kind stands for the `check`
@@ -1611,7 +1657,7 @@ fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
 /// `last`, the error of [`accepted_opens`]; and, where no record proves a hit, the
 /// error of the first record whose evidence was not read: a record that may name a hit is then not passed over
 /// as one that names none.
-fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
+fn changed(dir: &Path, base: &Base, (last, keys): (u64, u64)) -> Result<bool, String> {
     let unlisted = |error: std::io::Error| format!("the reuse records: {:?}", error.kind());
     let mut recoveries = ordinals(dir, "reuse").map_err(unlisted)?;
     recoveries.retain(|recovery| *recovery <= last);
@@ -1640,6 +1686,7 @@ fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
             let ranged = reused.ranges > 0 || reused.covered > 0;
             return Ok(reused.earlier.is_none() && !ranged && written(&reused).is_ok());
         };
+        interrupted.halved(keys)?;
         Ok(admitted(&interrupted, Some(&reused)).is_ok())
     };
     let mut unread = None;
@@ -1729,8 +1776,10 @@ fn judged(
             "start {last} is another start than start {read}, which the standing check read"
         ));
     }
-    let interruptions = Interrupted::all(dir, base, (last, &opening));
-    let met = changed(dir, base, last);
+    let halved = |start: &Interrupted| start.halved(exercise.keys);
+    let interruptions = Interrupted::all(dir, base, (last, &opening))
+        .and_then(|all| all.iter().try_for_each(halved).map(|()| all));
+    let met = changed(dir, base, (last, exercise.keys));
     let history = match interruptions {
         Ok(interrupted) if interrupted.is_empty() => match (Armed::read(dir, base, last), &met) {
             (Ok(None), Ok(false)) => return Ok(None),

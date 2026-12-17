@@ -2115,7 +2115,7 @@ fn an_answer_that_names_a_range_refuses_the_reuse_and_the_check_unless_its_start
  {
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
-    let (unarmed, streaming, held) = behind_a_kill(&cycle, || {
+    let (unarmed, streaming, idle, early, held) = behind_a_kill(&cycle, || {
         // The answer that start 1 gave the fill's ask, with one range. The watch takes the ranges of a fill in
         // flight only while a held instant is armed, and start 1 was given no instant.
         let answer = Record::read(dir, base, 1).unwrap();
@@ -2150,7 +2150,25 @@ fn an_answer_that_names_a_range_refuses_the_reuse_and_the_check_unless_its_start
         arm(dir, base, 1, Instant::Streaming);
         let streaming = (reuse(), check(exercise), report(), read());
         arm(dir, base, 1, Instant::PayloadWrite);
-        (unarmed, streaming, read())
+        // Beside the armed record of a held instant the answer still states no fill in flight, and a watch takes
+        // the ranges of a fill in flight alone.
+        let idle = read();
+        // The same answer with a fill in flight, behind fewer acknowledged acts than half of the keys: a watch
+        // is armed behind that half, so no armed watch wrote it.
+        let (acked, owed) = (ranged.acked, ranged.owed);
+        ranged.in_flight = Some(super::instants::Flight {
+            op: Op::Fill.word().to_owned(),
+            key: 0,
+            version: 1,
+        });
+        (ranged.acked, ranged.owed) = (KEYS / 2 - 1, owed.min(KEYS / 2 - 1));
+        state::publish(dir, &record_name("instant", 1), line(&ranged).as_bytes()).unwrap();
+        let early = (reuse(), check(exercise), report());
+        // The answer as an armed watch could write it: the range of a fill in flight, behind the count of
+        // acknowledged acts that the fill's ask was answered at.
+        (ranged.acked, ranged.owed) = (acked, owed);
+        state::publish(dir, &record_name("instant", 1), line(&ranged).as_bytes()).unwrap();
+        (unarmed, streaming, idle, early, read())
     });
     let refusal =
         "cell-instant.1 names a range, and start 1 holds no armed record of a held instant";
@@ -2172,11 +2190,35 @@ fn an_answer_that_names_a_range_refuses_the_reuse_and_the_check_unless_its_start
         let refused = read.expect_err("a range with no armed record of a held instant");
         assert!(refused.contains(refusal), "{arm}: {refused}");
     }
+    let refused =
+        idle.expect_err("a range beside the armed record of a held instant and no fill in flight");
+    let refusal = "cell-instant.1 names a range and states no fill in flight";
+    assert!(refused.contains(refusal), "{refused}");
+    let (reused, (exit, out), report) = early;
+    assert_eq!(
+        reused,
+        (2, false, false),
+        "an answer with one range behind fewer acknowledged acts than half of the keys: the reuse connects to \
+         no owner and leaves no record"
+    );
+    assert_eq!(
+        (exit, out.as_str(), result_of(&report)),
+        (1, "", &Value::Null),
+        "the check behind that record prints no RESULT: {report}"
+    );
+    let why = report["no_result"].as_str().unwrap_or_default();
+    let refusal = format!(
+        "cell-instant.1 states a hold or names a range behind {} acknowledged acts, and a watch over {KEYS} \
+         keys is armed behind {}",
+        KEYS / 2 - 1,
+        KEYS / 2
+    );
+    assert!(why.contains(&refusal), "{report}");
     assert_eq!(
         held,
         Ok(vec![(1, Some(1), 0)]),
-        "the same answer beside the armed record of a held instant is read with its range, which counts as \
-         none: the recovery's owner adopts the ranges of a hold alone"
+        "the answer that an armed watch could write, with a fill in flight behind half of the keys or more, is \
+         read with its range, which counts as none: the recovery's owner adopts the ranges of a hold alone"
     );
 }
 
@@ -2227,6 +2269,44 @@ fn a_hold_in_the_record_of_a_start_that_stands_behind_an_earlier_start_refuses_t
     let why = report["no_result"].as_str().unwrap_or_default();
     let refusal = "cell-instant.2 states a hold, and start 2 stands behind start 1, where a tenure arms no hold";
     assert!(why.contains(refusal), "{report}");
+}
+
+#[test]
+fn an_answer_that_names_a_range_in_the_record_of_a_start_behind_an_earlier_start_refuses_the_reuse()
+{
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let reused = behind_two_kills(&cycle, || {
+        // Start 2 stands behind start 1, so its watch was never armed and took no range. Its records read as
+        // those of a start that was given the payload word and whose armed watch answered an ask: the armed
+        // record of that word, and an answer under its own session that names the range of a fill in flight
+        // behind the count of acknowledged acts of start 1's answer, which is no less than half of the keys.
+        arm(dir, base, 2, Instant::PayloadWrite);
+        let answer = Record::read(dir, base, 1).unwrap();
+        let answer = answer.expect("the answer to the fill's ask");
+        assert!(answer.acked >= KEYS / 2, "{answer:?}");
+        let mut answer = serde_json::to_value(&answer).unwrap();
+        (answer["ordinal"], answer["session"]) = (2.into(), second_session(dir).into());
+        answer["ranges"] = json!([[4096, 8192]]);
+        answer["in_flight"] = json!({"op": Op::Fill.word(), "key": 0, "version": 1});
+        let answer: Record = serde_json::from_value(answer).unwrap();
+        let name = record_name("instant", 2);
+        state::publish(dir, &name, line(&answer).as_bytes()).unwrap();
+        let made = Cell::new(false);
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            made.set(true);
+            commands::remote(exercise, acts, opening)
+        };
+        let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+        let record = state::read(dir, &record_name("reuse", 3)).unwrap();
+        (exit, made.get(), record.is_some())
+    });
+    assert_eq!(
+        reused,
+        (2, false, false),
+        "an answer with a range of a start behind an earlier start, where a tenure arms no hold and its watch \
+         takes no range: the reuse connects to no owner and leaves no record"
+    );
 }
 
 #[test]
