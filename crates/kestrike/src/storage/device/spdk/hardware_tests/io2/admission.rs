@@ -36,6 +36,8 @@ impl Reads for Io2 {
     fn resolved(&self, serial: &str) -> Result<Resolved, String> {
         Reads::resolved(&self.0, serial)
     }
+
+    super::cell_form::forward_located!();
 }
 
 impl Steps for Io2 {

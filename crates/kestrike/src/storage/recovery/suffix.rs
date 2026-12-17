@@ -9,6 +9,13 @@
 //! - BARRIER-GATED-REUSE: the tenure's LSNs lie below `min(floor, start) + J`, `J` the layout's delta blocks and
 //!   `floor` the lowest LSN a replay of the settled record reads. LSN `L` reuses the unit of `L - J`, below the floor
 //!   and the start: an earlier tenure wrote it and its fence ended that write. A tenure writes at most `J` blocks.
+//! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT`, the highest LSN a position names, and an
+//!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
+//!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
+//!   `u64::MAX`, the saturated value lies at or above the bound and the append returns `Exhausted`. The head of an
+//!   open log therefore stays at or below `LSN_LIMIT + 1`, and every sealed block's LSN and every returned position
+//!   at or below `LSN_LIMIT`. Each position lies below both sentinels, and each admitted block takes an LSN above
+//!   every LSN the tenure issued before it, as UNIQUE-BLOCK requires.
 //! - REFUSE-BEFORE-ACK: every refusal precedes any change. An append also refuses once its last block would lie
 //!   `uncertified` blocks past the certified end, so the records a replay could count as unflushed tail stay bounded. A
 //!   publication is refused when the bound on the set a replay could rebuild after it lies past the layout's entry cap
@@ -152,6 +159,9 @@ pub struct SuffixLog {
     identity: Option<(Crc32c, Shard)>,
     /// The entry cap `N_max` of the layout the log opened over; `0` before the open.
     entry_cap: u64,
+    /// The layout the log opened over, whose delta region maps each block to its prefix unit; kept after a close,
+    /// so the delta writer checks it against the layout its volume admits for every block it drains.
+    layout: Option<Layout>,
     /// Whether the store's record names a checkpoint or a suffix of another tenure, whose replay this tenure cannot
     /// count: set by [`inherits`](Self::inherits).
     inherited: bool,
@@ -178,9 +188,11 @@ impl SuffixLog {
     /// Opens an unopened log at `suffix`, the tenure's recorded suffix whose `end` is the reserved end and whose
     /// `certified` is the certified end, over the delta region of `layout` and required history from `floor`, and
     /// returns whether admission opened. Limits with no queue block or no uncertified block, a layout with no delta
-    /// block, a stall bound at or below the flush interval, a suffix of session 0 or one certified past its start,
-    /// whose blocks this log never wrote, place the log at `suffix.start` with admission closed and leave it
-    /// unopened, still required when it was. A used log is unchanged.
+    /// block, a stall bound at or below the flush interval, a suffix of session 0, one certified past its start,
+    /// whose blocks this log never wrote, or one that starts below `floor`, whose first blocks no replay from that
+    /// floor reads, place the log at `suffix.start` with admission closed and leave it unopened, still required when
+    /// it was. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a position names, the log sets its head to
+    /// `suffix.start` and stays closed (LSN-WITHIN-LIMIT). A used log is unchanged.
     pub fn open(
         &mut self,
         (crc, shard): (Crc32c, Shard),
@@ -193,7 +205,11 @@ impl SuffixLog {
         }
         let j = blocks(layout);
         let bounded = limits.bounded() && j > 0;
-        let valid = bounded && suffix.session != 0 && suffix.certified == suffix.start;
+        let valid = bounded
+            && suffix.session != 0
+            && suffix.certified == suffix.start
+            && suffix.start >= floor
+            && suffix.start <= LSN_LIMIT;
         if valid {
             self.open = Some((limits, j));
             (self.required, self.held) = (true, false);
@@ -201,6 +217,7 @@ impl SuffixLog {
             self.region = (j, layout.units - j, limits.flush_ns);
             self.identity = Some((crc, shard));
             self.entry_cap = u64::from(layout.entries);
+            self.layout = Some(*layout);
         }
         self.covered(floor);
         self.extend(suffix.end);
@@ -213,6 +230,11 @@ impl SuffixLog {
 
     pub(crate) fn tenure(&self) -> Option<(Shard, u64)> {
         self.identity.map(|(_, shard)| (shard, self.session))
+    }
+
+    /// The layout the log opened over; `None` for a log that never opened, which maps no block to a unit.
+    pub(crate) fn layout(&self) -> Option<Layout> {
+        self.layout
     }
 
     /// Sets the packer of an unused log to pack under `write`: a log that never opened, holds no sealed or outstanding
@@ -487,7 +509,9 @@ impl SuffixLog {
         }
         let (offset, _) =
             Packer::plan(write, self.packer.open.len(), len).ok_or(SuffixRefusal::Body)?;
-        let last = self.head + offset as u64;
+        // When the head plus the offset exceeds `u64::MAX`, the saturated value reaches or exceeds the tenure's
+        // bound, so the append returns `Exhausted` (LSN-WITHIN-LIMIT).
+        let last = self.head.saturating_add(offset as u64);
         if last >= self.exhausted(j) {
             return Err(SuffixRefusal::Exhausted);
         }

@@ -11,6 +11,22 @@ fn unset(_: &str) -> Option<std::ffi::OsString> {
     None
 }
 
+/// `release`'s answer, asked again for up to ten seconds while it reads the owner lock as held by another. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
+fn released_once_free<T>(release: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    let asked = std::time::Instant::now();
+    loop {
+        match release() {
+            Err(held)
+                if held == "release: the owner lock: WouldBlock"
+                    && asked.elapsed() < Duration::from_secs(10) =>
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            answered => return answered,
+        }
+    }
+}
+
 /// The kind admits the word `io2` and refuses every other word, the binder's `ebs` among them, by its own reason; a variable that names an ENI is refused ahead of the word. No refusal writes an entry.
 #[test]
 fn the_kind_admits_the_word_io2_and_refuses_each_other_word() {
@@ -68,7 +84,8 @@ fn the_kind_s_steps_answer_as_the_binder_s_own() {
         assert_eq!(Reads::held(&steps, &lock, pair), Ok(None));
     }
     let none = || Duration::ZERO;
-    let unreleased = Steps::release(&binder, serial, None, &none);
+    let unreleased = released_once_free(|| Steps::release(&binder, serial, None, &none));
     assert!(unreleased.is_err(), "premise: no record holds the volume");
-    assert_eq!(Steps::release(&steps, serial, None, &none), unreleased);
+    let kind_s = released_once_free(|| Steps::release(&steps, serial, None, &none));
+    assert_eq!(kind_s, unreleased);
 }

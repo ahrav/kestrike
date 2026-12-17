@@ -41,7 +41,8 @@ impl Code {
     }
 }
 
-/// The exit codes of a run that a signal or a deadline interrupted.
+/// The exit codes of a run that a deadline (124), SIGINT (130) or SIGTERM (143) interrupted. A
+/// command's own exit with one of these numbers matches the set as well.
 pub const INTERRUPTED: [u64; 3] = [124, 130, 143];
 
 pub const DRIFT: &str = "correspondence drift";

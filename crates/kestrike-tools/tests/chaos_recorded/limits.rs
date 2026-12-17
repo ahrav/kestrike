@@ -4,6 +4,15 @@
 //! compares standard output, standard error, the exit status and the receipt with what the
 //! frozen script gave under the limit the row's `start` names in kibibytes.
 //!
+//! A shell sets the limit with `ulimit -v` and executes the tool in its own place, so the exit
+//! status of a start is the tool's. When `ulimit -v` fails, the shell exits 125 and the replay
+//! fails that start with the limit named.
+//!
+//! [`readelf`] reads the image's headers and its dynamic section through [`listed`], with
+//! [`LIMIT`] as the deadline. When `listed` polls a running child and either the deadline has
+//! elapsed or an output stream exceeds [`LISTED`] bytes, `listed` reports an error naming the
+//! command.
+//!
 //! The tool's image holds address space the script never held, and its size follows the build's
 //! profile and the tools the binary carries. The address space limit applies both to the initial
 //! mapping at `execve` and to the pages that remain mapped. [`span`] counts the initial mapping
@@ -56,7 +65,7 @@
 //! ([`unframed`]) and compares every other line with the tool's.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::os::unix::ffi::OsStringExt as _;
@@ -68,13 +77,16 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::{self, Object, Value};
 
 use super::command::{ENVIRONMENT, TOOLS};
+use super::contract_child::under;
 use super::judges::{now, receipt};
-use super::roots::{end, read, stream};
+use super::roots::{Capture, end, read, stream};
 use super::support::{
     COMMIT, Document, Outcome, PYTHON, Part, Snapshot, Tree, array, document, items_of, object,
     snapshot, string, text_of, with_exit, with_text,
 };
-use crate::scratch_support::executable_on;
+use crate::pre_push_checks::push::{alive, fresh, process_id};
+use crate::scratch_support::{executable_on, scratch_root};
+use crate::stand_in::executable;
 
 const NAME: &str = "judges_limit_command_recorded.json";
 
@@ -89,6 +101,10 @@ const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
 
 /// The replay treats a tool still running after 120 seconds as hung.
 const LIMIT: Duration = Duration::from_secs(120);
+
+/// The shell exits with `REFUSED` when `ulimit -v` fails. The replay fails a start that ends
+/// with this status.
+const REFUSED: i32 = 125;
 
 /// The count of the rows for which [`conditional`] gives `false`.
 const UNCONDITIONAL: usize = 48;
@@ -249,6 +265,17 @@ impl Image {
         self.sizes.span_kib > limit_kib
     }
 
+    /// # Errors
+    ///
+    /// `read` returns `Err` if any requirement below fails. The listing must contain exactly one
+    /// `Elf file type is ` line whose suffix starts with `DYN `, and at least one `LOAD` line.
+    /// Each `LOAD` line must give the segment start, file size, and memory size as `0x`-prefixed
+    /// hexadecimal `u64` values in fields 3, 5, and 6, respectively. Each segment starts at or
+    /// above the end of the segment before it and holds at most as many file bytes as memory,
+    /// and the first holds file bytes. `page` is a whole number of kibibytes above zero.
+    /// `release` must consist entirely of non-control characters, and `empty_page(release)` must
+    /// return `Some`. Each segment's start plus its memory size must fit in `u64`. `kept` and
+    /// `span` must each return `Some`.
     fn read(listing: &str, page: u64, release: &str) -> Result<Self, String> {
         let kinds: Vec<&str> = listing
             .lines()
@@ -261,7 +288,7 @@ impl Image {
             ));
         }
         let (mut loads, mut end) = (Vec::new(), 0u64);
-        for line in listing.lines() {
+        for line in headers(listing)? {
             let words: Vec<_> = line.split_ascii_whitespace().collect();
             if words.first() != Some(&"LOAD") {
                 continue;
@@ -312,6 +339,70 @@ impl Image {
             page_kib: page / 1024,
         })
     }
+}
+
+/// `headers` returns the program-header lines of a `readelf -lW` listing: the lines between the
+/// column heading under `Program Headers:` and the next blank line, excluding bracketed notes
+/// such as the interpreter's.
+///
+/// # Errors
+///
+/// `headers` returns an error if the listing holds the line
+/// `There are N program headers, starting at offset M` or the line `Program Headers:` other than
+/// once, if `N` is not a decimal count, if the first word of the table's first line is not
+/// `Type`, if the number of returned rows differs from `N`, or if the table runs to the end of
+/// the listing and its last line has no line feed.
+fn headers(listing: &str) -> Result<Vec<&str>, String> {
+    const TABLE: &str = "Program Headers:";
+    fn count(line: &str) -> Option<&str> {
+        let rest = line.strip_prefix("There are ")?;
+        Some(rest.split_once(" program headers, starting at offset ")?.0)
+    }
+    let counts: Vec<&str> = listing.lines().filter_map(count).collect();
+    let [count] = counts.as_slice() else {
+        return Err(format!(
+            "the listing announces its program headers {} times",
+            counts.len()
+        ));
+    };
+    let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
+    let announced = digits.then(|| count.parse::<usize>().ok()).flatten();
+    let announced = announced.ok_or_else(|| {
+        format!("the listing announces {count:?} program headers, which is no count")
+    })?;
+    let tables = listing.lines().filter(|line| *line == TABLE).count();
+    if tables != 1 {
+        return Err(format!(
+            "the listing holds the line {TABLE:?} {tables} times"
+        ));
+    }
+    let mut table = listing.lines().skip_while(|line| *line != TABLE).skip(1);
+    let heading = table
+        .next()
+        .and_then(|line| line.split_ascii_whitespace().next());
+    if heading != Some("Type") {
+        return Err("the listing's program headers have no column heading".to_owned());
+    }
+    let (mut rows, mut closed) = (Vec::new(), false);
+    for line in table {
+        if line.trim().is_empty() {
+            closed = true;
+            break;
+        }
+        if !line.trim_start().starts_with('[') {
+            rows.push(line);
+        }
+    }
+    if rows.len() != announced {
+        return Err(format!(
+            "the listing announces {announced} program headers and holds {} of their lines",
+            rows.len()
+        ));
+    }
+    if !closed && !listing.ends_with('\n') {
+        return Err("the listing ends inside its program headers".to_owned());
+    }
+    Ok(rows)
 }
 
 /// `empty_page` returns whether Linux of `release` maps the page that holds the start of a
@@ -385,17 +476,105 @@ fn span(loads: &[(u64, u64)], page: u64) -> Option<u64> {
     end.checked_sub(first)
 }
 
+/// The replay rejects a `readelf` output stream larger than `LISTED` bytes.
+const LISTED: u64 = 1 << 20;
+
+/// `readelf` returns what `readelf <flag>` writes on standard output for the built tool image.
+///
+/// # Panics
+///
+/// `readelf` passes [`LIMIT`] to [`listed`] and panics with its error message if [`listed`]
+/// returns `Err`.
+pub(super) fn readelf(flag: &str) -> String {
+    listed(OsStr::new("readelf"), flag, LIMIT).unwrap_or_else(|fault| panic!("{fault}"))
+}
+
+/// `listed` runs `program <flag> <tool image>` under `LC_ALL=C` with the null device as standard
+/// input. Each output stream goes to a file in a new scratch directory, which `listed` removes.
+/// It returns the standard output of a run that exits 0.
+///
+/// # Errors
+///
+/// Each error starts with the command. `listed` returns one if the program fails to start, exits
+/// with another status, or writes standard output that is not UTF-8. If the program is still
+/// running when polled and either `limit` has elapsed or a stream exceeds [`LISTED`] bytes,
+/// `listed` returns an error that ends with the result of [`halted`]. If `try_wait()` fails,
+/// `listed` includes the wait error in its diagnostic.
+fn listed(program: &OsStr, flag: &str, limit: Duration) -> Result<String, String> {
+    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let kept = fresh(&parent, "chaos-recorded-");
+    let ((stdout, out), (stderr, err)) = (
+        Capture::made(&kept, "stdout"),
+        Capture::made(&kept, "stderr"),
+    );
+    let run = || {
+        let mut child = Command::new(program)
+            .args([flag, binary])
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .map_err(|error| format!("the program does not start: {error}"))?;
+        let begun = Instant::now();
+        let status = loop {
+            let flooded = out.longer(LISTED) || err.longer(LISTED);
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if !flooded && begun.elapsed() < limit => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(None) => {
+                    let fault = if flooded {
+                        format!("a stream holds more than {LISTED} bytes")
+                    } else {
+                        format!("the program has not ended within {limit:?}")
+                    };
+                    return Err(format!("{fault}: {}", halted(&mut child)));
+                }
+                Err(error) => return Err(format!("the wait for the program fails: {error}")),
+            }
+        };
+        let (out, err) = (out.read(LISTED)?, err.read(LISTED)?);
+        if !status.success() {
+            let said = String::from_utf8_lossy(&err);
+            return Err(format!("the program ended by {status}: {said}"));
+        }
+        String::from_utf8(out).map_err(|_| "standard output is no UTF-8 text".to_owned())
+    };
+    let ran = run();
+    drop((out, err));
+    fs::remove_dir_all(&kept).expect("the listing's directory is removed");
+    ran.map_err(|fault| format!("{} {flag} {binary}: {fault}", program.display()))
+}
+
+/// `halted` calls `kill()` on `child` and polls `try_wait()` for up to ten seconds. It returns
+/// the kill result and the last poll result as text.
+fn halted(child: &mut std::process::Child) -> String {
+    let killed = child.kill();
+    let begun = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(None) if begun.elapsed() < Duration::from_secs(10) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            ended => return format!("{killed:?}, {ended:?}"),
+        }
+    }
+}
+
 /// `image` reads the segments of the built tool image once for the test process.
+///
+/// # Panics
+///
+/// Initialization panics if `readelf` fails to run, exits unsuccessfully, or emits invalid UTF-8;
+/// if `sysconf` returns a negative page size; if `fs::read_to_string` fails; or if `Image::read`
+/// returns an error.
 pub(super) fn image() -> &'static Image {
     static IMAGE: OnceLock<Image> = OnceLock::new();
     IMAGE.get_or_init(|| {
-        let result = Command::new("readelf")
-            .args(["-lW", env!("CARGO_BIN_EXE_kestrike-tools")])
-            .env("LC_ALL", "C")
-            .output()
-            .expect("read the image headers");
-        assert!(result.status.success(), "{result:?}");
-        let listing = String::from_utf8(result.stdout).expect("readelf writes text");
+        let listing = readelf("-lW");
         // SAFETY: `sysconf` takes one integer and reads no memory of the caller.
         let page =
             u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
@@ -405,12 +584,13 @@ pub(super) fn image() -> &'static Image {
 }
 
 /// The same-limit replay starts the tool under the input row's limit as [`Room::limit`] moves
-/// it for the built image. The headroom case starts it with the named kibibytes less. A separate
-/// completion check starts the same input with an unlimited address space.
+/// it for the built image. The headroom case starts it with the named kibibytes less.
 #[derive(Clone, Copy)]
 pub(super) enum AddressSpace {
     Recorded,
     Less(u64),
+    /// An unlimited start uses the child's hard address space limit, even when that limit is
+    /// finite.
     Unlimited,
 }
 
@@ -569,21 +749,71 @@ impl Room {
     }
 }
 
-/// `limit` uses kibibytes; `None` selects `unlimited`.
-fn started(tree: &Tree, row: &Object, limit: Option<u64>) -> (Outcome, bool) {
+/// `Both` and `Soft` take address space limits in kibibytes.
+#[derive(Clone, Copy)]
+enum Step {
+    /// The shell runs `ulimit -v`, which sets the soft and the hard limit.
+    Both(u64),
+    /// The shell runs `ulimit -S -v`, which sets the soft limit.
+    Soft(u64),
+    /// An unlimited start uses the child's hard address space limit, even when that limit is
+    /// finite.
+    Raised,
+}
+
+fn limits_ahead(command: &mut Command, step: Step, ceiling: Option<u64>) {
+    use std::os::unix::process::CommandExt as _;
+
+    let raised = matches!(step, Step::Raised);
+    if let Some(ceiling) = ceiling {
+        under(command, if raised { ceiling / 2 } else { ceiling }, ceiling);
+    }
+    if !raised {
+        return;
+    }
+    // SAFETY: the closure runs in the child between fork and exec. It passes an `rlimit64` of
+    // its own frame to `getrlimit64` and `setrlimit64`. If a call fails, the closure reads
+    // `errno` immediately.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit = libc::rlimit64 {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit64(libc::RLIMIT_AS, &mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_cur = limit.rlim_max;
+            if libc::setrlimit64(libc::RLIMIT_AS, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+fn started_below(tree: &Tree, row: &Object, step: Step, ceiling: Option<u64>) -> (Outcome, bool) {
     assert_eq!(row.get("cwd").and_then(string), Some("<scratch>"));
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let kept = tree.root.parent().expect("a tree stands in its scratch");
     let ((stdout, out), (stderr, err)) = (stream(row, kept, "stdout"), stream(row, kept, "stderr"));
-    let limit = limit.map_or_else(|| "unlimited".to_owned(), |limit| limit.to_string());
-    let mut script = format!("ulimit -v {limit} && exec \"$@\"");
+    let shell_step = match step {
+        Step::Both(limit) => Some((format!("ulimit -v {limit}"), limit)),
+        Step::Soft(limit) => Some((format!("ulimit -S -v {limit}"), limit)),
+        Step::Raised => None,
+    };
+    let mut script = match &shell_step {
+        Some((step, _)) => format!("{step} 2>/dev/null || exit {REFUSED}; exec \"$@\""),
+        None => "exec \"$@\"".to_owned(),
+    };
     for (number, name) in [(1, "stdout"), (2, "stderr")] {
         if end(row, name) == "closed" {
             script.push_str(&format!(" {number}>&-"));
         }
     }
     let words = items_of(row, "args").iter();
-    let mut child = Command::new(executable_on("sh", &search))
+    let mut command = Command::new(executable_on("sh", &search));
+    command
         .args(["-c", &script, "sh", env!("CARGO_BIN_EXE_kestrike-tools")])
         .arg(&tree.root)
         .arg(tool_of(row))
@@ -593,9 +823,9 @@ fn started(tree: &Tree, row: &Object, limit: Option<u64>) -> (Outcome, bool) {
         .envs(environment(row))
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(stderr)
-        .spawn()
-        .expect("the tool starts");
+        .stderr(stderr);
+    limits_ahead(&mut command, step, ceiling);
+    let mut child = command.spawn().expect("the tool starts");
     let begun = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().expect("the start is waited for") {
@@ -611,13 +841,22 @@ fn started(tree: &Tree, row: &Object, limit: Option<u64>) -> (Outcome, bool) {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
+    if let Some((_, limit)) = shell_step {
+        assert_ne!(
+            status.code(),
+            Some(REFUSED),
+            "{}: the shell could not set an address space limit of {limit} KiB, or the tool \
+             gave the shell's status for that, {REFUSED}",
+            text_of(row, "id")
+        );
+    }
     let code = status
         .code()
         .or_else(|| status.signal().map(|signal| 128 + signal))
         .and_then(|code| u8::try_from(code).ok());
     let outcome = Outcome {
-        stdout: read(out.as_deref()),
-        stderr: read(err.as_deref()),
+        stdout: read(out.as_ref()),
+        stderr: read(err.as_ref()),
         exit: code.unwrap_or_else(|| panic!("{}: the tool ended by {status}", text_of(row, "id"))),
     };
     (outcome, out.is_some() && err.is_some())
@@ -701,12 +940,18 @@ fn stopped(result: &Outcome, exit: u8, stderr: &[u8], before: &Snapshot, after: 
 
 impl Observation {
     pub(super) fn run(document: &Document, row: &Object, space: AddressSpace) -> Self {
+        Self::below(document, row, space, None)
+    }
+
+    /// `below` is [`Observation::run`] with `ceiling` as [`started_below`] reads it.
+    fn below(document: &Document, row: &Object, space: AddressSpace, ceiling: Option<u64>) -> Self {
         let limit = Room::of(document).limit(row, space);
         let tree = Tree::build(document, row);
         tree.sources("chaos_judges");
         planted(&tree, row);
         let before = snapshot(&tree.root);
-        let (result, captured) = started(&tree, row, limit);
+        let step = limit.map_or(Step::Raised, Step::Both);
+        let (result, captured) = started_below(&tree, row, step, ceiling);
         Self {
             tree,
             before,
@@ -899,6 +1144,93 @@ fn one_command_is_refused_under_one_limit_and_held_under_another() {
         })
         .count();
     assert_eq!(pairs, 19);
+}
+
+/// A shell that exits 1 when it cannot set the limit matches the stderr-closed row's recorded
+/// result.
+#[test]
+fn a_start_whose_shell_cannot_set_the_limit_fails_and_gives_no_result() {
+    const START: &str = "cluster-stale-read.ks-cluster-link-faults.0001-sound.lc_all-c.\
+                         address-space-25000.stderr-";
+    let (document, _) = document(NAME);
+    let found = |end: &str| {
+        let id = format!("{START}{end}");
+        let row = document.rows().find(|row| text_of(row, "id") == id);
+        row.unwrap_or_else(|| panic!("the file holds {id}"))
+    };
+    let row = found("closed");
+    assert!(matches!(row.get("exit"), Some(Value::Integer(code)) if code.to_string() == "1"));
+    assert_eq!((text_of(row, "stdout"), text_of(row, "stderr")), ("", ""));
+    assert!(items_of(row, "written").is_empty());
+    let ceiling = finite_ceiling();
+    let limit = ceiling / 1024 + 1;
+    for state in ["closed", "broken", "full"] {
+        let row = found(state);
+        assert_eq!(end(row, "stderr"), state);
+        let tree = Tree::build(&document, row);
+        tree.sources("chaos_judges");
+        let before = snapshot(&tree.root);
+        let start = || started_below(&tree, row, Step::Soft(limit), Some(ceiling));
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+        let said = match refused {
+            Ok((result, _)) => panic!("{state}: a refused limit gave exit {}", result.exit),
+            Err(said) => *said.downcast::<String>().expect("a panic with a message"),
+        };
+        let owed = format!(
+            "{START}{state}: the shell could not set an address space limit of {limit} KiB"
+        );
+        assert!(said.contains(&owed), "{said}");
+        assert_eq!(
+            snapshot(&tree.root),
+            before,
+            "{state}: a started tool writes"
+        );
+    }
+}
+
+fn finite_ceiling() -> u64 {
+    const CEILING: u64 = (1 << 40) + 1;
+    let own = rustix::process::getrlimit(rustix::process::Resource::As).maximum;
+    own.map_or(CEILING, |own| own.min(CEILING))
+}
+
+#[test]
+fn an_unlimited_start_below_a_finite_hard_limit_gives_the_recorded_completion() {
+    let (document, _) = document(NAME);
+    let since = now();
+    let locales = listed_locales();
+    let completed = |row: &Object| {
+        matches!(row.get("exit"), Some(Value::Integer(code)) if code.to_string() == "0")
+            && !items_of(row, "written").is_empty()
+    };
+    let row = document
+        .rows()
+        .find(|row| eligible(row, &locales) && completed(row))
+        .expect("the file holds a completed row with a receipt");
+    let ceiling = Some(finite_ceiling());
+    let seen = Observation::below(&document, row, AddressSpace::Unlimited, ceiling);
+    assert_eq!(seen.against(row, &since), [""; 0]);
+}
+
+#[test]
+fn an_unlimited_start_sets_its_soft_limit_to_a_finite_hard_limit() {
+    let ceiling = finite_ceiling();
+    let mut probe = Command::new("cat");
+    probe.arg("/proc/self/limits");
+    limits_ahead(&mut probe, Step::Raised, Some(ceiling));
+    let shown = crate::restart::bounded(probe, LIMIT);
+    let text = String::from_utf8_lossy(&shown.stdout);
+    let row = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Max address space"));
+    let read: Vec<&str> = row.unwrap_or_default().split_whitespace().collect();
+    let bytes = ceiling.to_string();
+    assert_eq!(
+        read,
+        [bytes.as_str(), bytes.as_str(), "bytes"],
+        "{text}{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
 }
 
 #[test]
@@ -1443,7 +1775,11 @@ fn a_tool_room_of_other_members_or_sizes_is_refused() {
 #[test]
 fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release() {
     let listing = |kind: &str, loads: &[(u64, u64, u64)]| {
-        let mut text = format!("\nElf file type is {kind}\nProgram Headers:\n");
+        let mut text = format!(
+            "\nElf file type is {kind}\nThere are {} program headers, starting at offset 64\n\n\
+             Program Headers:\n",
+            loads.len() + 1
+        );
         text.push_str("  Type  Offset  VirtAddr  PhysAddr  FileSiz  MemSiz  Flg Align\n");
         text.push_str(
             "  PHDR  0x000040 0x0000000000000040 0x0000000000000040 0x000230 0x000230 R  0x8\n",
@@ -1455,6 +1791,7 @@ fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_
                  0x10000\n"
             ));
         }
+        text.push_str("\n Section to Segment mapping:\n");
         text
     };
     const PIE: &str = "DYN (Position-Independent Executable file)";
@@ -1609,4 +1946,160 @@ fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_
             "{fault}: {refused:?}"
         );
     }
+}
+
+const LISTING: &str = concat!(
+    "\n",
+    "Elf file type is DYN (Position-Independent Executable file)\n",
+    "Entry point 0x139180\n",
+    "There are 12 program headers, starting at offset 64\n",
+    "\n",
+    "Program Headers:\n",
+    "  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align\n",
+    "  PHDR           0x000040 0x0000000000000040 0x0000000000000040 0x0002a0 0x0002a0 R   0x8\n",
+    "  INTERP         0x0002e0 0x00000000000002e0 0x00000000000002e0 0x00001b 0x00001b R   0x1\n",
+    "      [Requesting program interpreter: /lib/ld-linux-aarch64.so.1]\n",
+    "  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x10f940 0x10f940 R   0x10000\n",
+    "  LOAD           0x110000 0x0000000000110000 0x0000000000110000 0x10c4d64 0x10c4d64 R E 0x10000\n",
+    "  LOAD           0x11e0000 0x00000000011e0000 0x00000000011e0000 0x5c6040 0x5c6040 R   0x10000\n",
+    "  LOAD           0x17aaca8 0x00000000017baca8 0x00000000017baca8 0x0df640 0x0df7b8 RW  0x10000\n",
+    "  DYNAMIC        0x187e920 0x000000000188e920 0x000000000188e920 0x000210 0x000210 RW  0x8\n",
+    "  NOTE           0x0002fc 0x00000000000002fc 0x00000000000002fc 0x000044 0x000044 R   0x4\n",
+    "  TLS            0x17aaca8 0x00000000017baca8 0x00000000017baca8 0x000078 0x000110 R   0x8\n",
+    "  GNU_EH_FRAME   0x13e38d8 0x00000000013e38d8 0x00000000013e38d8 0x03eff4 0x03eff4 R   0x4\n",
+    "  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10\n",
+    "  GNU_RELRO      0x17aaca8 0x00000000017baca8 0x00000000017baca8 0x0d5358 0x0d5358 R   0x1\n",
+    "\n",
+    " Section to Segment mapping:\n",
+    "  Segment Sections...\n",
+    "   00     \n",
+    "   01     .interp \n",
+);
+
+#[test]
+fn a_listing_cut_short_of_its_announced_program_headers_is_refused() {
+    let read = |text: &str| Image::read(text, 0x1000, "6.12.0").map(|read| read.sizes);
+    let whole = Sizes {
+        kept_kib: 25_076,
+        span_kib: 25_196,
+    };
+    assert_eq!(read(LISTING), Ok(whole));
+    let until = |mark: &str| {
+        let at = LISTING.find(mark).expect("the listing holds the mark");
+        LISTING[..at + mark.len()].to_owned()
+    };
+    assert_eq!(read(&until("0x0d5358 0x0d5358 R   0x1\n\n")), Ok(whole));
+    assert_eq!(read(&until("0x0d5358 0x0d5358 R   0x1\n")), Ok(whole));
+    let announced = "There are 12 program headers, starting at offset 64\n";
+    for (text, fault) in [
+        (
+            until("0x10f940 0x10f940 R   0x10000\n"),
+            "the listing announces 12 program headers and holds 3 of their lines",
+        ),
+        (
+            until("0x0df640 0x0df7b8 RW  0x10000\n"),
+            "the listing announces 12 program headers and holds 6 of their lines",
+        ),
+        (
+            until("  GNU_RELRO      0x17aaca8 0x00000000017baca8"),
+            "the listing ends inside its program headers",
+        ),
+        (
+            until("Entry point 0x139180\n"),
+            "the listing announces its program headers 0 times",
+        ),
+        (
+            format!("{LISTING}{announced}"),
+            "the listing announces its program headers 2 times",
+        ),
+        (
+            LISTING.replace("There are 12 ", "There are +12 "),
+            "the listing announces \"+12\" program headers, which is no count",
+        ),
+        (
+            LISTING.replace("There are 12 ", "There are  "),
+            "the listing announces \"\" program headers, which is no count",
+        ),
+        (
+            LISTING.replace("There are 12 ", "There are 13 "),
+            "the listing announces 13 program headers and holds 12 of their lines",
+        ),
+        (
+            LISTING.replace("There are 12 ", "There are 11 "),
+            "the listing announces 11 program headers and holds 12 of their lines",
+        ),
+        (
+            until(announced),
+            "the listing holds the line \"Program Headers:\" 0 times",
+        ),
+        (
+            format!("{LISTING}Program Headers:\n"),
+            "the listing holds the line \"Program Headers:\" 2 times",
+        ),
+        (
+            until("Program Headers:\n"),
+            "the listing's program headers have no column heading",
+        ),
+        (
+            LISTING.replace("  Type           Offset", "  Kind           Offset"),
+            "the listing's program headers have no column heading",
+        ),
+    ] {
+        assert_eq!(read(&text), Err(fault.to_owned()), "{text}");
+    }
+}
+
+#[test]
+fn a_readelf_that_stalls_is_killed_at_its_deadline_and_named() {
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let kept = fresh(&parent, "chaos-recorded-");
+    let (stand_in, record) = (kept.join("readelf"), kept.join("pid"));
+    let script = format!(
+        "#!/bin/sh\necho \"$$\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\nexec sleep 30\n",
+        record.display()
+    );
+    executable(&stand_in, &script);
+    let begun = Instant::now();
+    let refused = listed(stand_in.as_os_str(), "-lW", Duration::from_secs(1));
+    let took = begun.elapsed();
+    let pid = process_id(&record);
+    let gone = !alive(pid);
+    fs::remove_dir_all(&kept).expect("the case's directory is removed");
+    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
+    let named = format!(
+        "{} -lW {binary}: the program has not ended within 1s: ",
+        stand_in.display()
+    );
+    let said = refused.expect_err("a stalled readelf gives no listing");
+    assert!(said.starts_with(&named), "{said}");
+    assert!(gone, "the stand-in {pid} is reaped");
+    assert!(took < Duration::from_secs(20), "{took:?}");
+}
+
+#[test]
+fn a_readelf_that_floods_a_stream_or_fails_is_refused_by_name() {
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let kept = fresh(&parent, "chaos-recorded-");
+    let stand_in = |name: &str, script: &str| {
+        let path = kept.join(name);
+        executable(&path, script);
+        path
+    };
+    let flood = stand_in("flood", "#!/bin/sh\nexec yes\n");
+    let fails = stand_in("fails", "#!/bin/sh\necho lost >&2\nexit 3\n");
+    let lists = stand_in("lists", "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+    let run = |path: &std::path::Path| listed(path.as_os_str(), "-dW", Duration::from_secs(60));
+    let (flooded, failed, gave) = (run(&flood), run(&fails), run(&lists));
+    fs::remove_dir_all(&kept).expect("the case's directory is removed");
+    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
+    let named = |path: &std::path::Path| format!("{} -dW {binary}: ", path.display());
+    let over = format!("{}a stream holds more than {LISTED} bytes: ", named(&flood));
+    let flooded = flooded.expect_err("a flooded stream gives no listing");
+    assert!(flooded.starts_with(&over), "{flooded}");
+    let ended = format!(
+        "{}the program ended by exit status: 3: lost\n",
+        named(&fails)
+    );
+    assert_eq!(failed, Err(ended));
+    assert_eq!(gave, Ok(format!("-dW\n{binary}\n")));
 }

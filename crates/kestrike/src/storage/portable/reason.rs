@@ -27,6 +27,9 @@ pub enum ClockReason {
 
 /// The provider reports `Missing` or `MarkerUnavailable`. Recovery reports `Sample` when a trusted reading lacks a
 /// preceding monotonic sample.
+///
+/// [`ClockReason::of`] selects `Sample` for [`Withheld::Untrusted`] beside a trusted reading: the per-reading checks
+/// of `Recovery::new` return that cause for a trusted reading only when the monotonic sample is `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClockInput {
     /// [`Untrusted::Missing`]: the provider finds its source absent or short.

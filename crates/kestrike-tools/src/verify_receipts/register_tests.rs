@@ -4,7 +4,7 @@ use std::fs::{self, DirBuilder, Permissions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use super::register::{Files, REGISTER_BYTES, register_rows, strict_json};
+use super::register::{Files, REGISTER_BYTES, open_at, open_followed, register_rows, strict_json};
 use crate::json::Text;
 use crate::paths::tests::Scratch;
 
@@ -298,4 +298,154 @@ fn a_read_leaves_no_descriptor_open() {
     let (rows, exclusions, refused) = read(&directory);
     assert_eq!((rows.len(), exclusions.len(), refused.len()), (1, 1, 3));
     assert_eq!(crate::paths::tests::held_beneath(&scratch.0), 0);
+}
+
+#[test]
+fn an_open_with_a_flag_outside_the_admitted_set_is_refused_ahead_of_the_call() {
+    let scratch = Scratch::new("register-flags");
+    let directory = fs::File::open(&scratch.0).unwrap();
+    let refused = [
+        libc::O_CREAT,
+        libc::O_CREAT | libc::O_DIRECTORY,
+        libc::O_WRONLY,
+        libc::O_TRUNC,
+    ];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let temporary = [libc::O_TMPFILE, libc::O_TMPFILE | libc::O_WRONLY];
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let temporary: [libc::c_int; 0] = [];
+    for flags in refused.into_iter().chain(temporary) {
+        let refused = open_at(Some(&directory), c"made", flags).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{flags:#o}"
+        );
+        // An error of the system call carries the call's `errno`, and `EINVAL` has the kind
+        // `InvalidInput` too.
+        assert_eq!(refused.raw_os_error(), None, "{flags:#o}");
+    }
+    assert!(fs::symlink_metadata(scratch.0.join("made")).is_err());
+
+    fs::write(scratch.0.join("made"), ROW).unwrap();
+    fs::create_dir(scratch.0.join("held")).unwrap();
+    assert!(open_at(Some(&directory), c"made", libc::O_NONBLOCK | libc::O_NOCTTY).is_ok());
+    assert!(open_at(Some(&directory), c"held", libc::O_DIRECTORY).is_ok());
+}
+
+#[test]
+fn a_followed_open_refuses_a_flag_outside_the_admitted_set_and_follows_a_link() {
+    use std::ffi::CString;
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+
+    let scratch = Scratch::new("register-followed");
+    fs::write(scratch.0.join("made"), ROW).unwrap();
+    symlink("made", scratch.0.join("alias")).unwrap();
+    let directory = fs::File::open(&scratch.0).unwrap();
+    for flags in [
+        libc::O_CREAT,
+        libc::O_WRONLY,
+        libc::O_TRUNC,
+        libc::O_NOFOLLOW,
+    ] {
+        let refused = open_followed(Some(&directory), c"alias", flags).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{flags:#o}"
+        );
+        assert_eq!(refused.raw_os_error(), None, "{flags:#o}");
+    }
+    let unfollowed = open_at(Some(&directory), c"alias", libc::O_NONBLOCK).unwrap_err();
+    assert_eq!(unfollowed.raw_os_error(), Some(libc::ELOOP));
+    let whole = CString::new(scratch.0.join("alias").as_os_str().as_bytes()).unwrap();
+    for parent in [Some(&directory), None] {
+        let name = if parent.is_some() {
+            c"alias"
+        } else {
+            whole.as_c_str()
+        };
+        let mut followed = open_followed(parent, name, libc::O_NONBLOCK).unwrap();
+        let mut text = String::new();
+        followed.read_to_string(&mut text).unwrap();
+        assert_eq!(text, ROW);
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+
+        let held = open_followed(None, &whole, libc::O_PATH).unwrap();
+        // SAFETY: `held` keeps the descriptor open, and `fcntl` requires only the descriptor and
+        // command for `F_GETFL`.
+        let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0, "{}", std::io::Error::last_os_error());
+        assert_ne!(flags & libc::O_PATH, 0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reopen_requires_a_procfs_directory_and_the_held_entry_s_numbers_at_its_entry() {
+    use std::ffi::CString;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+
+    use super::register::{Unreopened, on_procfs, reopened, reopened_within};
+
+    let scratch = Scratch::new("register-reopen");
+    let path = scratch.0.join("made");
+    fs::write(&path, ROW).unwrap();
+    let whole = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let held = open_followed(None, &whole, libc::O_PATH).unwrap();
+    let entry = held.metadata().unwrap();
+    let words = |reopened: Result<fs::File, Unreopened>| match reopened {
+        Err(Unreopened::Refused(words)) => words,
+        other => panic!("{other:?} is no refusal"),
+    };
+
+    let absent = scratch.0.join("absent");
+    assert_eq!(
+        words(reopened_within(&absent, on_procfs, &held, &entry)),
+        format!(
+            "{} does not resolve, which the read needs",
+            absent.display()
+        )
+    );
+    let planted = scratch.0.join("planted");
+    fs::create_dir(&planted).unwrap();
+    assert_eq!(
+        words(reopened_within(&planted, on_procfs, &held, &entry)),
+        format!(
+            "{} is no directory of a procfs, which the read needs",
+            planted.display()
+        )
+    );
+    match reopened_within(&planted, |_| Ok(true), &held, &entry) {
+        Err(Unreopened::System(error)) => assert_eq!(error.raw_os_error(), Some(libc::ENOENT)),
+        other => panic!("{other:?} is no system error"),
+    }
+    fs::write(planted.join(held.as_raw_fd().to_string()), ROW).unwrap();
+    assert_eq!(
+        words(reopened_within(&planted, |_| Ok(true), &held, &entry)),
+        format!(
+            "the entry of its descriptor in {} names another file",
+            planted.display()
+        )
+    );
+
+    let mut file = reopened(&held, &entry).unwrap();
+    let found = file.metadata().unwrap();
+    assert_eq!((found.dev(), found.ino()), (entry.dev(), entry.ino()));
+    // SAFETY: `file` keeps the descriptor open, and `fcntl` requires only the descriptor and
+    // command for `F_GETFL`.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0, "{}", std::io::Error::last_os_error());
+    assert_ne!(flags & libc::O_NONBLOCK, 0);
+    assert_eq!(flags & libc::O_PATH, 0);
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    assert_eq!(text, ROW);
 }

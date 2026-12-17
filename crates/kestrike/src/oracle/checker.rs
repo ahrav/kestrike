@@ -4,7 +4,7 @@
 use super::attempts::judge_attempts;
 use super::bounds::SearchBudget;
 use super::candidates::{
-    ConstraintsOf, cross_tenure_deadlines, cross_timeline_orders, judge_candidates,
+    ConstraintsOf, Start, cross_tenure_deadlines, cross_timeline_orders, judge_candidates,
 };
 use super::clients::judge_clients;
 use super::content::Geometry;
@@ -53,7 +53,7 @@ fn judge_admitted(
         &all,
         geometry,
         admitted.ordinals(),
-        |_, ops, constrain| {
+        |_, ops, constrain, _| {
             budget.start_key();
             linearize(ops, &constrain(ops), budget)
         },
@@ -119,6 +119,7 @@ pub(crate) fn judge_rows(
         KeyId,
         &[&Row],
         ConstraintsOf<'_>,
+        Start,
     ) -> Result<Result<(), Violation>, Inconclusive>,
     ends: impl Fn(&Row, ResourceId) -> bool,
 ) -> Verdict {
@@ -172,6 +173,7 @@ fn judge_in(
         KeyId,
         &[&Row],
         ConstraintsOf<'_>,
+        Start,
     ) -> Result<Result<(), Violation>, Inconclusive>,
     ends: &impl Fn(&Row, ResourceId) -> bool,
 ) -> Verdict {
@@ -207,10 +209,10 @@ fn judge_in(
     let judged = judge_deliveries(&live, &catalog, geometry, &mut activations)
         .and_then(|()| judge_custody(&live, &mut activations, ends))
         .and_then(|()| judge_ledger(all, &mut activations))
-        .and_then(|()| judge_retention(&retained, log, &mut activations));
-    match (judged, uncertain) {
-        (Err(failure), _) => Verdict::Violation(failure),
-        (Ok(()), Some(reason)) => Verdict::Inconclusive(reason),
-        (Ok(()), None) => Verdict::Pass(activations),
+        .and_then(|()| judge_retention(&retained, log, &mut activations, &mut *search));
+    match judged.map(|bound| uncertain.or(bound)) {
+        Err(failure) => Verdict::Violation(failure),
+        Ok(Some(reason)) => Verdict::Inconclusive(reason),
+        Ok(None) => Verdict::Pass(activations),
     }
 }

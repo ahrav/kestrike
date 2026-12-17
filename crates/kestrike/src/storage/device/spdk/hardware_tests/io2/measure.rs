@@ -6,17 +6,19 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
-use super::super::cell::inputs::{Inputs, USAGE, Workload};
+use super::super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock, Recorded};
+use super::super::cell::inputs::{Base, Inputs, USAGE, Workload};
 use super::super::cell::measure::{
-    Admitted, Checked, Concluded, Device, MARK_PAUSE, Standing, Steps, Tenures, Untenured, admit,
-    approved, begun, bind, checked, clock_us, concluded, device, finished_held, generator, guarded,
-    handed_back, handed_serial, held_to, inside, load_of, mark_written, parted, published, queued,
-    regular, release, runnable, sealing_inputs, settled, shed, staged, timely,
+    Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Standing, Steps,
+    Untenured, admit, approved, bind, checked, clock_us, collides, concluded, device,
+    finished_held, generator, handed_back, handed_serial, held_to, inside, load_of, mark_written,
+    parted, queued, regular, release, retired, runnable, sealing_inputs, settled, shed, staged,
+    timely,
 };
+use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::{Ran, gated};
 use super::super::cell::record::{
-    Binding, Ended, LOAD_SOURCE, Provenance, Released, SAMPLES, ended,
+    self, Binding, Ended, LOAD_SOURCE, Provenance, Released, SAMPLES, ended,
 };
 use super::super::cell::said;
 use super::super::cell::samples::Samples;
@@ -25,9 +27,10 @@ use super::super::cell::tools::{
     Clock, Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::admission::{Io2, admitted};
-use super::relay::{CAPTURED, SUFFIX, Saturated, amended, copies, renamed};
+use super::cell_form::{guarded, tenures};
+use super::relay::{CAPTURED, Copied, SUFFIX, Saturated, Windowed, amended, copy_of, renamed};
 use super::stand::{Volume, tenured};
-use super::tenure::{Captured, captured, thread_cpu_us};
+use super::tenure::{Captured, Counted, captured, identity, thread_cpu_us};
 use crate::storage::warm_cycle;
 
 /// The name of the capture tenure's samples file in the state directory.
@@ -48,26 +51,61 @@ the state directory: an input at or below that name there is refused as one at a
 and an admitted run removes that file of an earlier run ahead of the bind and is refused where an entry that is
 no regular file stands at the name. The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
-none of either, ran to its end with its cut proven intact, and the capture samples were published. Of that
-run's lines the run relays those of hit-latency-p50, hit-latency-p99 and hit-throughput, each with -capture
-behind its target's name, where that judge exited 0. With a targets file each judge run reads a copy of it
+none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge
+run reads a sealed copy of its samples file, the bytes whose digest RECORD states, and not the file at its name
+in the state directory, which stays as the published copy. The capture
+samples are published behind the arm none's verdict: what that publication takes of the command's limit, and
+a failure of it, keeps the capture lines back and no line of the arm none. The capture arm's targets copy is
+its own and is sealed behind the arm none's verdict, where the capture arm stands with its samples published:
+what that seal takes of the command's limit, and a failure of it, keeps the capture lines back and no line of
+the arm none. Of the capture samples' judge run the run relays the lines of hit-latency-p50, hit-latency-p99
+and hit-throughput, each with -capture behind its target's name, where that judge exited 0. With a targets
+file each judge run reads a copy of it
 that holds the rows its arm measures and no other: for the arm none the rows of those three measures, of
 fill-latency-p99 and of fill-throughput as they stand, and for the arm capture the rows of those three with
--capture behind them, with the suffix taken off.
-RECORD's capture states the capture samples' digest, the tenure's open, each span's length with the
-microseconds in flight and released, the requests it completed and the serving thread's processor microseconds,
-the pass's units and pace and the microseconds of the poll that encoded its cut, and what kept the lines back:
-the tenure's or the pass's cut and the capture judge's refusal, each null where there was none.
-RECORD's arms states for each arm whether its lines were printed and, where not, one word of why;
-first_recovered_hit and refill_time are the values of the arm none's lines of those names, or null; saturation
-states the arm none's saturation span: the requests completed, its microseconds, and the serving thread's
-processor microseconds between the readings inside it at which that clock was read, one each 10 ms.";
+-capture behind them, with the suffix taken off. A copy above 1048576 bytes, the judge's bound of a targets
+file, is refused ahead of its seal: the arm none's copy refuses the run ahead of the bind, and the capture
+arm's copy keeps the capture lines back and no line of the arm none. A targets file whose kind is not the
+workload's is refused ahead of the bind as well.
+RECORD's capture states the capture samples' digest, the tenure's open, and each span: length_us, from the
+span's opening reading to its end, with the microseconds the pass stood in flight and released; completed,
+the rows the span sampled, and of them hits, refused and failed, the gets answered with a hit, refused and
+failed; and cpu_us, the serving thread's processor microseconds between two reads of that thread's processor
+clock that bracket the span's timed loop, the first behind the pass's open of the span, which follows the
+span's opening reading, and the second behind the loop's return. A span of no length holds no share, and the
+arm's lines are then withheld with the word share. capture also states the pass's units and pace and
+encode_us, the microseconds between two readings of the tenure's clock, the last one ahead of the poll that
+encoded the pass's cut and the first one behind it, and what kept the lines back: the tenure's or the pass's
+cut and the capture judge's refusal, each null where there was none. A pass that ended early at its unit N
+over a volume that admits no unit command again, one that is lost or closed or whose metadata work ended,
+states as its cut capture-unit N: the volume admits no unit command.
+RECORD's arms states for each arm whether its lines were printed and, where not, one word of why. It states
+what the run's end selected ahead of the final seal: a record whose unsynced is not null or whose exit is not 0
+printed no line, whatever arms reads.
+first_recovered_hit and refill_time are the values of the lines of those names among the lines the run took
+from the arm none's judge, in seconds as that judge wrote them, or null where the run took no line of the
+name: a run with a targets file states null for both, since the
+arm none's copy of that file holds no row of either measure. A figure is stated only where its number restates
+the judge's digits: one that a double would round, of sixteen digits or more, is stated as null. A value stated
+is the judge's own: where the
+restart holds no recovered hit inside its span, the judge's line reads the restart span's seconds, so a value
+of first_recovered_hit does not by itself show a recovered hit.
+RECORD's saturation states the arm none's saturation span: completed, the rows the span sampled, which hold
+each get that missed and the fill it queued; hits, refused and failed, the gets among those rows answered with
+a hit, refused and failed; length_us, the span's microseconds; and cpu_us with cpu_window_us, the serving
+thread's processor microseconds and the microseconds of the run's clock between the first and the last reading
+inside the span at which that thread's processor clock was read. That clock is read only where the five
+phases read their own, and no closer than cpu_grain_us, 10 ms, behind the reading kept before, so the grain is
+the least spacing between two such readings and the window can lie short of the span by more than the grain:
+pair cpu_us with cpu_window_us and never with length_us. Both are null where fewer than two such readings lie
+inside the span.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));
     2
 }
 
+/// The host's load averages as the cell's record states them at the run's start and at its end, read from the cell's own source of them; `None` where that source cannot be read.
 pub(crate) fn load() -> Option<String> {
     let source = Path::new(LOAD_SOURCE);
     load_of(source.parent()?, source)
@@ -88,87 +126,227 @@ impl Arms {
     }
 }
 
-/// The inputs of the two judge runs: with a targets file each holds the path of its arm's sealed copy, and the copies live as long as this value.
+/// The bound of a targets file's bytes, which is the bound of the cell's input files.
+pub(super) const TARGETS_BYTES: u64 = 1 << 20;
+
+/// The bytes of the targets file at `path`, which in a run is the cell's sealed copy, named by a link under `/proc`. The open follows that link and waits for no writer, the opened entry is held to a regular file, and the read ends at [`TARGETS_BYTES`]: a longer file is refused, as an entry that is no regular file is.
+pub(super) fn targets_read(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let refused = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(refused());
+    }
+    let mut bytes = Vec::new();
+    file.take(TARGETS_BYTES + 1).read_to_end(&mut bytes)?;
+    match bytes.len() as u64 > TARGETS_BYTES {
+        true => Err(refused()),
+        false => Ok(bytes),
+    }
+}
+
+/// The seal of one arm's targets copy: a run seals with [`Pinned::of`].
+pub(crate) type Seal<'s> = &'s dyn Fn(&[u8]) -> std::io::Result<Pinned>;
+
+/// The inputs of the two judge runs. With a targets file the arm "none"'s inputs hold the path of that arm's sealed copy, which lives as long as this value, and the file's bytes stand here for the capture arm: [`capture_by`](Self::capture_by) makes that arm's copy of them and seals it, so a run writes and seals no row of the capture arm ahead of the arm "none"'s verdict, and what the copy and its seal take of the run's time, and a failure of either, are the capture arm's alone.
 pub(crate) struct Judging {
     pub(crate) none: Inputs,
-    pub(crate) capture: Inputs,
-    _copies: Option<(Pinned, Pinned)>,
+    /// The run's inputs as they were given, which the capture arm's inputs are made of.
+    given: Inputs,
+    /// The bytes of the targets file, which the capture arm's copy is made of where that arm's inputs are asked for; `None` in a run with no targets file.
+    targets: Option<Vec<u8>>,
+    /// The kind the targets file states at its root, which each arm's copy carries as the file spelled it; `None` in a run with no targets file.
+    kind: Option<String>,
+    _none: Option<Pinned>,
+}
+
+/// The capture arm's judge inputs with that arm's sealed targets copy, which lives as long as this value.
+pub(crate) struct CaptureInputs {
+    pub(crate) inputs: Inputs,
+    _copy: Option<Pinned>,
+}
+
+/// Seals `copy`, one arm's rows of a targets file, with `seal`. A copy longer than [`TARGETS_BYTES`] is refused ahead of its seal, as a seal that failed is: the judge reads no longer file, so the bound is held on the copy itself, whatever its source's length.
+pub(super) fn sealed(copy: &[u8], seal: Seal<'_>) -> Result<Pinned, String> {
+    match copy.len() as u64 > TARGETS_BYTES {
+        true => Err(format!(
+            "the targets file: a copy of its rows above {TARGETS_BYTES} bytes"
+        )),
+        false => seal(copy).map_err(|error| format!("the targets file: {:?}", error.kind())),
+    }
 }
 
 impl Judging {
-    /// Reads the sealed targets file that `inputs.targets` names and seals a copy of it for each arm.
+    /// Reads the sealed targets file that `inputs.targets` names, makes the arm "none"'s copy of it and seals that copy.
     pub(crate) fn of(inputs: &Inputs) -> Result<Self, String> {
+        Self::sealed_by(inputs, &Pinned::of)
+    }
+
+    /// [`of`](Self::of) with `seal` as the seal of the arm "none"'s copy. A failed read, a file that gives no copy, and a refused or failed seal of that copy ([`sealed`]) refuse both arms: the file is held to one grammar for either arm's copy. The capture arm's copy is neither made nor sealed here.
+    pub(crate) fn sealed_by(inputs: &Inputs, seal: Seal<'_>) -> Result<Self, String> {
         let Some(targets) = &inputs.targets else {
             return Ok(Self {
                 none: inputs.clone(),
-                capture: inputs.clone(),
-                _copies: None,
+                given: inputs.clone(),
+                targets: None,
+                kind: None,
+                _none: None,
             });
         };
         let failed = |error: std::io::Error| format!("the targets file: {:?}", error.kind());
-        let split = copies(&std::fs::read(targets).map_err(failed)?)?;
-        let none = Pinned::of(&split.none).map_err(failed)?;
-        let capture = Pinned::of(&split.capture).map_err(failed)?;
-        let under = |copy: &Pinned| Inputs {
-            targets: Some(copy.path()),
-            ..inputs.clone()
-        };
+        let bytes = targets_read(targets).map_err(failed)?;
+        let copy = copy_of(&bytes, Copied::None)?;
+        // The copy opens with the file's own kind, written as a JSON text behind the root's first key.
+        let stated = copy.strip_prefix(br#"{"kind":"#.as_slice());
+        let kind = stated.and_then(|rest| {
+            let mut texts = serde_json::Deserializer::from_slice(rest).into_iter::<String>();
+            texts.next()?.ok()
+        });
+        let kind = kind.ok_or_else(|| "the targets file: a copy that states no kind".to_owned())?;
+        let none = sealed(&copy, seal)?;
         Ok(Self {
-            none: under(&none),
-            capture: under(&capture),
-            _copies: Some((none, capture)),
+            none: Inputs {
+                targets: Some(none.path()),
+                ..inputs.clone()
+            },
+            given: inputs.clone(),
+            targets: Some(bytes),
+            kind: Some(kind),
+            _none: Some(none),
+        })
+    }
+
+    /// Holds the targets file to `kind`, the kind of the run's workload: a file whose root states another kind is refused, whatever rows it holds and with none. The judge reads a targets file against its workload's kind and refuses another, and each arm's copy carries the file's own kind, so without this hold such a file is refused only by the arm "none"'s judge, behind the retirement of an earlier run's files, the bind and both arms. A run calls it at its preflight, ahead of the gate and the bind. A run with no targets file passes.
+    pub(crate) fn of_kind(self, kind: &str) -> Result<Self, String> {
+        match &self.kind {
+            Some(stated) if stated != kind => Err(format!(
+                "the targets file: its kind {stated:?} is not the workload's kind {kind:?}"
+            )),
+            _ => Ok(self),
+        }
+    }
+
+    /// The capture arm's inputs, with that arm's copy made of the targets file's bytes and sealed by `seal`: the run's inputs as they were given where the run has no targets file, and the refusal of a copy above the bound or of a failed seal ([`sealed`]) otherwise, which refuses the capture judge alone.
+    pub(crate) fn capture_by(&self, seal: Seal<'_>) -> Result<CaptureInputs, String> {
+        let Some(bytes) = &self.targets else {
+            return Ok(CaptureInputs {
+                inputs: self.given.clone(),
+                _copy: None,
+            });
+        };
+        let copy = sealed(&copy_of(bytes, Copied::Capture)?, seal)?;
+        Ok(CaptureInputs {
+            inputs: Inputs {
+                targets: Some(copy.path()),
+                ..self.given.clone()
+            },
+            _copy: Some(copy),
         })
     }
 }
 
-/// Publishes the capture tenure's samples file under the owner lock `sealing` and returns its digest. A failed write removes the file, unless another writer's entry stands at its name or at its staging name: a refusal ahead of the write (an entry at the name that is no regular file, a staging name that links another file) and a file replaced behind the write leave what stands there.
-pub(super) fn published_capture(sealing: Option<&OwnerLock>, text: &str) -> Option<String> {
+/// Publishes `text` as the file `name` in the directory the owner lock `sealing` holds and returns its digest. A write that fails returns no digest and removes nothing: the entry that stood at the name ahead of the write, another writer's file, or a file this write left there stays as it stands, and the next admitted run retires the name. A run judges no samples file without its digest.
+pub(super) fn published_as(sealing: Option<&OwnerLock>, name: &str, text: &str) -> Option<String> {
     let held = binding::held_state(sealing?);
-    match state::publish(&held, CAPTURE_SAMPLES, text.as_bytes()) {
-        Ok(()) => Some(sha256_of(text.as_bytes())),
-        Err(error) => {
-            let another = state::replaced(&error)
-                || state::foreign_staging(&error)
-                || error.kind() == std::io::ErrorKind::AlreadyExists;
-            if !another {
-                let _ = state::remove(&held, CAPTURE_SAMPLES);
-            }
-            None
-        }
-    }
+    let written = state::publish(&held, name, text.as_bytes());
+    written.ok().map(|()| sha256_of(text.as_bytes()))
 }
 
-/// Publishes a whole capture samples file and frees its text ahead of the judge runs, as the cell's `shed` frees the arm "none"'s: the judge reads the published file, and what the run reads of `captured` behind this holds no text. A samples file with a phase open is not published and keeps its text.
-pub(super) fn shed_capture(sealing: Option<&OwnerLock>, captured: &mut Captured) -> Option<String> {
+/// Seals a copy of `text` with `seal` and publishes `text` as the file `name` in the directory the owner lock `sealing` holds: the sealed copy, where the copy was sealed and the file published. A judge reads the copy and `RECORD` states the copy's own digest, so a judge's lines are of the bytes that digest names, whatever stands at the file's name by the judge's run; the file in the state directory is the published artifact. With no lock nothing is sealed, a seal that fails publishes nothing, and a publication that fails returns no copy, so a run judges no samples without their sealed copy.
+pub(super) fn published_sealed(
+    sealing: Option<&OwnerLock>,
+    name: &str,
+    text: &str,
+    seal: Seal<'_>,
+) -> Option<Pinned> {
+    let sealing = sealing?;
+    let copy = seal(text.as_bytes()).ok()?;
+    let digest = published_as(Some(sealing), name, text)?;
+    (digest == copy.sha256()).then_some(copy)
+}
+
+/// Publishes the capture tenure's samples file under the owner lock `sealing` and returns its sealed copy, by [`published_sealed`].
+pub(super) fn published_capture(
+    sealing: Option<&OwnerLock>,
+    text: &str,
+    seal: Seal<'_>,
+) -> Option<Pinned> {
+    published_sealed(sealing, CAPTURE_SAMPLES, text, seal)
+}
+
+/// Publishes a whole capture samples file and frees its text ahead of the capture samples' judge run, as the cell's `shed` frees the arm "none"'s. A run calls it behind the arm "none"'s verdict, so the text is held through that arm's judge run: the capture judge reads the sealed copy this returns, whose digest `RECORD` states, and what the run reads of `captured` behind this holds no text. A samples file with a phase open is not published and keeps its text.
+pub(super) fn shed_capture(
+    sealing: Option<&OwnerLock>,
+    captured: &mut Captured,
+    seal: Seal<'_>,
+) -> Option<Pinned> {
     if !captured.samples.whole() {
         return None;
     }
-    let digest = published_capture(sealing, captured.samples.text());
+    let copy = published_capture(sealing, captured.samples.text(), seal);
     captured.samples = Samples::bounded(0);
-    digest
+    copy
 }
 
-/// Removes the capture samples that an earlier run left in the held state directory `held`; the cell's `begun` removes that run's record and samples one step ahead. An entry at the name that is no regular file is another writer's: it stays, and the run is refused there.
-pub(super) fn stale(held: &Path) -> Result<(), String> {
+/// The entry at the capture samples' name in the held state directory `held`: `Ok` where a regular file stands there or nothing does, and the refusal of every other entry by the name.
+fn capture_named(held: &Path) -> Result<bool, String> {
     match std::fs::symlink_metadata(held.join(CAPTURE_SAMPLES)) {
-        Ok(entry) if entry.is_file() => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Ok(_) => return Err(format!("{CAPTURE_SAMPLES}: no regular file")),
-        Err(error) => return Err(format!("{CAPTURE_SAMPLES}: {:?}", error.kind())),
+        Ok(entry) if entry.is_file() => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(_) => Err(format!("{CAPTURE_SAMPLES}: no regular file")),
+        Err(error) => Err(format!("{CAPTURE_SAMPLES}: {:?}", error.kind())),
+    }
+}
+
+/// Removes the capture samples that an earlier run left in the held state directory `held`. An entry at the name that is no regular file is another writer's: it stays, and the run is refused there. The check and the removal each go by the name, so an entry that takes the name between the two is the one removed; the cell's seal of its record removes by name in the same way behind a publication that was replaced.
+pub(super) fn stale(held: &Path) -> Result<(), String> {
+    if !capture_named(held)? {
+        return Ok(());
     }
     state::remove(held, CAPTURE_SAMPLES)
         .map_err(|error| format!("{CAPTURE_SAMPLES}: {:?}", error.kind()))
 }
 
-/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links, or by where the path leads through links. Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved. The cell's own check of the inputs reserves the names its run writes, and this name is none of them.
+/// Retires what an earlier run left in the held state directory `held`, as the cell's `begun` does for its record and samples, with that run's capture samples beside them. The entry at the capture samples' name is held to a regular file or to nothing ahead of every removal, so a run refused for that entry has removed nothing. The cell's retirement runs next, and the capture samples go only behind it: a retirement that the cell refuses leaves the earlier run's capture samples with its record and samples. `left` is what the admission left unsynced of the identity record, which refuses the run behind the retirement as it does in `begun`; `standing` is what the refusal leaves standing of the bind. Beside the run's refusal it returns whether the sweep itself ran whole: a run that the unsynced identity refuses behind a whole sweep has retired the earlier run's files all the same, and reads as one that did.
+pub(super) fn retired_earlier(
+    held: &Path,
+    boot: &str,
+    left: Option<String>,
+    standing: Standing,
+) -> (bool, Result<(), (String, Standing)>) {
+    let swept = capture_named(held)
+        .and_then(|_| retired(held, boot))
+        .and_then(|()| stale(held));
+    let whole = swept.is_ok();
+    let ended = match (left, swept) {
+        (None, swept) => swept.map_err(|why| (why, standing)),
+        (Some(left), Ok(())) => Err((format!("{IDENTITY_UNSYNCED}: {left}"), standing)),
+        (Some(left), Err(why)) => Err((format!("{IDENTITY_UNSYNCED}: {left}; {why}"), standing)),
+    };
+    (whole, ended)
+}
+
+/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links nested one in another, or by where the path leads through links. Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved, and so is a path with a level that cannot be read for another reason than a missing entry: the check holds what it cannot read as taken. The cell's own check of the inputs reserves the names its run writes, and this name is none of them. The check compares paths and not directories, so an input that reaches the entry at the name by another spelling passes it: through a second mount of the state directory, by a name the directory folds onto this one, or as a hard link. A run compares each input with the entries at its names by their numbers ahead of the retirement ([`aliased_input`]).
 pub(super) fn reserved(state: &Path, path: &Path) -> bool {
-    fn resolved(path: &Path) -> PathBuf {
-        let standing = |above: &Path| {
+    fn missing(error: &std::io::Error) -> bool {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+        matches!(error.kind(), NotFound | NotADirectory)
+    }
+    // `None` holds a path that no level of could be resolved for another reason than a missing entry: the walk holds such a path as reserved.
+    fn resolved(path: &Path) -> Option<PathBuf> {
+        for above in path.ancestors() {
             let here = above.as_os_str().is_empty();
-            let real = std::fs::canonicalize(if here { Path::new(".") } else { above }).ok()?;
-            Some(real.join(path.strip_prefix(above).ok()?))
-        };
-        (path.ancestors().find_map(standing)).unwrap_or_else(|| path.to_owned())
+            match std::fs::canonicalize(if here { Path::new(".") } else { above }) {
+                Ok(real) => return Some(real.join(path.strip_prefix(above).ok()?)),
+                Err(error) if missing(&error) => {}
+                Err(_) => return None,
+            }
+        }
+        Some(path.to_owned())
     }
     fn walked(path: &Path, links: usize, own: &dyn Fn(&Path) -> bool) -> bool {
         let levels: Vec<&Path> = path.ancestors().collect();
@@ -176,22 +354,30 @@ pub(super) fn reserved(state: &Path, path: &Path) -> bool {
             let (Some(parent), Some(name)) = (level.parent(), level.file_name()) else {
                 return false;
             };
-            let parent = resolved(parent);
+            let Some(parent) = resolved(parent) else {
+                return true;
+            };
             let entry = parent.join(name);
-            let Ok(target) = std::fs::read_link(&entry) else {
-                return own(&entry);
+            let target = match std::fs::read_link(&entry) {
+                Ok(target) => target,
+                Err(error) if error.raw_os_error() == Some(libc::EINVAL) || missing(&error) => {
+                    return own(&entry);
+                }
+                Err(_) => return true,
             };
             let through = |fewer| walked(&parent.join(&target), fewer, own);
             own(&entry) || links.checked_sub(1).is_none_or(through)
         })
     }
-    let state = resolved(state);
+    let Some(state) = resolved(state) else {
+        return true;
+    };
     let own = |entry: &Path| {
         let first = (entry.strip_prefix(&state).ok()).and_then(|below| below.components().next());
         (first.and_then(|first| first.as_os_str().to_str()))
             .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == CAPTURE_SAMPLES)
     };
-    own(&resolved(path)) || walked(path, 40, &own)
+    resolved(path).is_none_or(|path| own(&path)) || walked(path, 40, &own)
 }
 
 /// The classes this case runs under: every class of the cell but `characterization`. That class is the raw volume's, which the case `characterize` takes: a run of the cache recorded under it would stand as the kind's ceiling.
@@ -205,45 +391,340 @@ pub(crate) fn class_admitted(class: &str) -> Result<(), String> {
     }
 }
 
+/// The six input paths of a run with their variables' names. The targets path is `targets`, the one its variable gives, since the checked inputs name the sealed copy in its place.
+fn given<'i>(
+    targets: Option<&'i PathBuf>,
+    inputs: &'i Inputs,
+) -> [(&'static str, Option<&'i PathBuf>); 6] {
+    [
+        ("KESTRIKE_CELL_WC_MANIFEST", Some(&inputs.wc_manifest)),
+        ("KESTRIKE_CELL_WORKLOAD", Some(&inputs.workload)),
+        ("KESTRIKE_CELL_TOOLS", Some(&inputs.tools)),
+        ("KESTRIKE_CELL_TOP", Some(&inputs.top)),
+        ("KESTRIKE_CELL_TARGETS", targets),
+        ("KESTRIKE_CELL_SHAPE", inputs.shape.as_ref()),
+    ]
+}
+
 /// The variable of the first input path that [`reserved`] holds of the run's state directory. The targets path is read from `var`, since the checked inputs name the sealed copy in its place.
 pub(super) fn reserved_input(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
 ) -> Option<&'static str> {
     let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
-    let given = [
-        ("KESTRIKE_CELL_WC_MANIFEST", Some(&inputs.wc_manifest)),
-        ("KESTRIKE_CELL_WORKLOAD", Some(&inputs.workload)),
-        ("KESTRIKE_CELL_TOOLS", Some(&inputs.tools)),
-        ("KESTRIKE_CELL_TOP", Some(&inputs.top)),
-        ("KESTRIKE_CELL_TARGETS", targets.as_ref()),
-        ("KESTRIKE_CELL_SHAPE", inputs.shape.as_ref()),
-    ];
     let held = |(name, path): &(&'static str, Option<&PathBuf>)| {
         path.is_some_and(|path| reserved(&inputs.state, path))
             .then_some(*name)
     };
-    given.iter().find_map(held)
+    given(targets.as_ref(), inputs).iter().find_map(held)
 }
 
-/// The device and inode numbers of the directory `lock` holds, read through the lock's own descriptor.
-pub(crate) fn identity(lock: &OwnerLock) -> Option<(u64, u64)> {
+/// The variable of the first input path that the cell's own check of an input holds of the run's state directory, as a name the cell's run writes there, or that this check cannot read: a lookup that fails holds its input as taken. The cell's check compares paths, so `inputs.state` is resolved first to the name its directory stands under now: given through the owner lock's descriptor, it is the directory the lock holds, whatever the state path leads to, and a state that cannot be resolved is refused by the state's own variable. The cell makes this check ahead of the admission, of the state path as it leads then; a run makes it again of the admitted directory ahead of the retirement of an earlier run's files, so that no input at one of those names in the admitted directory is retired as an earlier run's output. The targets path is read from `var`, as [`reserved_input`] reads it.
+pub(super) fn colliding_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+) -> Option<&'static str> {
+    let Ok(state) = std::fs::canonicalize(&inputs.state) else {
+        return Some("KESTRIKE_CELL_STATE");
+    };
+    let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
+    let taken = |(name, path): &(&'static str, Option<&PathBuf>)| {
+        path.is_some_and(|path| collides(&state, path).unwrap_or(true))
+            .then_some(*name)
+    };
+    given(targets.as_ref(), inputs).iter().find_map(taken)
+}
+
+/// The variable of the first input that is, by its device and inode numbers, the entry at a name the run retires or stages in `held`, the held form of the admitted directory: the record's, the samples' and the capture samples' names, each also with the suffix `.tmp` of its staging file. The two checks by path ([`reserved_input`], [`colliding_input`]) compare spellings, so an input that reaches such an entry by another spelling passes both, and the retirement would then remove it as an earlier run's output. Here an input is read where its path leads and at the path itself, and each entry at its name with no link followed, so an input reached through a second mount of the state directory or by a name the directory folds onto the entry's is refused, and so is a hard link of the entry, which is a safe refusal. A run makes the comparison under the admission's lock, ahead of the retirement, so it reads the entries the retirement is about to remove; an entry that takes a name behind the comparison is not seen by it. An input with nothing at its path has no numbers and passes, as another file does; an input that cannot be read for another reason is held as taken, and a name that cannot be read refuses the run by the state's variable. The targets path is read from `var`, as [`reserved_input`] reads it.
+pub(super) fn aliased_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    held: &Path,
+) -> Option<&'static str> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
     use std::os::unix::fs::MetadataExt;
-    let held = std::fs::metadata(binding::held_state(lock)).ok()?;
-    Some((held.dev(), held.ino()))
+    let numbers = |entry: &std::fs::Metadata| (entry.dev(), entry.ino());
+    let mut named = Vec::new();
+    for name in [record::RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        for entry in [held.join(name), held.join(format!("{name}.tmp"))] {
+            match std::fs::symlink_metadata(entry) {
+                Ok(entry) => named.push(numbers(&entry)),
+                Err(error) if error.kind() == NotFound => {}
+                Err(_) => return Some("KESTRIKE_CELL_STATE"),
+            }
+        }
+    }
+    let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
+    let aliased = |(name, path): &(&'static str, Option<&PathBuf>)| {
+        let path = (*path)?;
+        let reads = [std::fs::metadata(path), std::fs::symlink_metadata(path)];
+        let taken = reads.iter().any(|read| match read {
+            Ok(input) => named.contains(&numbers(input)),
+            Err(error) => !matches!(error.kind(), NotFound | NotADirectory),
+        });
+        taken.then_some(*name)
+    };
+    given(targets.as_ref(), inputs).iter().find_map(aliased)
 }
 
-/// The owner lock of the state directory at `state`, taken again by that name behind a tenure that released its own, where the directory it holds is the one the admission's lock held, `admitted`. Another directory at the name is left as it stands: the run then seals nothing, as a run that cannot take the lock does.
-pub(crate) fn resealed(state: &Path, admitted: Option<(u64, u64)>) -> Option<OwnerLock> {
+/// The refusal of a run whose identity record, read in the directory its owner lock holds, is not the run's own.
+pub(crate) const IDENTITY_ELSEWHERE: &str = "KESTRIKE_CELL_STATE: the identity record in the directory the owner lock holds is not this run's";
+
+/// The variable of the first input that the run's two checks hold of the directory the owner lock `lock` holds: the name the run reserves there ([`reserved_input`]) and the names the cell's run writes there ([`colliding_input`]), each with the state given through the lock's own descriptor, so the directory checked is the locked one, whatever the state path leads to.
+pub(super) fn held_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    lock: &OwnerLock,
+) -> Option<&'static str> {
+    let held = Inputs {
+        state: binding::held_state(lock).join("."),
+        ..inputs.clone()
+    };
+    reserved_input(var, &held).or_else(|| colliding_input(var, &held))
+}
+
+/// `probe`, the read of a run's device, with the run's inputs held against the directory the admission's owner lock holds ahead of it ([`held_input`]). The cell's admission runs its probe under the owner lock and ahead of every change it makes in the directory: the stale claim mark it removes and the identity it claims. So an input at one of the run's names in the locked directory refuses the run here, with the device unread and the directory as it stood but for the lock file that the admission's acquisition of its owner lock, by the directory's name and ahead of the probe, can have made there, where a check behind the admission would find a claim mark's name already removed. The refused input's variable is kept in `refused`, since the cell's admission words a probe's refusal as the device's.
+pub(super) fn probing<'p>(
+    var: &'p dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &'p Inputs,
+    refused: &'p std::cell::Cell<Option<&'static str>>,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p,
+) -> impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p {
+    move |lock| match held_input(var, inputs, lock) {
+        Some(name) => {
+            refused.set(Some(name));
+            Err(name.to_owned())
+        }
+        None => probe(lock),
+    }
+}
+
+/// Holds a run's admission to the directory its owner lock `lock` holds. The cell's admission reads, claims and syncs the identity record by a path of the state directory, and over the start commit's cell that path is the directory's name, which can lead to another directory than the lock's by then. The run retires an earlier run's files and publishes its own through the lock's descriptor. So the record is read again here through that descriptor, and the run is refused unless the record holds `line`, the run's identity line, byte for byte: no record, another run's, an entry that is no regular file and a record that cannot be read all refuse. The read changes nothing, so a claim that the admission wrote in another directory stays where it stands.
+pub(super) fn identified(lock: &OwnerLock, line: &str) -> Result<(), String> {
+    let held = binding::held_state(lock);
+    match state::read_bounded(&held, record::IDENTITY, line.len()) {
+        Ok(Some(stated)) if stated == line.as_bytes() => Ok(()),
+        _ => Err(IDENTITY_ELSEWHERE.to_owned()),
+    }
+}
+
+/// The cell's admission of a run with `probe` as the read of its device, held to the directory the admission's owner lock holds: what the cell admitted where that directory's identity record is the run's own ([`identified`]), and the refusal of either otherwise. A run calls it ahead of the retirement of an earlier run's files, which acts through the lock's descriptor, so no file is retired in a directory whose record is not the run's.
+pub(super) fn admitted_held(
+    base: &Base,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+) -> Result<Admitted, String> {
+    let admitted = admit(base, owner, probe)?;
+    let line = record::identity(base, &admitted.device.serial, &admitted.device.namespace);
+    identified(&admitted.lock, &line).map(|()| admitted)
+}
+
+/// The refusal of a run whose state directory an earlier run of this entry still holds by its guard.
+pub(crate) const HELD_BY_A_RUN: &str =
+    "KESTRIKE_CELL_STATE: another run of this entry holds the state directory";
+
+/// The directory a run was admitted in, held open from ahead of its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the locks the run compares with them to that directory: the admission's lock, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind takes the binder's lock by the state directory's name and is not compared. The release and the hand-back of an unfinished bind go by that name as well, and are started only where it still leads to this directory ([`released_in`]). It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes. A run takes the guard ahead of its admission, so a second run of this entry in that directory is refused while the first lives with no owner lock taken by it: the first run's own attempts at the owner lock never find it held by a run the guard refuses, and no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals. A run that retired those names at its admission then publishes nothing under the lock it ends with ([`publishing`]), and the seal behind a lock taken again is refused for a mappings record as well ([`resealed`]); a run whose retirement was refused is held to neither.
+pub(crate) struct AdmittedDir(std::fs::File);
+
+impl AdmittedDir {
+    /// Opens the directory at `state` by its name, as a directory and with no link followed at the name, and takes the run's guard on it. The directory is the one the name leads to at this call: [`admitting`](Self::admitting) holds the admission's lock to it.
+    pub(crate) fn at(state: &Path) -> Result<Self, String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let unread = |error: std::io::Error| format!("KESTRIKE_CELL_STATE: {:?}", error.kind());
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(state);
+        let held = opened.map_err(unread)?;
+        match held.try_lock() {
+            Ok(()) => Ok(Self(held)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(HELD_BY_A_RUN.to_owned()),
+            Err(std::fs::TryLockError::Error(error)) => Err(unread(error)),
+        }
+    }
+
+    /// The device and inode numbers of the directory, read from the open descriptor. They name the admitted directory and no other for as long as this value lives.
+    pub(crate) fn identity(&self) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let held = self.0.metadata().ok()?;
+        Some((held.dev(), held.ino()))
+    }
+
+    /// The open descriptor of the directory, lent for a read of the directory's numbers from the descriptor itself: `stand::tenured` takes it so and holds the tenure's lock to those numbers, with the borrow keeping the descriptor open through its comparisons. The run's guard is a lock on this descriptor, so a borrower reads through it and does nothing else with it.
+    fn descriptor(&self) -> &std::fs::File {
+        &self.0
+    }
+
+    /// The cell's admission under this guard, held to the directory its lock holds ([`admitted_held`]) and to the guarded directory: the run is refused with [`GUARDED_ELSEWHERE`] unless the admission's lock holds the directory the guard was taken on, by that directory's numbers. The guard was taken by the state directory's name and the lock is taken by the name again, and the two can differ. The lock is compared inside the admission's probe, ahead of `probe` itself: the cell's admission runs its probe under the owner lock and ahead of every change it makes in the directory, so under a lock on another directory the device is not read, no input is checked and no identity is claimed there. Where another directory took the name between the guard and the admission, only the lock file `bind.lock`, which the cell's acquisition of its lock by the name creates, can still stay in that directory. The lock is compared once more behind the admission, so an admission that returned without a call of its probe is refused as well.
+    pub(super) fn admitting(
+        self,
+        base: &Base,
+        owner: u32,
+        probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+    ) -> Result<(Self, Admitted), String> {
+        // The guard's numbers are read once: an unread guard and an unread lock each refuse, and two reads that both fail do not compare equal.
+        let guarded = self.identity();
+        let here = |lock: &OwnerLock| guarded.is_some() && identity(lock) == guarded;
+        // The cell's admission words a probe's refusal as the device's, so the refusal of a lock on another directory is kept here and not read from the admission's words.
+        let elsewhere = std::cell::Cell::new(false);
+        let held = |lock: &OwnerLock| match here(lock) {
+            true => probe(lock),
+            false => {
+                elsewhere.set(true);
+                Err(GUARDED_ELSEWHERE.to_owned())
+            }
+        };
+        let admitted = admitted_held(base, owner, held);
+        if elsewhere.get() {
+            return Err(GUARDED_ELSEWHERE.to_owned());
+        }
+        let admitted = admitted?;
+        match here(&admitted.lock) {
+            true => Ok((self, admitted)),
+            false => Err(GUARDED_ELSEWHERE.to_owned()),
+        }
+    }
+}
+
+/// The refusal of a run whose admission's owner lock holds another directory than the one its guard was taken on.
+pub(crate) const GUARDED_ELSEWHERE: &str =
+    "KESTRIKE_CELL_STATE: the owner lock holds another directory than the run's guard";
+
+/// A run's entry into its state directory: the run's guard on the directory at the state path of `base`, taken ahead of the admission, and then the cell's admission under that guard ([`AdmittedDir::admitting`]). A run the guard refuses takes no owner lock, probes no device and writes nothing, so it leaves each attempt of the run that holds the guard at the owner lock as it would be with no second run.
+pub(super) fn entered(
+    base: &Base,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+) -> Result<(AdmittedDir, Admitted), String> {
+    AdmittedDir::at(&base.state)?.admitting(base, owner, probe)
+}
+
+/// The owner lock of the state directory at `state`, taken again by that name behind a tenure that released its own, where the directory it holds is the one the run was admitted in: `admitted` holds that directory's numbers, read from the [`AdmittedDir`] the run keeps open, so that no other directory can carry them. The entry at the name is read first, with no link followed: another directory at the name is left as it stands, with no lock taken and no lock file made in it, and the run then seals nothing, as a run that cannot take the lock does. The lock's own directory is read again behind the acquisition, since the name can change between the two.
+///
+/// The run's guard excludes runs of this entry alone, so a run of the cell's own measure, or another of its commands, can write in the admitted directory while this run holds no owner lock. `retired` says that this run retired an earlier run's record, samples and capture samples at its admission. It has published under none of those names since, so under the lock taken again an entry at one of them was published by another, and a mappings record is another's bind or one that this run's own release, or an earlier run's, left standing: the lock is then released and the run seals nothing, with each entry left as it stands ([`unwritten`]). A mappings record that this run's own release left cannot be told from another's, so such a run seals nothing either. A run whose retirement was refused left those names as the earlier run's, and its seal is not held to their absence.
+pub(crate) fn resealed(
+    state: &Path,
+    admitted: Option<(u64, u64)>,
+    retired: bool,
+) -> Option<OwnerLock> {
+    use std::os::unix::fs::MetadataExt;
+    let named = std::fs::symlink_metadata(state).ok()?;
+    if admitted != Some((named.dev(), named.ino())) {
+        return None;
+    }
     let lock = OwnerLock::acquire(state).ok()?;
-    (admitted.is_some() && identity(&lock) == admitted).then_some(lock)
+    (identity(&lock) == admitted && (!retired || unwritten(&lock))).then_some(lock)
 }
 
-/// Hands back a device whose bind this run did not complete. A run that holds no record of its bind hands nothing back.
+/// Whether the directory the owner lock `lock` holds has no entry at a name a run of this entry or of the cell's own measure publishes under behind its admission: the record's, the samples' and the capture samples'. An entry of any kind at one of them counts, with no link followed, and so does a name that cannot be read.
+pub(super) fn unpublished(lock: &OwnerLock) -> bool {
+    let held = binding::held_state(lock);
+    [record::RECORD, SAMPLES, CAPTURE_SAMPLES]
+        .into_iter()
+        .all(|name| absent(held.join(name)))
+}
+
+/// Whether nothing stands at `entry`, read with no link followed; a name that cannot be read counts as standing.
+fn absent(entry: PathBuf) -> bool {
+    let read = std::fs::symlink_metadata(entry);
+    matches!(read, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether the directory the owner lock `lock` holds has no entry at a name a run publishes under ([`unpublished`]) and no mappings record.
+pub(super) fn unwritten(lock: &OwnerLock) -> bool {
+    unpublished(lock) && absent(binding::mappings_path(&binding::held_state(lock)))
+}
+
+/// The lock a run publishes its samples and seals its record under, of `held`, the lock it ends with: that lock, where the run may publish under it. A run that retired an earlier run's files at its admission (`retired`) has published under none of their names, and each lock it ends with was taken again by the state directory's name behind an earlier one's release: the tenure's lock, which stays in custody behind an unproven stop, behind the bind's, and the lock of [`resealed`] behind the tenure's. So where an entry stands at one of those names, another run published it in between, and this run publishes nothing: `None`, with each entry left as it stands. The lock itself stays with the run to its end. A mappings record is not read here: under a lock in custody it is the run's own bind.
+pub(super) fn publishing(held: Option<&OwnerLock>, retired: bool) -> Option<&OwnerLock> {
+    held.filter(|lock| !retired || unpublished(lock))
+}
+
+/// The identity claim of the directory an owner lock holds, as two entries read with no link followed: the one at the identity record's name and the one at the name of the cell's claim mark, each nothing or the entry there, which this value keeps open so that its device and inode numbers pass to no other entry while it lives. This tree's cell links the file of its identity claim at the mark's name ahead of the identity record's own link and removes the mark behind the claim's verdict. It keeps the mark where that verdict leaves the claim's end unproven or unresolved, and where the mark's own removal is unproven; its next admission reads a mark it finds as a cut claim's and removes it. The start commit's cell writes no mark. So under a run's locks the record is the entry the run's admission claimed or found, and the mark is absent or is the entry that admission left: a record that is another entry, and a mark that appears, goes or changes, between two of the run's locks is another command's claim, also where that claim's record reads the run's own line and its mark is gone again. The mark's name is the identity record's with the staging suffix; the cell keeps its constant private, so it is spelled here.
+pub(super) struct Claim {
+    record: Option<std::fs::File>,
+    mark: Option<std::fs::File>,
+}
+
+impl Claim {
+    /// Reads the claim in the directory `lock` holds, through the lock's descriptor. `None` where either name cannot be read: a claim that was not read holds a publication back, as a changed one does.
+    pub(super) fn under(lock: &OwnerLock) -> Option<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let held = binding::held_state(lock);
+        // `Some(None)` for a name with no entry, and `None` for one that cannot be read.
+        let pinned = |name: &str| {
+            let opened = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(held.join(name));
+            match opened {
+                Ok(entry) => Some(Some(entry)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+                Err(_) => None,
+            }
+        };
+        Some(Self {
+            record: pinned(record::IDENTITY)?,
+            mark: pinned(&format!("{}.tmp", record::IDENTITY))?,
+        })
+    }
+
+    /// Whether the claim in the directory `lock` holds is as this value read it: at each of the two names still nothing, or still the entry this value keeps open, by its device and inode numbers.
+    pub(super) fn stands(&self, lock: &OwnerLock) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let numbers = |entry: &std::fs::File| {
+            let read = entry.metadata().ok();
+            read.map(|entry| (entry.dev(), entry.ino()))
+        };
+        let same = |then: &Option<std::fs::File>, now: &Option<std::fs::File>| match (then, now) {
+            (None, None) => true,
+            (Some(then), Some(now)) => {
+                let then = numbers(then);
+                then.is_some() && then == numbers(now)
+            }
+            _ => false,
+        };
+        Self::under(lock)
+            .is_some_and(|now| same(&self.record, &now.record) && same(&self.mark, &now.mark))
+    }
+}
+
+/// The lock of [`publishing`] where the directory it holds still states this run: `line` is the run's identity line, which the admission held that directory to ([`identified`]). Each lock a run ends with was taken again by the state directory's name behind an earlier one's release, and the run's guard excludes runs of this entry alone, so a command of the cell could have cleared the directory and claimed it for another run in between, with the directory's numbers and the absence of the retired names as they were. The identity record is therefore read once more through the final lock, and a directory that states another run, or none, gives the run no lock to publish under: it seals nothing there. The claim's two entries are held with the record's bytes: `claim` is what stood at the identity record's name and at the claim mark's name under the admission's lock ([`Claim`]), and the run publishes only where the same stands at each under the final lock, the same entry or still nothing. So a command that claimed the identity again in between gives the run no lock, also where its record reads this run's own line: that record is another entry than the one the admission pinned, whether the command's mark still stands or is gone again, and a mark that the admission left and that went shows the same. A claim that was not read at the admission, or cannot be read now, gives the run no lock either. A writer that changes the pinned record's bytes in place and puts them back ahead of the final read is not seen.
+pub(super) fn publishing_as<'l>(
+    held: Option<&'l OwnerLock>,
+    retired: bool,
+    line: &str,
+    claim: Option<&Claim>,
+) -> Option<&'l OwnerLock> {
+    publishing(held, retired)
+        .filter(|lock| identified(lock, line).is_ok())
+        .filter(|lock| claim.is_some_and(|claim| claim.stands(lock)))
+}
+
+/// The refusal of a release or a hand-back where the entry at the binder's state path is not read as the directory the run was admitted in: another entry stands there, nothing does, or the admitted directory's numbers were not read.
+pub(crate) const RELEASED_ELSEWHERE: &str = "the state directory's path is not read as the directory the run was admitted in: nothing was released through it, and the binding stands for stop";
+
+/// The cell's release of the device of `serial`, started only where the binder's state path still leads to the directory the run was admitted in. The binder takes its lock, reads its record and restores the device through that path, a name it saved ahead of the admission, so a release behind a name that leads elsewhere would consult and change another directory. The entry at the path is read directly ahead of the release, with no link followed, against `admitted`, the admitted directory's numbers: where it is another entry, or the numbers were not read, nothing is released and nothing at the path is touched. The name can still change between this read and the binder's own open of the path. The bind and the tenure's bind go by the same saved name and are not held to it ahead of their work: the tenure is refused behind its bind where its lock holds another directory.
+pub(super) fn released_in(
+    serial: &str,
+    whole: Option<&Recorded>,
+    (binder, admitted): (&dyn Steps, Option<(u64, u64)>),
+    limit_us: u64,
+) -> Released {
+    use std::os::unix::fs::MetadataExt;
+    let named = std::fs::symlink_metadata(binder.state_dir()).ok();
+    let numbers = named.map(|named| (named.dev(), named.ino()));
+    match admitted.is_some() && numbers == admitted {
+        true => release(serial, whole, binder, || limit_us),
+        false => Err(RELEASED_ELSEWHERE.to_owned()),
+    }
+}
+
+/// Hands back a device whose bind this run did not complete, through `held`, the kind's steps with the admitted directory's numbers: the hand-back is a release held to that directory ([`released_in`]). A run that holds no record of its bind hands nothing back.
 pub(crate) fn unwound(
     device: &Device,
     standing: Standing,
-    binder: &dyn Steps,
+    held: (&dyn Steps, Option<(u64, u64)>),
     limit_us: u64,
 ) -> Result<String, String> {
     handed_back(standing, |wrote| {
@@ -252,11 +733,11 @@ pub(crate) fn unwound(
             return Err(unheld.to_owned());
         };
         let serial = handed_serial(&device.serial, wrote);
-        release(serial, Some(whole), binder, || limit_us)
+        released_in(serial, Some(whole), held, limit_us)
     })
 }
 
-/// The relay of the judge for one samples file: hands `samples` to the measure judge with `inputs`, the judge inputs of its caller's arm, and returns the judge's lines of the measures in `names`, each under its target's name with `suffix` added, or what refused the run. `samples` is a whole samples file as the judge takes it: the header and the five phases in the judge's order, each phase its caller does not measure opened and closed with no row, as the capture tenure writes its own. The capture arm passes its own inputs of a [`Judging`], [`CAPTURED`] and [`SUFFIX`]. `suffix` holds the bytes of the judge's target names alone, lowercase letters, digits and hyphens: another byte is refused ahead of the judge's run, since the suffix goes into each line's quoted target.
+/// The relay of the judge for one samples file: hands `samples` to the measure judge with `inputs`, the judge inputs of its caller's arm, and returns the judge's lines of the measures in `names`, each under its target's name with `suffix` added, or what refused the run. `samples` is a whole samples file as the judge takes it: the header and the five phases in the judge's order, each phase its caller does not measure opened and closed with no row, as the capture tenure writes its own. The relay hands the judge the path it is given and checks nothing of it: a caller that records a digest of the samples hands the path of a sealed copy of those bytes, as this module's run does ([`published_sealed`]), and not a file's name in the state directory, which another writer can replace ahead of the judge's read. The capture arm passes its own inputs of a [`Judging`], [`CAPTURED`] and [`SUFFIX`]. `suffix` holds the bytes of the judge's target names alone, lowercase letters, digits and hyphens: another byte is refused ahead of the judge's run, since the suffix goes into each line's quoted target.
 pub(crate) fn relayed(
     (inputs, tools): (&Inputs, &Tools),
     kind: &str,
@@ -274,30 +755,44 @@ pub(crate) fn relayed(
     judged.map(|lines| renamed(&lines, kind, (names, suffix)))
 }
 
-/// The capture arm's lines of a run whose arm "none" was judged: the three renamed lines of the capture samples' judge run, or what refused them. `None` where the capture arm does not stand or its samples file was not published.
+/// The capture arm's lines of a run whose arm "none" was judged: the three renamed lines of the capture samples' judge run, or what refused them. `None` where the capture arm does not stand or its samples file was not published with a sealed copy. The judge reads `copy`, that sealed copy, and not the file at its name. Past that, and ahead of the judge's run, the state directory's name must still lead to the directory the owner lock `sealing` holds, where the published file stands: a name that leads elsewhere refuses the run, with no targets copy sealed and no judge started. Then the arm's targets copy is sealed, with `seal`.
 fn capture_lines(
     (judging, tools): (&Judging, &Tools),
     kind: &str,
-    (captured, digest): (&Captured, Option<&str>),
+    (captured, copy): (&Captured, Option<&Pinned>),
     clock: Clock<'_>,
+    (seal, sealing): (Seal<'_>, Option<&OwnerLock>),
 ) -> Option<Result<Vec<String>, String>> {
-    if !captured.stands() || digest.is_none() {
-        return None;
+    let copy = copy.filter(|_| captured.stands())?;
+    if let Err(elsewhere) = binding::state_held(sealing, &judging.given.state) {
+        return Some(Err(elsewhere));
     }
-    let samples = judging.capture.state.join(CAPTURE_SAMPLES);
-    let arm = (&judging.capture, tools);
-    Some(relayed(arm, kind, &samples, clock, (&CAPTURED, SUFFIX)))
+    let sealed = match judging.capture_by(seal) {
+        Ok(sealed) => sealed,
+        Err(unsealed) => return Some(Err(unsealed)),
+    };
+    let inputs = &sealed.inputs;
+    let samples = copy.path();
+    Some(relayed(
+        (inputs, tools),
+        kind,
+        &samples,
+        clock,
+        (&CAPTURED, SUFFIX),
+    ))
 }
 
-/// The grain, in microseconds of the run's clock, at which the five phases' clock also reads the serving thread's processor clock.
+/// The grain, in microseconds of the run's clock, at which the five phases' clock also reads the serving thread's processor clock: the least spacing between two readings it keeps.
 pub(super) const CPU_GRAIN_US: u64 = 10_000;
 
-/// The run's clock for the five phases, with the serving thread's processor time beside it. The five phases read their clock on the thread that polls their rig, and their spans are the cell's own, with no call of this module at a span's two readings. So a reading that lies [`CPU_GRAIN_US`] or more behind the last kept one also reads `cpu`, that thread's processor clock, and the pair is kept: one more call each grain, and none on the other readings.
+/// The run's clock for the five phases, with the serving thread's processor time beside it. The five phases read their clock on the thread that polls their rig, and their spans are the cell's own, with no call of this module at a span's two readings. So a reading that lies [`CPU_GRAIN_US`] or more behind the last kept one also reads `cpu`, that thread's processor clock, and the pair is kept: one more call each grain, and none on the other readings. A pair is kept only at a reading the phases make, so two kept readings can lie any time above the grain apart. The pairs are kept in memory reserved fallibly: a refused reservation ends the keeping, every later reading is handed on unchanged, and no span states a processor time then.
 pub(super) struct Metered<C, P> {
     clock: C,
     cpu: P,
     kept: Vec<(u64, u64)>,
     due_us: u64,
+    /// A pair was dropped for want of memory, so the kept pairs state no span's processor time.
+    short: bool,
 }
 
 impl<C: FnMut() -> Option<u64>, P: FnMut() -> Option<u64>> Metered<C, P> {
@@ -307,113 +802,191 @@ impl<C: FnMut() -> Option<u64>, P: FnMut() -> Option<u64>> Metered<C, P> {
             cpu,
             kept: Vec::new(),
             due_us: 0,
+            short: false,
         }
     }
 
     pub(super) fn reading(&mut self) -> Option<u64> {
+        self.reading_by(|kept| kept.try_reserve(1).is_ok())
+    }
+
+    /// [`reading`](Self::reading) with `reserved` as the reservation of room for one more pair.
+    pub(super) fn reading_by(
+        &mut self,
+        reserved: impl FnOnce(&mut Vec<(u64, u64)>) -> bool,
+    ) -> Option<u64> {
         let at = (self.clock)()?;
         if at >= self.due_us {
-            if let Some(cpu) = (self.cpu)() {
+            self.due_us = at.saturating_add(CPU_GRAIN_US);
+            if !self.short && !reserved(&mut self.kept) {
+                (self.short, self.kept) = (true, Vec::new());
+            }
+            if !self.short
+                && let Some(cpu) = (self.cpu)()
+            {
                 self.kept.push((at, cpu));
             }
-            self.due_us = at.saturating_add(CPU_GRAIN_US);
         }
         Some(at)
     }
 
-    /// The processor microseconds between the first and the last kept reading inside `begin_us..=end_us`; `None` where fewer than two lie inside it.
-    pub(super) fn between(&self, begin_us: u64, end_us: u64) -> Option<u64> {
+    /// The processor microseconds between the first and the last kept reading inside `begin_us..=end_us`, with the microseconds of the run's clock between those same two readings; `None` where fewer than two lie inside it, or where a pair was dropped for want of memory. The window is the interval the processor time is of. The grain bounds neither of its ends: the first kept reading inside can lie more than a grain behind `begin_us`, and the last more than a grain ahead of `end_us`, so the window can lie short of the span by more than the grain.
+    pub(super) fn between(&self, begin_us: u64, end_us: u64) -> Option<Windowed> {
+        if self.short {
+            return None;
+        }
         let inside = |(at, _): &&(u64, u64)| (begin_us..=end_us).contains(at);
         let first = self.kept.iter().find(inside)?;
         let last = self.kept.iter().rev().find(inside)?;
-        (first.0 < last.0).then(|| last.1.saturating_sub(first.1))
+        (first.0 < last.0).then(|| Windowed {
+            cpu_us: last.1.saturating_sub(first.1),
+            window_us: last.0 - first.0,
+        })
     }
 }
 
-/// The arm "none"'s saturation span, from the five phases' samples and the processor time `cpu_between` gives for the span's two readings: the rows the span sampled, which are the requests it completed, and its microseconds. `None` where the samples hold no closed saturation span.
+/// The operation and the outcome of one row of a samples text, by the cell's own words for each; `None` for a line whose fourth and seventh fields are no such words.
+fn row_of(line: &str) -> Option<(Op, Outcome)> {
+    use Outcome::{Acked, Error, Hit, Miss, Refused};
+    fn quoted(field: &str) -> Option<&str> {
+        field.strip_prefix('"')?.strip_suffix('"')
+    }
+    let mut fields = line.strip_prefix('[')?.strip_suffix(']')?.split(',');
+    let (op, outcome) = (quoted(fields.nth(3)?)?, quoted(fields.nth(2)?)?);
+    let op = [Op::Get, Op::Fill, Op::Invalidate]
+        .into_iter()
+        .find(|known| known.word() == op)?;
+    let outcome = [Hit, Miss, Acked, Refused, Error]
+        .into_iter()
+        .find(|known| known.word() == outcome)?;
+    Some((op, outcome))
+}
+
+/// The arm "none"'s saturation span, from the five phases' samples and the processor time `cpu_between` gives for the span's two readings: the count of the rows the span sampled, read from the rows between the span's opening line and its closing one, and its microseconds. A line there that names no operation and outcome of the cell's is a row of `completed` alone. `None` where the samples hold no closed saturation span.
 pub(super) fn saturated(
     samples: &Samples,
-    cpu_between: impl FnOnce(u64, u64) -> Option<u64>,
+    cpu_between: impl FnOnce(u64, u64) -> Option<Windowed>,
 ) -> Option<Saturated> {
     let span = samples.spanned("saturation")?;
     let (open, close) = (
         "{\"phase\":\"saturation\",\"begin_us\":",
         "{\"phase\":\"saturation\",\"end_us\":",
     );
-    let rows = (samples.text().lines())
+    let sampled = (samples.text().lines())
         .skip_while(|line| !line.starts_with(open))
         .skip(1)
         .take_while(|line| !line.starts_with(close));
+    let mut rows = Counted::default();
+    for line in sampled {
+        match row_of(line) {
+            Some((op, outcome)) => rows.row(op, outcome),
+            None => rows.completed += 1,
+        }
+    }
     Some(Saturated {
-        completed: rows.count() as u64,
+        rows,
         length_us: span.end_us.saturating_sub(span.begin_us),
-        cpu_us: cpu_between(span.begin_us, span.end_us),
+        cpu: cpu_between(span.begin_us, span.end_us),
         cpu_grain_us: CPU_GRAIN_US,
     })
 }
 
-/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the run's limit, the workload's open-loop rate and the arm "none"'s saturation span.
+/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the sealed copy of the arm "none"'s samples, the run's limit, the workload's open-loop rate, the arm "none"'s saturation span and the seal of an arm's targets copy.
 pub(super) struct End<'e> {
     pub(super) inputs: &'e Inputs,
     pub(super) kind: &'e str,
     pub(super) tools: &'e Result<Tools, String>,
     pub(super) sealing: Option<&'e OwnerLock>,
+    /// The sealed copy of the arm "none"'s samples file as it was published, which that arm's judge reads and whose digest `RECORD` states; `None` where the file was not published.
+    pub(super) samples: Option<&'e Pinned>,
     pub(super) limit_us: u64,
     pub(super) rate: u64,
     pub(super) saturation: Option<Saturated>,
+    pub(super) seal: Seal<'e>,
 }
 
 impl End<'_> {
-    /// The run's end from both arms. The cell's own end decides the exit and the arm "none"'s lines from `ran`, `released` and `provenance`, and runs the judge over the first samples file between two checks of the state directory, with the tools' recheck behind it. Only behind an end with exit 0, and where `capture` stands with its samples file published, the judge runs over the capture samples as well, through [`End::capture_judged`]: a refusal of that run, a late end included, is the capture arm's alone and stands in `RECORD`'s `capture`. `capture`'s record goes into `RECORD` whatever the run's end.
+    /// The run's end from both arms. The cell's own end decides the exit and the arm "none"'s lines from `ran`, `released` and `provenance`, and runs the judge over the sealed copy of the first samples file, `samples`, between two checks of the state directory, with the tools' recheck behind it. `RECORD` states that copy's digest for the arm "none" and the capture copy's for the capture arm, so each judge's lines are of the bytes whose digest the record states. Only behind an end with exit 0, and where `capture` stands with its samples file published, the judge runs over the capture samples' sealed copy as well, through [`End::capture_judged`]: a refusal of that run, a late end included, is the capture arm's alone and stands in `RECORD`'s `capture`. `capture`'s record goes into `RECORD` whatever the run's end. A run takes the two halves apart, [`none_judged`](Self::none_judged) and [`capture_amended`](Self::capture_amended), and publishes the capture samples between them.
     pub(super) fn judged(
         &self,
         ran: Result<&Ran, String>,
-        capture: Option<(&Captured, Option<&str>)>,
+        capture: Option<(&Captured, Option<&Pinned>)>,
         released: Released,
         provenance: Provenance,
     ) -> Ended {
+        let (ended, judging, install_run) = self.none_judged(ran, released, provenance);
+        self.capture_amended(ended, judging.as_ref(), capture, install_run)
+    }
+
+    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run made. The judge reads the sealed copy of the arm "none"'s samples, and the record's `samples_sha256` is that copy's own digest, or null where there is none. Of the targets file it seals the arm "none"'s copy alone, ahead of the judge's run. No step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication and the seal of the capture arm's copy take of the run's time, and a failure of either, are then the capture arm's alone.
+    pub(super) fn none_judged(
+        &self,
+        ran: Result<&Ran, String>,
+        released: Released,
+        provenance: Provenance,
+    ) -> (Ended, Option<Judging>, usize) {
         let (inputs, limit_us) = (self.inputs, self.limit_us);
-        let (kept, install_run) = (provenance.samples_sha256.is_some(), provenance.install_run);
-        let samples = inputs.state.join(SAMPLES);
+        let (copy, install_run) = (self.samples, provenance.install_run);
+        // The record states the digest of the sealed copy that the judge reads, whatever its caller stated.
+        let provenance = Provenance {
+            samples_sha256: copy.map(|copy| copy.sha256().to_owned()),
+            ..provenance
+        };
         let (mut now, mut after) = (clock_us, clock_us);
         let mut judging = None;
         let judge = || {
             let judge = || {
+                // The guard runs no judge where no copy was kept.
+                let copy = copy.ok_or_else(|| "no sealed copy of the samples".to_owned())?;
                 let tools = self.tools.as_ref().map_err(Clone::clone)?;
-                let of = Judging::of(inputs)?;
+                let of = Judging::sealed_by(inputs, self.seal)?;
                 binding::state_held(self.sealing, &inputs.state)?;
                 let clock: Clock<'_> = (&mut now, limit_us);
-                let lines = judged((&of.none, tools), self.kind, &samples, clock)?;
+                let lines = judged((&of.none, tools), self.kind, &copy.path(), clock)?;
                 binding::state_held(self.sealing, &inputs.state)?;
                 tools.unchanged((&mut now, limit_us))?;
                 judging = Some(of);
                 Ok(lines)
             };
-            guarded(kept, judge, &mut after, limit_us)
+            guarded(copy.is_some(), judge, &mut after, limit_us)
         };
         let ended = ended((inputs, self.kind), ran, released, judge, provenance);
-        let judged = match (ended.exit, &judging, self.tools, capture) {
+        (ended, judging, install_run)
+    }
+
+    /// The second half of [`judged`](Self::judged): the capture judge's run behind an arm "none" that ended with exit 0 and sealed `judging`, and the capture arm's member of `RECORD`.
+    pub(super) fn capture_amended(
+        &self,
+        ended: Ended,
+        judging: Option<&Judging>,
+        capture: Option<(&Captured, Option<&Pinned>)>,
+        install_run: usize,
+    ) -> Ended {
+        let judged = match (ended.exit, judging, self.tools, capture) {
             (0, Some(judging), Ok(tools), Some(arm)) => self.capture_judged((judging, tools), arm),
             _ => None,
         };
+        // The record states the digest of the sealed copy that the capture judge reads.
+        let stated = capture.map(|(captured, copy)| (captured, copy.map(Pinned::sha256)));
         amended(
             ended,
-            capture,
+            stated,
             judged.as_ref(),
             (self.saturation, self.rate, install_run),
         )
     }
 
-    /// The capture arm's judge run, behind an arm "none" whose own judge run and checks have ended: the lines of [`capture_lines`] where, behind that run, the state directory is still the held one, the tools are unchanged and the run's limit has not passed, and what refused them otherwise. The arm "none"'s verdict stands whatever this returns.
+    /// The capture arm's judge run, behind an arm "none" whose own judge run and checks have ended: the lines of [`capture_lines`], which checks the state directory's name and seals the arm's targets copy ahead of the judge's run, where behind that run the state directory is still the held one, the tools are unchanged and the run's limit has not passed, and what refused them otherwise. The arm "none"'s verdict stands whatever this returns.
     fn capture_judged(
         &self,
         (judging, tools): (&Judging, &Tools),
-        arm: (&Captured, Option<&str>),
+        arm: (&Captured, Option<&Pinned>),
     ) -> Option<Result<Vec<String>, String>> {
         let (inputs, limit_us) = (self.inputs, self.limit_us);
         let mut now = clock_us;
         let clock: Clock<'_> = (&mut now, limit_us);
-        let lines = capture_lines((judging, tools), self.kind, arm, clock)?;
+        let held = (self.seal, self.sealing);
+        let lines = capture_lines((judging, tools), self.kind, arm, clock, held)?;
         Some(lines.and_then(|lines| {
             binding::state_held(self.sealing, &inputs.state)?;
             tools.unchanged((&mut now, limit_us))?;
@@ -499,10 +1072,6 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Some(name) = reserved_input(var, &inputs) {
         return usage(name);
     }
-    // A targets file that gives no copies is refused here, ahead of the bind, as the run's end would refuse it.
-    if let Err(reason) = Judging::of(&inputs) {
-        return usage(&format!("KESTRIKE_CELL_TARGETS: {reason}"));
-    }
     let limit_us = plan.limit_us;
     let bytes = match reread(&inputs, &workload, first.as_deref()) {
         Ok(bytes) => bytes,
@@ -513,6 +1082,11 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
+    // A targets file that gives no copies is refused here, ahead of the bind, as the run's end would refuse it, and so is one whose kind is not the workload's, which the judge would refuse behind both arms. The read stands behind the check of the PID namespace, where the sealed copy's path names this process's own descriptor.
+    let preflight = Judging::of(&inputs).and_then(|judging| judging.of_kind(&workload.kind));
+    if let Err(reason) = preflight {
+        return usage(&format!("KESTRIKE_CELL_TARGETS: {reason}"));
+    }
     let binder = match gate(var, host, &inputs.state, &workload.kind) {
         Ok(binder) => binder,
         Err(status) => return status,
@@ -521,14 +1095,31 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
-    let Admitted { device, lock, left } = match admit(&inputs.base(), 0, |lock| {
+    // The run's guard is taken ahead of the admission, so a run that it refuses takes no owner lock, and the admission is held to the guarded directory and to that directory's identity record, ahead of the retirement that acts through the lock's descriptor. The guarded directory stays open to the run's end: its numbers hold the tenure's lock and the sealing lock of the run to it. The inputs are held against the directory the admission's lock holds inside its probe, ahead of every change the admission makes there.
+    let held_refused = std::cell::Cell::new(None);
+    let probe = probing(var, &inputs, &held_refused, |lock| {
         device(&inputs.base(), &binder, lock)
-    }) {
-        Ok(admitted) => admitted,
+    });
+    let entry = entered(&inputs.base(), 0, probe);
+    if let Some(name) = held_refused.get() {
+        return usage(name);
+    }
+    let (admitted, Admitted { device, lock, left }) = match entry {
+        Ok(entered) => entered,
         Err(reason) => return usage(&reason),
     };
-    // Subsequent state-directory operations use the directory held by the admission lock.
-    let admitted = identity(&lock);
+    // The inputs are held against the admitted directory once more behind the admission, ahead of the retirement of an earlier run's files.
+    if let Some(name) = held_input(var, &inputs, &lock) {
+        return usage(name);
+    }
+    // Those checks compare paths. Still under the admission's lock, each input is held by its numbers against the entries at the names the run retires or stages in the admitted directory.
+    if let Some(name) = aliased_input(var, &inputs, &binding::held_state(&lock)) {
+        return usage(name);
+    }
+    // The run's identity line, which the admission held the locked directory to; the final lock is held to it again.
+    let line = record::identity(&inputs.base(), &device.serial, &device.namespace);
+    // The identity claim under the admission's lock, the record's entry and what stands at the claim mark's name; the final lock is held to the same.
+    let claim = Claim::under(&lock);
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
         ..inputs
@@ -559,15 +1150,14 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     let mut saturation: Option<Saturated> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
-        released: unwound(&device, standing, &binder, limit_us),
+        released: unwound(&device, standing, (&binder, admitted.identity()), limit_us),
         teardown: None,
         unstopped: false,
         unproven: false,
     };
-    // `begun` retires an earlier run's record and samples whatever it returns, so that run's capture samples go as well.
-    let earlier = begun(&binding::held_state(&lock), &device, left);
-    let stale = stale(&binding::held_state(&lock));
-    let earlier = earlier.and(stale.map_err(|why| (why, standing_of(device.step))));
+    let held = binding::held_state(&lock);
+    let (retired, earlier) = retired_earlier(&held, &device.boot, left, standing_of(device.step));
+    // Behind a sweep that ran whole the run publishes under none of the retired names ahead of its seal, also where the unsynced identity refuses the run behind that sweep.
     let Concluded {
         ran,
         released,
@@ -584,6 +1174,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             Ok((binding, tools))
         }) {
         Ok((binding, tools)) => {
+            // The cell stages the tape tool's output in a file it opens by name under the state directory, and that open gets no check of the held directory here: the tool file is one of the kind's frozen inputs.
             let tape = taped(
                 (&inputs, tools),
                 (&workload.kind, &workload_sha256),
@@ -593,15 +1184,16 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
-                let of = Tenures {
-                    state: &inputs.state,
-                    binding: &binding,
-                    shape: &plan.shape,
-                    scope: (&inputs.run, inputs.cycle),
-                    limit_us: plan.limit_us,
-                    boot: &device.boot,
-                    binder: &binder,
-                };
+                // Where the admitted directory's numbers cannot be read, `tenured` refuses the tenure by its own argument, ahead of every step that takes these values.
+                let of = tenures(
+                    (&inputs.state, admitted.identity()),
+                    &binding,
+                    &plan.shape,
+                    (&inputs.run, inputs.cycle),
+                    plan.limit_us,
+                    &device.boot,
+                    &binder,
+                );
                 let generated = &mut provenance.generator;
                 let run = |volume: &mut Volume<'_, '_>| {
                     let capture = captured(volume, &inputs.state, &plan, tape, clock_us);
@@ -625,6 +1217,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                     &of,
                     &mut provenance.io,
                     &mut custody,
+                    Some(admitted.descriptor()),
                     run,
                     Arms::last_session,
                 )
@@ -634,22 +1227,27 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                 saturation = arms.saturation;
                 (arms.none, stopped)
             });
+            // The release goes through the binder's saved state path, so it is held to the admitted directory directly ahead of its start.
+            let held: (&dyn Steps, _) = (&binder, admitted.identity());
             concluded(ran, || {
-                release(&device.serial, Some(&binding), &binder, || limit_us)
+                released_in(&device.serial, Some(&binding), held, limit_us)
             })
         }
         Err((why, standing)) => unbound(why, standing),
     };
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
-    // A tenure with every stop proven released its lock, so the lock is taken again by the name: the run seals only in the directory it was admitted in.
-    let custody = custody.or_else(|| resealed(&inputs.state, admitted));
-    let (sealing, digest) = match (&ran, custody) {
-        (Ok(ran), Some(lock)) => published(&inputs.state, ran.samples.text(), Some(lock)),
-        (_, custody) => (custody, None),
+    // The run seals only in the directory it was admitted in. A lock in custody is the tenure's own, which the tenure held to that directory at its bind; a tenure with every stop proven released its lock, so the lock is taken again by the name, where the name still leads there and no other run wrote a retired name or a mappings record in between.
+    let custody = custody.or_else(|| resealed(&inputs.state, admitted.identity(), retired));
+    // The lock the run ends with stays with it to its end. The run publishes under it only where none of the names it retired stands and the directory still states this run: a lock in custody was taken again behind the bind's release, as the lock taken again here was behind the tenure's.
+    let sealing = custody;
+    let publishing = publishing_as(sealing.as_ref(), retired, &line, claim.as_ref());
+    // The arm none's samples are published with a sealed copy of the same bytes, which that arm's judge reads and whose digest the record states.
+    let copy = match (&ran, publishing) {
+        (Ok(ran), Some(lock)) => {
+            published_sealed(Some(lock), SAMPLES, ran.samples.text(), &Pinned::of)
+        }
+        _ => None,
     };
-    provenance.samples_sha256 = digest;
-    let capture_sha256 =
-        (capture.as_mut()).and_then(|captured| shed_capture(sealing.as_ref(), captured));
     let ran = ran.map(shed);
     provenance.load_end = load();
     provenance.limit_reached = !inside(clock_us(), limit_us);
@@ -658,18 +1256,20 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         kind: &workload.kind,
         tools: &tools,
         sealing: sealing.as_ref(),
+        samples: copy.as_ref(),
         limit_us,
         rate: plan.rate,
         saturation,
+        seal: &Pinned::of,
     };
-    let arm = (capture.as_ref()).map(|captured| (captured, capture_sha256.as_deref()));
-    let ended = end.judged(
-        ran.as_ref().map_err(Clone::clone),
-        arm,
-        released,
-        provenance,
-    );
-    let locked = sealing.is_some();
+    let none = ran.as_ref().map_err(Clone::clone);
+    let (ended, judging, install_run) = end.none_judged(none, released, provenance);
+    // The capture samples are published behind the arm none's verdict, with their sealed copy, so the publication and the seal spend none of that judge's time. Their text is held until here, through that judge's run; the plan's samples limit bounds it. The copy lives to the run's end, past its judge's exit.
+    let captured_copy =
+        (capture.as_mut()).and_then(|captured| shed_capture(publishing, captured, &Pinned::of));
+    let arm = (capture.as_ref()).map(|captured| (captured, captured_copy.as_ref()));
+    let ended = end.capture_amended(ended, judging.as_ref(), arm, install_run);
+    let locked = publishing.is_some();
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
     let hold = || {
         if unproven {
@@ -677,9 +1277,26 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
         }
     };
-    let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);
+    let exit = finished_sealed(&sealed_in, ended, locked, &mut Printed, hold);
     parted(sealing, unstopped);
     exit
+}
+
+/// The run's end through the cell's `finished_held`, with the final seal kept off an entry at the record's name that is no regular file. The cell's seal publishes the record under the owner lock and, where its publications fail, removes the entry at the record's name. Its publication refuses an entry there that is no regular file ahead of any write, so that removal would unlink an entry the seal never wrote: one that the retirement of an earlier run's files refused and left for its writer. Where such an entry stands at the name in `sealed_in`'s state directory, or the name cannot be read, the seal runs as one that holds no lock: it writes nothing and removes nothing, and the printed record states the end as unsynced, in the word of a seal with no lock, though the run holds one. The entry is read once, ahead of the seal: one that another writer puts at the name between that read and the seal's own is not seen. A regular earlier record is replaced by the run's record, as the cell's seal replaces it, also where the retirement was refused for another name.
+pub(super) fn finished_sealed(
+    sealed_in: &Inputs,
+    ended: Ended,
+    locked: bool,
+    out: &mut impl std::io::Write,
+    hold: impl FnOnce(),
+) -> i32 {
+    let named = std::fs::symlink_metadata(sealed_in.state.join(record::RECORD));
+    // A name that cannot be read counts as standing, as in every other check of the run's names.
+    let free = match named {
+        Ok(entry) => entry.is_file(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    finished_held(sealed_in, ended, locked && free, out, hold)
 }
 
 /// The standing that a refusal ahead of the bind leaves, by the step the mappings file asks of the bind.

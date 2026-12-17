@@ -46,7 +46,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt as _;
@@ -60,6 +60,7 @@ use kestrike_tools::tools;
 
 use super::judges::{now, receipt};
 use super::named;
+use super::roots::{Capture, broken, read};
 use super::support::{
     Document, Outcome, PLACE, Part, Tree, document, items_of, object, probe_words, rules, snapshot,
     string, text_of, top, with_exit, with_text,
@@ -210,6 +211,25 @@ pub(super) fn launcher(tree: &Tree) -> PathBuf {
     launch.join("bin")
 }
 
+fn displacing(kept: &str) -> String {
+    format!(
+        "#!/bin/sh\nprintf 'out held\\n'\nprintf 'err held\\n' >&2\n\
+         for name in stdout stderr; do\n\
+         rm {kept}/$name && printf 'planted\\n' >{kept}/$name || exit 1\ndone\nexit 7\n"
+    )
+}
+
+/// A start through `bash scripts/tool.sh` in `tree` runs the stand-in of [`displacing`].
+pub(super) fn displaced(tree: &Tree, kept: &str) {
+    let script_at = tree.below("scripts/tool.sh");
+    made(
+        script_at
+            .parent()
+            .expect("the launcher stands in a directory"),
+    );
+    placed(&script_at, displacing(kept).as_bytes());
+}
+
 /// `judges_named` writes the judge tools' names into the `judge` members of the tree's ledger. It
 /// replaces each of the six judge script paths of `TOOLS` where the text `"judge": "` stands
 /// directly ahead of it and a space behind it, and leaves every other byte. It writes the file only
@@ -285,12 +305,8 @@ fn started(tree: &Tree, row: &Object, stand_ins: &Path) -> Outcome {
     let kept = stand_ins
         .parent()
         .expect("the stand-ins stand in a directory");
-    let stream = |name: &str| {
-        let path = kept.join(name);
-        let file = File::create(&path).expect("a stream's file is made");
-        (path, file)
-    };
-    let ((out, stdout), (err, stderr)) = (stream("stdout"), stream("stderr"));
+    let ((stdout, out), (stderr, err)) =
+        (Capture::made(kept, "stdout"), Capture::made(kept, "stderr"));
     let words = items_of(row, "args").iter();
     let mut command = Command::new(executable_on("bash", &search));
     command
@@ -310,8 +326,8 @@ fn started(tree: &Tree, row: &Object, stand_ins: &Path) -> Outcome {
         .code()
         .unwrap_or_else(|| panic!("the tool ended by {status}"));
     Outcome {
-        stdout: fs::read(out).expect("standard output reads"),
-        stderr: fs::read(err).expect("standard error reads"),
+        stdout: read(Some(&out)),
+        stderr: read(Some(&err)),
         exit: u8::try_from(code).expect("an exit status is a byte"),
     }
 }
@@ -350,6 +366,12 @@ fn waited(mut child: Child, row: &Object) -> ExitStatus {
 /// `shaped` returns `Err` with a message containing the exit status when a signal terminates the
 /// tool.
 fn shaped(tree: &Tree, row: &Object, start: &Object) -> Result<Outcome, String> {
+    let binary = Path::new(env!("CARGO_BIN_EXE_kestrike-tools"));
+    shaped_by(tree, row, start, binary)
+}
+
+/// `shaped_by` is [`shaped`] with `binary` as the program the shell executes.
+fn shaped_by(tree: &Tree, row: &Object, start: &Object, binary: &Path) -> Result<Outcome, String> {
     assert_eq!(row.get("cwd").and_then(string), Some("<scratch>"));
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let kept = tree
@@ -372,11 +394,11 @@ fn shaped(tree: &Tree, row: &Object, start: &Object) -> Result<Outcome, String> 
             script.push_str(&format!(" {number}>&-"));
         }
     }
-    let binary = env!("CARGO_BIN_EXE_kestrike-tools");
     let mut command = Command::new(executable_on("sh", &search));
     let words = items_of(row, "args").iter();
     command
-        .args(["-c", &script, "sh", binary])
+        .args(["-c", &script, "sh"])
+        .arg(binary)
         .arg(&tree.root)
         .arg(tool_of(row))
         .args(words.map(|word| tree.fill(string(word).expect("an argument is text"))))
@@ -391,21 +413,18 @@ fn shaped(tree: &Tree, row: &Object, start: &Object) -> Result<Outcome, String> 
         other => panic!("a terminal's columns are a number: {other:?}"),
     };
     let mut master = None;
-    let mut files = [None, None];
+    let mut captures = [None, None];
     for (at, name) in ["stdout", "stderr"].into_iter().enumerate() {
         let stream = if end(name) == "broken" {
-            let (reader, writer) = std::io::pipe().expect("a pipe is made");
-            drop(reader);
-            Stdio::from(writer)
+            Stdio::from(broken())
         } else if let (0, Some(columns)) = (at, &columns) {
             let columns = columns.clone().expect("a terminal's columns fit");
             let (end, other) = terminal(columns);
             master = Some(end);
             Stdio::from(other)
         } else {
-            let path = kept.join(name);
-            let file = File::create_new(&path).expect("a stream's file is made");
-            files[at] = Some(path);
+            let (file, capture) = Capture::made(kept, name);
+            captures[at] = Some(capture);
             Stdio::from(file)
         };
         if at == 0 {
@@ -420,13 +439,9 @@ fn shaped(tree: &Tree, row: &Object, start: &Object) -> Result<Outcome, String> 
     let status = waited(child, row);
     let code = status.code().and_then(|code| u8::try_from(code).ok());
     let exit = code.ok_or_else(|| format!("the tool ended by {status}"))?;
-    let read = |path: &Option<PathBuf>| match path {
-        Some(path) => fs::read(path).expect("a stream's file reads"),
-        None => Vec::new(),
-    };
     Ok(Outcome {
-        stdout: shown.unwrap_or_else(|| read(&files[0])),
-        stderr: read(&files[1]),
+        stdout: shown.unwrap_or_else(|| read(captures[0].as_ref())),
+        stderr: read(captures[1].as_ref()),
         exit,
     })
 }
@@ -783,4 +798,32 @@ fn an_altered_answer_and_a_removed_refusal_make_the_command_replay_fail() {
             "{name}: {found:?}"
         );
     }
+}
+
+#[test]
+fn a_start_gives_what_its_streams_took_where_another_file_takes_their_names() {
+    let (document, _) = document(FILES[0]);
+    let row = document
+        .rows()
+        .find(|row| shape(row).is_none() && row.get("env").is_none())
+        .expect("the file holds a plain row under the recorder's variables");
+    let owed = (b"out held\n".to_vec(), b"err held\n".to_vec(), 7);
+    let gave = |outcome: Outcome| (outcome.stdout, outcome.stderr, outcome.exit);
+    let beside = |tree: &Tree, name: &str| {
+        let scratch = tree.root.parent();
+        scratch.expect("a tree stands in its scratch").join(name)
+    };
+
+    let tree = Tree::build(&document, row);
+    let stand_ins = beside(&tree, "launch").join("bin");
+    made(&stand_ins);
+    displaced(&tree, "../launch");
+    let ran = started(&tree, row, &stand_ins);
+    assert_eq!(gave(ran), owed, "the launcher's start");
+
+    let tree = Tree::build(&document, row);
+    let stand_in = beside(&tree, "displacing");
+    executable(&stand_in, &displacing(".."));
+    let ran = shaped_by(&tree, row, &Object::new(), &stand_in);
+    assert_eq!(ran.map(gave), Ok(owed), "the shaped start");
 }

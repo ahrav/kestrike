@@ -24,10 +24,15 @@ use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
 mod baseline;
 mod changed;
+mod complete;
 mod gate;
+mod handed;
+mod handover;
 mod host_move;
+mod refused;
 mod rules;
 mod unknown_build;
+mod wait;
 
 pub(crate) use self::gate::{admitted_pairs, solo, tick};
 
@@ -153,6 +158,8 @@ pub(crate) struct World {
     pub(crate) retired: Vec<Host>,
     /// Shards whose owner's report holds no entry of them, as the report of a restarted owner process can.
     pub(crate) unreported: Vec<Shard>,
+    /// The directory revision the view carries.
+    pub(crate) directory: u64,
     reports: Vec<HostReport>,
     listed: Option<Vec<ListedVolume>>,
 }
@@ -265,6 +272,7 @@ impl World {
             relist: Some,
             retired: Vec::new(),
             unreported: Vec::new(),
+            directory: 1,
             reports: Vec::new(),
             listed: None,
         };
@@ -381,6 +389,7 @@ impl World {
         Observation {
             now_us: self.now_us,
             zone: ZONE,
+            directory: self.directory,
             hosts,
             shards,
             volumes: self.listed.as_deref(),
@@ -470,7 +479,7 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
 
 pub(crate) fn gate() -> Gate {
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], 0).unwrap();
+    gate.rebuild([], [], [], None, 0).unwrap();
     gate
 }
 

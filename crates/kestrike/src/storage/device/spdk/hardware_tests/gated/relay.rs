@@ -6,7 +6,8 @@ use std::rc::Rc;
 use super::super::cell::cap::Capped;
 use crate::storage::{
     AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
-    QuiesceStatus, ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
+    LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits, SingleReach,
+    SubmitRefusal,
 };
 
 /// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` call.
@@ -104,6 +105,10 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         self.disk.lost()
     }
 
+    fn loss_word(&self) -> Option<LossWord> {
+        self.disk.loss_word()
+    }
+
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
     }
@@ -112,6 +117,7 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
 pub(crate) struct Relayed<D> {
     disk: Capped<Sampled<D>>,
     lost: Rc<Cell<bool>>,
+    word: Option<LossWord>,
 }
 
 impl<D: Disk> Relayed<D> {
@@ -123,9 +129,10 @@ impl<D: Disk> Relayed<D> {
             lost: Rc::clone(&lost),
         };
         sampled.sample();
+        let word = sampled.loss_word();
         let disk =
             Capped::new(sampled, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"));
-        Self { disk, lost }
+        Self { disk, lost, word }
     }
 
     pub(crate) fn into_capped(self) -> Capped<D> {
@@ -204,6 +211,10 @@ unsafe impl<D: Disk> Disk for Relayed<D> {
     fn lost(&self) -> bool {
         let _ = self.disk.geometry();
         self.lost.get()
+    }
+
+    fn loss_word(&self) -> Option<LossWord> {
+        self.word.clone()
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

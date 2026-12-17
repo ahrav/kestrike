@@ -15,7 +15,7 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, SRCVERSION, VOLUME, group_of, make_fifo, neighbor_entry,
+    RELEASE, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -618,7 +618,7 @@ pub(super) fn bind_eni(
 
 /// A fixture with a second, unrelated dataplane ENI, which no bind may touch.
 pub(super) fn with_secondary() -> (Fixture, FakeMetadata) {
-    with_secondary_under(&std::env::temp_dir())
+    with_secondary_under(&super::fixture::temp_base())
 }
 
 /// [`with_secondary`] with the fixture's tree under `base`.
@@ -3100,6 +3100,208 @@ fn preparing_a_state_dir_creates_nothing_through_a_shared_directory() {
     );
 }
 
+fn carrier(path: &Path, owner: u32) -> &Path {
+    use std::os::unix::fs::MetadataExt;
+    path.ancestors()
+        .find(|entry| fs::symlink_metadata(entry).unwrap().uid() == owner)
+        .unwrap()
+}
+
+fn aliased(owner: u32) -> Vec<u32> {
+    let mut ids = vec![owner];
+    if owner != 0 {
+        ids.push(0);
+    }
+    ids
+}
+
+fn euid() -> u32 {
+    // SAFETY: `geteuid` has no caller preconditions.
+    unsafe { libc::geteuid() }
+}
+
+fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
+    let base = std::env::var_os("HOME")
+        .map_or_else(
+            || std::env::current_dir().unwrap(),
+            std::path::PathBuf::from,
+        )
+        .join(".tmp/kestrike-binder-tests");
+    prepare_state_dir(&base, euid()).unwrap();
+    super::fixture::ReplayScratch::create(&fs::canonicalize(&base).unwrap(), name)
+}
+
+/// The controls' overflow user ID. `chown` treats `u32::MAX`, `(uid_t)-1`, as a request to keep a file's owner.
+const UNBORNE: u32 = u32::MAX;
+
+/// When the overflow UID equals the effective UID or 0, the three path-returning checks report the nearest path entry
+/// with that UID, starting at the directory. `prepare_state_dir` returns `PermissionDenied` naming that entry. With
+/// [`UNBORNE`] as the ID, all four admit the directory.
+#[test]
+fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let scratch = private_scratch("overflow");
+    let state = scratch.path().join("state");
+    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+    let owner = euid();
+    let judged = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
+        (
+            private_state_dir(&state, owner),
+            super::binder::private_canonical(&state, owner).map(drop),
+            super::binder::private_canonical_outside_proc(&state, owner, &[]).map(drop),
+            prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string())),
+        )
+    };
+    assert_eq!(
+        judged(UNBORNE),
+        (Ok(()), Ok(()), Ok(()), Ok(())),
+        "the control: (private_state_dir, private_canonical, private_canonical_outside_proc, \
+         prepare_state_dir) with an overflow user ID no file carries"
+    );
+    for overflow in aliased(owner) {
+        let refused = carrier(&state, overflow).to_owned();
+        assert_eq!(
+            judged(overflow),
+            (
+                Err(refused.clone()),
+                Err(refused.clone()),
+                Err(refused.clone()),
+                Err((
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} must be a root-owned directory only root can write",
+                        refused.display()
+                    )
+                ))
+            ),
+            "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) with \
+             the overflow user ID {overflow}"
+        );
+    }
+    let rooted = 4242;
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        (root.uid(), root.mode() & 0o022),
+        (0, 0),
+        "the premise: / is root's and neither its group nor others can write it"
+    );
+    let _overflow = StandInOverflow::holding(scratch.path(), &format!("{rooted}\n"));
+    let slash = Path::new("/");
+    assert_eq!(
+        (
+            private_state_dir(slash, rooted),
+            super::binder::private_canonical(slash, rooted).map(drop),
+            super::binder::private_canonical_outside_proc(slash, rooted, &[]).map(drop),
+            prepare_state_dir(slash, rooted).map_err(|error| error.kind()),
+        ),
+        (Ok(()), Ok(()), Ok(()), Ok(())),
+        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) of root's / \
+         with an expected owner equal to the overflow user ID"
+    );
+}
+
+/// When an owner on the path reads as the overflow user ID, `prepare_state_dir` refuses and leaves the nearest
+/// existing ancestor empty. With [`UNBORNE`] as the ID, it creates every missing level.
+#[test]
+fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates_nothing() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("overflow");
+    let base = scratch.path().join("base");
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let state = base.join("missing").join("state");
+    let owner = euid();
+    let entries = || {
+        fs::read_dir(&base)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>()
+    };
+    let prepared = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
+        prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string()))
+    };
+    for overflow in aliased(owner) {
+        let refused = carrier(&base, overflow);
+        assert_eq!(
+            (prepared(overflow), entries()),
+            (
+                Err((
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} must be a root-owned directory only root can write",
+                        refused.display()
+                    )
+                )),
+                Vec::new()
+            ),
+            "(the preparation, the entries of its nearest existing ancestor) with the overflow user ID \
+             {overflow}"
+        );
+    }
+    assert_eq!(
+        (prepared(UNBORNE), state.is_dir()),
+        (Ok(()), true),
+        "the control: (the preparation, its directory standing) with an overflow user ID no file carries"
+    );
+}
+
+/// When the overflow UID file is absent or malformed, the three path-returning checks report the directory itself,
+/// and `prepare_state_dir` returns the read's error kind and leaves the state directory's nearest existing ancestor
+/// empty.
+#[test]
+fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("overflow");
+    let base = scratch.path().join("base");
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let state = base.join("state");
+    let owner = euid();
+    let judged = |overflow: StandInOverflow| {
+        let judged = (
+            private_state_dir(&base, owner),
+            super::binder::private_canonical(&base, owner).map(drop),
+            super::binder::private_canonical_outside_proc(&base, owner, &[]).map(drop),
+            prepare_state_dir(&state, owner).map_err(|error| {
+                (
+                    error.kind(),
+                    super::OverflowUserRefusal::of(&error).is_some(),
+                )
+            }),
+            fs::read_dir(&base).unwrap().count(),
+        );
+        drop(overflow);
+        judged
+    };
+    let refused = || Err(base.clone());
+    assert_eq!(
+        judged(StandInOverflow::reading(&scratch.path().join("absent"))),
+        (
+            refused(),
+            refused(),
+            refused(),
+            Err((io::ErrorKind::NotFound, true)),
+            0
+        ),
+        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the entries \
+         of the preparation's nearest existing ancestor) with an absent overflow user ID file"
+    );
+    for text in ["", "65534", "65534\n\n", " 65534\n", "-1\n", "4294967296\n"] {
+        assert_eq!(
+            judged(StandInOverflow::holding(scratch.path(), text)),
+            (
+                refused(),
+                refused(),
+                refused(),
+                Err((io::ErrorKind::InvalidData, true)),
+                0
+            ),
+            "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the \
+             entries of the preparation's nearest existing ancestor) with the overflow user ID text {text:?}"
+        );
+    }
+}
+
 #[test]
 fn bind_refuses_before_any_write_when_the_original_override_cannot_be_read() {
     use std::os::unix::fs::PermissionsExt;
@@ -4717,7 +4919,7 @@ fn child_or_parent(
         return child(Path::new(&base));
     }
     assert_exited_children_wait();
-    let base = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
+    let base = crate::scratch::own_dir(&super::fixture::temp_base(), prefix, 0o700);
     let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent(&base)))
         .unwrap_or_else(|payload| {
             let kept = base.display();
@@ -4854,7 +5056,7 @@ fn child_or_parent_refuses_a_process_whose_exited_children_do_not_wait() {
 #[test]
 fn a_stale_scratch_base_in_the_environment_leaves_the_teardown_case_to_run_in_its_child() {
     use super::replay_control::{TEARDOWN_BODY, TEARDOWN_CASE};
-    let outputs = crate::scratch::own_dir(&std::env::temp_dir(), "stale-base-case", 0o700);
+    let outputs = crate::scratch::own_dir(&super::fixture::temp_base(), "stale-base-case", 0o700);
     let stale = outputs.join("absent-base");
     let absent = matches!(fs::symlink_metadata(&stale), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
     let started = start_one_test_polled(

@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -11,16 +13,47 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::kani::judge::judge_sources;
 
 use super::super::{
-    SCRIPT, borrowed, checkout, cleared, items, made, member, object, parsed, record_cargo,
+    borrowed, checkout, cleared, items, made, member, object, parsed, record_cargo,
     record_launcher, string, text, written,
 };
-use super::{KANI, kani_toolchain};
+use super::{KANI, kani_command, kani_toolchain};
+use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
 use crate::rust_lane::Lane;
 use crate::rust_lane::fixture::{INIT, git, git_env};
 
 pub(super) const HANG: Duration = Duration::from_secs(120);
+
+const RUN: Duration = Duration::from_secs(300);
+
+/// `ignoring` sets `signal` to `SIG_IGN` in `command`'s child. The child runs its `pre_exec`
+/// closures in the order of their registration.
+pub(super) fn ignoring(command: &mut Command, signal: libc::c_int) {
+    // SAFETY: Between fork and `execve`, the closure uses async-signal-safe `libc::signal`. On
+    // `SIG_ERR`, `io::Error::last_os_error()` captures `errno` without allocating.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::signal(signal, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+pub(super) fn unheard(command: &mut Command) {
+    // SAFETY: Between fork and `execve`, the closure uses async-signal-safe `libc::close`. On
+    // failure, `io::Error::last_os_error()` captures `errno` without allocating.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::close(libc::STDERR_FILENO) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
 
 struct Harness {
     covers: u64,
@@ -195,17 +228,27 @@ impl BatchLane {
     }
 
     pub(super) fn command(&self, profile: &str, overrides: &[(&str, &str)]) -> Command {
-        let mut command =
-            self.lane
-                .lane(&self.top, std::path::Path::new(SCRIPT), &["kani", profile]);
+        self.command_from(&[], profile, overrides, &[])
+    }
+
+    pub(super) fn command_from(
+        &self,
+        options: &[&str],
+        profile: &str,
+        overrides: &[(&str, &str)],
+        ignored: &[libc::c_int],
+    ) -> Command {
+        let mut command = kani_command(&self.lane, &self.top, options, &["kani", profile], &[]);
         git_env(&mut command);
+        for &signal in ignored {
+            ignoring(&mut command, signal);
+        }
+        // Bash and lane-supervise keep an inherited ignored SIGHUP, and the batch case's SIGHUP row
+        // ends its batch by the stand-in's own SIGHUP.
+        defaulted(&mut command, &[libc::SIGHUP]);
         command
             .envs(borrowed(&self.env))
-            .env("GIT_CEILING_DIRECTORIES", self.lane.dir())
             .env("RUNNER_TEMP", self.lane.dir())
-            .env_remove("CARGO_BUILD_JOBS")
-            .env_remove("KANI_JOBS")
-            .env_remove("KANI_TOTAL")
             .env("STUB_KANI_LOG", self.lane.path("kani-runs.txt"))
             .env("STUB_LISTING", self.lane.path("listing.json"))
             .env("STUB_HARNESSES", self.lane.path("harnesses"))
@@ -214,9 +257,49 @@ impl BatchLane {
     }
 
     pub(super) fn run(&self, profile: &str, overrides: &[(&str, &str)]) -> Run {
+        self.run_from(&[], profile, overrides, &[])
+    }
+
+    pub(super) fn run_from(
+        &self,
+        options: &[&str],
+        profile: &str,
+        overrides: &[(&str, &str)],
+        ignored: &[libc::c_int],
+    ) -> Run {
         cleared(&self.lane.path("kani-runs.txt"));
         self.lane
-            .run_within(self.command(profile, overrides), Duration::from_secs(300))
+            .run_within(self.command_from(options, profile, overrides, ignored), RUN)
+    }
+
+    /// `run_unnamed` starts the lane with `GITHUB_STEP_SUMMARY` unset, so the lane's summary is
+    /// `summary.md` in its evidence directory.
+    pub(super) fn run_unnamed(&self, profile: &str, overrides: &[(&str, &str)]) -> Run {
+        cleared(&self.lane.path("kani-runs.txt"));
+        let mut command = self.command(profile, overrides);
+        command.env_remove("GITHUB_STEP_SUMMARY");
+        self.lane.run_within(command, RUN)
+    }
+
+    pub(super) fn summarized(&self, profile: &str) -> String {
+        let summary = self.lane.path("summary.md");
+        cleared(&summary);
+        let words = ["summary", "kani", profile];
+        let mut command = kani_command(&self.lane, &self.top, &[], &words, &[]);
+        git_env(&mut command);
+        command.envs(borrowed(&self.env));
+        let step = self.lane.run_within(command, RUN);
+        assert_eq!(step.code, Some(0), "{step:?}");
+        fs::read_to_string(&summary)
+            .unwrap_or_else(|error| panic!("{}: {error}", summary.display()))
+    }
+
+    pub(super) fn planned(&self, profile: &str) -> &[Vec<String>] {
+        if profile == "pr" {
+            &self.pr
+        } else {
+            &self.scheduled
+        }
     }
 
     /// `PWD` lets Bash keep `start` as its logical working directory where `start` is a link.
@@ -224,7 +307,7 @@ impl BatchLane {
         cleared(&self.lane.path("kani-runs.txt"));
         let mut command = self.command(profile, overrides);
         command.current_dir(start).env("PWD", start);
-        self.lane.run_within(command, Duration::from_secs(300))
+        self.lane.run_within(command, RUN)
     }
 
     pub(super) fn ran(&self) -> Vec<Vec<String>> {
@@ -287,9 +370,14 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
+ended() {
+    for name in "${names[@]}"; do
+        if [ "$name" = "${STUB_EXITED:-}" ]; then exit "$STUB_EXIT_CODE"; fi
+        if [ "$name" = "${STUB_KILLED:-}" ]; then kill -s "${STUB_SIGNAL:-KILL}" "$$"; fi
+    done
+}
+[ -n "${STUB_WHOLE:-}" ] || ended
 for name in "${names[@]}"; do
-    if [ "$name" = "${STUB_UNREAD:-}" ]; then exit 125; fi
-    if [ "$name" = "${STUB_KILLED:-}" ]; then kill -KILL "$$"; fi
     if [ "$name" = "${STUB_ORPHANED:-}" ]; then exec kill -KILL "$PPID"; fi
     if [ "$name" = "${STUB_HANG:-}" ]; then
         echo "$$" >> "$STUB_PIDS"
@@ -336,5 +424,6 @@ done
 echo 'Manual Harness Summary:'
 printf 'Complete - %d successfully verified harnesses, %d failures, %d total.\n' \
     "$((${#names[@]} - failed))" "$failed" "${#names[@]}"
+ended
 [ "$failed" -eq 0 ]
 "#;

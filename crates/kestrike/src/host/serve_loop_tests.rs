@@ -482,7 +482,7 @@ fn staged_reading_by<R>(
             let Unbrought { exit, custody, .. } = *unbrought;
             let (_, outcome) = custody_reading(&custody);
             eprintln!("the bring-up ended {exit:?} with {outcome:?}");
-            drop(release_from(custody, &rounds.control, rounds.now.get()));
+            drop(release_from(custody, || rounds.round()));
             return body(Err((exit, outcome)));
         }
     };

@@ -2,10 +2,11 @@
 //!
 //! Two items of this module are open to a sibling module of the hardware tests, which calls them and does not write them again: the admission of the kind word `io2`, `admission::admitted`, and the relay of the judge, `measure::relayed`, which takes the judge inputs, the measures and the suffix of its caller's own arm.
 //!
-//! The module's files are laid unchanged over the tree of the start commit that the baseline's executor is built from, so they call only items of the cell that both that tree and this one hold with one signature. That rule makes the module write again what the newer cell alone holds or what the cell keeps private: the gate (`measure::gate`), the hand-back of an unfinished bind (`measure::unwound`), the driver (`measure::measured`) and the tenure over the bound volume (`stand::tenured`, `stand::driven`). The tenure's setup and the capture tenure's zeroing and open call the cell's steps that take a directory and hand them the held form of the owner lock's directory (`tenure::held_form`), a path through the lock's own descriptor: each step acts in the locked directory, whatever its name leads to by then, through items that both cells hold.
+//! The module's files are laid over the tree of the start commit that the baseline's executor is built from, so they call only items of the cell that both that tree and this one hold with one signature. One file is the exception and has two forms: `cell_form.rs` holds each call of a cell item whose form differs between the two cells, in the form this tree's cell takes, and `cell_form.start.rs`, which no `mod` line names, holds the same functions in the form the start commit's cell takes. The recipe of the baseline's executor copies the second over the first, and every other file is laid unchanged. That rule makes the module write again what the newer cell alone holds or what the cell keeps private: the gate (`measure::gate`), the hand-back of an unfinished bind (`measure::unwound`), the driver (`measure::measured`) and the tenure over the bound volume (`stand::tenured`, `stand::driven`). The tenure's setup and the capture tenure's zeroing and open call the cell's steps that take a directory and hand them the held form of the owner lock's directory (`tenure::held_form`), a path through the lock's own descriptor: each step acts in the locked directory, whatever its name leads to by then, through items that both cells hold.
 
 pub(super) mod admission;
 mod admission_tests;
+pub(super) mod cell_form;
 pub(super) mod measure;
 mod measure_tests;
 pub(super) mod pass;
@@ -15,4 +16,4 @@ mod relay_tests;
 pub(super) mod stand;
 mod stand_tests;
 pub(super) mod tenure;
-mod tenure_tests;
+pub(super) mod tenure_tests;

@@ -552,6 +552,18 @@ pub(crate) fn the_gate_starts_the_verified_worker_behind_a_replaced_name() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     program.pass(&mut gate);
+    // SAFETY: the hook runs in the forked child before exec and calls
+    // `prctl` with integer arguments.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        gate.pre_exec(|| {
+            let (kill, none) = (libc::SIGKILL as libc::c_ulong, 0 as libc::c_ulong);
+            match libc::prctl(libc::PR_SET_PDEATHSIG, kill, none, none, none) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
     let mut gate = gate.spawn().expect("the gate starts");
     let mut go = gate.stdin.take().expect("the gate's stdin is piped");
     go.write_all(b"G").expect("the gate is released");

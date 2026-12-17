@@ -86,7 +86,7 @@ pub fn check_config(evidence: &Path) -> Result<(), Error> {
 /// # Errors
 ///
 /// The errors of [`check_config`].
-pub(super) fn config_held(read: Option<Result<String, Error>>) -> Result<(), Error> {
+pub(crate) fn config_held(read: Option<Result<String, Error>>) -> Result<(), Error> {
     let Some(read) = read else {
         return Err(tool_failure(
             "the lane left no recorded cargo configuration".to_owned(),

@@ -9,7 +9,8 @@
 //! files as `inventory.json`, `registry.json` and `catalog.json` in a directory of its own, and each
 //! case replaces those names in a reason by the paths it reads. The `stated` member names the
 //! difference between the library's result and the script's, and `library` holds the library's result
-//! where the difference fixes it.
+//! where the difference fixes it. A catalog fixture holds of each record the members the script read,
+//! and `completed` gives each one the other members of the catalog's shape rule.
 
 use std::fs::DirBuilder;
 use std::io::Write;
@@ -44,6 +45,8 @@ const GRAMMAR: &str = "the library takes as no regular expression a text outside
 const SURROGATE: &str = "the library takes as no regular expression a text that holds a lone surrogate, which the script compiles";
 const COUNT: &str = "the library reports the row s problem for a count that the script s compile raises on outside the errors it takes as no expression";
 const SHAPE: &str = "the library returns a fault for a member of another type than the schema gives it, where the script goes on";
+const RECORD: &str = "the library refuses the catalog at a record that breaks the catalog s shape rule, where the script reads the tests the record holds";
+const KEYED: &str = "the library refuses the catalog at the first key of a records map and at the first code point of a records string, where the script reads no record from either";
 const NONMAP: &str =
     "cited_tests returns no test for a record that is no map, where the script raises";
 
@@ -225,11 +228,69 @@ fn applied(base: &Value, edits: &Value) -> Value {
     out
 }
 
+/// The script read of a catalog record its `id`, its `job`, its `tests` and the `test` of each of
+/// its `controls`, and a fixture holds those members alone. `completed` gives each map record of
+/// `catalog` the members the catalog's shape rule also requires: a `property`, a `transition`, an
+/// `invariant` and a `reference`, an empty `controls` list where the record holds no `controls`,
+/// which the script read as no control, and a `violation` in each map control that lacks one.
+fn completed(mut catalog: Value) -> Value {
+    let Value::Object(top) = &mut catalog else {
+        return catalog;
+    };
+    let Some(Value::Array(records)) = top.get_mut("records") else {
+        return catalog;
+    };
+    for record in records {
+        let Value::Object(record) = record else {
+            continue;
+        };
+        for unread in ["property", "transition", "invariant", "reference"] {
+            if record.get(unread).is_none() {
+                record.insert(unread, Value::String(Text::from(unread)));
+            }
+        }
+        match record.get_mut("controls") {
+            None => record.insert("controls", Value::Array(Vec::new())),
+            Some(Value::Array(controls)) => {
+                for control in controls {
+                    if let Value::Object(control) = control
+                        && control.get("violation").is_none()
+                    {
+                        control.insert("violation", Value::String(Text::from("violation")));
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    catalog
+}
+
 fn input(kind: &str, given: &Value) -> Value {
     match member(given, "value") {
         Some(value) => value.clone(),
-        None => applied(base(kind, str_of(at(given, "base"))), at(given, "edits")),
+        None => {
+            let edited = applied(base(kind, str_of(at(given, "base"))), at(given, "edits"));
+            if kind == "catalog" {
+                completed(edited)
+            } else {
+                edited
+            }
+        }
     }
+}
+
+/// `small` is the small fixture of `kind` as a case reads it.
+fn small(kind: &str) -> Value {
+    input(
+        kind,
+        &parsed(&Text::from(r#"{"base": "small", "edits": []}"#)),
+    )
+}
+
+/// `small_catalog` is the small catalog with `edits` applied to its completed records.
+fn small_catalog(edits: &str) -> Value {
+    applied(&small("catalog"), &parsed(&Text::from(edits)))
 }
 
 fn write_new(path: &Path, bytes: &[u8]) {
@@ -440,7 +501,7 @@ fn agrees(row: &Value, found: &Value, inventory: Option<&Value>, paths: &[PathBu
             );
             assert!(raised(row).is_some(), "the row {name}");
         }
-        Some(stated @ (BOUND | GRAMMAR | SURROGATE | COUNT | SHAPE | NONMAP)) => {
+        Some(stated @ (BOUND | GRAMMAR | SURROGATE | COUNT | SHAPE | NONMAP | RECORD | KEYED)) => {
             let library = member(row, "library").map(|library| relocated(library, paths));
             let library =
                 library.unwrap_or_else(|| panic!("the row {name} holds the library's result"));
@@ -885,6 +946,142 @@ fn a_catalog_or_an_inventory_of_another_shape_is_a_fault_of_a_declaration() {
     }
 }
 
+/// A declaration whose required target names a job holds each record of the catalog to the catalog's
+/// shape rule before it reads the record's job or tests, and refuses the catalog with the rule's
+/// sentence at the first record that fails it. A record with no test and no control passes under a
+/// job that is a fuzz lane of the inventory.
+#[test]
+fn a_catalog_record_of_the_wrong_shape_refuses_the_declaration_with_the_shape_rule_s_sentence() {
+    let scratch = Scratch::new("selector-inventory");
+    let whole = parsed(&Text::from(r#"{"base": "small", "edits": []}"#));
+    let registry = registry_of(&whole, &scratch);
+    let inventory = small("inventory");
+    let refusal = |catalog: &Value| match declare(&inventory, &registry, catalog) {
+        Err(Error::Refused(refusal)) => (refusal.code(), refusal.reason().to_string()),
+        other => panic!("a refusal, not {other:?}"),
+    };
+    let fields = "needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+    let bare = r#"{"id": "bare", "property": "p", "transition": "t", "invariant": "v", "job": "JOB", "tests": [], "controls": [], "reference": "r"}"#;
+    let appended = |record: &str| format!(r#"[["splice", ["records"], 3, 3, [{record}]]]"#);
+    for (edits, words) in [
+        (
+            r#"[["remove", ["records", 2, "id"]]]"#.to_owned(),
+            format!("malformed catalog record 2: {fields}"),
+        ),
+        (
+            r#"[["remove", ["records", 0, "reference"]]]"#.to_owned(),
+            format!("malformed catalog record 0 with id 'first': {fields}"),
+        ),
+        (
+            r#"[["set", ["records", 1, "tests"], "k::more"]]"#.to_owned(),
+            "malformed catalog record 1 with id 'second': tests must be a list of names".to_owned(),
+        ),
+        (
+            r#"[["set", ["records", 1, "tests"], ["k::cited", 7, "k::more"]]]"#.to_owned(),
+            "malformed catalog record 1 with id 'second': tests must be a list of names".to_owned(),
+        ),
+        (
+            r#"[["set", ["records", 0, "controls"], [{"test": "k::held"}]]]"#.to_owned(),
+            "malformed catalog record 0 with id 'first': controls must be a list of {test, violation}".to_owned(),
+        ),
+        (
+            r#"[["set", ["records", 2, "job"], ["loom"]]]"#.to_owned(),
+            "malformed catalog record 2 with id 'another-job': id, property, transition, invariant and job need text".to_owned(),
+        ),
+        (
+            appended(r#""no record""#),
+            format!("malformed catalog record 3: {fields}"),
+        ),
+        (
+            appended(&bare.replace("JOB", "search")),
+            "malformed catalog record 3 with id 'bare': needs a test or a control".to_owned(),
+        ),
+    ] {
+        let found = refusal(&small_catalog(&edits));
+        assert_eq!(found, (TOOL_FAILURE, words), "{edits}");
+    }
+    let fuzzed = small_catalog(&appended(&bare.replace("JOB", "fuzz")));
+    let sound = declare(&inventory, &registry, &small("catalog")).expect("the fixtures declare");
+    assert_eq!(declare(&inventory, &registry, &fuzzed), Ok(sound));
+    // A job that the sanitized entry's target alone names reaches the same rule.
+    let sanitized = applied(
+        &inventory,
+        &parsed(&Text::from(
+            r#"[["remove", ["ordinary", "core", "required", "core", "catalog"]],
+                ["set", ["asan", "required", "core", "catalog"], "workspace"]]"#,
+        )),
+    );
+    assert!(declare(&sanitized, &registry, &small("catalog")).is_ok());
+    let lacking = small_catalog(r#"[["remove", ["records", 0, "reference"]]]"#);
+    match declare(&sanitized, &registry, &lacking) {
+        Err(Error::Refused(refusal)) => assert_eq!(
+            (refusal.code(), refusal.reason().to_string()),
+            (
+                TOOL_FAILURE,
+                format!("malformed catalog record 0 with id 'first': {fields}")
+            )
+        ),
+        other => panic!("a refusal, not {other:?}"),
+    }
+    // A load passes the declaration's refusal on.
+    let files = Scratch::under(&scratch.0, "load");
+    let paths: Vec<PathBuf> = FILES
+        .iter()
+        .map(|kind| files.0.join(format!("{kind}.json")))
+        .collect();
+    let lacking = small_catalog(r#"[["remove", ["records", 2, "id"]]]"#);
+    for (path, value) in paths.iter().zip([&inventory, &small("registry"), &lacking]) {
+        write_new(path, json::line(value).as_bytes());
+    }
+    let loaded = load_inventory(&paths[0], &paths[1], &paths[2]);
+    let refused = (
+        TOOL_FAILURE,
+        format!("malformed catalog record 2: {fields}"),
+    );
+    match loaded {
+        Err(Error::Refused(refusal)) => {
+            assert_eq!((refusal.code(), refusal.reason().to_string()), refused);
+        }
+        other => panic!("a refusal, not {other:?}"),
+    }
+}
+
+/// `declare` treats the keys of a `records` map and the code points of a `records` string as
+/// records, so the first one fails the required-fields rule. A map or a string of zero items
+/// declares as an empty list does, and a declaration whose targets name no catalog job succeeds
+/// on a catalog it leaves unread.
+#[test]
+fn a_records_map_or_string_refuses_the_declaration_at_its_first_key_or_code_point() {
+    let scratch = Scratch::new("selector-inventory");
+    let whole = parsed(&Text::from(r#"{"base": "small", "edits": []}"#));
+    let registry = registry_of(&whole, &scratch);
+    let inventory = small("inventory");
+    let records = |records: &str| small_catalog(&format!(r#"[["set", ["records"], {records}]]"#));
+    let words = "malformed catalog record 0: needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+    for keyed in [r#"{"first": {"id": "first"}, "second": 2}"#, r#""é𝄞""#] {
+        match declare(&inventory, &registry, &records(keyed)) {
+            Err(Error::Refused(refusal)) => {
+                let found = (refusal.code(), refusal.reason().to_string());
+                assert_eq!(found, (TOOL_FAILURE, words.to_owned()), "{keyed}");
+            }
+            other => panic!("{keyed}: a refusal, not {other:?}"),
+        }
+    }
+    let listed = declare(&inventory, &registry, &records("[]")).expect("an empty list declares");
+    for empty in ["{}", r#""""#] {
+        let declared = declare(&inventory, &registry, &records(empty));
+        assert_eq!(declared.as_ref(), Ok(&listed), "{empty}");
+    }
+    let jobless = applied(
+        &inventory,
+        &parsed(&Text::from(
+            r#"[["remove", ["ordinary", "core", "required", "core", "catalog"]]]"#,
+        )),
+    );
+    let keyed = records(r#"{"first": 1}"#);
+    assert!(declare(&jobless, &registry, &keyed).is_ok());
+}
+
 #[test]
 fn a_load_returns_the_declaration_of_its_three_files() {
     assert_eq!(loads("declared"), 12);
@@ -978,6 +1175,8 @@ fn each_stated_row_names_one_of_the_stated_differences() {
         COUNT,
         SHAPE,
         NONMAP,
+        RECORD,
+        KEYED,
     ];
     let mut count = 0;
     for function in [
@@ -991,7 +1190,7 @@ fn each_stated_row_names_one_of_the_stated_differences() {
             count += 1;
         }
     }
-    assert_eq!(count, 65);
+    assert_eq!(count, 70);
 }
 
 /// The checkout's own inventory, registry and catalog load, so each lane's tool has a declared
@@ -1036,7 +1235,7 @@ fn the_checkout_s_inventory_registry_and_catalog_declare() {
 #[test]
 fn a_parse_that_the_allocator_refuses_is_a_fault_of_a_load() {
     use std::os::unix::fs::MetadataExt;
-    let small = |kind: &str| json::line(fixture(&format!("small {kind}")));
+    let small = |kind: &str| json::line(&small(kind));
     let zeros = vec!["0"; 400_000].join(",");
     let inventory = small("inventory");
     let texts = [

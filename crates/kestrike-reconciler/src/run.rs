@@ -156,6 +156,9 @@ where
     if let Err(error) = log.load() {
         return Exit::State(StateError::Io(error));
     }
+    if let Err(error) = log.unshared() {
+        return Exit::State(error);
+    }
     let exchange = match table() {
         Ok(exchange) => exchange,
         Err(error) => return Exit::Open(error),

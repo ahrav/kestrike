@@ -1139,6 +1139,10 @@ fn reads_below_the_slices_of_two_keys_of_one_image_fail_st1() {
 }
 
 #[path = "../src/scratch.rs"]
+#[allow(
+    dead_code,
+    reason = "this target makes its campaign directories under the target's own temporary directory with `own_dir` alone"
+)]
 mod scratch;
 
 fn campaign_dir(name: &str) -> std::path::PathBuf {

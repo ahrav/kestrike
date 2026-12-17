@@ -70,8 +70,9 @@ fn stopped(exit: &Value) -> bool {
 /// UTF-8 and `\r\n` and `\r` read as `\n`. `log_text` returns an empty string for missing paths
 /// and nonregular files.
 fn log_text(evidence: &Path, index: usize) -> Result<String, Fault> {
-    let path = named(evidence, &format!("control-{index}.txt"));
-    let Some(file) = opened(&path)? else {
+    let name = format!("control-{index}.txt");
+    let path = named(evidence, &name);
+    let Some(file) = opened(evidence, &name)? else {
         return Ok(String::new());
     };
     let status = file
@@ -135,7 +136,7 @@ pub fn control_runs(evidence: &Path, controls: &Value) -> Result<Vec<Value>, Fau
         diagnostics.push((key(test)?, member(control, "diagnostic")?));
     }
     let path = named(evidence, "controls.txt");
-    let Some(file) = opened(&path)? else {
+    let Some(file) = opened(evidence, "controls.txt")? else {
         return Ok(Vec::new());
     };
     let roster = String::from_utf8(read_open(file, &path, READ_LIMIT)?)

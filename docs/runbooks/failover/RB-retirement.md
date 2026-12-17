@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -571,7 +571,8 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   In every other case, and inside the bound until those reads exist, remove nothing, leave the request pending
   and escalate to `{escalation_owner}` with step 2's labels and the owner entry. On this tree no production
   binary issues the removal for any tenure: an owner's poll issues it only from an owner process whose duties
-  hold a `StandbyGate`, and that gate and `HostGate` have test-only constructors
+  hold a `StandbyGate`, and that gate and `HostGate` are constructed in test builds and, under the lab cfg
+  `kestrike_lab`, in a lab build, which no shipped binary is
   ([RB-activation](RB-activation.md)). A foreign attachment is detached with the command the activation change
   names; a host-local fault is repaired by the host's own procedure, which never removes, renames or edits an
   `authority-refused-*` file.

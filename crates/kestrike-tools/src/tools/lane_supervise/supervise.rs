@@ -1,3 +1,16 @@
+//! The run of the tool `lane-supervise`. `supervised` starts one command and polls it for up to
+//! `request.limit`. Where [`settled`] reads the limit, a recorded signal or a failed state reading,
+//! `supervised` clears the group through [`stopped`], and under `request.drain` it clears the group
+//! behind the command's exit through [`clear`]. It reaps the command behind its last signal. It
+//! exits 125 where the probe of the state reading fails, where a reading of the command's state
+//! fails, where a clearing or the wait behind it is incomplete, where another waiter or no wait
+//! reaps the command, and where it cuts the launch at its bound or on a failed wait for its start.
+//!
+//! Invariant: [`sent`] calls `kernel.signal(group, signal)` only where `kernel.held(pid)` has just
+//! answered `Held::Running` or `Held::Ended`: the leader is unreaped, so `pid` names its group.
+//! The caller of `supervised` is the command's only waiter, and `supervised` reaps it only behind
+//! its last signal.
+
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
@@ -41,9 +54,9 @@ const SLACK: Duration = Duration::from_secs(86_400);
 const SAID: Duration = Duration::from_secs(1);
 
 /// `READS` caps `waitid` attempts per state read.
-const READS: usize = 32;
+pub(crate) const READS: usize = 32;
 
-const PROBE: Duration = Duration::from_secs(10);
+pub const PROBE: Duration = Duration::from_secs(10);
 
 /// The calls a run makes for its child and its lines. The tool passes [`Kernel::REAL`], and a
 /// case replaces a call to script its answers.
@@ -93,7 +106,7 @@ fn pass(leader: u32) -> io::Result<bool> {
 ///
 /// `read` propagates non-`EINTR` errors and returns an error of kind `Interrupted` once
 /// [`READS`] calls in a row have returned `EINTR`.
-fn read(pid: u32) -> io::Result<Held> {
+pub(crate) fn read(pid: u32) -> io::Result<Held> {
     read_of(libc::P_PID, pid)
 }
 
@@ -115,7 +128,7 @@ fn read_of(kind: libc::idtype_t, id: libc::id_t) -> io::Result<Held> {
 
 /// `say` waits up to [`SAID`] for a worker thread to write `line` to standard error. A pause
 /// that fails ends the wait.
-fn say(line: String) {
+pub(crate) fn say(line: String) {
     let written = thread::Builder::new().spawn(move || {
         let _ = io::stderr().write_all(format!("{line}\n").as_bytes());
     });
@@ -151,11 +164,19 @@ fn admitted(limit: Duration) -> bool {
         .is_some()
 }
 
-fn by_signal(signal: i32) -> u8 {
-    u8::try_from(128 + signal).unwrap_or(UNREAD)
+/// `by_signal` returns the exit code for a command that `signal` ended: 128 plus the signal's
+/// number, or [`UNREAD`] if the sum falls outside `0..=255`.
+pub(crate) fn by_signal(signal: i32) -> u8 {
+    128_i32
+        .checked_add(signal)
+        .and_then(|code| u8::try_from(code).ok())
+        .unwrap_or(UNREAD)
 }
 
-fn code(status: ExitStatus) -> u8 {
+/// `code` returns the exit code for `status`: the command's own exit code when it lies in
+/// `0..=255`, [`by_signal`] for the signal that ended the command, and [`UNREAD`] for every other
+/// status.
+pub(crate) fn code(status: ExitStatus) -> u8 {
     match (status.code(), status.signal()) {
         (Some(code), _) => u8::try_from(code).unwrap_or(UNREAD),
         (None, Some(signal)) => by_signal(signal),
@@ -647,7 +668,7 @@ pub(super) struct Request<'a> {
 /// the pipe's read end, which reads without blocking. The caller registers the hook behind the
 /// one that calls `setsid`, so a reported ID leads its own process group. Both ends close at an
 /// `execve`.
-fn reporting(command: &mut Command) -> io::Result<File> {
+pub(crate) fn reporting(command: &mut Command) -> io::Result<File> {
     let mut ends = [0; 2];
     // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
     if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
@@ -672,17 +693,16 @@ fn reporting(command: &mut Command) -> io::Result<File> {
     Ok(read)
 }
 
-/// `pinned` reads the process ID that a launch reported and opens a process descriptor on it.
-/// It keeps the descriptor where a state reading through it answers for a child of this process,
-/// so the descriptor names the launch's child whatever process the ID names later. `None` covers
-/// a report that has not arrived, an ID the start has reaped, and a refused open or reading.
-fn pinned(mut report: &File) -> Option<OwnedFd> {
-    let mut id = [0; size_of::<libc::pid_t>()];
-    if report.read(&mut id).ok()? != id.len() {
-        return None;
+/// `id` retains the reported ID for retry when `process::pidfd` fails.
+pub(crate) fn pinned(mut report: &File, id: &mut Option<u32>) -> Option<OwnedFd> {
+    if id.is_none() {
+        let mut bytes = [0; size_of::<libc::pid_t>()];
+        if report.read(&mut bytes).ok()? != bytes.len() {
+            return None;
+        }
+        *id = Some(u32::try_from(libc::pid_t::from_ne_bytes(bytes)).ok()?);
     }
-    let pid = u32::try_from(libc::pid_t::from_ne_bytes(id)).ok()?;
-    let descriptor = process::pidfd(pid).ok()?;
+    let descriptor = process::pidfd((*id)?).ok()?;
     let through = libc::id_t::try_from(descriptor.as_raw_fd()).ok()?;
     match read_of(libc::P_PIDFD, through) {
         Ok(Held::Gone) | Err(_) => None,
@@ -760,10 +780,10 @@ fn launched(
     if let Err(error) = starter {
         return Launch::Failed(error);
     }
-    let mut pin = None;
+    let (mut id, mut pin) = (None, None);
     let interrupted = || interrupt.recorded().is_some();
     let waited = polled(request.launch, POLL, &interrupted, kernel.pause, || {
-        pin = pin.take().or_else(|| pinned(&report));
+        pin = pin.take().or_else(|| pinned(&report, &mut id));
         Ok(returned(&taken))
     });
     let signal = interrupt.recorded();
@@ -785,7 +805,7 @@ fn launched(
     }
     let mut killed = false;
     let handed_back = polled(REAP, POLL, &|| false, &unbroken(kernel), || {
-        pin = pin.take().or_else(|| pinned(&report));
+        pin = pin.take().or_else(|| pinned(&report, &mut id));
         if let Some(child) = pin.as_ref().filter(|_| !killed) {
             killed = process::killed_through(child).is_ok();
         }

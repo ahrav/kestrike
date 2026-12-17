@@ -560,15 +560,26 @@ pub(crate) fn release<'a>(
     custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
     control: &SimControl,
 ) -> Reserving {
-    release_from(custody, control, 1_000_000)
+    let mut at = None;
+    release_from(custody, || {
+        let next = match at {
+            None => 1_000_000,
+            Some(last) => {
+                control.tick(64);
+                last + 100
+            }
+        };
+        at = Some(next);
+        next
+    })
 }
 
-/// For `Custody::Owner`, [`release_from`] starts teardown at `start_us` and panics if blockers remain at the
-/// one-second deadline.
+/// For `Custody::Owner`, [`release_from`] closes the owner at the first reading of `now` and polls it at each later
+/// reading while blockers remain. If a reading reaches or exceeds the first poll reading plus 1_000_000 (saturating
+/// at `u64::MAX`), [`release_from`] panics before polling.
 pub(super) fn release_from<'a>(
     custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
-    control: &SimControl,
-    start_us: u64,
+    mut now: impl FnMut() -> u64,
 ) -> Reserving {
     match custody {
         Custody::Driver { disk, .. } => disk,
@@ -579,15 +590,12 @@ pub(super) fn release_from<'a>(
             disk
         }
         Custody::Owner(mut owner) => {
-            let mut at = start_us;
-            owner.close(at);
+            owner.close(now());
+            let mut first = None;
             while owner.blockers().is_some() {
-                assert!(
-                    at < start_us.saturating_add(1_000_000),
-                    "the owner's teardown never drained"
-                );
-                control.tick(64);
-                at += 100;
+                let at = now();
+                let bound = first.get_or_insert(at).saturating_add(1_000_000);
+                assert!(at < bound, "the owner's teardown never drained");
                 owner.poll(at);
             }
             owner

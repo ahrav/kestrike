@@ -115,8 +115,9 @@ impl Listing<'_> {
         system_preload(preload.as_deref().unwrap_or_default())?;
         let mut command = command(self.start, library_path, std::env::vars_os());
         command.arg0(self.loader).arg("--list").arg(self.executable);
+        let mut command = crate::sys::Passed::from(command);
         for pinned in self.passed {
-            pinned.pass(&mut command);
+            pinned.carry(&mut command);
         }
         let result = super::run::execute(command, Stderr::Capture, Some(deadline), context);
         listed(result, self.loader)

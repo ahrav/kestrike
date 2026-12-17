@@ -81,8 +81,8 @@ pub fn lane_evidence(
     job: &Text,
     profile_files: &[Text],
 ) -> Result<Vec<Text>, Fault> {
-    let qualified = declared_lanes(inventory, true)?.contains(&job);
-    let fuzz = declared_lanes(inventory, false)?.contains(&job);
+    let qualified = declared_lanes(inventory, true)?.contains(job);
+    let fuzz = declared_lanes(inventory, false)?.contains(job);
     let name = job.to_str().unwrap_or_default();
     let mut files: Vec<Text> = fixed(name, qualified, fuzz)
         .into_iter()

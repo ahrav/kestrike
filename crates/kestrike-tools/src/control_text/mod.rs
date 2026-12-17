@@ -12,7 +12,7 @@ mod reader;
 pub(crate) mod recorded_tests;
 mod roots;
 #[cfg(test)]
-mod roots_tests;
+pub(crate) mod roots_tests;
 mod walk;
 #[cfg(test)]
 mod walk_tests;

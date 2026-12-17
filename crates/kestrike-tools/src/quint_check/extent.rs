@@ -2,7 +2,7 @@
 //! Its cases are the typecheck, `safety` and one reach case per declared witness.
 //! Each directed run follows with its `-reached` twin, and one mutant per invariant comes last.
 
-use super::dispatch::Module;
+use super::dispatch::{Module, WitnessModel};
 use super::{Case, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
 
@@ -16,7 +16,10 @@ const BOUND: &str = "15";
 pub(super) const FAMILY: Family = Family {
     constants: &[("BOUND", BOUND)],
     module: &Module {
-        witness_model: Some("extent.qnt"),
+        witness_model: Some(WitnessModel {
+            file: "extent.qnt",
+            bare_names: false,
+        }),
         cases,
     },
     inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),

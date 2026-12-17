@@ -28,22 +28,26 @@
 //! case's declared deadline; a cut the child never reports is missing
 //! evidence and fails.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
 use std::net::Ipv4Addr;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use super::binder::{BindError, Binder, VFIO, mappings_path};
 use super::binder_tests::bind_eni;
 use super::fixture::{
-    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, INSTANCE, Journal, VOLUME, host_at,
-    neighbor_entry,
+    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, INSTANCE, Journal, VOLUME, euid,
+    host_at, neighbor_entry, temp_base,
 };
 use super::host::Kernel;
 use super::mappings::{Mappings, MappingsError};
+use super::prepare_state_dir;
 use super::record_step::{RecordStep, SCRIPT, Script};
 use crate::exact_child::{self, ExactChild, Outcome};
+use crate::scratch::{HOME_BASE, checked, own_dir};
 
 /// The child test's own ID, which the parent runs by exact name.
 const CHILD: &str = "bind::cut_tests::the_binder_child_runs_its_action_to_its_cut";
@@ -807,7 +811,6 @@ impl Episode {
     /// assumptions, the surviving state with the record's raw bytes, the
     /// fresh release's result, and every child's journal.
     fn log(&self, cut: &Cut, survivor: &str, record: Option<&[u8]>, release: &str) {
-        let path = std::env::temp_dir().join(format!("bind-cuts-{}.log", std::process::id()));
         let hex: String = record.map_or_else(
             || "-".to_owned(),
             |bytes| bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
@@ -824,14 +827,21 @@ impl Episode {
                 entry += &format!("    {line}\n");
             }
         }
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap()
-            .write_all(entry.as_bytes())
-            .unwrap();
+        let mut log = case_log();
+        log.write_all(entry.as_bytes()).unwrap();
     }
+}
+
+fn case_log() -> &'static File {
+    static LOG: OnceLock<File> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let dir = own_dir(&temp_base(), "bind-cuts", 0o700);
+        OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(dir.join("cases.log"))
+            .unwrap()
+    })
 }
 
 fn runs(entries: &[Entry]) -> Vec<&str> {
@@ -1012,6 +1022,96 @@ fn a_cut_child_left_running_exits_once_its_lifetime_expires() {
     assert!(
         matches!(&outcome, Outcome::Failed { status, .. } if status.code() == Some(STRAYED)),
         "the child left running exits {STRAYED} by itself: {outcome:?}"
+    );
+}
+
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A child whose temporary directory another account can write logs its
+/// case under the home fallback. The refused directory keeps its pinned
+/// modification time and an empty listing. The fallback holds one directory
+/// of the child's own at mode `0o700`, whose one entry is the regular file
+/// that holds the case's line.
+#[test]
+fn a_case_log_lies_under_the_checked_base_where_the_temporary_directory_is_refused() {
+    const ID: &str = "bind::cut_tests::a_case_log_lies_under_the_checked_base_where_the_temporary_directory_is_refused";
+    let cut = cut_named("bind/record-create");
+    if exact_child::is_child(ID) {
+        exact_child::report(&exact_child::entered(ID));
+        Episode::new().log(cut, "logged-survivor", None, "logged-release");
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let private = home.join(HOME_BASE);
+    prepare_state_dir(&private, euid()).expect("premise: the home fallback is private");
+    let private = checked(&private, euid()).expect("premise: the home fallback passes the check");
+    let root = Removed(own_dir(&private, "cut-log", 0o700));
+    let [open, stand_in] = ["open", "home"].map(|name| {
+        let dir = root.0.join(name);
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        dir
+    });
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(
+        checked(&open, euid()),
+        Err(open.clone()),
+        "premise: the child's temporary directory is refused"
+    );
+    // Pinning `open`'s modification time detects an entry the child creates
+    // and then removes.
+    let pinned = UNIX_EPOCH + Duration::from_secs(86_400);
+    let held = File::open(&open).unwrap();
+    held.set_modified(pinned)
+        .expect("premise: the case sets its directory's time");
+    let env = [
+        ("TMPDIR", open.to_str().unwrap()),
+        ("HOME", stand_in.to_str().unwrap()),
+    ];
+    let outcome = ExactChild::spawn(ID, &env)
+        .unwrap()
+        .finish(Instant::now() + DEADLINE);
+    assert!(exact_child::credited(ID, &outcome), "{outcome:?}");
+    assert_eq!(
+        held.metadata().unwrap().modified().unwrap(),
+        pinned,
+        "an entry was made in the refused temporary directory"
+    );
+    assert_eq!(fs::read_dir(&open).unwrap().count(), 0);
+    let entries = |dir: &Path| -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    };
+    let made = entries(&stand_in.join(HOME_BASE));
+    let [dir] = made.as_slice() else {
+        panic!("the fallback holds the log's directory alone: {made:?}");
+    };
+    let meta = fs::symlink_metadata(dir).unwrap();
+    assert!(
+        meta.is_dir() && (meta.uid(), meta.mode() & 0o7777) == (euid(), 0o700),
+        "{dir:?} is a directory of the child's own at mode 0o700: {meta:?}"
+    );
+    let held = entries(dir);
+    let [log] = held.as_slice() else {
+        panic!("the log's directory holds the log alone: {held:?}");
+    };
+    assert!(
+        fs::symlink_metadata(log).unwrap().is_file(),
+        "{log:?} is a regular file"
+    );
+    let text = fs::read_to_string(log).unwrap();
+    assert!(
+        text.starts_with("cut=bind/record-create kill=SIGKILL ")
+            && text.ends_with(" survivor=logged-survivor record=- release=logged-release\n")
+            && text.lines().count() == 1,
+        "the log holds the child's one case: {text:?}"
     );
 }
 

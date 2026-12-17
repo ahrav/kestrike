@@ -4198,7 +4198,12 @@ fn a_successor_whose_two_cells_name_two_runs_or_cycles_is_refused_from_either_ce
         session: None,
         ..opening(Opened::Refused, old)
     };
-    for (former, own) in [(&former, &own), (&blank, &blank), (&former, &blank)] {
+    for (former, own) in [
+        (&former, &own),
+        (&blank, &blank),
+        (&former, &blank),
+        (&blank, &own),
+    ] {
         let held = (former.lines.len(), own.lines.len());
         assert_eq!(histories((&before, former), (&after, own)), named);
         assert_eq!(

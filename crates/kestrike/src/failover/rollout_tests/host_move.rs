@@ -1,6 +1,9 @@
 //! [`Gate::host_moves`] tracks moves outside the gate that the gate accepts through [`Command::HostMove`].
 
+use super::complete::removal;
 use super::gate::{admitted_pairs, tick};
+use super::handed::canary_alone;
+use super::handover::canary_on_basic;
 use super::rules::{gate_with, handoff, logged, retried};
 use super::*;
 
@@ -13,8 +16,25 @@ fn ownerless() -> World {
 }
 
 fn moves(gate: &Gate) -> Vec<(u64, Option<u64>)> {
+    (evidence(gate).into_iter())
+        .map(|(host, read_us, _)| (host, read_us))
+        .collect()
+}
+
+/// Each standing move's host, stamp and `current` flag. A move reads `current` only beside a stamp.
+fn evidence(gate: &Gate) -> Vec<(u64, Option<u64>, bool)> {
     (gate.host_moves())
-        .map(|held| (held.host.get(), held.read_us))
+        .map(|held| {
+            assert!(!held.current || held.read_us.is_some(), "{held:?}");
+            assert!(held.refusal.is_none() || held.current, "{held:?}");
+            (held.host.get(), held.read_us, held.current)
+        })
+        .collect()
+}
+
+fn starts(gate: &Gate) -> Vec<(u64, bool, Option<Reason>)> {
+    (gate.host_moves())
+        .map(|held| (held.host.get(), held.current, held.refusal))
         .collect()
 }
 
@@ -104,25 +124,41 @@ fn a_host_move_is_refused_and_a_standing_move_keeps_its_stamp_on_a_view_without_
         unseen.decisions,
         [Decision::Refused(inventory), Decision::Refused(owns)]
     );
-    assert_eq!(moves(&gate), []);
+    assert_eq!(evidence(&gate), []);
     world.later(1);
     world.inputs.inventory = true;
     let recorded = tick(&mut gate, &mut world, vec![host_move(4), host_move(3)]);
     assert_eq!(recorded.decisions, [Decision::Accepted, Decision::Accepted]);
-    assert_eq!(moves(&gate), [(3, Some(1_001)), (4, Some(1_001))]);
-    world.later(1);
+    let both = [(3, Some(1_001), true), (4, Some(1_001), true)];
+    let neither = [(3, Some(1_001), false), (4, Some(1_001), false)];
+    assert_eq!(evidence(&gate), both);
+    assert_eq!(starts(&gate), [(3, true, None), (4, true, None)]);
     world.inputs.inventory = false;
     let repeated = tick(&mut gate, &mut world, vec![host_move(4)]);
     assert_eq!(repeated.decisions, [Decision::Accepted]);
-    assert_eq!(moves(&gate), [(3, Some(1_001)), (4, Some(1_001))]);
+    assert_eq!(world.now_us, 1_001);
+    assert_eq!(evidence(&gate), neither);
+    world.inputs.inventory = true;
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(evidence(&gate), both);
+    gate.unobserved(world.now_us);
+    assert_eq!(evidence(&gate), neither);
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(evidence(&gate), both);
     world.later(1);
+    world.inputs.inventory = false;
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(evidence(&gate), neither);
+    world.later(1);
+    gate.unobserved(world.now_us);
+    assert_eq!(evidence(&gate), neither);
     world.put(shard_record(2, 4, Some(2)));
     tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(moves(&gate), [(3, Some(1_001)), (4, None)]);
+    assert_eq!(evidence(&gate), [(3, Some(1_001), false), (4, None, false)]);
     world.later(1);
     world.inputs.inventory = true;
     tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(moves(&gate), [(3, Some(1_004)), (4, None)]);
+    assert_eq!(evidence(&gate), [(3, Some(1_004), true), (4, None, false)]);
 }
 
 #[test]
@@ -155,7 +191,7 @@ fn a_host_move_is_refused_while_a_restored_action_holds_its_host() {
     assert_eq!(row.host, host(4));
     let mut world = ownerless();
     let mut gate = Gate::new(bounds());
-    gate.rebuild([row], [], world.now_us).unwrap();
+    gate.rebuild([row], [], [], None, world.now_us).unwrap();
     let held = tick(&mut gate, &mut world, vec![host_move(4)]);
     assert_eq!(held.decisions, [Decision::Refused(Reason::Busy)]);
     assert_eq!(moves(&gate), []);
@@ -458,7 +494,7 @@ fn a_retry_waits_busy_while_its_host_or_its_transfer_s_target_stands_under_a_mov
     assert_eq!(admitted_pairs(&started), [(3, 3)]);
     world.entry(3).exit = exit(started.admitted[0].id, resumed());
     let listed = [(host(3), first(3))];
-    assert_eq!(gate.rebuild([], listed, world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([], listed, [], None, world.now_us), Ok(()));
     world.later(1);
     let resumed_in_place = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(resumed_in_place.reason, Some(Reason::Resumed));
@@ -477,7 +513,7 @@ fn a_retry_waits_busy_while_its_host_or_its_transfer_s_target_stands_under_a_mov
     assert_eq!(admitted_pairs(&handed), [(1, 5)]);
     world.entry(5).exit = exit(handed.admitted[0].id, resumed());
     let listed = [(host(4), first(4))];
-    assert_eq!(gate.rebuild([], listed, world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([], listed, [], None, world.now_us), Ok(()));
     world.later(1);
     let resumed_in_place = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(resumed_in_place.reason, Some(Reason::Resumed));
@@ -493,13 +529,18 @@ fn a_retry_waits_busy_while_its_host_or_its_transfer_s_target_stands_under_a_mov
 #[test]
 fn a_host_move_waits_out_the_rebuild_the_zone_holds_a_standing_halt_input_and_a_latched_halt() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 6] = [
+    let cases: [(&str, Spoil, Reason); 7] = [
         (
             "warm-up",
             |world| world.inputs.warming = true,
             Reason::Rebuilding,
         ),
         ("store", |world| world.inputs.store = false, Reason::Store),
+        (
+            "the store alarm",
+            |world| world.inputs.store_alarm = true,
+            Reason::StoreRegression,
+        ),
         (
             "listings",
             |world| world.inputs.control_plane = false,
@@ -526,12 +567,13 @@ fn a_host_move_waits_out_the_rebuild_the_zone_holds_a_standing_halt_input_and_a_
         spoil(&mut world);
         let outcome = tick(&mut gate, &mut world, vec![host_move(4)]);
         assert_eq!(outcome.decisions, [Decision::Refused(reason)], "{name}");
-        assert_eq!(moves(&gate), [], "{name}");
+        assert_eq!(evidence(&gate), [], "{name}");
+        assert_eq!(gate.flight(&world.observation()).hosts, [], "{name}");
         let mut clear = ownerless();
         clear.now_us = world.now_us + 1;
         let outcome = tick(&mut gate, &mut clear, vec![host_move(4)]);
         assert_eq!(outcome.decisions, [Decision::Accepted], "{name}");
-        assert_eq!(moves(&gate), [(4, Some(1_001))], "{name}");
+        assert_eq!(evidence(&gate), [(4, Some(1_001), true)], "{name}");
     }
     let mut world = ownerless();
     let mut unrebuilt = Gate::new(bounds());
@@ -544,7 +586,7 @@ fn a_host_move_waits_out_the_rebuild_the_zone_holds_a_standing_halt_input_and_a_
     assert_eq!(moves(&unrebuilt), []);
     let row = logged(&world, 3, 1);
     let mut halted = Gate::new(bounds());
-    halted.rebuild([row], [], world.now_us).unwrap();
+    halted.rebuild([row], [], [], None, world.now_us).unwrap();
     world.later(10_001);
     let latched = tick(&mut halted, &mut world, Vec::new());
     assert_eq!(
@@ -649,25 +691,145 @@ fn a_tick_stamps_a_standing_move_only_when_its_store_reads_are_whole() {
     let mut world = ownerless();
     let mut gate = gate();
     tick(&mut gate, &mut world, vec![host_move(4)]);
-    assert_eq!(moves(&gate), [(4, Some(1_000))]);
+    assert_eq!(evidence(&gate), [(4, Some(1_000), true)]);
+    assert_eq!(starts(&gate), [(4, true, None)]);
     world.later(5);
     tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(moves(&gate), [(4, Some(1_005))]);
+    assert_eq!(evidence(&gate), [(4, Some(1_005), true)]);
+    assert_eq!(starts(&gate), [(4, true, None)]);
     world.later(5);
     world.inputs.store = false;
     world.unread.push(shard(2));
     let partial = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(partial.reason, Some(Reason::Store));
-    assert_eq!(moves(&gate), [(4, Some(1_005))]);
+    assert_eq!(evidence(&gate), [(4, Some(1_005), false)]);
     world.later(5);
     let unobserved = gate.unobserved(world.now_us);
     assert_eq!(unobserved.reason, Some(Reason::Store));
-    assert_eq!(moves(&gate), [(4, Some(1_005))]);
+    assert_eq!(evidence(&gate), [(4, Some(1_005), false)]);
     world.later(5);
     world.inputs.store = true;
     world.unread.clear();
     tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(moves(&gate), [(4, Some(1_020))]);
+    assert_eq!(evidence(&gate), [(4, Some(1_020), true)]);
+}
+
+/// The test holds `now_us` at `1_000` to isolate changes in `current`: `read_us` cannot tell two ticks at one
+/// time apart. Incomplete evidence clears `current` even when `read_us` equals `now_us`, also on a tick whose
+/// repeated `HostMove` answers `Accepted`, and a whole tick at that time sets `current` again.
+#[test]
+fn a_tick_short_of_whole_evidence_at_the_stamp_s_own_time_clears_current_under_a_repeated_host_move()
+ {
+    type Spoil = fn(&mut Gate, &mut World) -> Vec<Decision>;
+    let cases: [(&str, Spoil, &[Decision]); 4] = [
+        (
+            "no inventory",
+            |gate, world| {
+                world.inputs.inventory = false;
+                tick(gate, world, vec![host_move(4)]).decisions
+            },
+            &[Decision::Accepted],
+        ),
+        (
+            "an unread record",
+            |gate, world| {
+                world.inputs.store = false;
+                world.unread.push(shard(2));
+                tick(gate, world, vec![host_move(4)]).decisions
+            },
+            &[Decision::Accepted],
+        ),
+        (
+            "the store alarm",
+            |gate, world| {
+                world.inputs.store_alarm = true;
+                tick(gate, world, vec![host_move(4)]).decisions
+            },
+            &[Decision::Accepted],
+        ),
+        (
+            "no observation",
+            |gate, world| gate.unobserved(world.now_us).decisions,
+            &[],
+        ),
+    ];
+    for (name, spoil, decisions) in cases {
+        let mut world = ownerless();
+        let mut gate = gate();
+        let recorded = tick(&mut gate, &mut world, vec![host_move(4)]);
+        assert_eq!(recorded.decisions, [Decision::Accepted], "{name}");
+        assert_eq!(evidence(&gate), [(4, Some(1_000), true)], "{name}");
+        let whole = world.clone();
+        let repeated = spoil(&mut gate, &mut world);
+        assert_eq!(repeated, decisions, "{name}");
+        assert_eq!(world.now_us, 1_000, "{name}");
+        assert_eq!(evidence(&gate), [(4, Some(1_000), false)], "{name}");
+        let mut world = whole;
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(evidence(&gate), [(4, Some(1_000), true)], "{name}");
+    }
+}
+
+/// A tick with `store_alarm` set keeps `read_us` at the earlier tick's time and sets `current` false. An idle
+/// gate stays idle; a gate with an installed wave latches `StoreRegression`.
+/// The next tick with the alarm clear stamps its own time.
+#[test]
+fn a_tick_with_the_store_alarm_stamps_no_move() {
+    for engaged in [false, true] {
+        let mut world = ownerless();
+        let mut gate = gate_with(2, 2);
+        let mut commands = vec![host_move(4)];
+        if engaged {
+            let wave = Release {
+                colors: vec![B, A],
+                ..release(1, NEW)
+            };
+            commands.push(start(B, wave));
+        }
+        let recorded = tick(&mut gate, &mut world, commands);
+        assert_eq!(recorded.decisions[0], Decision::Accepted, "{engaged}");
+        assert_eq!(evidence(&gate), [(4, Some(1_000), true)], "{engaged}");
+        world.later(5);
+        world.inputs.store_alarm = true;
+        let alarmed = tick(&mut gate, &mut world, Vec::new());
+        let halt = engaged.then_some(Reason::StoreRegression);
+        assert_eq!(gate.halt(), halt, "{engaged}");
+        assert_eq!(alarmed.admitted, [], "{engaged}");
+        assert_eq!(evidence(&gate), [(4, Some(1_000), false)], "{engaged}");
+        world.later(5);
+        world.inputs.store_alarm = false;
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(evidence(&gate), [(4, Some(1_010), true)], "{engaged}");
+    }
+}
+
+/// `Gate::deliverable` reads `inputs.store_alarm` from the observation supplied at delivery time. The alarm rises
+/// after the gate's last tick, so `gate.halt()` stays `None`.
+#[test]
+fn a_delivery_on_a_view_no_tick_read_is_refused_for_the_store_alarm_beside_a_standing_move() {
+    let mut world = ownerless();
+    world.records.remove(&shard(5));
+    let mut gate = gate_with(2, 2);
+    let command = handoff(&world, 1, 7);
+    let recorded = tick(&mut gate, &mut world, vec![host_move(4), command]);
+    assert!(
+        matches!(
+            recorded.decisions[..],
+            [Decision::Accepted, Decision::Admitted(_)]
+        ),
+        "{:?}",
+        recorded.decisions
+    );
+    let transfer = recorded.admitted[0].id;
+    assert_eq!(evidence(&gate), [(4, Some(1_000), true)]);
+    assert!(world.inputs.inventory);
+    assert_eq!(gate.deliverable(transfer, &world.observation()), Ok(()));
+    world.inputs.store_alarm = true;
+    let alarmed = gate.deliverable(transfer, &world.observation());
+    assert_eq!(alarmed, Err(Reason::StoreRegression));
+    assert_eq!(gate.halt(), None);
+    world.inputs.store_alarm = false;
+    assert_eq!(gate.deliverable(transfer, &world.observation()), Ok(()));
 }
 
 /// Host 4 takes over shard 2 beside its standing move. The move lapses and stands: the host stays in the flight
@@ -813,7 +975,7 @@ fn a_rebuild_that_restores_a_row_or_a_move_lapses_each_move_the_gate_held_and_ho
         tick(&mut gate, &mut world, vec![host_move(3), host_move(4)]);
         assert_eq!(moves(&gate), [(3, stamp), (4, stamp)], "{name}");
         assert_eq!(
-            gate.rebuild(log.clone(), [], world.now_us),
+            gate.rebuild(log.clone(), [], [], None, world.now_us),
             Ok(()),
             "{name}"
         );
@@ -822,7 +984,7 @@ fn a_rebuild_that_restores_a_row_or_a_move_lapses_each_move_the_gate_held_and_ho
         assert_eq!(again.decisions, [Decision::Accepted; 2], "{name}");
         assert_eq!(moves(&gate), left, "{name}");
         assert_eq!(
-            gate.rebuild(log.clone(), [], world.now_us),
+            gate.rebuild(log.clone(), [], [], None, world.now_us),
             Ok(()),
             "{name}"
         );
@@ -832,7 +994,10 @@ fn a_rebuild_that_restores_a_row_or_a_move_lapses_each_move_the_gate_held_and_ho
     for moved in [transfer.host.get(), 4] {
         let mut gate = gate_with(2, 2);
         let listed = [(host(moved), first(moved))];
-        assert_eq!(gate.rebuild([transfer], listed, world.now_us), Ok(()));
+        assert_eq!(
+            gate.rebuild([transfer], listed, [], None, world.now_us),
+            Ok(())
+        );
         let view = world.observation();
         assert_eq!(
             gate.deliverable(transfer.id, &view),
@@ -844,12 +1009,12 @@ fn a_rebuild_that_restores_a_row_or_a_move_lapses_each_move_the_gate_held_and_ho
         assert_eq!(gate.deliverable(transfer.id, &view), Ok(()), "{moved}");
     }
     let mut gate = gate_with(2, 2);
-    assert_eq!(gate.rebuild([restart], [], world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([restart], [], [], None, world.now_us), Ok(()));
     let beside = tick(&mut gate, &mut world, vec![host_move(4)]);
     assert_eq!(beside.decisions, [Decision::Accepted]);
     let stamped = [(4, Some(world.now_us))];
     assert_eq!(moves(&gate), stamped);
-    assert_eq!(gate.rebuild([restart], [], world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([restart], [], [], None, world.now_us), Ok(()));
     assert_eq!(moves(&gate), stamped);
 }
 
@@ -863,7 +1028,7 @@ fn a_rebuild_that_restores_another_move_lapses_the_move_the_gate_held() {
     assert_eq!(moves(&gate), [(4, Some(1_000))]);
     assert_eq!(world.records[&shard(5)].owner, host(1));
     assert_eq!(
-        gate.rebuild([], [(host(1), first(1))], world.now_us),
+        gate.rebuild([], [(host(1), first(1))], [], None, world.now_us),
         Ok(())
     );
     assert_eq!(moves(&gate), [(1, None), (4, None)]);
@@ -893,7 +1058,10 @@ fn a_rebuilt_gate_holds_the_controller_s_standing_moves_before_it_decides_a_comm
     let waiting = tick(&mut gate, &mut world, vec![host_moved(4), command]);
     let rebuilding = Decision::Refused(Reason::Rebuilding);
     assert_eq!(waiting.decisions, [rebuilding, rebuilding]);
-    assert_eq!(gate.rebuild([], logged.clone(), world.now_us), Ok(()));
+    assert_eq!(
+        gate.rebuild([], logged.clone(), [], None, world.now_us),
+        Ok(())
+    );
     assert_eq!(moves(&gate), [(4, None)]);
     world.later(1);
     let command = handoff(&world, 5, 8);
@@ -902,7 +1070,7 @@ fn a_rebuilt_gate_holds_the_controller_s_standing_moves_before_it_decides_a_comm
     assert_eq!(refused.admitted, []);
     assert_eq!(gate.flight(&world.observation()).hosts, [host(4)]);
     assert_eq!(moves(&gate), [(4, None)]);
-    assert_eq!(gate.rebuild([], logged, world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([], logged, [], None, world.now_us), Ok(()));
     world.later(1);
     let command = handoff(&world, 5, 9);
     let ended = tick(&mut gate, &mut world, vec![host_moved(4), command]);
@@ -925,16 +1093,16 @@ fn a_rebuild_refuses_conflicting_moves_and_restores_each_listed_move_once() {
     let mut gate = gate_with(2, 2);
     let (a, b) = (first(4), MoveId::new([9; 16]));
     tick(&mut gate, &mut world, vec![host_move(4)]);
-    assert_eq!(moves(&gate), [(4, Some(1_000))]);
+    assert_eq!(evidence(&gate), [(4, Some(1_000), true)]);
     let now_us = world.now_us;
     let twice = [(host(3), a), (host(3), b)];
     assert_eq!(
-        gate.rebuild([], twice, now_us),
+        gate.rebuild([], twice, [], None, now_us),
         Err(RebuildError::Move(host(3)))
     );
     let other = [(host(4), b)];
     assert_eq!(
-        gate.rebuild([], other, now_us),
+        gate.rebuild([], other, [], None, now_us),
         Err(RebuildError::Move(host(4)))
     );
     assert_eq!(moves(&gate), [(4, None)]);
@@ -945,21 +1113,21 @@ fn a_rebuild_refuses_conflicting_moves_and_restores_each_listed_move_once() {
     assert_eq!(moves(&gate), [(4, None)]);
     let now_us = world.now_us;
     let listed = [(host(4), a), (host(3), b), (host(3), b)];
-    assert_eq!(gate.rebuild([], [(host(4), a)], now_us), Ok(()));
-    assert_eq!(moves(&gate), [(4, Some(1_000))]);
-    assert_eq!(gate.rebuild([], listed, now_us), Ok(()));
+    assert_eq!(gate.rebuild([], [(host(4), a)], [], None, now_us), Ok(()));
+    assert_eq!(evidence(&gate), [(4, Some(1_000), false)]);
+    assert_eq!(gate.rebuild([], listed, [], None, now_us), Ok(()));
     assert_eq!(moves(&gate), [(3, None), (4, None)]);
     world.later(1);
     let ended = tick(&mut gate, &mut world, vec![host_moved_as(3, b)]);
     assert_eq!(ended.decisions, [Decision::Accepted]);
-    assert_eq!(gate.rebuild([], listed, world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([], listed, [], None, world.now_us), Ok(()));
     assert_eq!(moves(&gate), [(4, None)]);
     let later = MoveId::new([10; 16]);
     world.later(1);
     let commands = vec![host_move_as(3, later), host_moved_as(3, later)];
     let again = tick(&mut gate, &mut world, commands);
     assert_eq!(again.decisions, [Decision::Accepted; 2]);
-    assert_eq!(gate.rebuild([], listed, world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([], listed, [], None, world.now_us), Ok(()));
     assert_eq!(moves(&gate), [(4, None)]);
     let newer = MoveId::new([11; 16]);
     for rows in [
@@ -967,16 +1135,19 @@ fn a_rebuild_refuses_conflicting_moves_and_restores_each_listed_move_once() {
         [(host(3), newer), (host(3), later)],
     ] {
         assert_eq!(
-            gate.rebuild([], rows, world.now_us),
+            gate.rebuild([], rows, [], None, world.now_us),
             Err(RebuildError::Move(host(3)))
         );
         assert_eq!(moves(&gate), [(4, None)]);
     }
-    assert_eq!(gate.rebuild([], [(host(3), newer)], world.now_us), Ok(()));
+    assert_eq!(
+        gate.rebuild([], [(host(3), newer)], [], None, world.now_us),
+        Ok(())
+    );
     assert_eq!(moves(&gate), [(3, None), (4, None)]);
     let long = (0..=crate::failover::zone_loop::directory::MAX_HOSTS).map(|_| (host(4), a));
     assert_eq!(
-        gate.rebuild([], long, world.now_us),
+        gate.rebuild([], long, [], None, world.now_us),
         Err(RebuildError::Length)
     );
 }
@@ -1002,14 +1173,14 @@ fn a_gate_at_its_bound_of_moved_hosts_refuses_a_further_host_and_passes_a_host_w
     world.hosts.insert(host(4), left);
     let far = |at: usize| (host(1_000 + at as u64), first(1));
     let filled = || (1..MAX_HOSTS).map(far);
-    assert_eq!(gate.rebuild([], filled(), world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([], filled(), [], None, world.now_us), Ok(()));
     assert_eq!(gate.host_moves().count(), MAX_HOSTS - 1);
     assert_eq!(
-        gate.rebuild([], [far(MAX_HOSTS)], world.now_us),
+        gate.rebuild([], [far(MAX_HOSTS)], [], None, world.now_us),
         Err(RebuildError::Length)
     );
     assert_eq!(gate.host_moves().count(), MAX_HOSTS - 1);
-    assert_eq!(gate.rebuild([], filled(), world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([], filled(), [], None, world.now_us), Ok(()));
     world.later(1);
     let next = MoveId::new([9; 16]);
     let commands = vec![host_move(3), host_move_as(4, next), host_move(4)];
@@ -1024,7 +1195,7 @@ fn a_gate_at_its_bound_of_moved_hosts_refuses_a_further_host_and_passes_a_host_w
     );
     assert_eq!(gate.host_moves().count(), MAX_HOSTS - 1);
     let both = filled().chain([(host(4), next)]);
-    assert_eq!(gate.rebuild([], both, world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([], both, [], None, world.now_us), Ok(()));
     assert_eq!(gate.host_moves().count(), MAX_HOSTS);
     world.later(1);
     let still = tick(&mut gate, &mut world, vec![host_move(3)]);
@@ -1034,7 +1205,7 @@ fn a_gate_at_its_bound_of_moved_hosts_refuses_a_further_host_and_passes_a_host_w
     let ended = tick(&mut gate, &mut world, vec![host_move(4), host_moved(4)]);
     assert_eq!(ended.decisions, [Decision::Accepted; 2]);
     let short = (2..MAX_HOSTS).map(far).chain([(host(4), next)]);
-    assert_eq!(gate.rebuild([], short, world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([], short, [], None, world.now_us), Ok(()));
     assert_eq!(gate.host_moves().count(), MAX_HOSTS - 1);
     world.later(1);
     let room = tick(&mut gate, &mut world, vec![host_move(3)]);
@@ -1094,7 +1265,7 @@ fn a_rebuild_that_restores_a_row_its_released_retry_replaced_keeps_the_move_of_i
     let (mut world, parent, retry) = retried();
     assert_eq!((parent.host, retry.host), (host(1), host(1)));
     let mut gate = gate_with(2, 2);
-    gate.rebuild([retry], [], world.now_us).unwrap();
+    gate.rebuild([retry], [], [], None, world.now_us).unwrap();
     world.records.remove(&shard(1));
     world.records.remove(&shard(5));
     world.later(1);
@@ -1102,7 +1273,7 @@ fn a_rebuild_that_restores_a_row_its_released_retry_replaced_keeps_the_move_of_i
     let recorded = tick(&mut gate, &mut world, commands);
     assert_eq!(recorded.decisions, [Decision::Accepted, Decision::Accepted]);
     assert_eq!(moves(&gate), [(1, Some(world.now_us))]);
-    assert_eq!(gate.rebuild([parent], [], world.now_us), Ok(()));
+    assert_eq!(gate.rebuild([parent], [], [], None, world.now_us), Ok(()));
     assert_eq!(gate.unreleased().count(), 0);
     assert_eq!(moves(&gate), [(1, Some(world.now_us))]);
     world.later(1);
@@ -1111,4 +1282,469 @@ fn a_rebuild_that_restores_a_row_its_released_retry_replaced_keeps_the_move_of_i
     let refused = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(refused.decisions, [Decision::Refused(Reason::HostMove)]);
     assert_eq!(refused.admitted, []);
+}
+
+/// The owner and standby reports limit the gate's `Inventory` checks to the volumes of the remaining shards.
+fn omit_fifth(world: &mut World) {
+    world.inputs.inventory = false;
+    world.omitted = vec![shard(5)];
+    world.unreported = vec![shard(5)];
+    world.unlisted = vec![shard(5)];
+}
+
+/// Host 1 owns shard 5. Its standby, host 4, is in flight on a restored move. The handoff of shard 1 from
+/// host 1 to host 3 would put host 1 in flight beside host 4.
+/// `check_in_place` returns `Store` when the partial view leaves the host pair unresolved.
+/// The view that lists shard 5 returns `StandbyInFlight`.
+/// The partial view admits the handoff once `HostMoved` ends the move.
+#[test]
+fn a_handoff_beside_a_restored_move_is_refused_store_on_a_view_that_omits_a_pair() {
+    let mut world = ownerless();
+    let hidden = world.records[&shard(5)];
+    assert_eq!((hidden.owner, hidden.standby), (host(1), Some(host(4))));
+    let moved = world.records[&shard(1)];
+    assert_eq!((moved.owner, moved.standby), (host(1), Some(host(3))));
+    omit_fifth(&mut world);
+    let mut gate = gate_with(2, 1);
+    let listed = [(host(4), first(4))];
+    assert_eq!(gate.rebuild([], listed, [], None, world.now_us), Ok(()));
+    let command = handoff(&world, 1, 7);
+    let refused = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(refused.decisions, [Decision::Refused(Reason::Store)]);
+    assert_eq!(refused.admitted, []);
+    assert_eq!(gate.unreleased().count(), 0);
+    assert_eq!(gate.flight(&world.observation()).hosts, [host(4)]);
+    world.later(1);
+    world.inputs.inventory = true;
+    world.omitted.clear();
+    world.unreported.clear();
+    world.unlisted.clear();
+    let command = handoff(&world, 1, 8);
+    let paired = tick(&mut gate, &mut world, vec![command]);
+    let partner = Decision::Refused(Reason::StandbyInFlight);
+    assert_eq!(paired.decisions, [partner]);
+    assert_eq!(gate.unreleased().count(), 0);
+    world.later(1);
+    omit_fifth(&mut world);
+    let command = handoff(&world, 1, 9);
+    let ended = tick(&mut gate, &mut world, vec![host_moved(4), command]);
+    assert!(
+        matches!(
+            ended.decisions[..],
+            [Decision::Accepted, Decision::Admitted(_)]
+        ),
+        "{:?}",
+        ended.decisions
+    );
+    assert_eq!(admitted_pairs(&ended), [(1, 1)]);
+}
+
+/// Host 3's restart passes every pair check during host 4's restored move. While `inputs.inventory` is false
+/// the wave candidate holds the zone `Held` with `Store`, `deliverable` returns `Store` for the admitted
+/// restart, and its retry holds `Store`. With the inventory, or once `HostMoved` ends the move, the gate admits
+/// each of the three.
+#[test]
+fn a_wave_restart_a_delivery_and_a_retry_beside_a_standing_move_read_store_on_a_view_without_the_inventory()
+ {
+    let mut world = ownerless();
+    world.records.remove(&shard(5));
+    world.inputs.inventory = false;
+    let mut gate = gate_with(2, 2);
+    let listed = [(host(4), first(4))];
+    assert_eq!(gate.rebuild([], listed, [], None, world.now_us), Ok(()));
+    let wave = Release {
+        colors: vec![B, A],
+        ..release(1, NEW)
+    };
+    let store = (State::Held, Some(Reason::Store));
+    let held = tick(&mut gate, &mut world, vec![start(B, wave)]);
+    assert_eq!(held.decisions, [Decision::Accepted]);
+    assert_eq!((held.state, held.reason), store);
+    assert_eq!(held.admitted, []);
+    world.later(1);
+    world.inputs.inventory = true;
+    let admitted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(admitted_pairs(&admitted), [(3, 3)]);
+    let restart = admitted.admitted[0].id;
+    assert_eq!(gate.deliverable(restart, &world.observation()), Ok(()));
+    world.inputs.inventory = false;
+    let unseen = gate.deliverable(restart, &world.observation());
+    assert_eq!(unseen, Err(Reason::Store));
+    world.entry(3).exit = exit(restart, resumed());
+    world.later(1);
+    let resumed_in_place = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(resumed_in_place.reason, Some(Reason::Resumed));
+    world.later(100);
+    let waiting = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((waiting.state, waiting.reason), store);
+    assert_eq!(waiting.admitted, []);
+    assert_eq!(gate.unreleased().count(), 1);
+    world.later(1);
+    let ended = tick(&mut gate, &mut world, vec![host_moved(4)]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    assert_eq!(admitted_pairs(&ended), [(3, 3)]);
+    let retry = ended.admitted[0].id;
+    assert_ne!(retry, restart);
+    world.entry(3).exit = None;
+    assert_eq!(gate.deliverable(retry, &world.observation()), Ok(()));
+}
+
+/// Host 4 stands by for shard 2 of host 2 and shard 5 of host 1. The gate records host 4's move on a healthy view.
+/// On the next whole tick, the repeated `HostMove` returns `Accepted`, `current` stays set, and `refusal` matches
+/// the reason a new gate returns for its first `HostMove` on the same view.
+#[test]
+fn a_standing_move_lists_the_refusal_that_a_first_host_move_reads_on_the_latest_tick() {
+    type Spoil = fn(&mut World);
+    let cases: [(&str, Spoil, Reason); 8] = [
+        (
+            "shard 2's owner reports an active roll, which puts its host in flight",
+            |world| world.entry(2).roll_active = Some(true),
+            Reason::OwnerInFlight,
+        ),
+        (
+            "shard 5's owner reports a roll due",
+            |world| world.entry(5).roll_due = Some(true),
+            Reason::Roll,
+        ),
+        (
+            "the report of shard 2's owner is stale",
+            |world| world.hosts.get_mut(&host(2)).unwrap().fresh = false,
+            Reason::Stale,
+        ),
+        (
+            "shard 5's owner entry withholds",
+            |world| world.entry(5).withheld = true,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "an exit in progress on shard 5",
+            |world| world.entry(5).exit = exit(operation(9), ExitStatus::Draining),
+            Reason::OwnerInFlight,
+        ),
+        (
+            "an active roll in host 4's own report",
+            |world| {
+                let mut left = world.entries[&shard(4)];
+                left.roll_active = Some(true);
+                world.departed.push((host(4), left));
+            },
+            Reason::Busy,
+        ),
+        (
+            "a failed listing",
+            |world| world.inputs.control_plane = false,
+            Reason::ControlPlane,
+        ),
+        (
+            "a designation of this tick",
+            |world| world.inputs.designating = true,
+            Reason::Enrolling,
+        ),
+    ];
+    for (name, spoil, reason) in cases {
+        let mut world = ownerless();
+        let mut gate = gate_with(2, 2);
+        let recorded = tick(&mut gate, &mut world, vec![host_move(4)]);
+        assert_eq!(recorded.decisions, [Decision::Accepted], "{name}");
+        assert_eq!(starts(&gate), [(4, true, None)], "{name}");
+        let healthy = world.clone();
+        world.later(1);
+        spoil(&mut world);
+        let repeated = tick(&mut gate, &mut world, vec![host_move(4)]);
+        assert_eq!(repeated.decisions, [Decision::Accepted], "{name}");
+        assert_eq!(evidence(&gate), [(4, Some(1_001), true)], "{name}");
+        assert_eq!(starts(&gate), [(4, true, Some(reason))], "{name}");
+        let mut other = gate_with(2, 2);
+        let first = tick(&mut other, &mut world, vec![host_move(4)]);
+        assert_eq!(first.decisions, [Decision::Refused(reason)], "{name}");
+        let mut world = healthy;
+        world.later(2);
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(starts(&gate), [(4, true, None)], "{name}");
+        gate.unobserved(world.now_us);
+        assert_eq!(starts(&gate), [(4, false, None)], "{name}");
+    }
+}
+
+#[test]
+fn a_delivery_withheld_beside_a_standing_move_holds_the_zone_store_and_halts_at_the_progress_bound()
+{
+    let mut world = ownerless();
+    world.records.remove(&shard(5));
+    let transfer = Action {
+        kind: ActionKind::Transfer { target: host(3) },
+        ..logged(&world, 8, 1)
+    };
+    let mut gate = gate_with(2, 2);
+    let listed = [(host(4), first(4))];
+    assert_eq!(
+        gate.rebuild([transfer], listed, [], None, world.now_us),
+        Ok(())
+    );
+    assert_eq!(gate.deliverable(transfer.id, &world.observation()), Ok(()));
+    world.inputs.inventory = false;
+    world.later(1);
+    let held = tick(&mut gate, &mut world, Vec::new());
+    let store = (State::Held, Some(Reason::Store));
+    assert_eq!(
+        (held.state, held.reason, held.hold_alarm),
+        (store.0, store.1, false)
+    );
+    assert_eq!(held.admitted, []);
+    let withheld = gate.deliverable(transfer.id, &world.observation());
+    assert_eq!(withheld, Err(Reason::Store));
+    world.later(5_000);
+    let alarmed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (alarmed.state, alarmed.reason, alarmed.hold_alarm),
+        (store.0, store.1, true)
+    );
+    assert_eq!(gate.unreleased().count(), 1);
+    world.later(5_000);
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    let unverified = (State::Halted, Some(Reason::ProgressUnverified));
+    assert_eq!((halted.state, halted.reason), unverified);
+    world.later(1);
+    let ended = tick(&mut gate, &mut world, vec![host_moved(4)]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    assert_eq!((ended.state, ended.reason), unverified);
+    assert_eq!(gate.unreleased().count(), 1);
+}
+
+/// A successor takes release 1's canary verified short of full evidence and installs color A, which holds no host:
+/// hosts 1 and 2 stand in a third color, so the wave waits on the canary alone. A later rebuild restores a transfer
+/// of shard 2 and host 3's move. On a view with the inventory the wait reads `Verifying` with `Canary` and the
+/// transfer is deliverable. On a view without it the gate withholds the transfer's delivery beside the move, and
+/// the same wait reads `Held` with `Store`.
+#[test]
+fn a_wave_that_waits_on_its_canary_holds_store_beside_a_delivery_a_standing_move_withholds() {
+    const C: Color = Color(3);
+    let (_, mut world, canary) = canary_on_basic();
+    world.records.remove(&shard(3));
+    for number in [1, 2] {
+        world.hosts.get_mut(&host(number)).unwrap().placement = placed(number as u32, C);
+    }
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let handed = Some(canary_alone(canary, false));
+    assert_eq!(gate.rebuild([], [], [], handed, world.now_us), Ok(()));
+    world.later(20);
+    let installed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    let canary_wait = (State::Verifying, Some(Reason::Canary));
+    assert_eq!((installed.state, installed.reason), canary_wait);
+    world.later(20);
+    let transfer = Action {
+        kind: ActionKind::Transfer { target: host(4) },
+        ..logged(&world, 8, 2)
+    };
+    let listed = [(host(3), first(3))];
+    assert_eq!(
+        gate.rebuild([transfer], listed, [], None, world.now_us),
+        Ok(())
+    );
+    let (mut paired, mut whole) = (gate.clone(), world.clone());
+    let waiting = tick(&mut paired, &mut whole, Vec::new());
+    assert_eq!((waiting.state, waiting.reason), canary_wait);
+    assert_eq!(
+        paired.deliverable(transfer.id, &whole.observation()),
+        Ok(())
+    );
+    world.inputs.inventory = false;
+    let held = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(held.admitted, []);
+    let store = (State::Held, Some(Reason::Store));
+    assert_eq!((held.state, held.reason), store);
+    let withheld = gate.deliverable(transfer.id, &world.observation());
+    assert_eq!(withheld, Err(Reason::Store));
+}
+
+/// Shard 2, the wave's one member, leaves the zone, and the tick that accepts its removal records the color done.
+/// That tick and each tick on the settled wave read `Held` with `Store` while the gate withholds the transfer's
+/// delivery beside host 4's move, and the wave reads `Done` on the tick of the `HostMoved`.
+#[test]
+fn a_delivery_withheld_beside_a_standing_move_holds_a_settled_wave_store_until_the_move_ends() {
+    const C: Color = Color(3);
+    let mut world = ownerless();
+    world.records.remove(&shard(5));
+    world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, C);
+    world.unenrolled.push(shard(2));
+    let mut gate = gate_with(2, 2);
+    let mut release = release(1, NEW);
+    release.colors = vec![C];
+    let installed = tick(&mut gate, &mut world, vec![start(C, release)]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    assert_eq!(installed.admitted, []);
+    assert_ne!(installed.state, State::Done);
+    world.later(1);
+    let transfer = Action {
+        kind: ActionKind::Transfer { target: host(3) },
+        ..logged(&world, 8, 1)
+    };
+    let listed = [(host(4), first(4))];
+    assert_eq!(
+        gate.rebuild([transfer], listed, [], None, world.now_us),
+        Ok(())
+    );
+    world.records.remove(&shard(2));
+    world.inputs.inventory = false;
+    let store = (State::Held, Some(Reason::Store));
+    let command = removal(&world, 2);
+    let recorded = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(recorded.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (recorded.state, recorded.reason, recorded.hold_alarm),
+        (store.0, store.1, false),
+        "the tick that records the color done"
+    );
+    assert_eq!(recorded.admitted, []);
+    world.later(1);
+    let settled = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (settled.state, settled.reason, settled.hold_alarm),
+        (store.0, store.1, false),
+        "a tick on the settled wave"
+    );
+    let withheld = gate.deliverable(transfer.id, &world.observation());
+    assert_eq!(withheld, Err(Reason::Store));
+    world.later(5_000);
+    let alarmed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (alarmed.state, alarmed.reason, alarmed.hold_alarm),
+        (store.0, store.1, true)
+    );
+    world.later(1);
+    let ended = tick(&mut gate, &mut world, vec![host_moved(4)]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (ended.state, ended.reason, ended.hold_alarm),
+        (State::Done, None, false)
+    );
+    assert_eq!(gate.deliverable(transfer.id, &world.observation()), Ok(()));
+    assert_eq!(gate.unreleased().count(), 1);
+}
+
+#[test]
+fn a_wave_beside_a_standing_move_publishes_store_behind_a_first_candidate_that_waits() {
+    let wave = || Release {
+        colors: vec![B, A],
+        ..release(1, NEW)
+    };
+    let mut world = World::new();
+    world.inputs.inventory = false;
+    let mut gate = gate_with(2, 2);
+    let listed = [(host(3), first(3))];
+    assert_eq!(gate.rebuild([], listed, [], None, world.now_us), Ok(()));
+    let held = tick(&mut gate, &mut world, vec![start(B, wave())]);
+    assert_eq!(held.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (held.state, held.reason),
+        (State::Held, Some(Reason::Store))
+    );
+    assert_eq!(held.admitted, []);
+    world.later(1);
+    let freed = tick(&mut gate, &mut world, vec![host_moved(3)]);
+    assert_eq!(freed.decisions, [Decision::Accepted]);
+    assert_eq!(admitted_pairs(&freed), [(3, 3)]);
+
+    let mut world = World::new();
+    world.inputs.inventory = false;
+    world.records.get_mut(&shard(3)).unwrap().standby = None;
+    let mut gate = gate_with(2, 2);
+    let listed = [(host(4), first(4))];
+    assert_eq!(gate.rebuild([], listed, [], None, world.now_us), Ok(()));
+    let own = tick(&mut gate, &mut world, vec![start(B, wave())]);
+    assert_eq!(own.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (own.state, own.reason),
+        (State::Held, Some(Reason::NoStandby))
+    );
+    assert_eq!(own.admitted, []);
+}
+
+#[test]
+fn a_handoff_beside_an_unreleased_action_is_admitted_on_a_view_that_omits_a_pair_no_report_names() {
+    for partial in [false, true] {
+        let mut world = World::new();
+        let hidden = world.records[&shard(5)];
+        assert_eq!((hidden.owner, hidden.standby), (host(1), Some(host(4))));
+        let mut gate = gate_with(2, 2);
+        if partial {
+            omit_fifth(&mut world);
+        }
+        let command = handoff(&world, 4, 7);
+        let flying = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(admitted_pairs(&flying), [(4, 4)], "{partial}");
+        assert_eq!(gate.host_moves().count(), 0, "{partial}");
+        world.later(1);
+        let command = handoff(&world, 1, 8);
+        let second = tick(&mut gate, &mut world, vec![command]);
+        let flight = gate.flight(&world.observation()).hosts;
+        match partial {
+            true => {
+                assert_eq!(admitted_pairs(&second), [(1, 1)]);
+                assert_eq!(flight, [host(1), host(4)]);
+            }
+            false => {
+                let partner = Decision::Refused(Reason::StandbyInFlight);
+                assert_eq!(second.decisions, [partner]);
+                assert_eq!(flight, [host(4)]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_handoff_beside_an_accepted_move_is_refused_store_once_the_view_omits_a_pair() {
+    let mut world = ownerless();
+    let mut gate = gate_with(2, 1);
+    let recorded = tick(&mut gate, &mut world, vec![host_move(4)]);
+    assert_eq!(recorded.decisions, [Decision::Accepted]);
+    assert_eq!(evidence(&gate), [(4, Some(1_000), true)]);
+    world.later(1);
+    omit_fifth(&mut world);
+    let command = handoff(&world, 1, 7);
+    let refused = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(refused.decisions, [Decision::Refused(Reason::Store)]);
+    assert_eq!(refused.admitted, []);
+    assert_eq!(evidence(&gate), [(4, Some(1_000), false)]);
+}
+
+#[test]
+fn each_earlier_refusal_of_a_handoff_stands_ahead_of_store_beside_a_standing_move() {
+    type Spoil = fn(&mut World);
+    let cases: [(&str, u32, Spoil, Reason); 4] = [
+        (
+            "the listed pair of the owner and the moving standby",
+            2,
+            |world| world.inputs.inventory = false,
+            Reason::StandbyInFlight,
+        ),
+        ("the host cap", 1, omit_fifth, Reason::HostCap),
+        (
+            "the owner's report of the omitted shard's volume",
+            2,
+            |world| {
+                world.inputs.inventory = false;
+                world.omitted = vec![shard(5)];
+            },
+            Reason::Inventory,
+        ),
+        ("every earlier check passes", 2, omit_fifth, Reason::Store),
+    ];
+    for (name, hosts, spoil, reason) in cases {
+        let mut world = ownerless();
+        spoil(&mut world);
+        assert!(!world.inputs.inventory, "{name}");
+        let mut gate = gate_with(hosts, 1);
+        let listed = [(host(4), first(4))];
+        assert_eq!(
+            gate.rebuild([], listed, [], None, world.now_us),
+            Ok(()),
+            "{name}"
+        );
+        let command = handoff(&world, 1, 7);
+        let refused = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(refused.decisions, [Decision::Refused(reason)], "{name}");
+        assert_eq!(refused.admitted, [], "{name}");
+    }
 }

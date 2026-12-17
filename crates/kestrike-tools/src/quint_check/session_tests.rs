@@ -498,6 +498,11 @@ fn a_session_model_without_a_step_block_lists_no_case() {
         session.load_cases(&dir.0).err().unwrap().to_string(),
         sentence
     );
+    let named = session.load_chosen(&dir.0, &["typecheck"]).err();
+    assert_eq!(
+        named.map(|refusal| refusal.to_string()).as_deref(),
+        Some(sentence)
+    );
     fs::write(
         &path,
         format!("{witnesses}  action step = any {{\n    a,\n  }}\n"),

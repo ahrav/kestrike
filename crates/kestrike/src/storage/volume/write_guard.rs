@@ -115,6 +115,11 @@ pub(crate) fn take() -> Guarded {
     SEEN.with(Cell::take)
 }
 
+/// What the thread's guard saw, which stays in place for the next [`take`].
+pub(crate) fn seen() -> Guarded {
+    SEEN.with(Cell::get)
+}
+
 pub(crate) fn armed() -> bool {
     ARMED.with(Cell::get)
 }

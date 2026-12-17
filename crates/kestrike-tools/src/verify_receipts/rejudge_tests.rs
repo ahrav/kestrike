@@ -17,14 +17,30 @@ const INVENTORY: &str =
     r#"{"qualified": {"isa-x86-64": {"target": "isa", "rows": []}, "fuzz": {"rows": []}}}"#;
 
 /// Judges that answer `derive` with `derived` and `credit` with `credited`, and record each
-/// call.
+/// call. `malformed` holds the ids of the catalog records the shape rule fails, or the reason
+/// the catalog cannot be read.
 struct Recorded {
+    malformed: Result<&'static [&'static str], &'static str>,
     derived: Result<(&'static str, bool), &'static str>,
     credited: Result<&'static str, &'static str>,
     calls: RefCell<Vec<String>>,
 }
 
 impl LaneJudges for Recorded {
+    fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
+        let ids = self
+            .malformed
+            .map_err(|reason| Fault::new("TypeError", reason))?;
+        Ok(ids
+            .iter()
+            .map(|id| Refused {
+                code: "malformed-record",
+                record: Value::String((*id).into()),
+                reason: Value::String("needs a test or a control".into()),
+            })
+            .collect())
+    }
+
     fn derive(
         &self,
         checker: &Checker,
@@ -68,7 +84,14 @@ impl LaneJudges for Recorded {
     }
 }
 
-fn judged(judges: &Recorded, saved: &str, files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+/// `recredited` plants `files` as a lane's evidence and returns what `recredit` answers for the
+/// receipt `saved`, each refusal as `<code>: <reason>` and a fault as its sentence, with the
+/// calls the judges recorded.
+fn recredited(
+    judges: &Recorded,
+    saved: &str,
+    files: &[(&str, &str)],
+) -> (Result<Vec<String>, String>, Vec<String>) {
     let scratch = Scratch::new("rejudge");
     for name in COMMITTED {
         let path = scratch.0.join(name);
@@ -96,15 +119,24 @@ fn judged(judges: &Recorded, saved: &str, files: &[(&str, &str)]) -> (Vec<String
     let Value::Object(saved) = json::parse(saved).unwrap() else {
         panic!("no receipt");
     };
-    let refusals = recredit(judges, &expected, &saved, &evidence).unwrap();
-    let rows = refusals
-        .iter()
-        .map(|refused| match &refused.reason {
-            Value::String(reason) => format!("{}: {reason}", refused.code),
-            other => panic!("the reason is {other:?}"),
-        })
-        .collect();
-    (rows, judges.calls.take())
+    let rows = |refusals: Vec<Refused>| {
+        refusals
+            .iter()
+            .map(|refused| match &refused.reason {
+                Value::String(reason) => format!("{}: {reason}", refused.code),
+                other => panic!("the reason is {other:?}"),
+            })
+            .collect()
+    };
+    let answered = recredit(judges, &expected, &saved, &evidence)
+        .map(rows)
+        .map_err(|fault| fault.to_string());
+    (answered, judges.calls.take())
+}
+
+fn judged(judges: &Recorded, saved: &str, files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    let (answered, calls) = recredited(judges, saved, files);
+    (answered.expect("the receipt is judged again"), calls)
 }
 
 fn judges(
@@ -112,6 +144,7 @@ fn judges(
     credited: Result<&'static str, &'static str>,
 ) -> Recorded {
     Recorded {
+        malformed: Ok(&[]),
         derived,
         credited,
         calls: RefCell::new(Vec::new()),
@@ -149,12 +182,41 @@ fn a_checker_lane_is_credited_over_the_receipt_its_judge_derives() {
             "missing-result: a test has no ok outcome",
         ]
     );
-    let typed = SAVED.replace(r#""executions": 3"#, r#""executions": 3.0"#);
-    let (refusals, _) = judged(&judges(Ok((DERIVED, true)), Ok("")), &typed, &[]);
+}
+
+#[test]
+fn a_receipt_of_no_receipt_s_shape_is_a_fault_ahead_of_every_judge() {
+    // Each receipt fails one rule of a saved receipt's shape. No judge is chosen or called, and
+    // the saved `ci` reaches no derived receipt.
+    let recorded = judges(Ok((DERIVED, true)), Ok(""));
+    for (saved, gap) in [
+        (
+            r#"{"job": "rc11", "module": null, "executions": 3, "ci": ["77"]}"#,
+            "the receipt's ci is list, not dict",
+        ),
+        (
+            r#"{"job": "rc11", "module": null, "executions": 3.0, "ci": {"GITHUB_RUN_ID": "77"}}"#,
+            "the receipt's executions is float, not int",
+        ),
+        (r#"{"job": "", "module": "m"}"#, "the receipt names no job"),
+        (
+            r#"{"job": "quint", "module": null, "ci": {"GITHUB_RUN_ID": 77}}"#,
+            "the receipt's ci holds a value that is no string or null",
+        ),
+    ] {
+        let (answered, calls) = recredited(&recorded, saved, &[]);
+        assert_eq!(answered, Err(format!("Crash: {gap}")), "{saved}");
+        assert!(calls.is_empty(), "{saved}: {calls:?}");
+    }
+    // A receipt of a receipt's shape that differs from the derived one reaches both judges and
+    // is refused by the comparison.
+    let inflated = SAVED.replace(r#""executions": 3"#, r#""executions": 4"#);
+    let (refusals, calls) = judged(&recorded, &inflated, &[]);
     assert_eq!(
         refusals,
         ["unbound-input: the receipt differs from the receipt derived from the evidence"]
     );
+    assert_eq!(calls.len(), 2);
 }
 
 #[test]
@@ -207,7 +269,7 @@ fn a_lane_with_no_judge_and_a_quint_join_without_its_shards_are_refused_unjudged
     assert!(calls.is_empty());
     let (_, calls) = judged(&recorded, quint, &[("shards/", "")]);
     assert_eq!(calls.len(), 2);
-    for job in ["long-run-other", "barriers", ""] {
+    for job in ["long-run-other", "barriers"] {
         let saved = format!(r#"{{"job": "{job}", "module": "m"}}"#);
         let (refusals, calls) = judged(&recorded, &saved, &[]);
         let wanted =
@@ -246,4 +308,39 @@ fn a_selection_lane_is_credited_over_the_receipt_built_from_its_evidence() {
     assert_eq!(held(&receipt, "revision"), r#""r1""#);
     let (refusals, _) = judged(&recorded, built, &files);
     assert_eq!(refusals, [] as [&str; 0]);
+}
+
+#[test]
+fn a_catalog_record_of_another_shape_is_the_lane_s_refusal_ahead_of_every_judge() {
+    let mut recorded = judges(Ok((DERIVED, true)), Ok(""));
+    recorded.malformed = Ok(&["R7", "R9"]);
+    let files = [("pins.txt", "rustc 1.99.0\n")];
+    for saved in [SAVED, r#"{"job": "fuzz", "module": null}"#] {
+        let (refusals, calls) = judged(&recorded, saved, &files);
+        assert_eq!(
+            refusals,
+            [
+                "malformed-record: needs a test or a control",
+                "malformed-record: needs a test or a control"
+            ],
+            "{saved}"
+        );
+        assert!(calls.is_empty(), "{saved}: {calls:?}");
+    }
+    // A catalog whose records cannot be read is the lane's one refusal, and no judge runs.
+    recorded.malformed = Err("'NoneType' object is not iterable");
+    let (refusals, calls) = judged(&recorded, SAVED, &[]);
+    assert_eq!(
+        refusals,
+        [
+            "unbound-input: the lane's evidence cannot be judged again: 'NoneType' object is not iterable"
+        ]
+    );
+    assert!(calls.is_empty());
+    // A lane with no judge reads no catalog record and keeps its own refusal.
+    let (refusals, _) = judged(&recorded, r#"{"job": "barriers", "module": null}"#, &[]);
+    assert_eq!(
+        refusals,
+        ["unbound-lane: no judge in this checkout derives the credit of job 'barriers'"]
+    );
 }

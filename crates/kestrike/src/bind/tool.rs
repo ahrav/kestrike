@@ -15,9 +15,14 @@
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
 //!
-//! A wait that finds the tool running confirms the PID file descriptor
-//! opened for the tool's PID before the wait: the tool held its PID from
-//! the spawn to that wait, so the descriptor opened in between names it.
+//! The runner treats the PID file descriptor it opened for the tool's PID
+//! as confirmed once a wait by PID after the open finds a running child at
+//! that PID. A wait finds a running child at a PID where `waitid` for that
+//! PID returns without an exit report. A stopped child gives that result,
+//! an exited child whose tracer still holds its status gives it, and the
+//! kernel counts a process that the runner's process traces as its child
+//! for the wait. If the tool held its PID from the spawn to that wait, the
+//! descriptor names the tool.
 //! The runner owns the value `pidfd_open` returns only once `/proc` shows
 //! it as a process descriptor of that PID's process; 0 and a value that
 //! fails that check read as a refused open and stay as they are. A seccomp
@@ -34,11 +39,14 @@
 //! waits for a tool end once it is settled. The runner sends an unsettled
 //! tool `SIGKILL` through the confirmed descriptor. Where the open of the
 //! descriptor or the signal through it fails with an error other than
-//! `ESRCH`, the runner signals the tool by PID only where the wait
-//! immediately before that signal found the tool running: it repeats a
-//! failed open with its confirming wait at each point that needs the
-//! descriptor, and after a failed signal it waits once through the
-//! descriptor.
+//! `ESRCH`, the runner signals by PID only where the wait immediately
+//! before that signal returns without an exit report. The runner repeats
+//! the open at each point that needs the descriptor, and signals by PID
+//! where the open fails again with such an error and the wait by PID after
+//! that open finds a running child at the tool's PID. Where the signal
+//! through the descriptor fails with such an error, the runner waits once
+//! through that descriptor, and signals by PID where that wait finds the
+//! descriptor's process running.
 //!
 //! The run's wait for a tool's exit and the stop's wait for its reap each
 //! sleep in `poll(2)` on the confirmed descriptor, which the kernel reports
@@ -50,17 +58,35 @@
 //! error other than `ECHILD`, the runner stops signaling and waiting for
 //! the tool. Subsequent wait calls return that error.
 //!
-//! Under an ignored `SIGCHLD`, a second child of the same process that
-//! takes the tool's released PID between the spawn and the confirming wait
-//! passes the confirmation. The runner sends no signal by PID while
-//! `SIGCHLD` is ignored or set with `SA_NOCLDWAIT`, since the kernel then
-//! releases an exited tool at once and its PID can name another process:
-//! a stop or a drop that would signal by PID, behind a refused open or a
-//! refused signal through the descriptor, returns an error that says so,
-//! sends nothing, makes no wait behind it, and leaves the tool running.
-//! The runner reads the disposition once, ahead of the signal; a
-//! disposition changed between that read and the signal, and another
-//! waiter of the process, stay outside the check.
+//! A wait by PID finds the tool itself only if the tool held its PID from
+//! the spawn to that wait. The kernel releases the tool earlier at an exit
+//! while the `SIGCHLD` disposition was `SIG_IGN` or had `SA_NOCLDWAIT`
+//! set, or when another waiter of the process reaps it. If the process
+//! then has another child with the reused PID, the wait finds that
+//! child, even with a waitable disposition at the wait, and the
+//! descriptor opened for the PID names that child. A wait that fails with
+//! `ECHILD` ends the path by PID.
+//!
+//! Before a signal by PID, after the kernel refuses to open the
+//! descriptor or deliver a signal through it, the runner reads the
+//! `SIGCHLD` disposition once, after the wait that precedes that signal.
+//! Where that read finds the disposition `SIG_IGN` or with
+//! `SA_NOCLDWAIT` set, the kernel releases an exited tool at once and its
+//! PID can name another process, so the runner sends nothing and makes no
+//! further wait: a stop returns an error reporting the refusal to signal
+//! by PID, and a drop ends silently. The read shows the disposition at
+//! that instant alone. Given a wait that found the tool itself, the PID
+//! still names the tool at the signal if the tool stays running or
+//! waitable from that wait through the signal, which holds while the
+//! disposition keeps exited children waitable and only the runner's waits
+//! reap the tool. Where another thread ignores `SIGCHLD` or sets it with
+//! `SA_NOCLDWAIT` in that span, before or after the read, the kernel
+//! releases a tool that exits under that disposition. If another thread
+//! restores a disposition that keeps exited children waitable before the
+//! read, the check permits signaling even if the kernel has already
+//! released the tool. Another waiter in the same process can also reap
+//! the tool in that span. The PID can then name another process at the
+//! signal.
 //!
 //! A stopped tool may already have changed host state. The refusal leaves
 //! that state as the tool left it, and the caller reconciles it under the
@@ -177,11 +203,11 @@ struct Tool {
 /// The state of a tool's process, as the runner's last open and wait left
 /// it.
 enum Process {
-    /// The tool's PID file descriptor, opened ahead of a wait that found
-    /// the tool running.
+    /// The PID file descriptor opened for the tool's PID, ahead of a wait
+    /// by PID that found a running child at that PID.
     Confirmed(OwnedFd),
-    /// The open's error, for a cause other than `ESRCH`, where the wait
-    /// behind it found the tool running.
+    /// `Refused` retains a non-`ESRCH` error from [`pidfd`] when the
+    /// subsequent wait by PID finds a running child at the tool's PID.
     Refused(io::Error),
     /// `Unwaited` retains the wait error for subsequent wait calls. The
     /// runner's signals and waits for the tool end here.
@@ -288,8 +314,13 @@ fn nonblocking(fd: RawFd) -> io::Result<()> {
 
 impl Running {
     /// `child`, spawned just now: reads the deadline's start instant, then
-    /// opens a PID file descriptor for the tool's PID and waits once without
-    /// blocking. A wait that finds the tool running confirms the descriptor.
+    /// attempts to open a PID file descriptor for the tool's PID and waits
+    /// once by PID without blocking, whatever the open returned. The runner
+    /// treats the descriptor as confirmed if the open succeeds and that
+    /// wait finds a running child at that PID. Where the open fails and the
+    /// wait gives the same result, `new` returns a runner whose tool is
+    /// [`Process::Released`] for `ESRCH` and [`Process::Refused`] for any
+    /// other open error.
     pub(crate) fn new(child: Child) -> Self {
         let started = Instant::now();
         let process = confirm(&child);
@@ -325,7 +356,7 @@ impl Running {
     /// the exit. A tool never fed reads an empty input. A run past a bound
     /// ends in the stop's kill and bounded reap, which gives up the
     /// runner's handle with [`Stopped::reaped`] recording whether its exit
-    /// was observed; a run that returns on a `pidfd_open`, `poll` or
+    /// was observed; a run that returns on a [`pidfd`], `poll` or
     /// `fcntl` error keeps an unsettled tool for the drop's kill and reap.
     /// Once its pipes close, a run whose tool a failed wait settled, at
     /// [`new`](Self::new) or later, returns that wait's error, and the tool
@@ -340,7 +371,7 @@ impl Running {
     /// `Other` with the captured standard error for a nonzero exit, the
     /// error of a write that left the input short, `TimedOut` with a
     /// [`Stopped`] at the deadline, `FileTooLarge` with a [`Stopped`] for
-    /// an output past its bound, or a `pidfd_open`, `poll`, `fcntl`, wait or
+    /// an output past its bound, or a [`pidfd`], `poll`, `fcntl`, wait or
     /// signal error.
     pub(crate) fn run(&mut self) -> io::Result<String> {
         let deadline = self.started + LIMITS.total;
@@ -475,17 +506,21 @@ impl Tool {
         let _reaped = wait(&self.child, descriptor, true);
     }
 
-    /// Waits for the tool's exit until `deadline`: a tool found running
-    /// sleeps this thread in `poll` on its confirmed descriptor until it
-    /// exits or the deadline comes; `None` when it is still running then.
-    /// A settled tool gets no wait and returns what settled it. A tool
-    /// without a confirmed descriptor gets the open again with its
-    /// confirming wait.
+    /// Waits for the tool's exit until `deadline`. With a confirmed
+    /// descriptor, this thread sleeps in `poll` on the descriptor until a
+    /// wait through the descriptor settles the tool or fails. If the
+    /// deadline comes first, `exit` returns `None`.
+    /// A settled tool gets no wait and returns what settled it.
+    /// For a [`Process::Refused`] tool, `exit` retries confirmation.
+    /// The runner confirms the new descriptor when the retry succeeds and
+    /// its wait by PID finds a running child at the tool's PID.
     ///
     /// # Errors
     ///
-    /// The `pidfd_open` error where the open is refused again, the `poll`
+    /// The [`pidfd`] error from a refused retry, the `poll`
     /// error, or the error of the wait that settled the tool as released.
+    /// A wait that fails for a cause other than `ECHILD` leaves the tool
+    /// [`Process::Unwaited`], and `exit` returns that wait's error.
     fn exit(&mut self, deadline: Instant) -> io::Result<Option<ExitStatus>> {
         match self.process {
             Process::Confirmed(_) => self.settle_if_exited(),
@@ -655,8 +690,14 @@ fn poll<const N: usize>(
     Ok(polled.map(|fd| fd.fd >= 0 && fd.revents != 0))
 }
 
-/// A wait that finds `child` running confirms the descriptor opened ahead
-/// of it.
+/// `confirm` calls [`pidfd`], then performs one nonblocking wait by PID.
+/// The descriptor opened for `child`'s PID is [`Process::Confirmed`] if the
+/// open succeeds and the wait finds a running child at that PID. Where the
+/// open fails and the wait gives the same result, the tool is
+/// [`Process::Released`] for `ESRCH` and [`Process::Refused`] for any other
+/// open error. A wait that returns a status or fails decides the state
+/// whatever the open returned: [`Process::Reaped`], [`Process::Released`]
+/// for `ECHILD`, and [`Process::Unwaited`] for any other wait error.
 fn confirm(child: &Child) -> Process {
     let opened = pidfd(child);
     match settled_by(wait(child, None, false)) {
@@ -734,8 +775,10 @@ pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
 /// `poll` reports readable once that process has exited. The descriptor
 /// comes from [`kept_threads::descriptor::of_process`], which owns the
 /// value `pidfd_open` returns once `/proc` shows it as a process descriptor
-/// of that process. [`confirm`]'s wait then shows that the PID named the
-/// tool at the open. That module passes its raw calls six words each, as
+/// of that process. [`confirm`]'s wait by PID after the open finds whether
+/// a running child is at that PID. If the tool held its PID from the spawn
+/// to that wait, the PID named the tool at the open. The module
+/// `kept_threads::descriptor` passes its raw calls six words each, as
 /// [`raw`] does. `pidfd_open` needs Linux 5.3 or later and the check's
 /// `openat2` Linux 5.6.
 ///
@@ -891,22 +934,33 @@ fn children_stay_waitable() -> io::Result<bool> {
 const UNWAITABLE: &str = "SIGCHLD is ignored or set with SA_NOCLDWAIT, so the tool's PID can name another \
                           process: no signal is sent by PID";
 
-/// Sends `SIGKILL` to `child` by its PID where [`children_stay_waitable`]
-/// holds: the caller's wait just found the tool running, and the kernel
-/// then keeps the tool's PID for it until this process reaps it. Where the
-/// kernel releases exited children at once, the PID can name another
-/// process by the time of the signal, so the call sends none.
+/// Sends `SIGKILL` to `child` by its PID where one read of the `SIGCHLD`
+/// disposition by [`children_stay_waitable`] finds that the kernel keeps
+/// exited children until a wait reaps them. Where the read finds the
+/// handler set to `SIG_IGN` or the `SA_NOCLDWAIT` flag set, the PID can
+/// name another process by the time of the signal, so the call sends
+/// none.
 ///
-/// The check reads the disposition once, ahead of the signal. A
-/// disposition that another thread changes between the check and the
-/// signal, and a second waiter of the process that reaps the tool there,
-/// stay outside it.
+/// The caller's wait just found a running child at the tool's PID. That
+/// child is the tool itself only if the tool held its PID from the spawn
+/// to the wait: another child of the process with a reused PID passes a
+/// wait by PID. Given a wait that found the tool itself, the PID still
+/// names the tool at the signal while the disposition keeps exited
+/// children waitable and only the runner's waits reap the tool, from the
+/// caller's wait through the signal. The read shows the disposition at
+/// that instant alone. Where another thread ignores `SIGCHLD` or sets it
+/// with `SA_NOCLDWAIT` between that wait and the signal, the kernel
+/// releases a tool that exits under that disposition, even if the read
+/// finds a restored disposition. Another waiter in the same process can
+/// also reap the tool between the wait and the signal. The PID can then
+/// name another process at the signal.
 ///
 /// # Errors
 ///
-/// `Unsupported`, with no signal sent, where `SIGCHLD` is ignored or set
-/// with `SA_NOCLDWAIT`; the `sigaction` error, with no signal sent; and
-/// the `kill` error.
+/// The call returns `Unsupported` before signaling if the read finds
+/// `SIGCHLD` ignored or set with `SA_NOCLDWAIT`. It returns the
+/// `sigaction` error before signaling if the read fails, and the `kill`
+/// error if the signal fails.
 fn kill_by_pid(child: &mut Child) -> io::Result<()> {
     if !children_stay_waitable()? {
         return Err(io::Error::new(io::ErrorKind::Unsupported, UNWAITABLE));
