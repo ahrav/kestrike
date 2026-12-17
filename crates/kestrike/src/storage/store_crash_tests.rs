@@ -186,6 +186,10 @@ fn shard_write_unknown_then_crash() {
                 let advanced = read.version().get() - behind.unwrap().0.get();
                 assert_eq!(advanced, u64::from(committed), "{arm:?}");
             }
+            if name == "flip" {
+                let restarted = read.value().attempts == 0;
+                assert_eq!(restarted, committed, "{arm:?}: a flip starts at E 0");
+            }
             let host = read.value().owner.get();
             let witness = next.bump(&read).unwrap();
             assert_eq!(
