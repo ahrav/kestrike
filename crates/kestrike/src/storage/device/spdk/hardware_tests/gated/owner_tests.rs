@@ -1523,17 +1523,14 @@ fn a_driver_start_that_failed_unproven_behind_the_bump_runs_no_park_and_publishe
     }
 }
 
+/// What an incarnation left of a park: the park's exit, and the status in the link's cell.
+type Parked = (Option<crate::host::Exit>, Option<crate::host::link::Status>);
+
 /// A tenure over `doubled` that serves and then ends through a request to retire: a publisher's client marks
 /// the bound volume's record as modified inside the open record's publication, and the duties take that as
-/// the request. Returns the tenure, what its incarnation left of a park (the park's exit, and the status in
-/// the link's cell), and the rig's counts of stops and contained disks.
-fn retired_while_serving(
-    doubled: &mut Doubled,
-) -> (
-    Tenured,
-    (Option<crate::host::Exit>, Option<crate::host::link::Status>),
-    (u32, u32),
-) {
+/// the request. Returns the tenure, what its incarnation left of a park, and the rig's counts of stops and
+/// contained disks.
+fn retired_while_serving(doubled: &mut Doubled) -> (Tenured, Parked, (u32, u32)) {
     use crate::failover::records::Modification;
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));

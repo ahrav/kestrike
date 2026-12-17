@@ -49,7 +49,7 @@ use super::relay::Relayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
-use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
+use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::Refusals;
