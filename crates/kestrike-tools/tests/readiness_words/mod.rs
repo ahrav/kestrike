@@ -8,10 +8,14 @@
 //! against its document names the table, the row's index, its case, the document, the cut or key and
 //! the word.
 //!
-//! A Markdown document that a row or a hand case reads holds no HTML comment. For a document whose
-//! path ends in `.md`, `document` refuses a text that holds `<!--` on any line with an error that
-//! names the line, and `held` reports it for each row of the document. The reader removes nothing,
-//! so the cuts and the keys evaluate the lines the file holds.
+//! `document` and `held` read a document through its reading. A Markdown document, whose path ends
+//! in `.md`, is read as its lines stand once the Markdown reader passes it; the reader refuses a
+//! text in which a rendered page keeps text off the page, with an error that names the line and the
+//! form, and `held` reports the refusal for each row of the document. A Rust file, whose path ends
+//! in `.rs`, is read as its code, with each comment blanked. `held` finds a mark of a row at a
+//! place that holds a character outside a link's destination, outside a fence's info string and
+//! outside a literal's content. A row whose region opens with the cut `written`, and a hand case
+//! through `written`, read a Rust file as it stands.
 //!
 //! The reader, the cuts and the text functions are `pub(crate)` so that other case modules read their
 //! own tables through them.
@@ -20,11 +24,15 @@
 
 mod controls;
 mod controls_comments;
+mod controls_hidden;
+mod controls_source;
 mod controls_texts;
 mod cuts;
 mod held;
+mod markdown;
 mod read;
 mod retry;
+mod source;
 mod texts;
 mod walking;
 
@@ -35,7 +43,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::text::Text;
 
 pub(crate) use cuts::{Cut, Region, Step};
-pub(crate) use held::{document, held, without_comments};
+pub(crate) use held::{document, held, reading, written};
 pub(crate) use read::{Row, Table, hand, hand_rows, table};
 pub(crate) use texts::{links, passages, sentences, table_lines};
 

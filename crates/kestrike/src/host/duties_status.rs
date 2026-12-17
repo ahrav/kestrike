@@ -13,7 +13,9 @@
 //!   work behind the duties ended builds its status through [`Duties::end_turn`], from the owner as that work
 //!   left it; on a turn the duties ended too, that build replaces theirs, and the caller makes it where the
 //!   state its work left names another exit than the one the duties' status was built under, or where its work
-//!   changed the serving machine's state, its withdrawal cause or its flip request. An exit the
+//!   changed the serving machine's state, its withdrawal cause or its flip request, or what the entry's refusal
+//!   and withhold are decided from: the window's start, end or last close, the authority's recorded refusal, or
+//!   an input of the availability withhold. An exit the
 //!   owner's state first shows at the serving loop's own reading, behind the caller's work, has no status built
 //!   behind it: the tenure's ending status is the one this turn built ahead of that reading, and none where the
 //!   turn built none.
@@ -187,7 +189,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// it waits for [`Duties::take_unpublished`], so both describe that one snapshot. Each call builds the status
     /// again: on a turn the duties themselves ended, the build replaces the status they built ahead of the
     /// caller's work, as the ending status and as its unpublished copy, so a caller calls it on such a turn only
-    /// where its work changed what ends the turn. Duties with no link publish nothing and read no clock.
+    /// where its work changed what ends the turn or what the status reports of the serving machine: its state,
+    /// its withdrawal cause or its flip request, and its entry's refusal and withhold, which are decided from the
+    /// window, the authority's recorded refusal and the withhold's inputs. Duties with no link publish nothing and
+    /// read no clock.
     pub fn end_turn<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,

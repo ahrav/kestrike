@@ -17,6 +17,9 @@
 //! under the label of the exit the fleet read from the incarnation ([`Fleet::note_exit`]) and under none for a
 //! kill. A hold, a park and a standby wait stand between an incarnation's exit and the next start as the fleet's
 //! own states, so the time between an exit and its end's reading is the fleet's and not the policy's backoff. A
+//! wait whose view period ended with another exit than `Stopped` is a process that ended: the next period of
+//! the wait is its next incarnation, and the supervisor reads the end there and starts a child for it
+//! ([`Fleet::note_waited`], [`Fleet::run_or_start`]). A
 //! host's stop ends its supervisors with its processes: its boot builds idle cores that assigned no incarnation
 //! ([`Fleet::reset_supervisors`]), and gives no end. The fleet gives a core its ticks, its ends and the answers
 //! to its publish tries, and no status event of a child: the core therefore reads no incarnation as having
@@ -29,7 +32,20 @@
 //! hand-over published stands in the supervisor's cell until the agent's turn takes it ([`Fleet::handed_over`])
 //! or until the supervisor's next child starts: that child's first publication replaces it, so the agent then
 //! reads the successor's status and never the predecessor's ([`Fleet::start_child`]). The planted early start
-//! publishes the final status behind the successor's, and the agent reads the predecessor's in its place.
+//! publishes the final status behind the successor's, in place of the status the fleet built for the successor
+//! in that turn. An agent that received the successor's `Starting` status ahead of it drops it as a
+//! predecessor's late one, by the incarnation order of `host::agent`; where the successor published none, the
+//! agent reads the predecessor's.
+//!
+//! That cell is the one every incarnation of the volume's process on the host publishes to ([`Wire`]): `begin`
+//! its `Starting` status and the held status of a restart held behind its bump, and a short bring-up its held
+//! final status, at its end or at `settle`'s try. The link side takes a `Starting` status inside the wait of
+//! the `begin` that published it, and the agent's next turn receives it with whatever the cell holds then,
+//! each volume's statuses in the order the volume published them and ahead of the status the fleet makes for
+//! the volume that turn ([`Fleet::announced`]). A status that the volume's next start finds untaken is not
+//! delivered: the successor's `Starting` status replaces it. The `Withdrawn` status the fleet makes for an older
+//! run whose publication stopped comes ahead of the newer run's statuses, as that run stopped ahead of the
+//! newer one's start.
 //!
 //! A cell's log ([`Supervised`]) keeps what its supervisors and incarnations did, in order, and
 //! [`starting_order`] judges it.
@@ -54,13 +70,14 @@
 //!   `an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_as_they_stood` holds the
 //!   routing.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::failover::records::Host;
 use crate::failover::report::{Ended, Phase};
 use crate::host::Exit;
-use crate::host::link::{Incarnation, Run, Status, StatusCell};
+use crate::host::link::{Incarnation, Link, Run, Status};
 use crate::host::supervise::{Core, Event, Output, PUBLISH_TRIES, Policy, Terms, Unpublished};
 
 use super::super::ROUND_US;
@@ -170,6 +187,32 @@ struct Child {
     /// Whether a takeover deposed the tenure the child runs ([`Fleet::depose_child`]): the end the fleet reads
     /// where that tenure withdraws is this child's, and no child's that started behind it.
     deposed: bool,
+    /// Whether a view period of the child's wait ended with the exit noted ([`Fleet::note_waited`]): the
+    /// process ended there, and the host's next run of it takes a start of its own.
+    waited: bool,
+}
+
+/// One volume's link on one host, as the fleet holds its two sides. Every incarnation of the volume's process
+/// on the host announces on `link`, whose status cell is the volume's one cell there: an incarnation's `begin`
+/// and a short bring-up's settlement publish to it, and so does each publish try of the supervisor's
+/// hand-overs. The link side takes the cell at the agent's turn, and ahead of that turn where an incarnation
+/// waits on the take of its `Starting` status ([`Wire::take`]).
+#[derive(Default)]
+pub(super) struct Wire {
+    pub(super) link: Link,
+    /// The statuses the link side took from the cell ahead of the agent's turn, oldest first. That turn hands
+    /// them to the agent ([`Fleet::announced`]).
+    taken: RefCell<Vec<Status>>,
+}
+
+impl Wire {
+    /// The link side's take of the cell ahead of the agent's turn, as the take an incarnation's `begin` waits
+    /// on: the status the cell held, which the agent's next turn receives, and none from an empty cell.
+    pub(super) fn take(&self) -> Option<Status> {
+        let status = self.link.status.take()?;
+        self.taken.borrow_mut().push(status);
+        Some(status)
+    }
 }
 
 /// One volume's supervisor on one host.
@@ -177,10 +220,14 @@ pub(super) struct Supervisor {
     core: Core,
     keeper: Unpublished,
     child: Option<Child>,
-    /// The volume's status cell on the host, which the supervisor shares with the link side: it takes each
-    /// hand-over's publish tries until the host's agent takes the status ([`Fleet::handed_over`]) or the
+    /// The volume's link on the host, whose status cell the supervisor shares with its children and the link
+    /// side: the cell takes each publication of an incarnation and each hand-over's publish tries, and keeps
+    /// the later one until the host's agent takes it ([`Fleet::handed_over`], [`Fleet::announced`]) or the
     /// supervisor's next child publishes over it ([`Fleet::start_child`]).
-    cell: Rc<StatusCell>,
+    wire: Rc<Wire>,
+    /// Whether the status the cell holds is one a hand-over of the supervisor published, and not one of an
+    /// incarnation.
+    handed: bool,
     /// The last reading of the supervisor's clock.
     read_us: u64,
     /// The incarnation the supervisor's last child published as.
@@ -198,7 +245,8 @@ impl Supervisor {
             core: Core::new(policy(), None),
             keeper: Unpublished::new(),
             child: None,
-            cell: Rc::default(),
+            wire: Rc::default(),
+            handed: false,
             read_us: 0,
             stamped: None,
             deferred: None,
@@ -214,7 +262,8 @@ impl Supervisor {
     }
 
     /// Starts the supervisor again, as its host's boot starts it: an idle core that assigned no incarnation, an
-    /// empty keeper, an empty cell and no child. Its clock keeps its last reading, so the next start carries a
+    /// empty keeper, a link of its own with an empty cell and no status taken from it, and no child. Its clock
+    /// keeps its last reading, so the next start carries a
     /// greater incarnation than every start ahead of it, and what a plant made of it stays.
     fn restart(&mut self) {
         *self = Self {
@@ -232,7 +281,8 @@ impl Supervisor {
     fn hand_over(&mut self, mut incarnation: Incarnation) -> bool {
         loop {
             let status = self.keeper.status(incarnation);
-            let accepted = status.is_some_and(|status| self.cell.publish(*status));
+            let accepted = status.is_some_and(|status| self.wire.link.status.publish(*status));
+            self.handed |= accepted;
             let answer = Event::Published {
                 incarnation,
                 accepted,
@@ -257,7 +307,10 @@ impl Fleet<'_> {
     /// The run `member`'s process for cell `at` publishes as: its process id and the incarnation of its
     /// supervisor's child (NUMBERED-BY-THE-CORE). A process whose supervisor holds no child starts here: its
     /// first status finds the core with no child, at the fleet's start, behind its host's boot or behind an end
-    /// that queued no next incarnation, and asks it for its start. A child started here, for a standby's wait,
+    /// that queued no next incarnation, and asks it for its start. So does a process whose wait ended at a view
+    /// period with another exit than `Stopped` ([`Fleet::note_waited`]): the supervisor reads that child's end
+    /// here, under the exit's label, and the core's next start carries a greater incarnation and that label, so
+    /// no period runs under the incarnation of a process that ended. A child started here, for a standby's wait,
     /// an unnamed host's wait or a nominated standby's takeover, runs no `begin` and publishes no `Starting`
     /// status: the fleet runs those periods through `host::stand_by`, and the Starting-order oracle judges the
     /// incarnations that run their role read through `begin`.
@@ -266,9 +319,9 @@ impl Fleet<'_> {
         let child = supervisors
             .get(&(member, at))
             .and_then(|of| of.child.as_ref());
-        let started = child.map(|child| child.stamp);
+        let started = child.filter(|child| !child.waited).map(|child| child.stamp);
         drop(supervisors);
-        let stamp = started.unwrap_or_else(|| self.start_child(member, at));
+        let stamp = started.unwrap_or_else(|| self.start_run(member, at).1);
         (Self::pid(member, at), stamp)
     }
 
@@ -281,17 +334,29 @@ impl Fleet<'_> {
     }
 
     /// What the next incarnation of `member`'s process for cell `at` is started with, which the fleet's queue
-    /// runs now: the fleet's round, the run its supervisor's core gives ([`Fleet::start_run`]) and the exit label
-    /// that run's statuses carry ([`Fleet::behind`]).
+    /// runs now: the fleet's round, the run its supervisor's core gives ([`Fleet::start_run`]), the exit label
+    /// that run's statuses carry ([`Fleet::behind`]) and the volume's link on the host, which the incarnation
+    /// announces on ([`Fleet::wire`]).
     pub(super) fn start(&self, member: usize, at: usize) -> super::owners::Started {
         let run = self.start_run(member, at);
-        (self.round, run, self.behind(member, at, run.1))
+        let behind = self.behind(member, at, run.1);
+        (self.round, run, behind, self.wire(member, at))
+    }
+
+    /// The link of cell `at`'s volume on `member`'s host, which its supervisor holds ([`Wire`]).
+    pub(super) fn wire(&self, member: usize, at: usize) -> Rc<Wire> {
+        let mut supervisors = self.supervisors.borrow_mut();
+        let of = supervisors
+            .entry((member, at))
+            .or_insert_with(Supervisor::idle);
+        Rc::clone(&of.wire)
     }
 
     /// Asks the core of `member`'s supervisor for cell `at` for a start with a tick at the supervisor's clock,
-    /// keeps the child's handle and logs the start. Returns the incarnation the child publishes as. A final
-    /// status the agent has not taken leaves the volume's cell at the start: the child's first publication
-    /// replaces it there, as the cell keeps the later publication.
+    /// keeps the child's handle and logs the start. Returns the incarnation the child publishes as. A status
+    /// the agent has not taken, a final status a hand-over published or one its predecessor published, leaves
+    /// the volume's cell at the start: the child's first publication replaces it there, as the cell keeps the
+    /// later publication.
     ///
     /// Under [`Plant::EarlyStart`] a supervisor whose hand-over still waits for its first publish try starts
     /// the child itself, with the number the core's rule gives: the core answers that start's tick with
@@ -323,7 +388,8 @@ impl Fleet<'_> {
             }
             None => match of.core.step(Event::Tick { now_us }) {
                 Some(Output::Start { incarnation, ended }) => {
-                    let _ = of.cell.take();
+                    let _ = of.wire.link.status.take();
+                    of.handed = false;
                     (incarnation, ended)
                 }
                 output => panic!(
@@ -347,6 +413,7 @@ impl Fleet<'_> {
             behind,
             exit: None,
             deposed: false,
+            waited: false,
         });
         drop(supervisors);
         self.cells[at]
@@ -389,6 +456,21 @@ impl Fleet<'_> {
         let child = supervisors.get_mut(&(member, at));
         if let Some(child) = child.and_then(|of| of.child.as_mut()) {
             child.exit = Some(Ended::from(exit));
+        }
+    }
+
+    /// Notes that a view period of the wait of `member`'s process for cell `at` ended with `exit`, another exit
+    /// than `Stopped`: the exit is its process's ([`Fleet::note_exit`]), and the process ended there. The
+    /// supervisor reads the end, once and under that exit's label, where the host next runs the process: at the
+    /// wait's next period, a takeover's period or a status of the process ([`Fleet::run_or_start`]), or at the
+    /// rerun the fleet queued behind a rerun exit ([`Fleet::start`]). Either takes a start of its own from the
+    /// core, with a greater incarnation. A period that ended `Stopped` ends no process and is not noted.
+    pub(super) fn note_waited(&self, member: usize, at: usize, exit: &Exit) {
+        self.note_exit(member, at, exit);
+        let mut supervisors = self.supervisors.borrow_mut();
+        let child = supervisors.get_mut(&(member, at));
+        if let Some(child) = child.and_then(|of| of.child.as_mut()) {
+            child.waited = true;
         }
     }
 
@@ -536,10 +618,11 @@ impl Fleet<'_> {
         });
     }
 
-    /// The final statuses the cells of `member`'s supervisors hold, which the host's agent takes this turn as the
-    /// link side takes a cell: one a volume at most, and none of a volume whose next child started since the
-    /// hand-over closed ([`Fleet::start_child`]). Under [`Plant::EarlyStart`] a hand-over whose first publish
-    /// try waited runs here first, behind its successor's start.
+    /// The final statuses the supervisors of `member` handed over to their volumes' cells, which the host's agent
+    /// takes this turn as the link side takes a cell: one a volume at most, and none of a volume whose next
+    /// child started since the hand-over closed ([`Fleet::start_child`]). Under [`Plant::EarlyStart`] a
+    /// hand-over whose first publish try waited runs here first, behind its successor's start. A status that
+    /// an incarnation published stays in its cell for [`Fleet::announced`].
     pub(super) fn handed_over(&self, member: usize) -> Vec<Status> {
         let host = self.topology.members[member].host;
         let mut supervisors = self.supervisors.borrow_mut();
@@ -555,7 +638,27 @@ impl Fleet<'_> {
                 };
                 self.cells[at].supervised.borrow_mut().push(closed);
             }
-            taken.extend(supervisor.cell.take());
+            if std::mem::take(&mut supervisor.handed) {
+                taken.extend(supervisor.wire.link.status.take());
+            }
+        }
+        taken
+    }
+
+    /// The statuses the incarnations of `member`'s processes published to their volumes' cells, which the
+    /// host's agent receives this turn: for each volume, each status the link side took ahead of the turn
+    /// ([`Wire::take`]) and then the one its cell holds, in the order the volume published them. The agent's
+    /// turn calls this behind [`Fleet::handed_over`], which took each final status a supervisor handed over,
+    /// so a status a cell holds here is an incarnation's.
+    pub(super) fn announced(&self, member: usize) -> Vec<Status> {
+        let supervisors = self.supervisors.borrow();
+        let own = supervisors.iter().filter(|((of, _), _)| *of == member);
+        let mut taken = Vec::new();
+        for (_, supervisor) in own {
+            taken.append(&mut supervisor.wire.taken.borrow_mut());
+            if !supervisor.handed {
+                taken.extend(supervisor.wire.link.status.take());
+            }
         }
         taken
     }
@@ -633,7 +736,7 @@ impl Fleet<'_> {
 
 impl Supervised {
     /// The host whose supervisor or incarnation the entry is of.
-    fn host(&self) -> Host {
+    pub(super) fn host(&self) -> Host {
         match *self {
             Self::Start { host, .. }
             | Self::Starting { host, .. }

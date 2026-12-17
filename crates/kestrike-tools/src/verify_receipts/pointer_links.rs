@@ -1,0 +1,182 @@
+//! The forms by which a ledger entry names a record of the obligation catalog. A row names its
+//! record in its `judge`, a lane-backed property in its `intent.ref`, and a held property's
+//! `check` names the record with the commit its lane judged. [`record`] finds the named record in
+//! a catalog.
+
+use super::admit::CATALOG;
+use super::arguments::taken_as_values;
+use super::fault::Fault;
+use super::records::records_of;
+use crate::classes::is_word;
+use crate::json::{Object, Text, Value};
+
+/// The form of a row's judge.
+pub(super) const JUDGE_FORM: &str = "scripts/tool.sh verify-receipts row --ledger <ledger path> --row <row id> --job <lane> --record <record id>";
+/// The count of a judge's words: the command's three, and each of four options with its value.
+const JUDGE_WORDS: usize = 11;
+/// The opening of an `intent.ref` that links a property to a record.
+pub(super) const REF_FORM: &str = "verification/obligations.json, record ";
+/// The two statuses a lane-backed property reads.
+pub(super) const UNCHECKED: &str = "unchecked";
+pub(super) const HELD_BOUNDED: &str = "held-bounded";
+/// The members of a held property that its credit writes and its record file holds.
+pub(super) const KEPT: [&str; 3] = ["status", "bounds", "check"];
+
+/// `text` is the member `name` of `holder` where it is a text.
+pub(super) fn text<'a>(holder: &'a Object, name: &str) -> Option<&'a str> {
+    match holder.get(name) {
+        Some(Value::String(text)) => text.to_str(),
+        _ => None,
+    }
+}
+
+/// `texts` lends the items of `value` where it is an array of texts.
+pub(super) fn texts(value: Option<&Value>) -> Option<Vec<&str>> {
+    let Some(Value::Array(items)) = value else {
+        return None;
+    };
+    let texts = items.iter().map(|item| match item {
+        Value::String(text) => text.to_str(),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// What a row's judge names.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Judge<'a> {
+    pub ledger: &'a str,
+    pub row: &'a str,
+    pub job: &'a str,
+    pub record: &'a str,
+}
+
+/// `word` holds for a text that names one thing in one word: it holds a character and no white
+/// space or control character.
+fn word(word: &str) -> bool {
+    !(word.is_empty() || word.contains(|c: char| c.is_whitespace() || c.is_control()))
+}
+
+/// `words` cuts `written` at each space into at most one word more than a judge holds, so a
+/// text of many spaces costs the reader no more than a judge does.
+pub(super) fn words(written: &str) -> Vec<&str> {
+    written.splitn(JUDGE_WORDS + 1, ' ').collect()
+}
+
+/// `judge` reads the `judge` of `row` where it has [`JUDGE_FORM`], its words one space apart.
+/// Each of the four it names is a [`word`] that the command's own reader takes as a value, by
+/// [`taken_as_values`]: an option, an unknown option, a prefix of two options and the `--` that
+/// ends the options name nothing, and `-` or a negative number is a value.
+pub(super) fn judge(row: &Object) -> Option<Judge<'_>> {
+    let [
+        "scripts/tool.sh",
+        "verify-receipts",
+        "row",
+        "--ledger",
+        ledger,
+        "--row",
+        row,
+        "--job",
+        job,
+        "--record",
+        record,
+    ] = words(text(row, "judge")?)[..]
+    else {
+        return None;
+    };
+    let named = [ledger, row, job, record];
+    let whole = named.iter().all(|named| word(named)) && taken_as_values(&named);
+    whole.then_some(Judge {
+        ledger,
+        row,
+        job,
+        record,
+    })
+}
+
+/// `reference` is the `intent.ref` of `property` where it is a text.
+pub(super) fn reference(property: &Object) -> Option<&Text> {
+    match property.get("intent") {
+        Some(Value::Object(intent)) => match intent.get("ref") {
+            Some(Value::String(named)) => Some(named),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `linked` is the record id that the `intent.ref` of `property` names behind [`REF_FORM`]: one
+/// [`word`], so that a refusal that names it is one line.
+pub(super) fn linked(property: &Object) -> Option<&str> {
+    let id = reference(property)?.to_str()?.strip_prefix(REF_FORM)?;
+    word(id).then_some(id)
+}
+
+/// `names_catalog` holds where `named`, an `intent.ref` that [`linked`] does not read, holds the
+/// catalog's path as a path of its own: no part of a longer path stands ahead of it but a run
+/// of `./` that opens the path, a `~`, a `+` or a `@` there joining it to a longer one, and none
+/// of a longer name behind it, an extension, a `~` and a `+`
+/// among them. A text that names another file whose path only holds the catalog's, a file of
+/// another directory or of an address among them, is none of the rule's. The path is found in
+/// the text's bytes, and only the characters beside a place it stands at are read, so a long
+/// text costs no copy of it; a surrogate beside the path joins it to nothing.
+pub(super) fn names_catalog(named: &Text) -> bool {
+    let (held, path) = (named.as_bytes(), CATALOG.as_bytes());
+    let joined =
+        |c: Option<char>, marks: &str| c.is_some_and(|c| c.is_alphanumeric() || marks.contains(c));
+    let stands = |at: usize| {
+        let rest = &held[at + path.len()..];
+        let rest = &rest[..rest.len().min(8)];
+        let read = rest.utf8_chunks().next().map_or("", |chunk| chunk.valid());
+        let mut behind = read.chars();
+        let (next, second) = (behind.next(), behind.next());
+        let longer = joined(next, "_-/~+") || (next == Some('.') && joined(second, "_-~+"));
+        let mut start = at;
+        while held[..start].ends_with(b"./") {
+            start -= 2;
+        }
+        let front = &held[start.saturating_sub(4)..start];
+        let read = front.utf8_chunks().last();
+        let read = read.filter(|chunk| chunk.invalid().is_empty());
+        let one = read.map_or("", |chunk| chunk.valid()).chars().next_back();
+        !longer && !joined(one, "._-/~+@")
+    };
+    let mut places = held.windows(path.len()).enumerate();
+    places.any(|(at, part)| part == path && stands(at))
+}
+
+/// What a held property's `check` names: `<job>:<record id>@<commit>`.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Check<'a> {
+    pub job: &'a str,
+    pub record: &'a str,
+    pub commit: &'a str,
+}
+
+/// `check` reads `value` where it is a text of the lane form: a job in the characters a
+/// workflow's job name holds, a record id of one [`word`], and the commit in 40 lower-case
+/// hexadecimal digits.
+pub(super) fn check(value: Option<&Value>) -> Option<Check<'_>> {
+    let Some(Value::String(written)) = value else {
+        return None;
+    };
+    let (named, commit) = written.to_str()?.rsplit_once('@')?;
+    let (job, record) = named.split_once(':')?;
+    let whole = commit.len() == 40 && crate::git::is_object_id(commit);
+    let lane = !job.is_empty() && job.chars().all(|c| is_word(c) || c == '-');
+    (whole && lane && word(record)).then_some(Check {
+        job,
+        record,
+        commit,
+    })
+}
+
+/// `record` returns the record of `catalog` whose `id` is `id`; a catalog that [`records_of`]
+/// refuses is its fault.
+pub(super) fn record<'a>(catalog: &'a Value, id: &str) -> Result<Option<&'a Value>, Fault> {
+    let named = |record: &&Value| match record {
+        Value::Object(record) => text(record, "id") == Some(id),
+        _ => false,
+    };
+    Ok(records_of(catalog)?.iter().find(named))
+}
