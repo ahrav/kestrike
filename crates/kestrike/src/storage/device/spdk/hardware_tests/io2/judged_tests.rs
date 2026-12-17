@@ -382,6 +382,21 @@ fn a_refused_write_of_the_line_ends_with_exit_1() {
     assert_eq!(judged_as(&var, "made", &mut Refusing), 1);
 }
 
+/// The cases call `judged_as` directly, so this case checks the signal setup of `judged` in its source. `judged` ignores `SIGXFSZ` so a write that fails at the file size limit follows the write-error path and exits with status 1.
+#[test]
+fn the_entry_sets_limits_as_errors_ahead_of_the_case() {
+    let source = include_str!("judged.rs");
+    let entry = source.split("\nfn judged() {\n").nth(1).expect("the entry");
+    let entry = entry.split("\n}\n").next().unwrap();
+    let set = entry.find("limits_as_errors()").expect("the disposition");
+    let case = entry.find("judged_as(").expect("the case");
+    assert!(set < case, "{entry}");
+    assert!(entry.contains("Err(reason) => usage(&reason)"), "{entry}");
+    let calls = source.matches("limits_as_errors()").count();
+    assert_eq!(calls, 1, "the entry's call alone");
+    assert_eq!(source.matches("libc::").count(), 0);
+}
+
 /// The case ends with exit 1 and no line where the state directory holds no record, a record of another cycle or run, a record that is no regular file, or a record it cannot read as a run's of this module: no JSON text, or one that lacks a member the case reads.
 #[test]
 fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line() {

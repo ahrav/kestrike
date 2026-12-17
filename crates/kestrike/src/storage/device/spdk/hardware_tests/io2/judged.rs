@@ -11,7 +11,7 @@ use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::record::RECORD;
 use super::super::cell::said;
 use super::super::cell::state;
-use super::super::cell::tools::Printed;
+use super::super::cell::tools::{Printed, limits_as_errors};
 use super::admission::KIND;
 
 /// The reason of a run whose record states a cut, or an exit other than 0.
@@ -48,7 +48,8 @@ of another form, run, cycle or kind, or where its text is not the one the measur
 with no space outside a string, each object's members once and in the order of their names, each number as that
 case writes it, and at most one line feed behind it. A record that states a member twice, at any depth, is
 refused by that rule. Exit 1 as well where standard output refuses the line. Exit 2 with this text for a
-variable that is refused.";
+variable that is refused, and where the case cannot set the process to ignore SIGXFSZ, the signal of a write
+that meets the process's file size limit.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("judged: {why}\n{USAGE}"));
@@ -185,14 +186,14 @@ pub(super) fn judged_as(
     }
 }
 
-/// The checker of a measure run of the kind `io2`; it ends the process with the command's status, since libtest's own failure status is 101.
+/// The checker of a measure run of the kind `io2`; it ends the process with the command's status, since libtest's own failure status is 101. It ignores `SIGXFSZ` ahead of the case, so a write of the line that meets the process's file size limit returns an error and the case ends with exit 1.
 #[test]
 #[ignore = "needs a cell: the state directory of a run of this module's measure case, and KESTRIKE_CELL_RUN, KESTRIKE_CELL_CYCLE and KESTRIKE_CELL_STATE as that run had them"]
 fn judged() {
     said::entered();
-    std::process::exit(judged_as(
-        &|name| std::env::var_os(name),
-        KIND,
-        &mut Printed,
-    ));
+    let status = match limits_as_errors() {
+        Ok(()) => judged_as(&|name| std::env::var_os(name), KIND, &mut Printed),
+        Err(reason) => usage(&reason),
+    };
+    std::process::exit(status);
 }
