@@ -124,7 +124,21 @@
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
-//!   or entries at the covered path. [`DeviceLock::acquire`] reads the owner
+//!   or entries at the covered path. One bind among them shows the kernel's
+//!   own entries where it is the one mount below `/proc` on the way to an
+//!   entry: the runtime's read-only bind of `/proc/sys` on itself, whose
+//!   record names the `sys` directory of the `proc` instance mounted whole
+//!   at `/proc` by its root, its parent and its device, shows the
+//!   directory path lookup reaches without it, and `Host::shown` reads the
+//!   entries below it as the kernel's own. Every other bind of a subtree
+//!   covers, the runtime's read-only binds of other directories on
+//!   themselves included. The admission is derived: its evidence is the
+//!   kernel's path lookup, the runtimes' sources and one run of their two
+//!   mount calls on one kernel family. A mount table read inside a
+//!   container is outside that evidence, and the table's other records
+//!   there, the container's root, the runtime's other binds and masks and
+//!   the mount at `/sys` among them, are judged as every record is.
+//!   [`DeviceLock::acquire`] reads the owner
 //!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
 //!   its lock entry under
 //!   `/proc/thread-self/fd`, and `Host::netdev_on` reads

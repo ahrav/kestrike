@@ -1990,6 +1990,38 @@ impl Host {
     /// [`proc`](Self::proc): a mount at or above the entry and at or below
     /// `proc` shows its own entries or text in place of the kernel's. A
     /// mount at `proc` counts unless it is a `proc` mount whose root is `/`.
+    ///
+    /// One layout below `proc` shows the kernel's own entries and counts as
+    /// no cover. The entry's lookup reaches one mount below `proc`, and
+    /// that mount is a `proc` mount at `proc/sys` whose root is `/sys`,
+    /// attached to the whole `proc` mount on top at `proc` and on that
+    /// mount's device. A container runtime keeps `/proc/sys` read-only by
+    /// binding the directory on itself and remounting the bind read-only,
+    /// and that bind has this record. It shows the `sys` directory of the
+    /// `proc` instance at `proc`, the directory path lookup reaches without
+    /// it, so the entries below it are the kernel's own.
+    ///
+    /// Every other mount below `proc` counts: a mount of another type at
+    /// `proc/sys`; a `proc` mount there with another root, another device
+    /// or another parent; a second mount the lookup reaches below `proc`,
+    /// on top of the bind or on another branch of the lookup, since a name
+    /// looked up inside a mount is that mount's entry, or under the bind,
+    /// since the bind is then attached to that mount, where the layout
+    /// requires the whole `proc` mount; and a `proc` mount at any other
+    /// place below `proc`: the same record there shows another directory
+    /// than the one lookup reaches without it, and the bind of a deeper
+    /// directory on itself has, below `sys/net`, the root text of another
+    /// network namespace's directory.
+    ///
+    /// The exception is derived: its evidence is the kernel's path lookup,
+    /// the runtimes' sources and one run of the two mount calls on one
+    /// kernel family. A mount table read inside a container is outside
+    /// that evidence. The other records of such a table are judged as
+    /// every record is: the container's root, whose parent the table
+    /// omits, passes [`Mounts::of`] only with a readable root mount ID; the
+    /// runtime's other read-only binds and masks below `proc` and `sys`
+    /// cover the entries below them; and `sys` passes only as the whole
+    /// `sysfs`.
     fn procfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.proc, "proc", entry)
     }
@@ -2035,8 +2067,8 @@ impl Host {
     /// [`sys`](Self::sys), when it is the kernel's own: no mount of
     /// `mounts` covers it. Every read of kernel state the binder takes as
     /// evidence resolves its path here first, so the text or the entries
-    /// of a mount over the path are never read as the kernel's state. An
-    /// entry under `proc` is judged as
+    /// of a mount that covers the path are never read as the kernel's
+    /// state. An entry under `proc` is judged as
     /// [`procfs_covered`](Self::procfs_covered) does and one under `sys` as
     /// [`sysfs_covered`](Self::sysfs_covered) does. Debugfs is a mount of
     /// its own at `sys/kernel/debug`, so an entry inside it is judged
@@ -2132,10 +2164,14 @@ impl Host {
 
     /// Candidates are mounts that path lookup reaches and whose mount points
     /// are at or below `base` and at or above `entry`. The candidate
-    /// [on top](Mounts::on_top) decides: a mount strictly below `base`
-    /// covers the entry, and a mount at `base` covers it unless it is a
-    /// mount of `own`, the type of the file system the kernel mounts there,
-    /// with root `/`. An entry whose mounts at or below `base` are all
+    /// [on top](Mounts::on_top) decides: a mount at `base` covers the entry
+    /// unless it is a mount of `own`, the type of the file system the kernel
+    /// mounts there, with root `/`, and a mount strictly below `base` covers
+    /// it unless `base` is [`proc`](Self::proc), the mount is the only
+    /// candidate below `base`, and it is the
+    /// [bind of that base's `sys` directory on itself](Mounts::own_sys_bind),
+    /// the exception [`procfs_covered`](Self::procfs_covered) states. An
+    /// entry whose mounts at or below `base` are all
     /// [hidden](Mounts::hidden) counts as covered. Resolution failures and
     /// entries outside `base` count as covered.
     ///
@@ -2232,7 +2268,11 @@ impl Host {
         match mounts.on_top(&indices) {
             Top::Mount(top) => {
                 let at_base = candidates.iter().any(|&(index, at)| index == top && at);
-                !at_base || !table[top].whole(own)
+                if at_base {
+                    !table[top].whole(own)
+                } else {
+                    base != self.proc || !mounts.own_sys_bind(&candidates, top, &named, own)
+                }
             }
             Top::Ambiguous | Top::Absent => true,
         }
@@ -3019,7 +3059,6 @@ pub(super) struct Mount<'a> {
     /// instance. Equality of the texts is the one comparison the field
     /// supports: the field keeps the record's own spelling, so equal texts
     /// name one device and unequal texts leave the question open.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) device: &'a str,
     /// The mount's source, the second field after the ` - ` separator.
     pub(super) source: &'a str,
@@ -3044,9 +3083,15 @@ impl<'a> Mount<'a> {
         unescaped(self.at).unwrap_or(Cow::Borrowed(Path::new(self.at)))
     }
 
+    /// A mount of `own` whose decoded root is `directory` shows that
+    /// directory of the file system.
+    fn shows(&self, own: &str, directory: &str) -> bool {
+        self.kind == own && unescaped(self.root).is_some_and(|root| *root == *Path::new(directory))
+    }
+
     /// A mount of `own` with decoded root `/` exposes the whole file system.
     fn whole(&self, own: &str) -> bool {
-        self.kind == own && unescaped(self.root).is_some_and(|root| *root == *Path::new("/"))
+        self.shows(own, "/")
     }
 }
 
@@ -3283,6 +3328,48 @@ impl<'a> Mounts<'a> {
             .collect::<Vec<_>>();
         let hidden = self.hidden(&on_path);
         (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
+    }
+
+    /// Whether the one mount an entry's lookup reaches below a base is the
+    /// bind of the base's `sys` directory on itself, the layout
+    /// [`Host::procfs_covered`] admits. The caller asks it for the `proc`
+    /// base alone, where `sys` is one entry of the file system's root:
+    /// [`Host::covered`] asks it of no other base. `candidates` holds each
+    /// mount that path lookup reaches at or below the base on the way to
+    /// the entry, marked where it stands at the base; `top`, the one on top
+    /// among them, stands below the base; `named` is the base relative to
+    /// the root.
+    ///
+    /// The layout holds where `top` is the only candidate below the base,
+    /// stands at `sys` directly below it as a mount of `own` with root
+    /// `/sys`, and is attached to the whole mount of `own` on top at the
+    /// base, on that mount's device. The parent link and the device tie the
+    /// bind to the instance at the base, and the root to that instance's
+    /// own `sys` directory, so path lookup reaches through `top` the
+    /// directory it reaches without it. A second candidate below the base,
+    /// under `top` or on another branch of the lookup, refuses the layout:
+    /// the bind answers for its own directory alone.
+    fn own_sys_bind(
+        &self,
+        candidates: &[(usize, bool)],
+        top: usize,
+        named: &Path,
+        own: &str,
+    ) -> bool {
+        let table = &self.table;
+        let based: Vec<usize> = (candidates.iter())
+            .filter_map(|&(index, at_base)| at_base.then_some(index))
+            .collect();
+        let Top::Mount(whole) = self.on_top(&based) else {
+            return false;
+        };
+        let at = table[top].point();
+        (candidates.iter()).all(|&(index, at_base)| at_base || index == top)
+            && at.strip_prefix("/").unwrap_or(&at) == named.join("sys")
+            && table[top].shows(own, "/sys")
+            && table[whole].whole(own)
+            && self.parent(top) == Some(whole)
+            && table[top].device == table[whole].device
     }
 }
 

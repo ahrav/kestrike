@@ -8048,6 +8048,190 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
     }
 }
 
+/// The bind of the `proc` instance's `sys` directory on itself is the one mount below a base that covers nothing.
+/// Each table here passes the table's check and holds a mount the admitted layout excludes, and under each the
+/// binder's read of the instance and boot IDs gives no pair and the entry the mount stands over reads as covered.
+/// Further tables are read through one entry each. A `sysfs` and a `debugfs` record of the admitted shape below
+/// their own bases cover their entries, since the layout is the `proc` base's alone. A mount over a directory
+/// whose link leads to the boot ID, listed ahead of the admitted bind, covers the link: a link is the entry of the
+/// mount that holds it, so the bind on top of the listing does not speak for it. The admitted record at that
+/// directory covers the link too, since its place is not `sys`.
+#[test]
+fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let table = |rows: &str| {
+        fixture.table(&format!("{OWN_SYS_ROOT}{rows}"));
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let admitted = format!("{OWN_SYS_PROC}{OWN_SYS_BIND}");
+    table(&admitted);
+    assert!(
+        host.shown_instance_and_boot().is_some(),
+        "premise: the admitted bind"
+    );
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let upper = "24 22 0:62 / /proc rw - proc proc rw\n";
+    for (rows, entry, cover) in [
+        (
+            format!("{OWN_SYS_PROC}23 22 0:62 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the sys directory of another proc instance: the same record on another device",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /sys/kernel /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "another directory of the instance: another root on the same device",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 / /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the whole instance at the same place",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:40 / /proc/sys ro - tmpfs tmpfs rw\n"),
+            &boot,
+            "a foreign mount at the same place",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /sys /proc/sys ro - tmpfs tmpfs rw\n"),
+            &boot,
+            "the same record under another type",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /sys /proc/sys/kernel ro - proc proc rw\n"),
+            &boot,
+            "the same record at a deeper place",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 22 0:24 /sys/kernel /proc/sys/kernel ro - proc proc rw\n"),
+            &boot,
+            "a bind of a directory on itself farther down the lookup",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 23 0:24 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "the same record attached to no mount",
+        ),
+        (
+            format!(
+                "{OWN_SYS_PROC}24 24 0:24 / /proc rw - proc proc rw\n\
+                 25 22 0:24 /sys /proc/sys ro - proc proc rw\n"
+            ),
+            &boot,
+            "the same record attached to a mount at the base that is not the one on top",
+        ),
+        (
+            format!("{admitted}24 23 0:40 / /proc/sys rw - tmpfs tmpfs rw\n"),
+            &boot,
+            "a mount stacked over the admitted bind at the same place",
+        ),
+        (
+            format!("{admitted}24 23 0:24 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "a second bind of the directory stacked over the admitted one",
+        ),
+        (
+            format!("{admitted}24 23 0:24 /sys/kernel /proc/sys/kernel ro - proc proc rw\n"),
+            &boot,
+            "a mount stacked over the admitted bind between it and the entry",
+        ),
+        (
+            format!(
+                "{OWN_SYS_PROC}23 22 0:40 / /proc/sys rw - tmpfs tmpfs rw\n\
+                 24 23 0:24 /sys /proc/sys ro - proc proc rw\n"
+            ),
+            &boot,
+            "the same record over a foreign mount at the same place",
+        ),
+        (
+            format!("{OWN_SYS_PROC}{upper}25 24 0:24 /sys /proc/sys ro - proc proc rw\n"),
+            &boot,
+            "two proc mounts at the base, the bind on the device of the lower one",
+        ),
+        (
+            "23 20 0:24 /sys /proc/sys ro - proc proc rw\n".to_owned(),
+            &boot,
+            "the same record where no proc mount stands at the base",
+        ),
+        (
+            format!("22 20 0:24 /self /proc rw - proc proc rw\n{OWN_SYS_BIND}"),
+            &boot,
+            "the same record over a subtree of the instance at the base",
+        ),
+        (
+            format!("{OWN_SYS_PROC}23 21 0:25 /devices /sys/devices ro - sysfs sysfs rw\n"),
+            &tag,
+            "the same form below the sysfs base: the sysfs instance's devices directory on itself",
+        ),
+    ] {
+        table(&rows);
+        assert_eq!(host.shown_instance_and_boot(), None, "{cover}");
+        assert_eq!(host.kernel_text(entry), None, "the entry under {cover}");
+    }
+    fixture.file("sys/sys/state", "1\n");
+    let state = host.sys.join("sys/state");
+    table(&admitted);
+    assert_eq!(
+        host.kernel_text(&state).as_deref(),
+        Some("1"),
+        "premise: an entry of the whole sysfs"
+    );
+    table(&format!(
+        "{OWN_SYS_PROC}24 21 0:25 /sys /sys/sys ro - sysfs sysfs rw\n"
+    ));
+    assert_eq!(
+        host.kernel_text(&state),
+        None,
+        "a sysfs record of the admitted shape below the sysfs base"
+    );
+    fixture.file("sys/kernel/debug/sys/state", "1\n");
+    let traced = host.sys.join("kernel/debug/sys/state");
+    let debugfs = format!("{OWN_SYS_PROC}24 21 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n");
+    table(&debugfs);
+    assert_eq!(
+        host.kernel_text(&traced).as_deref(),
+        Some("1"),
+        "premise: an entry of the whole debugfs"
+    );
+    table(&format!(
+        "{debugfs}25 24 0:7 /sys /sys/kernel/debug/sys ro - debugfs debugfs rw\n"
+    ));
+    assert_eq!(
+        host.kernel_text(&traced),
+        None,
+        "a debugfs record of the admitted shape below the debugfs base"
+    );
+    let held = host.proc.join("held");
+    fs::create_dir(&held).unwrap();
+    symlink("../sys/kernel/random/boot_id", held.join("boot")).unwrap();
+    table(&admitted);
+    assert_eq!(
+        host.kernel_text(&held.join("boot")).as_deref(),
+        Some(BOOT),
+        "premise: a link of the proc instance to the boot ID, under the admitted bind"
+    );
+    table(&format!(
+        "{OWN_SYS_PROC}24 22 0:40 / /proc/held rw - tmpfs tmpfs rw\n{OWN_SYS_BIND}"
+    ));
+    assert_eq!(
+        host.kernel_text(&held.join("boot")),
+        None,
+        "a mount over the link's directory, listed ahead of the admitted bind"
+    );
+    table(&format!(
+        "{OWN_SYS_PROC}24 22 0:24 /sys /proc/held ro - proc proc rw\n"
+    ));
+    assert_eq!(
+        host.kernel_text(&held.join("boot")),
+        None,
+        "the same record at another place directly below the base"
+    );
+}
+
 /// The path of a listing whose directory moves away, or whose place another directory takes, no longer names the
 /// directory that was opened.
 #[test]
