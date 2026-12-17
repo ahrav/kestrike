@@ -725,3 +725,63 @@ fn a_lookup_from_one_root_reads_an_absent_or_closed_ancestor_as_no_scope() {
         assert_eq!(fault.error().kind(), ErrorKind::PermissionDenied);
     }
 }
+
+/// Rust refuses `mod named;` where both `named.rs` and `named/mod.rs` stand, so neither file
+/// proves a test there. A strict walk refuses the module with both paths. A path attribute
+/// names one file, a directory with no `mod.rs` beside the flat file is no second file, and
+/// the walk over a package's roots takes the flat file.
+#[test]
+fn a_strict_walk_refuses_a_module_that_two_files_stand_for() {
+    let flat = "#[test]\nfn t() {\n    flat()\n}\n";
+    let nested = "#[test]\nfn t() {\n    nested()\n}\n";
+    let root = "mod named;\n#[path = \"named.rs\"]\nmod chosen;\nmod alone;\nmod single;\n";
+    let mut files = Vec::new();
+    for (directory, name) in [("tests", "probe.rs"), ("src", "lib.rs")] {
+        for (file, text) in [
+            (name, root),
+            ("named.rs", flat),
+            ("named/mod.rs", nested),
+            ("alone/mod.rs", nested),
+            ("single.rs", flat),
+            ("single/below.rs", nested),
+        ] {
+            files.push((format!("crates/k/{directory}/{file}"), text));
+        }
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (&**file, *text)).collect();
+    let top = planted("walk-two-files", &files);
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    for (start, directory) in [(Start::Target("probe"), "tests"), (Start::Library, "src")] {
+        let both = top.0.join("crates/k").join(directory);
+        let refused = |error: PathError| {
+            assert_eq!(error.path(), both.join("named.rs"), "{start:?}");
+            assert_eq!(error.error().kind(), ErrorKind::InvalidData, "{start:?}");
+            let words = error.error().to_string();
+            let other = both.join("named/mod.rs");
+            assert!(words.contains(other.to_str().unwrap()), "{words}");
+        };
+        refused(reader.declares_test_from("named::t", k, start).unwrap_err());
+        refused(reader.control_text_from("named::t", k, start).unwrap_err());
+        for (id, call) in [
+            ("chosen::t", "flat()"),
+            ("alone::t", "nested()"),
+            ("single::t", "flat()"),
+        ] {
+            let declared = reader.declares_test_from(id, k, start).unwrap();
+            assert!(declared, "{start:?} {id}");
+            let text = reader.control_text_from(id, k, start).unwrap();
+            assert!(text.contains(call), "{start:?} {id}: {text}");
+        }
+    }
+    let text = reader.control_text("named::t", k).unwrap();
+    assert!(text.contains("flat()"), "{text}");
+    let tests = top.0.join("crates/k/tests");
+    let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
+    let listed = listing_walk(first(), &["named"], &mut Declared::default());
+    assert_eq!(listed.unwrap_err().path(), tests.join("named.rs"));
+    let listed = listing_walk(first(), &["alone"], &mut Declared::default());
+    assert_eq!(listed.unwrap(), [nested]);
+    let read = walk(first(), &["named"], &mut Declared::default());
+    assert_eq!(read.unwrap(), [flat]);
+}

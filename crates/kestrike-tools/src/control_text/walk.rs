@@ -45,7 +45,8 @@ pub(super) enum Walk {
     /// A listing walk follows every declaration of a name. It reads a file strictly: it drops
     /// one leading U+FEFF and refuses a carriage return with no line feed behind it.
     /// A strict walk strips the `r#` prefix from the module identifier when naming its default
-    /// file and directory.
+    /// file and directory, and refuses a module declared with no path attribute for which both
+    /// `<name>.rs` and `<name>/mod.rs` stand, as Rust does.
     Listing,
     /// A placed walk follows a module declared at its scope's outer depth alone and reads a
     /// file strictly. For a test listed in one target, the walk skips modules and scope texts
@@ -235,7 +236,9 @@ pub(super) fn scopes_with(
 /// `crate_name` that is `*`, that holds a NUL or that is no one name of a directory entry, and for
 /// a target that holds a NUL or is no such name: a lookup from one root reads one literal package.
 /// `InvalidData` with the file's path for a root, a sibling file the root includes or a module
-/// file that holds a carriage return with no line feed behind it. Otherwise the errors of
+/// file that holds a carriage return with no line feed behind it, and with the flat file's path
+/// for a module declared with no path attribute whose flat file and `mod.rs` both stand; the
+/// walk over a package's roots takes the flat file there. Otherwise the errors of
 /// [`module_scopes`].
 pub(super) fn scopes_from(
     top: &Path,
@@ -397,7 +400,9 @@ pub(super) fn walk(
 /// # Errors
 ///
 /// `listing_walk` returns `InvalidData` with the module file's path and line for a carriage
-/// return at the end of the file or directly before a byte other than a line feed. At module
+/// return at the end of the file or directly before a byte other than a line feed, and with the
+/// flat file's path for a module declared with no path attribute whose flat file and `mod.rs`
+/// both stand. At module
 /// depth 128, `listing_walk` returns `InvalidData` with the scope's file path. A fault checking
 /// or reading a module file reports its path.
 pub(crate) fn listing_walk(
@@ -450,6 +455,16 @@ fn walked(
                 // A fault on either candidate takes precedence over the flat file's text.
                 let nested_file = opened(&nested)?;
                 let (file, target) = match (flat_file, nested_file) {
+                    // Rust refuses a module that both files stand for, so neither proves a test.
+                    (Some(_), Some(_)) if walk.strict() => {
+                        let words = format!(
+                            "a module with no path attribute has this file and {}, and Rust \
+                             refuses a module that both stand for",
+                            nested.display()
+                        );
+                        let error = io::Error::new(io::ErrorKind::InvalidData, words);
+                        return Err(PathError::new(&flat, error));
+                    }
                     (Some(file), _) => (file, flat),
                     (None, Some(file)) => (file, nested),
                     (None, None) => continue,
