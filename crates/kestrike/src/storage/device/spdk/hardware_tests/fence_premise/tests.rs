@@ -1,7 +1,8 @@
-//! The fence premise's cases without hardware: the steps of `session` over a holder's host double of the attach
-//! gate's reservation double, over one simulated volume's media and one registrant table, which an issuer's host
-//! double shares. The double serves a deposed pair's read or write as before, so the cases that show a refused
+//! The fence premise's cases without hardware: the steps of `session` and `issue` between a holder's and an
+//! issuer's host double of the attach gate's reservation double, over one simulated volume's media and one
+//! registrant table. The double serves a deposed pair's read or write as before, so the cases that show a refused
 //! completion script its status, and what refuses a write behind a fence is shown on the bound volume alone.
+//! The cases here are the writer's; `fencing` holds the cases that need a fence.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -25,6 +26,8 @@ use crate::storage::device::sim::{
 use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, CommandToken, DeviceStatus, EngineBudget};
+
+mod fencing;
 
 const MS: u64 = 1_000_000;
 /// The window and the interval a case's sides run under.

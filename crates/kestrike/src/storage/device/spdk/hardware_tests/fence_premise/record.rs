@@ -1,7 +1,7 @@
 //! One side's record and its output lines. The record is one file of JSON lines in the record directory: a header
-//! line, one line a trial, synced at the trial's end, and an end line. The lines `READY`, `TRIAL`, `LANDING` and
-//! `RESULT` go to the side's output as they happen. A record line that the file refuses panics: the side has
-//! then no record to end with.
+//! line, one line a trial, synced at the trial's end, one line for each trial's closing scan, and an end line. The
+//! lines `READY`, `TRIAL`, `LANDING` and `RESULT` go to the side's output as they happen. A record line that the
+//! file refuses panics: the side has then no record to end with.
 
 use std::fs::File;
 use std::io::Write;
@@ -11,18 +11,21 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::reading::{Trial, Word};
+use super::scan::{Images, Scans};
 use super::stamp::Form;
 use crate::failover::report::tests::hex;
 
 /// One side's record file and its output.
 pub(super) struct Record {
     file: File,
-    /// The record's path less its `.jsonl`.
+    /// The record's path less its `.jsonl`: the stem of the side's image files.
     stem: PathBuf,
     lines: Box<dyn Write>,
     form: Form,
     /// The word of each trial recorded so far, with the trial's number.
     words: Vec<(u32, Word)>,
+    /// The closing scans taken so far.
+    closings: usize,
 }
 
 impl Record {
@@ -50,7 +53,12 @@ impl Record {
             lines,
             form,
             words: Vec::new(),
+            closings: 0,
         })
+    }
+
+    pub(super) fn images(&self) -> Images {
+        Images(self.stem.clone())
     }
 
     /// The record's file: the stem and `.jsonl`; the stem's own dots are part of its name.
@@ -94,13 +102,27 @@ impl Record {
         word
     }
 
-    /// Writes the record's end line, synced, with `clocks` and the four words' counts, and says `RESULT` with
-    /// those counts and the record's SHA-256. Returns whether the side ends at status 0: no landing and no
-    /// failure.
+    /// Writes what the closing scan of the recorded trial `trial` showed into the record, synced, with the
+    /// trial's word as it stands behind it, and says a `LANDING` line for a landing the closing scan found.
+    pub(super) fn closing(&mut self, trial: u32, closing: &Scans) {
+        let recorded = self.words.iter_mut().find(|(number, _)| *number == trial);
+        let (_, word) = recorded.expect("a closing scan follows its trial's line");
+        *word = word.closed(closing);
+        let line = json!({"closing_scan": trial, "word": word.name(), "scans": closing.json()});
+        self.append(&line);
+        self.closings += closing.scans.len();
+        if let Some(landing) = &closing.landing {
+            self.landing(trial, &landing.line());
+        }
+    }
+
+    /// Writes the record's end line, synced, with `clocks`, the count of closing scans taken and the four
+    /// words' counts, and says `RESULT` with those counts and the record's SHA-256. Returns whether the side
+    /// ends at status 0: no landing and no failure.
     pub(super) fn close(&mut self, clocks: &Value) -> bool {
         let count = |word: Word| self.words.iter().filter(|(_, read)| *read == word).count();
         let counts = Word::ALL.map(|word| format!("{}={}", word.name(), count(word)));
-        let end = json!({"clocks": clocks});
+        let end = json!({"clocks": clocks, "closing_scans": self.closings});
         self.append(&json!({"end": end, "counts": counts}));
         let record = std::fs::read(Self::path(&self.stem)).expect("the record reads back");
         let (form, digest) = (self.form.name(), hex(&Sha256::digest(&record)));

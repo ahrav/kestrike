@@ -3,7 +3,9 @@
 
 use serde_json::{Value, json};
 
+use super::issue::Fence;
 use super::reserve::Table;
+use super::scan::Scans;
 use super::writer::Writer;
 
 /// What a trial reads as.
@@ -11,7 +13,8 @@ use super::writer::Writer;
 pub(super) enum Word {
     /// Neither a pass nor a landing: a step did not end as the trial needs it.
     Failure,
-    /// The device served a write set up behind the writer's first refused completion.
+    /// A block differed between two ordered scans behind a completed fence, or the device served a write set up
+    /// behind the writer's first refused completion.
     Landing,
     /// No landing, and no write in flight when the fence met the writer, or no write that ended with success ahead
     /// of it: the trial is counted apart.
@@ -35,9 +38,20 @@ impl Word {
     pub(super) fn stops(self) -> bool {
         matches!(self, Self::Landing | Self::Failure)
     }
+
+    /// The word behind the trial's closing scan: a landing it found replaces the word, and a closing scan that
+    /// failed replaces any word but a landing.
+    pub(super) fn closed(self, closing: &Scans) -> Self {
+        match (&closing.landing, &closing.failure) {
+            (Some(_), _) => Self::Landing,
+            (None, Some(_)) if self != Self::Landing => Self::Failure,
+            _ => self,
+        }
+    }
 }
 
-/// One trial as one side recorded it. A side that wrote holds `writes`.
+/// One trial as one side recorded it. A side that wrote holds `writes`; a side that sent the fence holds `fence`
+/// and, behind a completed fence, `scans`.
 #[derive(Debug)]
 pub(super) struct Trial {
     pub(super) number: u32,
@@ -48,6 +62,8 @@ pub(super) struct Trial {
     /// What else the side noted of its steps, each with its time.
     pub(super) notes: Vec<(u64, String)>,
     pub(super) writes: Option<Writer>,
+    pub(super) fence: Option<Fence>,
+    pub(super) scans: Option<Scans>,
     /// The step that failed, or met another table or its deadline, in words.
     pub(super) fault: Option<String>,
 }
@@ -60,15 +76,22 @@ impl Trial {
             reports: Vec::new(),
             notes: Vec::new(),
             writes: None,
+            fence: None,
+            scans: None,
             fault: None,
         }
     }
 
-    /// The trial's word. A landing stands whatever failed behind it, and a failure is a faulted step.
+    /// The trial's word. A landing stands whatever failed behind it. A failure is a faulted step, a fence that
+    /// did not end with success, a confirming Report that does not show the issuer as the one holder, or a
+    /// failed scan.
     pub(super) fn word(&self) -> Word {
-        let writes = self.writes.as_ref();
-        let landed = writes.is_some_and(|writes| writes.served_behind().is_some());
-        let failed = self.fault.is_some();
+        let (writes, scans) = (self.writes.as_ref(), self.scans.as_ref());
+        let landed = writes.is_some_and(|writes| writes.served_behind().is_some())
+            || scans.is_some_and(|scans| scans.landing.is_some());
+        let failed = self.fault.is_some()
+            || self.fence.as_ref().is_some_and(Fence::failed)
+            || scans.is_some_and(|scans| scans.failure.is_some());
         let apart = writes
             .and_then(|writes| writes.met)
             .is_some_and(|met| met.in_flight == 0 || !met.ready);
@@ -92,18 +115,23 @@ impl Trial {
             "notes": self.notes.iter().map(note).collect::<Vec<_>>(),
             "reports": self.reports.iter().map(report).collect::<Vec<_>>(),
             "writes": self.writes.as_ref().map(Writer::json),
+            "fence": self.fence.as_ref().map(Fence::json),
+            "scans": self.scans.as_ref().map(Scans::json),
         })
     }
 
     /// The side's counts of the trial's `TRIAL` line.
     pub(super) fn counts(&self) -> String {
         let writes = self.writes.as_ref().map(Writer::counts);
-        writes.into_iter().collect()
+        let scans = self.scans.as_ref().map(Scans::counts);
+        writes.into_iter().chain(scans).collect()
     }
 
     /// What each `LANDING` line of the trial says behind its form and its number.
     pub(super) fn landings(&self) -> Vec<String> {
         let served = self.writes.as_ref().and_then(Writer::landing);
-        served.into_iter().collect()
+        let scanned = self.scans.as_ref().and_then(|scans| scans.landing.as_ref());
+        let scanned = scanned.map(|landing| landing.line());
+        served.into_iter().chain(scanned).collect()
     }
 }

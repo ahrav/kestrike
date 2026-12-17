@@ -45,6 +45,17 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
+    /// The stamp as a record holds it.
+    pub(super) fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "form": self.form.name(),
+            "nonce": format!("{:#018x}", self.nonce),
+            "trial": self.trial,
+            "sequence": self.sequence,
+            "block": self.block,
+        })
+    }
+
     fn cell(&self) -> [u8; CELL] {
         let mut cell = [0; CELL];
         cell[..8].copy_from_slice(&self.nonce.to_le_bytes());

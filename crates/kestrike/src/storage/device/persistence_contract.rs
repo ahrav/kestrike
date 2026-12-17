@@ -45,7 +45,9 @@
 //!
 //! A failed wait unwinds while the device may still hold commands over the
 //! contract's buffers, so both entry points are `unsafe`, as the disk
-//! contract's is.
+//! contract's is. [`read_units`] reads ranges for a caller that takes a failed
+//! read as a value, and [`first_difference`] names the first unit two reads
+//! disagree on, for the second half's rereads and for that caller.
 
 use std::time::{Duration, Instant};
 
@@ -53,7 +55,8 @@ use super::super::os::Platform;
 use super::disk_contract::{PICKS, drain};
 use super::{
     AttachedIdentity, Buffer, BufferArena, Classification, CommandToken, CompletionSink,
-    DeriveRefusal, DeviceRange, Disk, PersistenceProfile, PoolKind, QuiesceStatus,
+    DeriveRefusal, DeviceRange, DeviceStatus, Disk, PersistenceProfile, PoolKind, QuiesceStatus,
+    SubmitRefusal,
 };
 
 /// Units an anchor's scan tries before the contract refuses it.
@@ -190,6 +193,8 @@ const FIRST: u64 = 1;
 const OUTSTANDING: u64 = 2;
 const READ: u64 = 3;
 const REREAD: u64 = 4;
+/// The token phase of [`read_units`].
+const UNITS: u64 = 5;
 
 /// The tokens of the outstanding writes, in anchor order.
 pub(crate) fn outstanding_tokens() -> [CommandToken; 3] {
@@ -324,6 +329,110 @@ unsafe fn read_all<P: Platform, D: Disk>(
         }
     }
     read
+}
+
+/// The first unit, by its place, whose bytes differ between two reads of the same units in the same order.
+pub(crate) fn first_difference(first: &[Vec<u8>], second: &[Vec<u8>]) -> Option<usize> {
+    first
+        .iter()
+        .zip(second)
+        .position(|(first, second)| first != second)
+}
+
+/// Why [`read_units`] gave no bytes: the device byte the failed read starts at, and how the read failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadFailure {
+    /// The device refused the read; the reads of its batch accepted ahead of it ended first.
+    Refused { start: u64, refusal: SubmitRefusal },
+    /// The read ended with a status other than success.
+    Status { start: u64, status: DeviceStatus },
+    /// The wait for the read's batch reached its bound of [`PICKS`] picks with the read outstanding.
+    Late { start: u64 },
+}
+
+/// Reads every range of `ranges`, three reads at a time, and returns each range's bytes, in order: the read of
+/// [`read_all`] for a caller that outlives a failed read, which it gets back as a value.
+///
+/// # Errors
+///
+/// The first [`ReadFailure`]. `Late` leaves reads outstanding at the device over buffers this call then keeps
+/// out of the arena for the rest of the process.
+///
+/// # Safety
+///
+/// `disk` holds no outstanding command, and each range's length is a multiple of its block size. After an `Err`
+/// the caller submits nothing more through `disk`. When `disk` can access `arena`'s memory outside the program,
+/// the caller also aborts the process on an unwind out of this call, which would hand a batch's buffers back
+/// under its accepted reads, and after an `Err` ends `disk` through a proven stop before the arena unmaps.
+///
+/// # Panics
+///
+/// When the arena lacks three free read-response buffers of a range's length.
+pub(crate) unsafe fn read_units<P: Platform, D: Disk>(
+    disk: &mut D,
+    arena: &BufferArena<P>,
+    ranges: &[DeviceRange],
+    progress: &mut impl FnMut(),
+) -> Result<Vec<Vec<u8>>, ReadFailure> {
+    let mut read = Vec::with_capacity(ranges.len());
+    for (batch, ranges) in ranges.chunks(3).enumerate() {
+        let at = |k: usize| token(UNITS, (3 * batch + k) as u64);
+        let (mut buffers, mut refused) = (Vec::with_capacity(ranges.len()), None);
+        for (k, range) in ranges.iter().enumerate() {
+            let buffer = arena
+                .acquire(PoolKind::ReadResponse)
+                .expect("a read-response buffer per read");
+            let memory = buffer
+                .range(range.byte_len())
+                .expect("a buffer of the range's length");
+            // SAFETY: the buffer stays held, with no view of it formed, until the read's completion is picked below; a late wait keeps it for good, a refusal ends the obligation at once, and the caller's abort covers an unwind.
+            match unsafe { disk.submit_read(at(k), *range, memory) } {
+                Ok(()) => buffers.push(buffer),
+                Err(refusal) => {
+                    refused = Some(ReadFailure::Refused {
+                        start: range.start(),
+                        refusal,
+                    });
+                    break;
+                }
+            }
+        }
+        let mut done = Vec::with_capacity(buffers.len());
+        for _ in 0..PICKS {
+            if done.len() == buffers.len() {
+                break;
+            }
+            progress();
+            let room = buffers.len() - done.len();
+            disk.pick_completions(&mut CompletionSink::new(&mut done, room));
+        }
+        let status = |k: usize| done.iter().find(|done| done.token == at(k));
+        if let Some(late) = (0..buffers.len()).find(|&k| status(k).is_none()) {
+            std::mem::forget(buffers);
+            return Err(ReadFailure::Late {
+                start: ranges[late].start(),
+            });
+        }
+        for (k, (range, buffer)) in ranges.iter().zip(&buffers).enumerate() {
+            let len = range.byte_len();
+            match status(k).map(|done| done.status) {
+                Some(status) if status.classify(len) == Classification::Success => {
+                    read.push(buffer.bytes()[..len as usize].to_vec());
+                }
+                Some(status) => {
+                    return Err(ReadFailure::Status {
+                        start: range.start(),
+                        status,
+                    });
+                }
+                None => unreachable!("every accepted read of the batch completed above"),
+            }
+        }
+        if let Some(refused) = refused {
+            return Err(refused);
+        }
+    }
+    Ok(read)
 }
 
 /// The first half: derives the profile, writes the completed units and the
@@ -551,12 +660,10 @@ pub(crate) unsafe fn after_reattach<P: Platform, D: Disk>(
     }
     // SAFETY: as above.
     let second = unsafe { read_all(disk, arena, &units, REREAD, &mut progress) };
-    for ((unit, first), second) in units.iter().zip(&first).zip(&second) {
-        if first != second {
-            return Err(Violation::LateLanding {
-                start: unit.range.start(),
-            });
-        }
+    if let Some(at) = first_difference(&first, &second) {
+        return Err(Violation::LateLanding {
+            start: units[at].range.start(),
+        });
     }
     Ok(Report {
         landings,

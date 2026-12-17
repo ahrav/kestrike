@@ -2375,7 +2375,7 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
     use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
     use crate::failover::restart::LocalSource;
     use crate::failover::restart::tests::{self as restart_tests, store};
-    use crate::host::fencer::{Fencer, Release};
+    use crate::host::fencer::Fencer;
     use crate::host::inputs::{Inputs, restart};
     use crate::storage::ReservationLimits;
     use crate::storage::store_tests::{client, shard};
@@ -2442,12 +2442,8 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
         (restarted, fencer.release())
     };
     let patience = Duration::from_secs(30);
-    let stopped = |released| match released {
-        Release::Driver(disk) => super::connect::stop(disk, registration, patience),
-        Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
-        Release::Unconnected => panic!("the restart never attached: {restarted:?}"),
-    };
-    let watchdog = stopped(released).unwrap();
+    let watchdog = stop_released(released, registration, patience)
+        .unwrap_or_else(|error| panic!("{error}: {restarted:?}"));
     env.finish(&watchdog).unwrap();
     let attempts = restarted
         .expect("the restart reaches the fencing boundary")
@@ -2459,4 +2455,18 @@ fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
         Ok(crate::storage::Released::Complete)
     ));
     assert_eq!(attempts, 2);
+}
+
+/// Ends what a fencer released through the shared proven stop: its driver, or its table that still owns a command.
+fn stop_released<N: Native>(
+    released: crate::host::fencer::Release<'_, SpdkDisk<'_, N>>,
+    registration: ArenaRegistration<'_>,
+    patience: Duration,
+) -> Result<Watchdog, String> {
+    use crate::host::fencer::Release;
+    match released {
+        Release::Driver(disk) => super::connect::stop(disk, registration, patience),
+        Release::Outstanding(table) => super::connect::stop_table(table, registration, patience),
+        Release::Unconnected => Err("the fencer never attached".to_owned()),
+    }
 }

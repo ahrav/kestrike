@@ -1,0 +1,221 @@
+//! The fencer's steps of a trial, over any driver that runs reservation commands: the issuer's fence, the scans
+//! behind a completed fence, and the closing scans. The cases on hardware and the cases without it run these same
+//! steps.
+
+use serde_json::{Value, json};
+
+use super::reading::Trial;
+use super::scan::{Scans, View};
+use super::session::{Inputs, Side};
+use crate::failover::evidence::{Holding, Pair};
+use crate::host::fencer::Release;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, Fenced, ReservationCommand};
+
+/// The nanoseconds between two Reports of an issuer that waits for the holder's pair to hold.
+const REPORT_GAP: u64 = 10_000_000;
+
+/// The fence a side sent: the times around the Preempt-and-Abort on the side's clock, how the command ended, and
+/// what the confirming Report showed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Fence {
+    pub(super) start: u64,
+    pub(super) end: u64,
+    /// `Err` holds the status the command ended with, or the step that kept it from ending, in words.
+    pub(super) ended: Result<(), String>,
+    /// `None` where the confirming Report did not show the issuer as the one holder; else whether it showed the
+    /// issuer as the sole registrant too.
+    pub(super) sole_registrant: Option<bool>,
+}
+
+impl Fence {
+    /// Whether the fence is none a trial counts behind: the command did not end with success, or no confirming
+    /// Report showed its sender as the one holder.
+    pub(super) fn failed(&self) -> bool {
+        self.ended.is_err() || self.sole_registrant.is_none()
+    }
+
+    /// The fence's part of its trial's record line.
+    pub(super) fn json(&self) -> Value {
+        json!({
+            "start": self.start,
+            "end": self.end,
+            "status": self.ended.as_ref().err().map_or("success", String::as_str),
+            "issuer_is_the_one_holder": self.sole_registrant.is_some(),
+            "sole_registrant": self.sole_registrant,
+        })
+    }
+}
+
+impl Inputs {
+    /// The seeded wait of `trial`, 1.0 to 3.0 seconds: from the first Report that shows the holder holding to
+    /// the issuer's Register, and from the earlier incarnation's first completed write to its disable.
+    pub(super) fn wait(&self, trial: u32) -> u64 {
+        let mut seeded = crate::storage::seeded::SplitMix64::new(self.seed ^ u64::from(trial));
+        1_000_000_000 + seeded.below(2_000_000_001)
+    }
+}
+
+/// What the scans of trial `number`'s region are taken with.
+fn view<'p>(side: &Side<'p>, number: u32) -> View<'p> {
+    View {
+        pace: side.steps.pace,
+        images: side.record.images(),
+        trial: number,
+        region: side.inputs.region_of(number),
+        region_bytes: side.inputs.region_bytes,
+        window: side.inputs.window,
+        interval: side.inputs.interval,
+    }
+}
+
+/// The issuer's steps up to its confirming Report. It takes Reports until one shows `holder` as the one holder
+/// with its own row absent, waits the trial's seeded time from that Report, registers, and sends the fence: the
+/// Preempt-and-Abort of the holder's key, resolved from that Report and timed at its start and its end. Returns
+/// the gate value of the issuer's pair where the confirming Report shows it as the one holder.
+fn preempt<D: Disk>(
+    side: &mut Side<'_>,
+    table: &mut CommandTable<'_, D>,
+    trial: &mut Trial,
+    holder: Pair,
+) -> Result<Fenced, String> {
+    let (own, bounds, pace) = (side.steps.own, side.steps.bounds, side.steps.pace);
+    let (deadline, mut waited) = (pace.now() + side.inputs.patience(), 0_u32);
+    let seen = loop {
+        let seen = side.steps.report(table)?;
+        if seen.holding(&bounds) == Holding::One(holder) && !seen.lists(own) {
+            break seen;
+        }
+        waited += 1;
+        if pace.now() > deadline {
+            trial.reports.push(("waited", pace.now(), seen));
+            let fault = "no Report showed the holder's pair holding with the issuer's row absent";
+            return Err(fault.to_owned());
+        }
+        pace.until(pace.now() + REPORT_GAP);
+    };
+    let shown = pace.now();
+    let note = format!("{waited} Reports ahead of this one showed another table and are not kept");
+    trial.notes.push((shown, note));
+    let fence = seen.preempt_of(holder, own, &bounds);
+    trial.reports.push(("holder-holds", shown, seen));
+    let fence = fence?;
+    pace.until(shown + side.inputs.wait(trial.number));
+    let register = ReservationCommand::Register { new: own.key };
+    side.steps.change(table, register)?;
+    let start = pace.now();
+    let ended = side.steps.change(table, fence);
+    trial.fence = Some(Fence {
+        start,
+        end: pace.now(),
+        ended: ended.clone(),
+        sole_registrant: None,
+    });
+    ended?;
+    let confirming = side.report(table, trial, "confirming")?;
+    let fenced = confirming.fenced(own, &bounds);
+    if let (Some(fence), Some(_)) = (&mut trial.fence, &fenced) {
+        fence.sole_registrant = Some(confirming.others(own).is_empty());
+    }
+    fenced.ok_or_else(|| {
+        "the confirming Report does not show the issuer as the one holder".to_owned()
+    })
+}
+
+/// One trial of the issuer over `disk`: its fence through a table of its own, then, behind a completed fence and
+/// the idle table's release, the scans of the trial's region through the driver. Returns the driver, or the table
+/// where it still owns a command, for the caller's proven stop.
+///
+/// # Safety
+///
+/// As for [`watch`].
+pub(super) unsafe fn fence<'a, D: Disk>(
+    side: &mut Side<'_>,
+    disk: D,
+    arena: &'a BufferArena<TestPlatform>,
+    number: u32,
+    holder: Pair,
+) -> (Release<'a, D>, Trial) {
+    let mut trial = Trial::new(number, side.inputs.region_of(number));
+    let depth = side.steps.limits.commands() as u16 + 1;
+    let mut budget = EngineBudget::new(usize::MAX);
+    let mut table = match CommandTable::new(disk, arena, depth, &mut budget) {
+        Ok(table) => table,
+        Err((refusal, disk)) => {
+            trial.fault = Some(format!("the issuer's table was refused: {refusal:?}"));
+            return (Release::Driver(disk), trial);
+        }
+    };
+    let fenced = preempt(side, &mut table, &mut trial, holder);
+    let released = match (table.release_idle(), fenced) {
+        (Ok(mut disk), Ok(fenced)) => {
+            // SAFETY: the caller's contract is this function's; the released table left the driver no command.
+            unsafe { watch(side, &mut disk, arena, &mut trial, &fenced) };
+            Release::Driver(disk)
+        }
+        (Ok(disk), Err(fault)) => {
+            trial.fault = Some(fault);
+            Release::Driver(disk)
+        }
+        (Err(mut table), fenced) => {
+            table.close();
+            let owned = || "the issuer's table still owns a command".to_owned();
+            trial.fault = Some(fenced.err().unwrap_or_else(owned));
+            Release::Outstanding(table)
+        }
+    };
+    (released, trial)
+}
+
+/// Opens `disk`'s medium with `fenced` and scans the trial's region through the window behind the trial's
+/// fence. A trial that holds no fence is faulted and not scanned.
+///
+/// # Safety
+///
+/// `disk` holds no outstanding command, and where the trial's scans hold a failure the caller submits nothing
+/// more through `disk`. Where `disk` can access the arena's memory outside the program, the caller also aborts
+/// the process on an unwind out of this call, and ends `disk` behind a failed scan through a proven stop before
+/// the arena unmaps.
+pub(super) unsafe fn watch<D: Disk>(
+    side: &Side<'_>,
+    disk: &mut D,
+    arena: &BufferArena<TestPlatform>,
+    trial: &mut Trial,
+    fenced: &Fenced,
+) {
+    let Some(fence) = &trial.fence else {
+        let fault = "the trial holds no fence for its scans to stand behind".to_owned();
+        trial.fault.get_or_insert(fault);
+        return;
+    };
+    disk.admit_medium(fenced);
+    let (view, fence) = (view(side, trial.number), fence.start..fence.end);
+    // SAFETY: the caller's contract is this function's.
+    trial.scans = Some(unsafe { Scans::watch(disk, arena, &view, fence) });
+}
+
+/// A case's last act: one more scan of every trial's region against the trial's last image, each written into
+/// the record. No region is scanned once a scan of the case failed, since its driver then awaits its proven
+/// stop.
+///
+/// # Safety
+///
+/// As for [`watch`]; `disk` may hold the reads of a failed scan only where that scan is among `trials`.
+pub(super) unsafe fn close<D: Disk>(
+    side: &mut Side<'_>,
+    disk: &mut D,
+    arena: &BufferArena<TestPlatform>,
+    trials: &[(u32, Scans)],
+) {
+    if trials.iter().any(|(_, scans)| scans.failure.is_some()) {
+        return;
+    }
+    for (number, scans) in trials {
+        // SAFETY: the caller's contract is this function's, and no scan of the case has failed up to here.
+        let closing = unsafe { scans.again(disk, arena, &view(side, *number)) };
+        side.record.closing(*number, &closing);
+        if closing.failure.is_some() {
+            return;
+        }
+    }
+}

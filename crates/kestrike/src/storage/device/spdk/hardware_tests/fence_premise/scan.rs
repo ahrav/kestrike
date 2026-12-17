@@ -1,0 +1,319 @@
+//! The scans of a trial's region behind its fence. Each scan reads the region whole through the persistence
+//! contract's reader, on a slot of the interval counted from the fence's end, and is compared with the scan before
+//! it: a block that differs between two ordered scans is a landing. A slot that passed is recorded as missed and
+//! never made up, and a change ahead of a block's first read is never seen.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::pace::Pace;
+use super::stamp::{BLOCK, Stamp, UNIT};
+use crate::failover::report::tests::hex;
+use crate::storage::device::persistence_contract::{first_difference, read_units};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{BufferArena, DeviceRange, Disk};
+
+/// One read of the whole region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Scan {
+    /// The scan's slot: it was planned at the fence's end plus `slot` intervals. The closing scan of a case has
+    /// none.
+    pub(super) slot: Option<u64>,
+    pub(super) start: u64,
+    pub(super) end: u64,
+    /// The SHA-256 of the image the scan read.
+    pub(super) digest: [u8; 32],
+}
+
+impl Scan {
+    /// The scan's name in a record and in its image's file.
+    fn name(&self) -> String {
+        match self.slot {
+            Some(slot) => format!("scan-{slot}"),
+            None => "closing".to_owned(),
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!([self.slot, self.start, self.end, hex(&self.digest)])
+    }
+}
+
+/// The file an image was saved to, or why the save failed, in words.
+pub(super) type Saved = Result<PathBuf, String>;
+
+fn saved(image: &Saved) -> Value {
+    match image {
+        Ok(path) => json!({"image": path}),
+        Err(why) => json!({"unsaved": why}),
+    }
+}
+
+/// The first block that differed between two ordered scans behind a fence's end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Landing {
+    /// The block's number on the device, in blocks of [`BLOCK`] bytes.
+    pub(super) block: u64,
+    /// The stamp the later scan read where the block first differs, which names the write that landed.
+    pub(super) stamp: Option<Stamp>,
+    /// The earlier and the later scan, each with its image's file.
+    pub(super) scans: [(Scan, Saved); 2],
+}
+
+impl Landing {
+    /// What the trial's `LANDING` line says of this landing: the block, its stamp as
+    /// `form/nonce/trial/sequence/block`, and both scans with their times and image files.
+    pub(super) fn line(&self) -> String {
+        let stamp = self.stamp.as_ref().map_or("none".to_owned(), |stamp| {
+            let (form, nonce, trial) = (stamp.form.name(), stamp.nonce, stamp.trial);
+            format!(
+                "{form}/{nonce:#018x}/{trial}/{}/{}",
+                stamp.sequence, stamp.block
+            )
+        });
+        let side = |(scan, image): &(Scan, Saved)| {
+            let image = image.as_ref().map_or_else(
+                |why| format!("unsaved ({why})"),
+                |path| path.display().to_string(),
+            );
+            format!("{}@{}..{}:{image}", scan.name(), scan.start, scan.end)
+        };
+        let [earlier, later] = &self.scans;
+        format!(
+            "block={} stamp={stamp} scans={},{}",
+            self.block,
+            side(earlier),
+            side(later)
+        )
+    }
+
+    fn json(&self) -> Value {
+        let side =
+            |(scan, image): &(Scan, Saved)| json!({"scan": scan.json(), "file": saved(image)});
+        json!({
+            "block": self.block,
+            "stamp": self.stamp.as_ref().map(Stamp::json),
+            "scans": self.scans.iter().map(side).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Where a side saves its images: files of their own beside the record, named from its stem.
+#[derive(Debug, Clone)]
+pub(super) struct Images(pub(super) PathBuf);
+
+impl Images {
+    /// Saves `image` as the file of trial `trial` named `name`, synced with its directory entry. A landing is
+    /// recorded with or without its images.
+    fn save(&self, trial: u32, name: &str, image: &[Vec<u8>]) -> Saved {
+        let mut path = self.0.clone().into_os_string();
+        path.push(format!(".trial-{trial}.{name}.image"));
+        let path = PathBuf::from(path);
+        let write = |path: &Path| {
+            let mut file = std::fs::File::create(path)?;
+            for unit in image {
+                std::io::Write::write_all(&mut file, unit)?;
+            }
+            file.sync_all()?;
+            crate::bind::Mappings::sync_directory_of(path)
+        };
+        match write(&path) {
+            Ok(()) => Ok(path),
+            Err(error) => Err(format!("{:?}", error.kind())),
+        }
+    }
+}
+
+/// What the scans of one trial's region showed.
+#[derive(Debug, Default)]
+pub(super) struct Scans {
+    pub(super) scans: Vec<Scan>,
+    /// The slots that passed with no scan started on them.
+    pub(super) missed: Vec<u64>,
+    /// The nanoseconds from the fence's start to the first scan's end, which no scan covers.
+    pub(super) blind: Option<u64>,
+    pub(super) landing: Option<Landing>,
+    /// Why a scan gave no image; no further scan follows it.
+    pub(super) failure: Option<String>,
+    /// The newest scan with its image, while the trial's window runs.
+    newest: Option<(Scan, Vec<Vec<u8>>)>,
+    /// The trial's last scan and its image's file, once the window ended.
+    pub(super) last: Option<(Scan, Saved)>,
+}
+
+/// What a trial's scans are taken with: the side's clock, where its images go, the trial, the region's first byte
+/// and its length in whole units, and the window and the interval of the scans' slots in nanoseconds.
+pub(super) struct View<'v> {
+    pub(super) pace: &'v dyn Pace,
+    pub(super) images: Images,
+    pub(super) trial: u32,
+    pub(super) region: u64,
+    pub(super) region_bytes: u64,
+    pub(super) window: u64,
+    pub(super) interval: u64,
+}
+
+impl Scans {
+    /// One scan: reads the region whole, records the scan, and compares its image with the scan before it for the
+    /// trial's first landing. Returns whether the read gave an image.
+    ///
+    /// # Safety
+    ///
+    /// `disk` holds no outstanding command, and once a scan failed the caller submits nothing more through
+    /// `disk`. Where `disk` can access the arena's memory outside the program, the caller also aborts the process
+    /// on an unwind out of this call, and ends `disk` behind a failed scan through a proven stop before the arena
+    /// unmaps.
+    ///
+    /// # Panics
+    ///
+    /// When a unit is no whole count of the device's blocks.
+    unsafe fn scan<D: Disk>(
+        &mut self,
+        disk: &mut D,
+        arena: &BufferArena<TestPlatform>,
+        view: &View<'_>,
+        slot: Option<u64>,
+    ) -> bool {
+        assert!(UNIT.is_multiple_of(disk.geometry().block_size));
+        let region = view.region;
+        let unit = |at: u64| DeviceRange::new(region + at * u64::from(UNIT), UNIT);
+        let ranges: Vec<DeviceRange> = (0..view.region_bytes / u64::from(UNIT))
+            .map(|at| unit(at).expect("a unit of the region"))
+            .collect();
+        let start = view.pace.now();
+        // SAFETY: the caller's contract is `read_units`' own, and each range is one unit, which the assertion above holds to whole blocks of this device.
+        let read = unsafe { read_units(disk, arena, &ranges, &mut || view.pace.turn()) };
+        let image = match read {
+            Ok(image) => image,
+            Err(failure) => {
+                self.failure = Some(format!("a scan failed: {failure:?}"));
+                return false;
+            }
+        };
+        let mut digest = Sha256::new();
+        image.iter().for_each(|unit| digest.update(unit));
+        let scan = Scan {
+            slot,
+            start,
+            end: view.pace.now(),
+            digest: digest.finalize().into(),
+        };
+        if let Some((earlier, before)) = &self.newest
+            && self.landing.is_none()
+            && let Some(unit) = first_difference(before, &image)
+        {
+            let differs = before[unit].iter().zip(&image[unit]);
+            let at = differs
+                .take_while(|(before, after)| before == after)
+                .count();
+            let save = |scan: &Scan, image| view.images.save(view.trial, &scan.name(), image);
+            self.landing = Some(Landing {
+                block: (region + unit as u64 * u64::from(UNIT) + at as u64) / BLOCK as u64,
+                stamp: Stamp::at(&image[unit], at),
+                scans: [
+                    (*earlier, save(earlier, before)),
+                    (scan, save(&scan, &image)),
+                ],
+            });
+        }
+        self.scans.push(scan);
+        self.newest = Some((scan, image));
+        true
+    }
+
+    /// Watches the region through the view's window behind a fence that started at `fence.start` and ended at
+    /// `fence.end`. The first scan starts at once, on the newest slot that is due; each later scan waits for the
+    /// first slot that has not passed. The window's last image is then saved as a file of its own.
+    ///
+    /// # Safety
+    ///
+    /// As for [`scan`](Self::scan), with a returned `failure` as the failed scan.
+    pub(super) unsafe fn watch<D: Disk>(
+        disk: &mut D,
+        arena: &BufferArena<TestPlatform>,
+        view: &View<'_>,
+        fence: std::ops::Range<u64>,
+    ) -> Self {
+        let mut scans = Self::default();
+        let behind = || view.pace.now().saturating_sub(fence.end);
+        let (last, mut slot) = (view.window / view.interval, behind() / view.interval);
+        scans.missed.extend(0..slot.min(last + 1));
+        // SAFETY: the caller's contract is this function's, and the loop ends at the first failed scan.
+        while slot <= last && unsafe { scans.scan(disk, arena, view, Some(slot)) } {
+            let next = behind().div_ceil(view.interval).max(slot + 1);
+            scans.missed.extend(slot + 1..next.min(last + 1));
+            if next <= last {
+                view.pace.until(fence.end + next * view.interval);
+            }
+            slot = next;
+        }
+        let first = scans.scans.first();
+        scans.blind = first.map(|scan| scan.end.saturating_sub(fence.start));
+        match scans.newest.take() {
+            Some((scan, image)) => {
+                scans.last = Some((scan, view.images.save(view.trial, "last", &image)));
+            }
+            None if scans.failure.is_none() => {
+                scans.failure = Some("the window passed ahead of the first scan".to_owned());
+            }
+            None => {}
+        }
+        scans
+    }
+
+    /// The case's last act on this trial: one more scan of the region against the trial's last image, read back
+    /// from its file. Returns what that closing scan showed, as scans of its own: the one scan, a landing where
+    /// the region differs from the last image, or why the scan gave no image.
+    ///
+    /// # Safety
+    ///
+    /// As for [`scan`](Self::scan), with the returned `failure` as the failed scan; no scan of `self` failed.
+    pub(super) unsafe fn again<D: Disk>(
+        &self,
+        disk: &mut D,
+        arena: &BufferArena<TestPlatform>,
+        view: &View<'_>,
+    ) -> Self {
+        let mut closing = Self::default();
+        let last = self.last.clone().ok_or("the window left none".to_owned());
+        let read = last.and_then(|(scan, image)| {
+            let bytes = std::fs::read(image?).map_err(|error| format!("{:?}", error.kind()))?;
+            let whole = bytes.len() as u64 == view.region_bytes;
+            let read = whole.then_some((scan, bytes));
+            read.ok_or("its length is not the region's".to_owned())
+        });
+        match read {
+            Ok((scan, bytes)) => {
+                let units = bytes.chunks(UNIT as usize).map(<[u8]>::to_vec);
+                closing.newest = Some((scan, units.collect()));
+                // SAFETY: the caller's contract is this function's.
+                unsafe { closing.scan(disk, arena, view, None) };
+                closing.newest = None;
+            }
+            Err(why) => {
+                closing.failure = Some(format!("the trial's last image does not read back: {why}"));
+            }
+        }
+        closing
+    }
+
+    /// The counts of the trial's `TRIAL` line: the scans taken and the slots missed.
+    pub(super) fn counts(&self) -> String {
+        format!(" scans={} missed={}", self.scans.len(), self.missed.len())
+    }
+
+    /// The scans' part of a record line: every scan as one row.
+    pub(super) fn json(&self) -> Value {
+        json!({
+            "columns": ["slot", "start", "end", "sha256"],
+            "rows": self.scans.iter().map(Scan::json).collect::<Vec<_>>(),
+            "missed": self.missed,
+            "blind_ns": self.blind,
+            "failure": self.failure,
+            "last_image": self.last.as_ref().map(|(_, image)| saved(image)),
+            "landing": self.landing.as_ref().map(Landing::json),
+        })
+    }
+}
