@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::LazyLock;
 
 use super::case_tests::{array, count, object, text, texts};
@@ -159,6 +159,7 @@ fn the_registry_and_the_models_on_disk_hold_each_listed_count_and_file() {
     }
     assert_eq!(tests, names);
     assert_eq!(cases, names);
+    let mut models = Vec::new();
     for family in born() {
         let prefix = format!("{}-", family.family);
         let own = generated.iter().map(Case::fields);
@@ -172,6 +173,88 @@ fn the_registry_and_the_models_on_disk_hold_each_listed_count_and_file() {
         for model in &family.models {
             assert!(source().join(model).is_file(), "{model}");
         }
+        let read = read_models(&generated, &family.family);
+        models.push((family.family, family.models, read));
+    }
+    assert_eq!(own_models(&models), Ok(()));
+}
+
+/// A family's name, the `models` its list entry names and the model files its cases read.
+type Models = (String, Vec<String>, BTreeSet<String>);
+
+/// The model files of a case are its input texts named `*.qnt` other than the generated `case.qnt`.
+fn read_models(cases: &[Case], family: &str) -> BTreeSet<String> {
+    let own = cases.iter().filter(|case| case.fields().family == family);
+    let texts = own.flat_map(|case| DISPATCH.inputs(case, &source()).unwrap());
+    let names = texts.map(|(name, _)| name);
+    names
+        .filter(|name| name != "case.qnt" && name.ends_with(".qnt"))
+        .collect()
+}
+
+/// `own_models` accepts families whose listed models are `.qnt` file names of one path component, each
+/// listed once across all families, and whose listed set equals the set the family's cases read.
+fn own_models(families: &[Models]) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for (family, listed, read) in families {
+        for model in listed {
+            let mut parts = Path::new(model).components();
+            let parts = (parts.next(), parts.next());
+            let single =
+                matches!(parts, (Some(Component::Normal(part)), None) if part == model.as_str());
+            if !single || !model.ends_with(".qnt") {
+                return Err(format!("{family}: {model} is no model file name"));
+            }
+            if !seen.insert(model) {
+                return Err(format!("{family}: {model} is listed twice"));
+            }
+        }
+        let listed: BTreeSet<&String> = listed.iter().collect();
+        if listed != read.iter().collect() {
+            return Err(format!(
+                "{family}: the list names {listed:?} and the cases read {read:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_listed_model_other_than_the_one_its_family_reads_is_refused() {
+    fn row(family: &str, listed: &[&str], read: &[&str]) -> Models {
+        let owned = |name: &&str| (*name).to_owned();
+        let listed = listed.iter().map(owned).collect();
+        (family.into(), listed, read.iter().map(owned).collect())
+    }
+    let own = ["starting.qnt"];
+    let starting = |listed: &[&str]| row("starting", listed, &own);
+    assert_eq!(own_models(&[]), Ok(()));
+    assert_eq!(own_models(&[starting(&own)]), Ok(()));
+    let pair = row("pair", &["b.qnt", "a.qnt"], &["a.qnt", "b.qnt"]);
+    assert_eq!(own_models(&[starting(&own), pair]), Ok(()));
+    let refused = |families: &[Models], words: &str| {
+        let fault = own_models(families).unwrap_err();
+        assert!(fault.contains(words), "{fault}");
+    };
+    let read = "starting: the list names";
+    refused(&[starting(&["session.qnt"])], read);
+    refused(&[starting(&[])], read);
+    refused(&[starting(&["starting.qnt", "session.qnt"])], read);
+    let twice = "starting.qnt is listed twice";
+    refused(&[starting(&["starting.qnt", "starting.qnt"])], twice);
+    let later = row("later", &own, &own);
+    refused(&[starting(&own), later], &format!("later: {twice}"));
+    for name in [
+        "../quint/starting.qnt",
+        "sub/starting.qnt",
+        "/starting.qnt",
+        "./starting.qnt",
+        "starting.qnt/",
+        "..",
+        "starting",
+    ] {
+        let words = format!("starting: {name} is no model file name");
+        refused(&[starting(&[name])], &words);
     }
 }
 
