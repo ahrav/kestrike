@@ -373,7 +373,8 @@ fn hexadecimal(text: &str, digits: usize) -> bool {
 /// Reads a tape's header of form 1, `{"form":1,"kind":K,"seed":S,"workload_sha256":H}`, and returns its text
 /// between `"form":1,` and the closing brace: a kind of 1 to 32 lowercase letters, digits and hyphens, a seed and
 /// a digest of 64 lowercase hexadecimal digits, each written as the tape's writer writes it and nothing beside
-/// them.
+/// them. A kind or a digest out of that form is refused where it is read, so the members are written again, for
+/// the comparison with the header's bytes, only from fields of the form's lengths.
 fn identity(header: &str) -> Option<&str> {
     let members = header.strip_prefix("{\"form\":1,")?.strip_suffix('}')?;
     let rest = members.strip_prefix("\"kind\":\"")?;
@@ -383,8 +384,11 @@ fn identity(header: &str) -> Option<&str> {
     let seed: u64 = seed.parse().ok()?;
     let named = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-');
     let formed = (1..=32).contains(&kind.len()) && kind.bytes().all(named);
+    if !formed || !hexadecimal(digest, 64) {
+        return None;
+    }
     let written = format!("\"kind\":\"{kind}\",\"seed\":{seed},\"workload_sha256\":\"{digest}\"");
-    (formed && hexadecimal(digest, 64) && written == members).then_some(members)
+    (written == members).then_some(members)
 }
 
 /// Reads the opening line of the tape's section `name`: its count of rows and its rate, which is zero outside

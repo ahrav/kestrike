@@ -8,8 +8,8 @@ use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
     PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, admitted, arena, created,
-    durable, hexadecimal, length, part, part_rows, placed, placed_below, queue, read_start,
-    reserved, run, timed, vacant, write_start,
+    durable, hexadecimal, identity, length, part, part_rows, placed, placed_below, queue,
+    read_start, reserved, run, timed, vacant, write_start,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -506,6 +506,42 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
             "{to:?}"
         );
     }
+}
+
+/// The tape header's reader judges the kind and the digest where it reads them, ahead of writing the members
+/// again for the comparison with the header's bytes. A header whose kind holds 33 bytes, one byte more than a
+/// kind may, or 100,000 bytes, and one whose digest holds 65 or 100,000 digits, is refused with no allocation:
+/// no field out of the form's lengths is written again. The fixture's header and one with a kind of 32 bytes
+/// are read, and their reading allocates the members' second writing.
+#[test]
+fn a_tape_header_with_a_field_out_of_form_is_refused_with_no_allocation() {
+    let header = TAPE_TEXT.lines().next().unwrap();
+    let read = |header: &str| {
+        let before = crate::instrument::allocations();
+        let members = identity(header).map(str::len);
+        (members, crate::instrument::allocations() - before)
+    };
+    let kind = |bytes: usize| {
+        let long = format!("\"kind\":\"{}\"", "k".repeat(bytes));
+        header.replacen("\"kind\":\"io2\"", &long, 1)
+    };
+    let digest = |digits: usize| {
+        let (ahead, _) = header.split_at(header.len() - 66);
+        format!("{ahead}{}\"}}", "0".repeat(digits))
+    };
+    assert_eq!(identity(header), Some(MEMBERS));
+    assert_eq!(identity(&digest(64)).map(str::len), Some(MEMBERS.len()));
+    for refused in [kind(33), kind(100_000), digest(65), digest(100_000)] {
+        assert_eq!(
+            read(&refused),
+            (None, 0),
+            "a header of {} bytes",
+            refused.len()
+        );
+    }
+    let (members, allocations) = read(&kind(32));
+    assert_eq!(members, Some(MEMBERS.len() + 29));
+    assert!(allocations > 0, "a header in the form is written again");
 }
 
 /// The tape a plan runs holds the open rows inside the plan's `steady_s`, not inside its `saturation_s` and not
