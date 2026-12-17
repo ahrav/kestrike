@@ -688,8 +688,9 @@ const FREED: (Pass, SlotState) = (RETURNED, SlotState::Free);
 struct Hold {
     /// The slot's count ahead of the abort, with the held command outstanding, and again after the abort, the
     /// service and the reservations. The siblings' terminals precede the first reading under
-    /// [`Sibling::BeforeEnd`] and lie between the two under every other case, except where a first service pass
-    /// broke the hold: the siblings then stay held through the second reading.
+    /// [`Sibling::BeforeEnd`] and lie between the two under every other case, with two exceptions. Where a first
+    /// service pass broke the hold, both siblings stay held through the second reading. Where the faulted
+    /// sibling's delivery changed the count or the write sets, the unfaulted sibling stays held through it.
     count: [usize; 2],
     /// The volume's write sets after the abort, the service and the reservations.
     sets: u32,
@@ -698,7 +699,8 @@ struct Hold {
     /// pass, [`Sibling::AfterEnd`] the two terminals and a pass, and [`Sibling::AfterService`] a pass, the two
     /// terminals and a second pass; the one-poll cases order the two terminals' one delivery where their
     /// counterparts order two. Where that first pass broke the hold it is the one reading, and the siblings stay
-    /// held.
+    /// held. A delivery that changed the slot's count or the volume's write sets is the last delivery read: a
+    /// sibling behind it stays held.
     order: Vec<Reading>,
     /// Reservations the storage granted before it refused one.
     granted: usize,
@@ -893,8 +895,11 @@ struct Run {
 ///    service under [`Sibling::AfterEnd`] and [`Sibling::OnePollAfterEnd`], and under [`Sibling::AfterService`]
 ///    and [`Sibling::OnePollAfterService`] behind a first service pass and ahead of a second, where that first
 ///    pass returned nothing and held the slot; a first pass that reports anything else leaves the payload
-///    commands held and is the one pass ahead of the reservations. Service runs, and reservations are taken until
-///    the storage refuses one; the reservations are then cancelled, which returns their extents.
+///    commands held and is the one pass ahead of the reservations. A delivery behind which the slot's count or
+///    the volume's write sets differ from their reading ahead of it broke the hold at its terminal: the scenario
+///    releases no sibling behind it, so the hold's readings name that delivery and no later sibling's terminal
+///    is applied to a hold already broken. Service runs, and reservations are taken until the storage refuses
+///    one; the reservations are then cancelled, which returns their extents.
 /// 4. Under [`Sibling::BeforeEnd`], a snapshot of what a recovery reads.
 /// 5. The late terminal: the hold ends and the command executes, or it is first given a failed status and moves no
 ///    byte, or under [`Late::OffRange`] it is first given a misdirection and lands off its range.
@@ -1162,11 +1167,13 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         ]
     };
     // Delivers those terminals and reads behind each delivery the slot's count, the volume's write sets and what a
-    // recovery reads.
+    // recovery reads. A delivery that changed the count or the write sets is the last: the hold broke at its
+    // terminal, the readings name it, and the sibling behind it stays held.
     let deliver_held = |dev: &mut Device<'_, '_>,
                         siblings: &mut Vec<Terminal>,
                         order: &mut Vec<Reading>| {
         for &(completions, range, phase) in &deliveries {
+            let ahead = (pool.refs(slot), dev.volume.write_sets());
             let commands: Vec<_> = completions.iter().map(|&(token, _)| token).collect();
             let written = (completions.iter())
                 .filter(|&&(_, status)| status != EIO)
@@ -1188,16 +1195,17 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
                 "premise: the unfaulted sibling's recorded attempt lies inside fill A's extent past its first \
                  byte"
             );
-            order.push(Reading::Delivered {
-                count: pool.refs(slot),
-                sets: dev.volume.write_sets(),
-            });
+            let (count, sets) = (pool.refs(slot), dev.volume.write_sets());
+            order.push(Reading::Delivered { count, sets });
             counts_published(&[near_slot], phase);
             siblings.push(Terminal {
                 submitted: range.clone(),
                 attempt,
                 recovery: snapshot(dev, phase),
             });
+            if (count, sets) != ahead {
+                break;
+            }
         }
     };
     let serve = || {
@@ -1434,17 +1442,23 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     );
     // Fill B's member as a capture copies it. Both publications take the unbounded deadline, and the fixture's
     // clock gives one reading on every read, so the portable expiry is the neighbour's pair, which the premise
-    // holds to be a present one: a nonzero deadline with a nonzero lifetime. The one extent word is the locator
-    // fill A's reservation held.
+    // holds to be a present one: a nonzero deadline with a nonzero lifetime. The pair is read ahead of the first
+    // delivery behind the fill's end, so the premise holds the fixture's first publication and no reading behind
+    // a delivery: what a delivery or the service behind it did to the neighbour's entry is the recovery
+    // judgment's to report. The one extent word is the locator fill A's reservation held.
+    let [published] = &ended.before.entries[..] else {
+        panic!("premise: ahead of the terminals the neighbour is the one member");
+    };
+    let expiry = (published.entry.deadline_ns, published.entry.lifetime_ms);
+    assert!(
+        expiry.0 != 0 && expiry.1 != 0,
+        "premise: ahead of the terminals the neighbour's entry carries a present portable expiry pair, a nonzero \
+         deadline with a nonzero lifetime, so an equal pair of fill B's is neither a cleared pair nor a \
+         half-cleared one"
+    );
     let [near_member] = &behind_service.entries[..] else {
         panic!("premise: behind the service the neighbour is the one member");
     };
-    let expiry = (near_member.entry.deadline_ns, near_member.entry.lifetime_ms);
-    assert!(
-        expiry.0 != 0 && expiry.1 != 0,
-        "premise: the neighbour's entry carries a present portable expiry pair, a nonzero deadline with a nonzero \
-         lifetime, so an equal pair of fill B's is neither a cleared pair nor a half-cleared one"
-    );
     assert!(
         near_slot < owner.slot_index(),
         "premise: under either layout and either refill key the neighbour's slot lies below fill B's"
