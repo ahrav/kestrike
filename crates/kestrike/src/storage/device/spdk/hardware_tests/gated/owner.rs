@@ -1312,10 +1312,10 @@ where
     // record. The bar stands in two places. The plane answers no listing under it, so a fresh sequence, which
     // reads the listing ahead of its first write, ends with nothing persisted, enrolled or bumped. The connect
     // refuses under it, which ends a restart sequence, whose first device call is the connect, ahead of its
-    // bump. The bar's limit: a record that changes behind a fresh sequence's listing is refused at the connect,
-    // behind that sequence's persist, its enrollment and its bump. A bar that could not read the store refuses
-    // the connect alone: at the listing the sequence goes on to its own reads and writes of that store, which
-    // refuse it by their own checks.
+    // bump. The bar's limit: behind a fresh sequence's listing it reads the records next at the connect, which
+    // that sequence reaches behind its persist, its enrollment and its bump. A bar that could not read the store
+    // refuses the connect alone: at the listing the sequence goes on as it does with no bar there, and the
+    // connect refuses it where that read still fails.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
     let outdated = || match sized_as_owner {
         false => {
