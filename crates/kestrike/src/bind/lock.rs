@@ -357,6 +357,15 @@ impl DeviceLock {
         Ok(Self { _file: file })
     }
 
+    /// Both guards share the lock. The kernel releases it when the last guard drops.
+    ///
+    /// # Errors
+    ///
+    /// `share` returns an error if descriptor duplication fails.
+    pub(crate) fn share(&self) -> io::Result<Self> {
+        self._file.try_clone().map(|file| Self { _file: file })
+    }
+
     /// [`acquire`](Self::acquire) with `owner` as the expected owner, so a test can exercise owner-mismatch
     /// rejection on its own directory by supplying a different UID.
     #[cfg(test)]

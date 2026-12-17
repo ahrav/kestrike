@@ -9149,9 +9149,12 @@ pub(crate) fn on_driver(host: &Host, bdf: &str, driver: &str) -> PathBuf {
 
 impl Bound {
     pub(crate) fn on(driver: &str) -> Self {
-        let scratch = Scratch::new();
+        Self::under(Scratch::new(), driver)
+    }
+
+    pub(crate) fn under(scratch: Scratch, driver: &str) -> Self {
         let state = scratch.path().join("state");
-        std::fs::create_dir(scratch.held_at(&state)).unwrap();
+        super::owner_tests::private(&scratch.held_at(&state));
         let sample = Record::sample();
         let pair = sample.pair();
         let host = made_host(scratch.path(), pair.0, pair.1);
