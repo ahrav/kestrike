@@ -389,8 +389,8 @@ impl Build {
     /// What this build holds for one option: the lane's tables, with `miri`, `loom`, `kani`,
     /// `kestrike_asan` and `test` as the build's mode has them, and `None` for an option the
     /// tables declare no value for. `kani` and `kestrike_asan` have a value under the build
-    /// of their own lane alone, so every other build leaves a predicate on them undecided, as
-    /// before those lanes were read.
+    /// of their own lane alone: every other build leaves a predicate on them undecided,
+    /// since the tables of those builds declare neither.
     fn held(self, name: &str, value: Option<&str>) -> Option<bool> {
         match value {
             None if name == "miri" => Some(self.mode == Mode::Miri),

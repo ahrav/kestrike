@@ -837,7 +837,7 @@ fn the_targets_of_this_checkout_keep_their_roots() {
 /// a real `src/main.rs`, the rooting is the fault at that manifest that names the missing
 /// member, for the library and for a target under `tests` alike, and no directory's name
 /// stands in for the package's. The same files with `name = "far"` give the library, and a
-/// package whose library carries its own name in its library table stays valid.
+/// package whose library carries its own name in its library table is valid.
 #[test]
 fn a_package_manifest_with_no_name_is_a_fault_and_the_same_files_with_a_name_give_the_library() {
     let missing = "crates/far/Cargo.toml: the [package] table holds no name";

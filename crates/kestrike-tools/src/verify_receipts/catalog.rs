@@ -472,8 +472,9 @@ impl<'a> Catalog<'a> {
 
     /// The builds a record of `job` is read for: the test build under Miri for the lanes that
     /// run one crate's library under it, the `loom` lane's build, the build of the `kani`
-    /// lane's harnesses, the `asan` lane's build under address sanitizer, the one architecture that the entry of a qualified lane names as its
-    /// `arch`, and the workspace lane's test build on each architecture for every other job.
+    /// lane's harnesses, the `asan` lane's build under address sanitizer, the one architecture
+    /// that the entry of a qualified lane names as its `arch`, and the workspace lane's test
+    /// build on each architecture for every other job.
     pub(super) fn builds_of(&self, job: &str) -> Builds {
         if MIRI_SELECTIONS.iter().any(|(lane, _)| *lane == job) {
             return Builds::Each(Mode::Miri);

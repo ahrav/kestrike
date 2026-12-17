@@ -2338,11 +2338,12 @@ fn held_by_the_library(
 /// selects, and from no other root of the crate: the name query and the text query read that
 /// one root for the lane's build. A test of the library is admitted with its control. A test
 /// that the binary root alone holds is refused with its target and crate, and so is a control
-/// on it, where a walk over both roots of the package took it for the library's. A manifest
-/// that roots the library at another file refuses the citation with that file, where a read
-/// that asked no manifest took `src/lib.rs`. A module of the library that a flat file and a
-/// `mod.rs` both stand for ends the judgment with the flat file's path, where the walk over
-/// the package's roots took the flat file.
+/// on it: a binary whose tests are off stands in no test build, so a read of both roots of
+/// the package would credit a test that nothing runs. A manifest that roots the library at
+/// another file refuses the citation with that file, since `src/lib.rs` is then no root of
+/// the library. A module of the library that a flat file and a `mod.rs` both stand for ends
+/// the judgment with the flat file's path: the build refuses such a module, so neither file
+/// proves a test.
 #[test]
 fn a_holder_at_its_crate_s_library_is_read_from_the_library_its_manifest_selects_alone() {
     let own = control("m::t", "assert!(library())");
@@ -2424,7 +2425,7 @@ const LANES_SOURCES: [(&str, &str); 5] = [
     ),
 ];
 
-/// The refusals of the record `id` of `job` that cites `tests` with `controls` under [`LANES`],
+/// The refusals of the one record of `job` that cites `tests` with `controls` under [`LANES`],
 /// by their codes of a test and of a violation: the job's module is `model` for `loom`.
 fn by_its_lane(job: &str, tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
     let cited: Vec<String> = tests.iter().map(|test| format!("\"{test}\"")).collect();
@@ -2589,8 +2590,8 @@ fn a_control_on_a_case_of_a_custom_harness_target_is_read_from_that_target_s_own
 /// name with `_` for each `-`, as the rooting finds the table. The cited case of the target
 /// `pro_be`, whose table the manifest names `pro-be`, is asked of the table of cases in its
 /// root and admitted with its control, and a name that table lacks is refused as a case of
-/// it, where a comparison by the manifest's spelling read the target as a libtest target and
-/// refused the case as a test function that does not exist.
+/// it. A comparison by the manifest's spelling would read the target as a libtest target and
+/// ask a test function of a case string.
 #[test]
 fn a_custom_harness_table_whose_name_holds_a_hyphen_is_its_target_s_by_the_executable_key() {
     let own = control("held::keeps", "assert!(probe())");
