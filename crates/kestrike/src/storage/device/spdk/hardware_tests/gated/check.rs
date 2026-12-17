@@ -14,7 +14,7 @@
 //!   reads `check:reading`.
 
 use std::fs::File;
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -76,20 +76,22 @@ pub(crate) fn check_by(
 }
 
 /// The state directory a check under an instant holds across the cell's check and its own judgment, with the
-/// start that stood last in it ahead of the cell's check and the file that stood at that start's check
-/// report then.
+/// start that stood last in it ahead of the cell's check, the digest of that start's record, and the file
+/// that stood at that start's check report then.
 pub(crate) struct Held {
     dir: File,
     by: Start,
+    launch: Option<String>,
     report: Option<(u64, u64)>,
 }
 
 impl Held {
     /// `admitted` opens the state directory the words of `var` name, once, as the cell's check admits its own
     /// ([`state_held`]: a directory that is no link, of mode 0700, that `owner` owns), and reads through that
-    /// descriptor the last start and the file at its check report's name. `None` where the words that name
-    /// the directory, the run and the cycle do not read, where the directory is not admitted and where its
-    /// starts do not read.
+    /// descriptor the last start, the digest of its record and the file at its check report's name. `None`
+    /// where the words that name the directory, the run and the cycle do not read, where the directory is not
+    /// admitted, where its starts do not read, and where the lookup of the check report's name fails: a
+    /// lookup that failed shows no absence.
     pub(crate) fn admitted(var: Var<'_>, owner: u32) -> Option<Self> {
         let reader = Reader(var);
         let dir = state_held(&reader.path("STATE").ok()?, owner).ok()?;
@@ -99,32 +101,51 @@ impl Held {
             cycle: reader.number("CYCLE").ok()?,
             ordinal: last_start(&within).ok()?,
         };
-        let report = filed(&within, by.ordinal);
-        Some(Self { dir, by, report })
+        let launch = reading::launched(&within, by.ordinal);
+        let report = filed(&within, by.ordinal).ok()?;
+        Some(Self {
+            dir,
+            by,
+            launch,
+            report,
+        })
     }
 }
 
 /// `filed` is the device and the inode of the regular file at the name of the check report of the start
-/// `ordinal` in `dir`, or `None` where no regular file stands there.
-fn filed(dir: &Path, ordinal: u64) -> Option<(u64, u64)> {
-    let meta = std::fs::symlink_metadata(dir.join(record_name("check", ordinal))).ok()?;
-    (meta.is_file()).then(|| (meta.dev(), meta.ino()))
+/// `ordinal` in `dir`, or `None` where no entry stands there or the entry is no regular file.
+///
+/// # Errors
+///
+/// The lookup's error, where it is another than that no entry stands: it states nothing of the name.
+pub(crate) fn filed(dir: &Path, ordinal: u64) -> io::Result<Option<(u64, u64)>> {
+    match std::fs::symlink_metadata(dir.join(record_name("check", ordinal))) {
+        Ok(meta) => Ok((meta.is_file()).then(|| (meta.dev(), meta.ino()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// `tied` holds the directory and the start of `held` to the ones the cell's check judged, by what that check
 /// leaves: it judges the last start of the directory it holds and publishes the report `cell-check.<ordinal>`
 /// there, with its run, its cycle, that ordinal and its result, ahead of its `RESULT` line. The tie stands
-/// where the held directory's last start is still the one that stood ahead of the cell's check, and that
+/// where the held directory's last start is still the one that stood ahead of the cell's check, by its
+/// ordinal and by the digest of its start record, and that
 /// start's check report there is another file than the one that stood then and states the held run, cycle
 /// and ordinal with `result`, the object the cell's check printed. A publish replaces the entry with a file it
 /// wrote while the earlier one stood, so a report that an earlier check left never passes as this check's.
-/// A cell's check that judged another directory, or another start, leaves no such report in the held one.
+/// A cell's check that judged another directory, or another start, leaves no such report in the held one, and
+/// a start record put at the judged start's ordinal behind the hold is another start's.
 fn tied(held: &Held, result: &Value) -> bool {
     let (dir, by) = (pinned(&held.dir), &held.by);
     if last_start(&dir).ok() != Some(by.ordinal) {
         return false;
     }
-    let fresh = filed(&dir, by.ordinal).is_some_and(|file| Some(file) != held.report);
+    if held.launch.is_none() || reading::launched(&dir, by.ordinal) != held.launch {
+        return false;
+    }
+    let now = filed(&dir, by.ordinal).ok().flatten();
+    let fresh = now.is_some_and(|file| Some(file) != held.report);
     let stated = (state::read(&dir, &record_name("check", by.ordinal)).ok())
         .flatten()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());

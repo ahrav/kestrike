@@ -24,7 +24,7 @@ use super::super::cell::rules::{Arm, Event};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::check::{READING_TAG, check_by};
+use super::check::{READING_TAG, check_by, filed};
 use super::commands::{Cased, Worded, counted, recorded, start_under, worded};
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{Lingering, SECOND_BOOT, acts, judge, killed, rebooted, served};
@@ -1342,7 +1342,8 @@ fn evidenced(path: &Path, report: Option<&Report>) {
 /// in that directory with the result it printed. A path that names another directory behind the cell's check
 /// credits nothing of that directory: the held one's missing report reads `check:reading` and its failing one
 /// its own fact, beside a replacement that passes by itself. A cell's check that judged another directory than
-/// the held one, a start that stands behind the held one, a check report that an earlier check left, and one
+/// the held one, a start that stands behind the held one, another start's record at the held start's ordinal,
+/// a check report that an earlier check left, and one
 /// of another result, start or run each read `check:reading` beside a whole report. So does a directory the
 /// cell's rule does not admit: of another mode, or named through a link. The cell's own text is held to what
 /// the tie reads of it: the report's members and its publish ahead of the `RESULT` line.
@@ -1522,6 +1523,48 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     assert_eq!(tags, reported, "the tie stands for the start 3");
     std::fs::remove_file(path.join(record_name("start", 3))).unwrap();
     assert_eq!(verdict(&checked(&path, None, &cell).0), passed);
+
+    // The tie holds the start by its record's digest. Behind the cell's check of the held start, another
+    // start's record stands at the same ordinal beside a whole report that states that record's digest: the
+    // directory then passes a check by itself, and the check that held the first start credits nothing of it.
+    let another = start_record(&base(&path), 2, SECOND_BOOT, (2, None, None), true);
+    let its_report = Report {
+        started: Some(sha256_of(another.as_bytes())),
+        ..whole.clone()
+    };
+    let replaced = |printed: &mut Vec<u8>| {
+        let ended = celled(&path, &cell)(printed);
+        state::publish(&path, &record_name("start", 2), another.as_bytes()).unwrap();
+        state::publish(&path, READING, its_report.line().as_bytes()).unwrap();
+        ended
+    };
+    let other_start = ran(&path, &replaced);
+    assert_eq!(
+        read(&other_start),
+        (false, UNREAD.to_owned()),
+        "another start at the held ordinal: {}",
+        other_start.3
+    );
+    assert_eq!(other_start.2, reported[..2], "no report is credited");
+    assert_eq!(
+        verdict(&checked(&path, None, &cell).0),
+        passed,
+        "the other start, checked by itself"
+    );
+    started(&path, 2);
+    state::publish(&path, READING, whole.line().as_bytes()).unwrap();
+    assert_eq!(verdict(&checked(&path, None, &cell).0), passed);
+    // A lookup of the check report's name that fails states nothing of the name: only an entry that does not
+    // stand is an absent report, so a hold whose lookup failed ties nothing.
+    let absent = filed(&path, 9);
+    assert!(matches!(absent, Ok(None)), "no entry: {absent:?}");
+    let stands = filed(&path, 2);
+    assert!(matches!(stands, Ok(Some(_))), "a report: {stands:?}");
+    let under_a_file = filed(&path.join(record_name("check", 2)), 2);
+    assert!(
+        under_a_file.is_err(),
+        "a lookup that fails: {under_a_file:?}"
+    );
 
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     let open = ran(&path, &|printed| celled(&path, &cell)(printed));
