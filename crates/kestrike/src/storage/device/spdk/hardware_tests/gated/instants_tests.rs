@@ -1646,6 +1646,170 @@ fn the_ranges_of_a_fill_in_flight_leave_out_an_extent_held_when_it_was_taken_and
 }
 
 #[test]
+fn an_answer_of_a_tenure_with_no_held_instant_armed_names_no_range_of_the_fill_in_flight() {
+    use crate::storage::owner_fixture::{Device, arena, publish, storage_filling};
+    let refill = Request {
+        op: Op::Fill,
+        key: 1,
+        version: 2,
+        class: 0,
+    };
+    let taken = Counts {
+        taken: 4,
+        acked: 3,
+        flight: Some(refill),
+    };
+    // The instant the tenure was given, its pattern's count of keys, and whether three acknowledged acts arm
+    // its watch: they arm a held instant over two keys and none over eight.
+    let rows = [
+        ("no instant", None, 2, false),
+        ("streaming", Some(Instant::Streaming), 2, false),
+        (
+            "a held instant below half of the first fills",
+            Some(Instant::PayloadWrite),
+            8,
+            false,
+        ),
+        ("a held instant armed", Some(Instant::PayloadWrite), 2, true),
+    ];
+    for (row, instant, keys, armed) in rows {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let storage = storage_filling(4, 3);
+        let arena = arena(4);
+        let mut device = Device::new(&storage, &arena);
+        publish(&storage, &mut device, &object(1), 16, &[7; 4096]);
+        let watch = Watch::of(&dir, &base, (1, keys), instant, Box::new(|| ())).unwrap();
+        let _watching = watching(watch);
+        let tenure = Handed {
+            storage: &storage,
+            dir: &dir,
+            of: (1, (7 << 32) + 1),
+            published: Cell::new(0),
+        };
+        let idle = VolumeReport::default();
+        // The wire takes the refill on this turn, beside one resident extent.
+        tenure.turn(ASK_PERIOD_US, taken, idle);
+        assert_eq!(
+            tenure.published.get(),
+            0,
+            "{row}: no ask stands and no payload write is outstanding"
+        );
+        let filling = storage
+            .reserve(Some(0), Some(64), &mut WorkBudget::new(1 << 16))
+            .expect("an extent");
+        let listed = extents(&storage);
+        let fresh = listed
+            .iter()
+            .find(|(extent, _)| extent.holder == filling.id());
+        let (fresh, resident) = fresh.expect("the lens lists the filling slot").clone();
+        assert!(
+            !resident,
+            "{row}: premise: the fill in flight holds an extent that is not published"
+        );
+        assert_eq!(ask(&dir, &base, 1), Ok(1));
+        tenure.turn(2 * ASK_PERIOD_US, taken, idle);
+        let answer = tenure.record().expect("the answer to the ask");
+        let flight = answer.in_flight.as_ref();
+        assert_eq!(
+            (
+                answer.ask,
+                flight.map(|flight| (flight.op.as_str(), flight.key))
+            ),
+            (Some(1), Some(("fill", 1))),
+            "{row}: the answer names the fill in flight"
+        );
+        let ranges = match armed {
+            true => vec![[fresh.bytes.start, fresh.bytes.end]],
+            false => Vec::new(),
+        };
+        assert_eq!(
+            (&answer.ranges, answer.unlisted_rise),
+            (&ranges, 0),
+            "{row}: an armed watch alone copied the holders when the fill was taken, so its answer alone \
+             names the fill's extent: {fresh:?}"
+        );
+        drop(filling);
+    }
+}
+
+#[test]
+fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_turn_before_it() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::PayloadWrite);
+    let watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
+    let _watching = watching(watch);
+    let (reads, published) = (Cell::new(0), Cell::new(0));
+    let stopped = || {
+        reads.set(reads.get() + 1);
+        false
+    };
+    let publish = |name: &str, bytes: &[u8]| {
+        published.set(published.get() + 1);
+        super::super::cell::state::publish(&dir, name, bytes)
+    };
+    // One turn of the watch, and behind it the reads of the stop, the parks and the publications so far.
+    let turn = |now_us: u64, acked: u64, report: VolumeReport| {
+        let acts = Counts {
+            taken: acked,
+            acked,
+            flight: None,
+        };
+        turned(|| Turn {
+            now_us,
+            acts,
+            report,
+            table_commands: 0,
+            storage: &storage,
+            session: (7 << 32) + 1,
+            ending: false,
+            stopped: &stopped,
+            dir: &dir,
+            publish: &publish,
+        });
+        (reads.get(), parks.get(), published.get())
+    };
+    let idle = VolumeReport::default();
+    let writing = VolumeReport {
+        writes_submitted: 1,
+        ..idle
+    };
+    assert_eq!(
+        turn(1, 0, writing),
+        (0, 0, 0),
+        "a watch that is not armed reads no stop"
+    );
+    for now_us in [2, 3] {
+        assert_eq!(
+            turn(now_us, 3, idle),
+            (0, 0, 0),
+            "an armed hold reads no stop on a turn with no payload write outstanding"
+        );
+    }
+    assert_eq!(
+        turn(4, 3, writing),
+        (1, 1, 1),
+        "the turn that parks reads the stop once, as its last read ahead of the record"
+    );
+    let hold = Record::read(&dir, &base, 1).unwrap();
+    let hold = hold.expect("the record of the hold");
+    assert_eq!(
+        (hold.instant.as_str(), hold.outstanding.payload_writes),
+        (Instant::PayloadWrite.word(), 1)
+    );
+    assert_eq!(
+        turn(5, 3, writing),
+        (1, 1, 1),
+        "a parked watch reads no stop"
+    );
+}
+
+#[test]
 fn the_watch_looks_for_an_ask_once_in_the_ask_period_of_the_turn_clock() {
     let setup = owner_setup();
     let (dir, base) = (setup.state.clone(), based(&setup.state));

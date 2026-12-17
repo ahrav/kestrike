@@ -1848,12 +1848,7 @@ fn a_check_behind_a_refused_open_names_no_judged_start_behind_a_later_start_and_
         let session = second_session(dir);
         // Start 3 opens refused, so the standing check selects it and adopts the owner of start 2.
         let mut planted = later(exercise, (3, session), false);
-        let name = record_name("open", 3);
-        let open = state::read(dir, &name).unwrap().expect("the open record");
-        let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
-        (open["open"], open["reason_code"]) = ("refused".into(), "custody".into());
-        (open["generation"], open["session"]) = (Value::Null, Value::Null);
-        state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+        refuse(dir, 3);
         // Behind the standing check start 4 opens under the session that the adopted owner answered under, and
         // holds a report of its own: the two witnesses of a later start agree on start 4, which the standing
         // check neither selected nor reported under.
@@ -1883,6 +1878,59 @@ fn a_check_behind_a_refused_open_names_no_judged_start_behind_a_later_start_and_
     assert_eq!(
         before, after,
         "no report is judged, rewritten or voided: neither the refused start's nor the later start's"
+    );
+}
+
+#[test]
+fn a_check_behind_a_later_start_whose_open_was_refused_judges_no_start_and_voids_the_report_it_read()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let reports =
+        || [2, 3].map(|ordinal| state::read(dir, &record_name("check", ordinal)).unwrap());
+    let ((exit, out), before, after) = behind_a_kill(&cycle, || {
+        let session = second_session(dir);
+        // The standing check connects behind the accepted open of start 2. Behind it start 3 begins and its
+        // open is refused: the one open that names the reply's session and the highest report are start 2's,
+        // so the check read start 2, and the cycle's last start is start 3, whose open names no session.
+        let stood = RefCell::new(None);
+        let checked = check_behind(exercise, || {
+            let planted = later(exercise, (3, session), false);
+            refuse(dir, 3);
+            *stood.borrow_mut() = Some((planted, reports()));
+        });
+        let (planted, before) = stood.into_inner().expect("the standing check connected");
+        let after = reports();
+        for name in &planted {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        (checked, before, after)
+    });
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "a later start whose open was refused is another start than the one the standing check read: no \
+         RESULT"
+    );
+    let parsed = |report: &Option<String>| {
+        let report = report.as_deref().expect("the report of start 2");
+        serde_json::from_str::<Value>(report.trim_end()).unwrap()
+    };
+    let (standing, void) = (parsed(&before[0]), parsed(&after[0]));
+    assert!(
+        standing["result"].is_object() && !standing["no_result"].is_string(),
+        "premise: the standing check judged start 2 and left its report: {standing}"
+    );
+    let why = void["no_result"].as_str().unwrap_or("");
+    assert_eq!(void["result"], Value::Null, "{void}");
+    assert!(
+        why.contains("start 3 is another start than start 2"),
+        "the refusal names the later start, which the check judges in no place of start 2: {why}"
+    );
+    assert_eq!(
+        (&before[1], &after[1]),
+        (&None, &None),
+        "no report is written under the later start, which this check never judged"
     );
 }
 
@@ -2061,6 +2109,17 @@ fn later(exercise: &Exercise, (ordinal, session): (u64, u64), report: bool) -> V
         .unwrap();
     }
     names
+}
+
+/// `refuse` rewrites the open record of start `ordinal`, which [`later`] planted, as a refused open that names
+/// no generation and no session.
+fn refuse(dir: &Path, ordinal: u64) {
+    let name = record_name("open", ordinal);
+    let open = state::read(dir, &name).unwrap().expect("the open record");
+    let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+    (open["open"], open["reason_code"]) = ("refused".into(), "custody".into());
+    (open["generation"], open["session"]) = (Value::Null, Value::Null);
+    state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
 }
 
 fn second_session(dir: &Path) -> u64 {
