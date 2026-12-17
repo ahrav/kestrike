@@ -3099,10 +3099,20 @@ fn the_tree_digest_of_this_checkout_is_the_builds_digest() {
     }
 }
 
-/// `scratch` makes a directory of the checked helper under the scratch root.
+/// `scratch` makes a directory of the checked helper under the scratch root, where no user other
+/// than this one and root can write a directory of the root's lineage.
 #[cfg(target_os = "linux")]
 fn scratch() -> Scratch {
-    Scratch::within(crate::scratch_support::scratch_root(), "judge-digests")
+    let parent = crate::scratch_support::scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let shared =
+        kestrike_tools::ownership::shared_directories(&parent).expect("the scratch lineage reads");
+    assert!(
+        shared.is_empty(),
+        "{shared:?}: another user can write a directory above the scratch root"
+    );
+    Scratch::within(&parent, "judge-digests")
 }
 
 /// `put` writes `bytes` to a new file at package-relative `path`, creating its directories.
