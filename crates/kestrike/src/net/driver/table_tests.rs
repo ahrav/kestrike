@@ -87,7 +87,7 @@ fn a_full_table_refuses_busy_and_leaves_its_requests_as_they_were() {
     );
 }
 
-/// The table returns `Invalid` for invalid requests and `Stopped` for calls after close. A refused put preserves its entry's generation, so the first successful request receives a generation-0 ticket.
+/// The table returns `Invalid` for invalid requests and `Stopped` for calls after close. A refused put preserves its entry's generation, so the first successful request receives the ticket of the table's first generation, 1.
 #[test]
 fn each_refusal_names_its_cause_and_returns_the_entry_at_its_generation() {
     let mut table = Table::new(1, LIMITS);
@@ -111,7 +111,7 @@ fn each_refusal_names_its_cause_and_returns_the_entry_at_its_generation() {
     );
     let first = get(&mut table, 1, 61, 100).unwrap();
     assert_eq!(
-        first.generation, 0,
+        first.generation, 1,
         "no refusal cost the entry a generation"
     );
     assert!(table.cancel(first));
@@ -533,7 +533,7 @@ fn an_admission_stays_with_its_own_request() {
     assert_eq!(table.counters(), counters(0, 0, 0));
 
     let second = get(&mut table, 2, 20, 10).unwrap();
-    assert_eq!((second.entry, second.generation), (first.entry, 1));
+    assert_eq!((second.entry, second.generation), (first.entry, 2));
     let (again, _held) = start(&mut table, 21, Outcome::Complete);
     assert_eq!(again.entry, first.entry);
     let expired = done(table.take(second, 30));
@@ -579,7 +579,7 @@ fn a_call_with_several_causes_is_refused_for_the_first_in_order() {
     let first = get(&mut table, 1, 11, 100).unwrap();
     let untouched = Ticket {
         entry: 0,
-        generation: 0,
+        generation: 1,
     };
     assert_eq!(first, untouched, "and it took no entry and no generation");
     assert!(table.cancel(first));
@@ -1001,4 +1001,77 @@ fn a_report_under_an_earlier_request_s_key_reaches_no_later_request() {
     assert_eq!(get(&mut table, 3, 52, 100), Err(Refusal::Busy));
     assert!(table.retired(b));
     assert_eq!(table.counters(), counters(0, 1, 1));
+}
+
+/// The ticket of entry 0 at generation 0, which no table built by `Table::new` issues.
+const ZERO: Ticket = Ticket {
+    entry: 0,
+    generation: 0,
+};
+
+/// A take of the all-zero ticket at `now_us` reads `Gone`, a cancel of it reads false, and neither moves a counter.
+fn the_zero_ticket_names_nothing(table: &mut Table, now_us: u64, phase: &str) {
+    let before = table.counters();
+    assert!(
+        matches!(table.take(ZERO, now_us), Taken::Gone),
+        "{phase}: a take of the all-zero ticket reads gone"
+    );
+    assert!(
+        !table.cancel(ZERO),
+        "{phase}: a cancel of the all-zero ticket reads false"
+    );
+    assert_eq!(table.counters(), before, "{phase}");
+}
+
+/// The all-zero ticket beside the first real ticket of `table`, whose entry 0 is lent first: in each phase of that request (lent, queued, driven, published, taken) and of a second one that ends at its deadline, the all-zero ticket names nothing, and the real ticket reads pending with its own deadline, then its own completion once, then gone.
+fn the_zero_ticket_beside_the_first(mut table: Table) {
+    let lent = table.lend(10).unwrap();
+    the_zero_ticket_names_nothing(&mut table, 11, "lent");
+    let real = table.put(lent, KEY, Request::Get, 1, 100, 12).unwrap();
+    assert_eq!(real.entry, 0);
+    assert_ne!(real, ZERO, "no issued ticket is all zero");
+    the_zero_ticket_names_nothing(&mut table, 13, "queued");
+    let (started, terminal) = start(&mut table, 14, Outcome::Complete);
+    the_zero_ticket_names_nothing(&mut table, 15, "driven");
+    assert!(
+        matches!(table.take(real, 16), Taken::Pending { deadline_us: 100 }),
+        "the real request is pending with its own deadline"
+    );
+    assert_eq!(table.publish(started, terminal, 17), Ok(true));
+    the_zero_ticket_names_nothing(&mut table, 18, "published");
+    let own = done(table.take(real, 19));
+    assert_eq!(
+        (own.terminal().outcome, own.terminal().intended_us),
+        (Outcome::Complete, 1),
+        "the real ticket reads its own completion"
+    );
+    assert!(matches!(table.take(real, 20), Taken::Gone), "once");
+    the_zero_ticket_names_nothing(&mut table, 21, "taken");
+    table.release(own);
+    assert!(table.retired(started));
+
+    let late = get(&mut table, 2, 30, 10).unwrap();
+    assert_eq!(late.entry, 0);
+    the_zero_ticket_names_nothing(&mut table, 45, "past the deadline");
+    let expired = done(table.take(late, 46));
+    assert_eq!(
+        stamps(&expired),
+        (Outcome::Expired, 46, 46, None),
+        "the real ticket's own take wrote its expiry"
+    );
+    the_zero_ticket_names_nothing(&mut table, 47, "expired");
+    assert!(matches!(table.take(late, 48), Taken::Gone));
+}
+
+/// GENERATIONS: a table of the plain constructor starts at generation 1, so the all-zero ticket names no request of it in any phase of its entry's requests.
+#[test]
+fn the_all_zero_ticket_names_no_request_of_a_new_table() {
+    the_zero_ticket_beside_the_first(Table::new(1, LIMITS));
+}
+
+/// The negative control of the case above: a table started at generation 0 issues the all-zero ticket for its first request, and the case fails at that ticket.
+#[test]
+#[should_panic(expected = "no issued ticket is all zero")]
+fn negative_control_a_table_started_at_zero_issues_the_all_zero_ticket() {
+    the_zero_ticket_beside_the_first(Table::starting_at(1, LIMITS, 0));
 }
