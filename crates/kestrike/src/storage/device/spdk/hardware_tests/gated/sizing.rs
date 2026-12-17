@@ -37,6 +37,15 @@ pub(crate) struct Pattern {
     pub(crate) invalidations: u64,
 }
 
+impl Pattern {
+    /// `refilling` adds a stream's `refills` to the tenure's fills, so the layout and the storage hold them as
+    /// they hold the pattern's own. `None` where the count passes `u64`.
+    pub(crate) fn refilling(self, refills: u64) -> Option<Self> {
+        let fills = self.fills.checked_add(refills)?;
+        Some(Self { fills, ..self })
+    }
+}
+
 /// # Errors
 ///
 /// Sizing fails if a class exceeds `EXTENT_PAYLOAD`, a capacity calculation overflows, the prefix leaves too little
@@ -163,7 +172,7 @@ pub(crate) fn storage(
         ));
     }
     let slots = usize::try_from(layout.entries).map_err(|_| "keys: past usize")?;
-    let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
+    let mut volume = shape.fixture(payload, layout.units, slots);
     let record_units = record_units(shape)?;
     volume.alloc_search_words =
         crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
@@ -175,9 +184,6 @@ pub(crate) fn storage(
     volume.block_roots = 0;
     let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
     (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
-    if let Some(cpus) = shape.cpus {
-        volume.recovery.cpus = cpus.recovery();
-    }
     let recovery = &mut volume.recovery;
     let window = (values.buffer_bytes as usize).min(crate::storage::checkpoint::READ_LEN as usize);
     let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);

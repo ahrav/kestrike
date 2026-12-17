@@ -29,14 +29,16 @@
 //! launch owns the descriptor and then reads the child's setup report. A
 //! failed launch takes ownership only to kill the child before
 //! the launch returns its error. That kill reaps the child or keeps it in
-//! the module's list of unreaped children. The cleanup happens in two
+//! the module's list of unreaped children. The cleanup happens in three
 //! cases: the launch reads the complete thread ID after the 60 seconds,
+//! the launch reads the complete thread ID and then encounters a clock read failure,
 //! or the launch's poll
 //! or read of the report fails and a second read of the report returns
 //! the thread ID. During confirmation and cleanup, a descriptor
 //! that the kernel's `PIDFD_GET_INFO` request names as another process
 //! stays open and unowned, as does a descriptor for which that request
 //! fails with `ESRCH` or `EBADF`, or through which a second wait fails.
+//! If a poll, a report read or a clock read fails before the thread ID is complete, the launch rereads the report.
 //! If the launch's read of the report
 //! ends, times
 //! out or fails with an incomplete thread ID, the descriptor also stays
@@ -48,8 +50,10 @@
 //! unreaped children where the kernel refuses the kill or where no exit
 //! record comes inside [`GRACE`] behind the kill. If the launch
 //! fails, `start` returns its error. If the first wait for the child
-//! fails, `start` keeps the child in that list, sends it no signal and
-//! returns the error. A child can remain running after a wait error.
+//! fails, `start` waits for it once more at the handoff to that list,
+//! keeps the child there where that wait returns `Ok(None)` or an error
+//! other than `ECHILD`, and returns the first wait's error. A child can
+//! remain running after a wait error.
 //!
 //! A child's process descriptor is a number in the descriptor table of
 //! the thread that ran [`Launch::spawn`]. Each thread resolves the
@@ -309,7 +313,8 @@ pub enum Outcome {
     /// The child was still running at the deadline, and behind the
     /// supervisor's `SIGKILL`, accepted or refused, no wait reaped it
     /// before [`GRACE`] ended, `try_wait` returned an error other than
-    /// `ECHILD`, or `paused` returned false. The module keeps the
+    /// `ECHILD`, `paused` returned false, or a clock read of the wait
+    /// failed. The module keeps the
     /// child and reaps it at a later start, once it has exited. `stdout`
     /// and `stderr` hold the lines collected before `finish` returned, at
     /// most [`KEPT_BYTES`] of each pipe with each line counted with its
@@ -378,9 +383,10 @@ impl ExactChild {
     ///
     /// - If the current executable's path cannot be resolved.
     /// - If the child process fails to spawn.
-    /// - If the first wait for the child fails. The module then keeps the
-    ///   child, and a later start reaps it once a wait returns its exit
-    ///   record.
+    /// - If the first wait for the child fails. The module then waits once
+    ///   more at the handoff, and [`UNREAPED`] keeps the child where that
+    ///   wait returns `Ok(None)` or an error other than `ECHILD`; a later
+    ///   start reaps a kept child once a wait returns its exit record.
     pub fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
         Self::spawn_through(Launch::spawn, id, env)
     }
@@ -437,7 +443,8 @@ impl ExactChild {
         let settled = match launched.try_wait() {
             Ok(status) => status.is_some(),
             // The child may still run. The module's list retains it with
-            // its descriptor until a wait returns its exit record.
+            // its descriptor where the handoff's wait returns `Ok(None)` or
+            // an error other than `ECHILD`.
             Err(error) => {
                 drop(launched.pipes());
                 reap_unreaped(Some(launched));
@@ -493,6 +500,7 @@ impl ExactChild {
     /// returns [`Outcome::Unreaped`] after draining both pipes. If `paused`
     /// fails before `deadline`, the supervisor immediately attempts
     /// `SIGKILL`.
+    /// If the clock read for [`GRACE`] fails after the `SIGKILL` attempt, `reaped_within` returns the result of one `released` call.
     ///
     /// # Panics
     ///
@@ -598,7 +606,9 @@ impl ExactChild {
     }
 
     /// Returns `false` when the child is still unreaped behind its kill,
-    /// accepted or refused, at the [`GRACE`] deadline, or a wait failed,
+    /// accepted or refused, at the [`GRACE`] deadline, or `try_wait`
+    /// returned an error other than `ECHILD`, `paused` returned false, or
+    /// a clock read failed,
     /// and the child moved to [`UNREAPED`].
     fn kill_and_reap(&mut self) -> bool {
         if self.settled {
@@ -609,8 +619,7 @@ impl ExactChild {
             return true;
         }
         self.settled = true;
-        let until = Instant::now() + GRACE;
-        if self.child().reaped_by(until) {
+        if self.child().reaped_within(GRACE) {
             return true;
         }
         if accepted {
@@ -622,8 +631,6 @@ impl ExactChild {
         !reap_unreaped(self.started.take())
     }
 
-    /// `signal` counts one attempt and sends `SIGKILL` through the child's
-    /// process descriptor.
     fn signal(&mut self) -> io::Result<()> {
         let sent = self.child().kill();
         let gone = sent

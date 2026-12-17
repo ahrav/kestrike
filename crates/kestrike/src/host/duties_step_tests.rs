@@ -815,12 +815,37 @@ impl Choices {
 }
 
 /// The object keys the seeded cycles check, fill and invalidate: the warm volume's objects 1 to 4 and 5 to 12.
-const KEYS: std::ops::RangeInclusive<u8> = 1..=12;
+pub(super) const KEYS: std::ops::RangeInclusive<u8> = 1..=12;
 
 /// The turns one cycle may take before it reports a stall, below the stage's round bound.
 const CYCLE_TURNS: u64 = 15_000;
 
 pub(super) type Held = std::collections::BTreeMap<u8, Vec<u8>>;
+
+/// Judges the GET of object `n`, which ended `outcome` with `bytes`, against `held`: `Err` names the object with
+/// what was served and what `held` holds for it, the GET's ending when it neither completed nor answered missing, or
+/// the count of the bytes an answer of missing surfaced: a missing answer serves no byte.
+pub(super) fn judged(
+    held: &Held,
+    (n, outcome, bytes): (u8, Fetched, Vec<u8>),
+) -> Result<(), String> {
+    let wanted = held.get(&n);
+    let got = match outcome {
+        Fetched::Complete => Some(bytes),
+        Fetched::Missing if bytes.is_empty() => None,
+        Fetched::Missing => {
+            let surfaced = bytes.len();
+            return Err(format!(
+                "object {n}: answered missing after {surfaced} bytes"
+            ));
+        }
+        other => return Err(format!("object {n}: the GET ended {other:?}")),
+    };
+    match got.as_ref() == wanted {
+        true => Ok(()),
+        false => Err(format!("object {n}: served {got:?}, held {wanted:?}")),
+    }
+}
 
 /// The counts one seed's cycles reach, and an FNV-1a digest of the objects every cycle held at its end.
 pub(super) struct Reached {
@@ -901,7 +926,8 @@ pub(super) fn run_cycle(
 }
 
 /// [`run_cycle`] by the host `identity` names, over the reservation table `registry`, which the cycle leaves as its
-/// tenure left it.
+/// tenure left it. A tenure whose teardown keeps its owner, or shuts it down on another proof than every device
+/// command returned, fails the cycle.
 pub(super) fn run_cycle_as(
     (identity, registry): (
         crate::host::recover_tests::Identity,
@@ -950,24 +976,9 @@ pub(super) fn run_cycle_as(
                     if let Some((n, id, bytes)) = pending.as_mut()
                         && let Some(outcome) = rounds.fetched(*id, bytes)
                     {
-                        let wanted = expected.get(n);
-                        let served = match outcome {
-                            Fetched::Complete => Ok(Some(std::mem::take(bytes))),
-                            Fetched::Missing => Ok(None),
-                            other => Err(other),
-                        };
-                        match served {
-                            Ok(got) if got.as_ref() == wanted => {}
-                            Ok(got) => {
-                                failure.get_or_insert(format!(
-                                    "object {n}: served {got:?}, held {wanted:?}"
-                                ));
-                            }
-                            Err(outcome) => {
-                                failure.get_or_insert(format!(
-                                    "object {n}: the GET ended {outcome:?}"
-                                ));
-                            }
+                        let got = (*n, outcome, std::mem::take(bytes));
+                        if let Err(mismatch) = judged(&expected, got) {
+                            failure.get_or_insert(mismatch);
                         }
                         checked += 1;
                         pending = None;
@@ -1113,6 +1124,23 @@ pub(super) fn run_cycle_as(
         if served.exit != ending {
             return Err(format!("the tenure ended {:?}", served.exit));
         }
+        match &served.teardown {
+            Ok(shutdown) if shutdown.proof == crate::storage::Quiesced::AllReturned => {}
+            Ok(shutdown) => {
+                return Err(format!("the tenure shut down on {:?}", shutdown.proof));
+            }
+            Err(kept) => {
+                return Err(format!("the teardown kept the owner under {:?}", kept.1));
+            }
+        }
+        // `AllReturned` is the owner's proof; the device double counts the commands it still holds.
+        let device = &stage.rounds.control;
+        let (pending, outstanding) = (device.pending(), device.outstanding());
+        if (pending, outstanding) != (0, 0) {
+            return Err(format!(
+                "the tenure shut down over {pending} pending and {outstanding} outstanding device commands"
+            ));
+        }
         if roll.is_some_and(|roll| roll != super::roll_tests::Trigger::Abrupt) {
             let Some((withdrawn, session, durable)) = exited.take() else {
                 return Err("the roll ended with no planned exit turn".to_owned());
@@ -1232,11 +1260,22 @@ fn two_seeded_restart_cycles_load_the_published_cut_plus_the_suffix() {
     assert_eq!(lines, PINNED, "{lines:#?}");
 }
 
-/// Control for the seeded cycles' check: after a cycle that published and mutated into its suffix, an expectation
-/// that flips one object the cycle changed, kept although invalidated or dropped although filled, fails the next
-/// cycle's check on that object.
-#[test]
-fn a_cycle_expecting_other_than_the_tenures_acknowledged_fails_its_check() {
+/// How a control alters the driver's expectation of one object that its first cycle changed.
+#[derive(Clone, Copy)]
+enum Altered {
+    /// An object the cycle invalidated stays expected, with its warm bytes.
+    Kept,
+    /// An object the cycle filled is no longer expected.
+    Dropped,
+    /// An object the cycle filled stays expected, with its last byte changed.
+    Rewritten,
+}
+
+/// One cycle of seed 1 from the warm volume, then a second cycle whose expectation is altered as `how` says for the
+/// first object of [`KEYS`] that the first cycle changed that way. Returns the object, the second cycle's failure,
+/// the objects as the first cycle left them and the altered expectation. A seed whose first cycle changes no such
+/// object fails the caller.
+fn cycle_after_altered_expectation(how: Altered) -> (u8, String, Held, Held) {
     crate::host::serve::tests::inline(|| {
         let mut choices = Choices::of(1);
         let mut reached = Reached::default();
@@ -1248,23 +1287,75 @@ fn a_cycle_expecting_other_than_the_tenures_acknowledged_fails_its_check() {
             &mut reached,
         )
         .unwrap_or_else(|failure| panic!("{failure}"));
-        let before = warm_objects();
+        let (warm, left) = (warm_objects(), held.clone());
         let changed = (KEYS.clone())
-            .find(|n| held.get(n) != before.get(n))
-            .expect("the cycle changed an object");
-        match held.remove(&changed) {
-            Some(_) => {}
-            None => {
-                held.insert(changed, before[&changed].clone());
+            .find(|n| match how {
+                Altered::Kept => warm.contains_key(n) && !left.contains_key(n),
+                Altered::Dropped | Altered::Rewritten => left
+                    .get(n)
+                    .is_some_and(|filled| warm.get(n) != Some(filled)),
+            })
+            .expect("the cycle changed an object in this direction");
+        match how {
+            Altered::Kept => {
+                held.insert(changed, warm[&changed].clone());
+            }
+            Altered::Dropped => {
+                held.remove(&changed);
+            }
+            Altered::Rewritten => {
+                let bytes = held.get_mut(&changed).expect("the cycle holds the object");
+                *bytes.last_mut().expect("an object holds bytes") ^= 1;
             }
         }
+        let expected = held.clone();
         let failed = cycle(volume, &mut held, &mut choices, &mut reached);
-        let failure = failed.err().expect("the check fails");
-        assert!(
-            failure.starts_with(&format!("object {changed}:")),
-            "{failure}"
-        );
-    });
+        (
+            changed,
+            failed.err().expect("the check fails"),
+            left,
+            expected,
+        )
+    })
+}
+
+/// Control for the seeded cycles' check: after a cycle that published and mutated into its suffix, an expectation
+/// that keeps an object the cycle invalidated fails the next cycle by the whole text of the check's comparison for
+/// that object, served nothing and held with its warm bytes. A GET that ends another way and a refused or empty
+/// mutation of the object fail with other texts, so they do not pass for the comparison.
+#[test]
+fn a_cycle_expecting_other_than_the_tenures_acknowledged_fails_its_check() {
+    let (changed, failure, _, expected) = cycle_after_altered_expectation(Altered::Kept);
+    let held = &expected[&changed];
+    assert_eq!(
+        failure,
+        format!("object {changed}: served None, held Some({held:?})")
+    );
+}
+
+/// Control for the second form of the same comparison: an expectation that drops an object the cycle filled fails
+/// the next cycle by the whole text of the comparison for that object, served the cycle's fill and held by nothing.
+#[test]
+fn a_cycle_expecting_a_published_fill_dropped_fails_its_check() {
+    let (changed, failure, left, _) = cycle_after_altered_expectation(Altered::Dropped);
+    let served = &left[&changed];
+    assert_eq!(
+        failure,
+        format!("object {changed}: served Some({served:?}), held None")
+    );
+}
+
+/// Control for the third form of the same comparison: an expectation that holds other bytes for an object the cycle
+/// filled fails the next cycle by the whole text of the comparison for that object, served the cycle's fill and held
+/// with the other bytes.
+#[test]
+fn a_cycle_expecting_other_bytes_of_a_published_fill_fails_its_check() {
+    let (changed, failure, left, expected) = cycle_after_altered_expectation(Altered::Rewritten);
+    let (served, held) = (&left[&changed], &expected[&changed]);
+    assert_eq!(
+        failure,
+        format!("object {changed}: served Some({served:?}), held Some({held:?})")
+    );
 }
 
 /// A panic in a cycle reaches the driver as a failure tagged with its seed and cycle that keeps the panic's text.
@@ -1891,6 +1982,15 @@ fn a_step_refused_for_its_tenure_stops_the_steps_and_the_passes() {
     let left = planted_step_refusal(WriteRefused::Tenure, Some(policy_every(1_000)));
     assert_eq!(left.open, Open::Stopped);
     assert_eq!(left.refusal, Some(WriteRefused::Tenure));
+    assert_eq!((left.steps, left.starts), (0, 0));
+}
+
+#[test]
+fn a_step_refused_for_its_layout_stops_the_steps_and_the_passes() {
+    let left = planted_step_refusal(WriteRefused::Layout, Some(policy_every(1_000)));
+    assert_eq!(left.open, Open::Stopped);
+    assert_eq!(left.refusal, Some(WriteRefused::Layout));
+    assert_eq!(left.read, Some(left.before), "the read is kept");
     assert_eq!((left.steps, left.starts), (0, 0));
 }
 

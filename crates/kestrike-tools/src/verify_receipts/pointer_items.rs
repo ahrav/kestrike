@@ -1,0 +1,462 @@
+//! The items the pointer rule compares of a ledger entry between two sides, and the two
+//! registries an entry's link names on each side: the obligation catalog, read through the
+//! catalog's record reader, and the Quint lane's expected-outcome file. A side's registries are
+//! read once for every entry that names them. An item is compared as bytes: a JSON value as its
+//! text with sorted keys, and `None` where a side lacks it; a file as its content, read on both
+//! sides when the comparison reaches it and dropped behind it. A lane whose link the rule reads
+//! has its items here: [`record_items`] holds the Quint lane's.
+
+use std::cell::OnceCell;
+
+use super::admit::{CATALOG, quint_gates};
+use super::checker::{Checker, QUINT};
+use super::fault::Fault;
+use super::pointer::shown as quoted;
+use super::pointer_ledgers::entry;
+use super::pointer_links::{judge, linked, record, reference, text, texts};
+use super::pointer_sides::Side;
+use super::quint_cases::Listed;
+use super::records::records_of;
+use super::shared::Crash;
+use crate::json::{self, Object, Text, Value};
+use crate::text::text;
+
+/// One side with its two registries.
+pub(super) struct Registered<'a> {
+    pub side: Side<'a>,
+    /// The working tree's catalog as the admission read it, and `None` for a commit's side.
+    lent: Option<&'a Value>,
+    /// A commit's catalog and the side's Quint expected-outcome file, each read once.
+    catalog: OnceCell<Option<Value>>,
+    expected: OnceCell<Option<Value>>,
+    /// The `blocked` mapping of a commit's expected-outcome file as the lane validates it, read
+    /// once, and for a commit whose mapping the lane refuses, why.
+    gates: OnceCell<Result<Object, String>>,
+}
+
+/// The opening of the item that stands for the block of a case at a commit whose `blocked`
+/// mapping the lane refuses. A block of the working tree is the JSON text of a value, which
+/// never opens with the letter `a`, and a case with none is no bytes, so this item equals
+/// neither.
+const REFUSED: &str = "a blocked mapping that the lane refuses: ";
+
+impl<'a> Registered<'a> {
+    fn new(side: Side<'a>, lent: Option<&'a Value>) -> Self {
+        let (catalog, expected) = (OnceCell::new(), OnceCell::new());
+        Self {
+            side,
+            lent,
+            catalog,
+            expected,
+            gates: OnceCell::new(),
+        }
+    }
+
+    /// The working tree's side, with `catalog` as the admission read it.
+    pub(super) fn tree(side: Side<'a>, catalog: &'a Value) -> Self {
+        Self::new(side, Some(catalog))
+    }
+
+    /// The side of a commit, whose catalog is read from that commit.
+    pub(super) fn at(side: Side<'a>) -> Self {
+        Self::new(side, None)
+    }
+
+    /// `registry` reads the JSON file at `path` once for this side and keeps it in `cell`.
+    fn registry<'s>(
+        &'s self,
+        cell: &'s OnceCell<Option<Value>>,
+        path: &str,
+    ) -> Result<Option<&'s Value>, Fault> {
+        if cell.get().is_none() {
+            let _ = cell.set(self.side.json(path)?);
+        }
+        Ok(cell.get().and_then(Option::as_ref))
+    }
+
+    /// `record` returns the record of the side's catalog whose `id` is `id`, by [`record`]. A
+    /// commit's catalog that the catalog's reader refuses holds no record, and neither does one
+    /// that holds the id twice, where no one record is the record the id names.
+    ///
+    /// # Errors
+    ///
+    /// `record` returns the reader's fault for the working tree's catalog.
+    pub(super) fn record(&self, id: &str) -> Result<Option<&Value>, Fault> {
+        if let Some(catalog) = self.lent {
+            return record(catalog, id);
+        }
+        let catalog = self.registry(&self.catalog, CATALOG)?;
+        let named = |record: &&Value| matches!(record, Value::Object(record) if text(record, "id") == Some(id));
+        Ok(catalog.and_then(|catalog| {
+            let mut records = records_of(catalog).ok()?.iter().filter(named);
+            let first = records.next()?;
+            records.next().is_none().then_some(first)
+        }))
+    }
+
+    /// `expected` is the side's expected-outcome file of the Quint lane, the checker's
+    /// declaration, read once.
+    ///
+    /// # Errors
+    ///
+    /// `expected` returns a crash where the working tree holds no such file that the rule reads:
+    /// a regular file of strict JSON that no link leads to.
+    fn expected(&self) -> Result<Option<&Value>, Fault> {
+        let declared = Checker::of(QUINT)
+            .expect("the Quint lane has a checker")
+            .declaration();
+        let expected = self.registry(&self.expected, declared)?;
+        if expected.is_none() && self.side.commit.is_none() {
+            return Err(Crash::new(text!("unreadable ", *declared, " in the working tree")).into());
+        }
+        Ok(expected)
+    }
+
+    /// `declared` returns the member `name` of the side's [`Registered::expected`] file, where
+    /// it is an object.
+    ///
+    /// # Errors
+    ///
+    /// `declared` returns the crash of [`Registered::expected`].
+    fn declared(&self, name: &str) -> Result<Option<&Object>, Fault> {
+        let member = match self.expected()? {
+            Some(Value::Object(expected)) => expected.get(name),
+            _ => None,
+        };
+        Ok(match member {
+            Some(Value::Object(member)) => Some(member),
+            _ => None,
+        })
+    }
+
+    /// `outcome` returns the entry of `case` under `cases` of the side's expected-outcome file,
+    /// where it is an entry the lane could hold: an object with a text `outcome`. Any other
+    /// value there is no expected outcome, as a missing entry is none.
+    ///
+    /// # Errors
+    ///
+    /// `outcome` returns the crash of [`Registered::declared`], and a crash where the working
+    /// tree's file holds no such entry of the case: an outcome that both sides lack would compare
+    /// equal, and a credit would stand on a case with no expected outcome.
+    fn outcome(&self, case: &Text) -> Result<Option<&Value>, Fault> {
+        let cases = self.declared("cases")?;
+        let held = cases.and_then(|cases| cases.get_text(case));
+        let pinned = |held: &&Value| matches!(held, Value::Object(pin) if matches!(pin.get("outcome"), Some(Value::String(_))));
+        let held = held.filter(pinned);
+        if held.is_none() && self.side.commit.is_none() {
+            let sentence = format!(
+                "the expected-outcome file of the working tree holds no outcome of the case {case}, which an entry under a credit names"
+            );
+            return Err(Crash::new(Text::from(sentence)).into());
+        }
+        Ok(held)
+    }
+
+    /// `gates` is the `blocked` mapping of a commit's expected-outcome file as the lane
+    /// validates it, by [`quint_gates`], read once: the mapping, an empty one for a commit that
+    /// holds no such file, or for a commit whose mapping the lane refuses, the lane's reason.
+    /// A mapping that is no object, that names an undeclared case or that holds an empty gate
+    /// is none the lane credits a case under, so it is never read as a mapping with no block.
+    ///
+    /// # Errors
+    ///
+    /// `gates` returns the crash of [`Registered::expected`].
+    fn gates(&self) -> Result<&Result<Object, String>, Fault> {
+        if let Some(gates) = self.gates.get() {
+            return Ok(gates);
+        }
+        let read = match self.expected()? {
+            Some(expected) => quint_gates(expected),
+            None => Ok(Object::new()),
+        };
+        let gates = read.map_err(|fault| fault.reason().to_string());
+        Ok(self.gates.get_or_init(|| gates))
+    }
+
+    /// `block` is the gate of `case` under `blocked` of the side's expected-outcome file, which
+    /// decides whether the lane credits the case at all, as a compared item. A commit's
+    /// mapping is read through the lane's validation: the gate that the mapping of
+    /// [`Registered::gates`] holds for the case, no bytes where it holds none, and at a commit
+    /// whose mapping the lane refuses an item under [`REFUSED`], which no item of the working
+    /// tree equals. A credit therefore stands over no commit whose mapping the lane refuses,
+    /// whatever the head's mapping reads. The working tree's mapping is read as it is written:
+    /// its validation is [`Registered::blocked`], which the head's own rule asks wherever a
+    /// credit stands at the head.
+    ///
+    /// # Errors
+    ///
+    /// `block` returns the crash of [`Registered::declared`] and of [`Registered::gates`].
+    fn block(&self, case: &Text) -> Result<Item, Fault> {
+        if self.side.commit.is_none() {
+            let blocked = self.declared("blocked")?;
+            return Ok(shown(blocked.and_then(|blocked| blocked.get_text(case))));
+        }
+        Ok(match self.gates()? {
+            Ok(gates) => shown(gates.get_text(case)),
+            Err(refused) => Item::Bytes(Some(format!("{REFUSED}{refused}").into_bytes())),
+        })
+    }
+
+    /// `blocked` is the first case of the Quint record `record` that the side's expected-outcome
+    /// file blocks, in the record's order, with the count of its cases that file blocks. It is
+    /// read from the one copy of the file the side's outcomes are read from, so a credit's
+    /// eligibility and its compared items rest on one reading of the declaration, and that
+    /// copy's `blocked` mapping is held to the lane's own validation by [`quint_gates`].
+    ///
+    /// # Errors
+    ///
+    /// `blocked` returns the crash of [`Registered::expected`] and the fault of [`quint_gates`],
+    /// a crash for a mapping that names an undeclared case or an empty gate among them.
+    pub(super) fn blocked<'r>(
+        &self,
+        record: &'r Object,
+    ) -> Result<Option<(&'r Text, usize)>, Fault> {
+        let gates = match self.expected()? {
+            Some(expected) => quint_gates(expected)?,
+            None => Object::new(),
+        };
+        let mut gated = cases(record);
+        gated.retain(|case| gates.get_text(case).is_some());
+        Ok(gated.first().map(|first| (*first, gated.len())))
+    }
+
+    /// `unpinned` says of the first case of the Quint record `record` that the lane pins no
+    /// outcome for: a case that [`listed_case`] does not find in `listed`, the Quint runner's
+    /// listing, by that function's reason, and a case whose entry in the side's
+    /// expected-outcome file is not the entry the lane pins for its one listed case, by
+    /// [`pinned`]. The lane pins nothing for a case its runner does not list, so a credit
+    /// stands over none: a row's credit is held to the listing here, as a property's is where
+    /// its target's models are read.
+    ///
+    /// # Errors
+    ///
+    /// `unpinned` returns the crash of [`Registered::outcome`].
+    pub(super) fn unpinned(
+        &self,
+        record: &Object,
+        listed: &[Listed],
+    ) -> Result<Option<String>, Fault> {
+        for case in cases(record) {
+            let found = match listed_case(listed, case) {
+                Ok(found) => found,
+                Err(reason) => return Ok(Some(reason)),
+            };
+            if !self.outcome(case)?.is_some_and(|pin| pinned(pin, found)) {
+                let count = match found.counted {
+                    true => "with a positive count of states",
+                    false => "with no count",
+                };
+                return Ok(Some(format!(
+                    "the expected outcome of the case {case} is not the entry the lane pins for it: the outcome {:?} {count} and no other member",
+                    found.outcome
+                )));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// `listed_case` is the one case that `listed`, the Quint runner's listing, holds under `case`,
+/// a name a record gives one of its cases. Its error is why no case stands for the name: it is
+/// no text of the language, or the runner lists it not once. The models a record's cases read
+/// and the outcome the lane pins for a case are both read of this one case, so no second
+/// reading of a record's cases stands beside it at the head.
+pub(super) fn listed_case<'l>(listed: &'l [Listed], case: &Text) -> Result<&'l Listed, String> {
+    let Some(name) = case.to_str() else {
+        let case = quoted(&case.to_string());
+        return Err(format!(
+            "its record names the case {case}, which is no text of the language, so the Quint runner lists none under it"
+        ));
+    };
+    let mut named = listed.iter().filter(|listed| listed.name == name);
+    match (named.next(), named.next()) {
+        (Some(found), None) => Ok(found),
+        (found, _) => {
+            let how = found.map_or("does not list", |_| "lists more than once");
+            let case = quoted(name);
+            Err(format!(
+                "its record names the case {case}, which the Quint runner {how}"
+            ))
+        }
+    }
+}
+
+/// `pinned` holds where `pin` is the entry of the lane's expected-outcome file that the Quint
+/// judge takes for `case`: an object whose `outcome` is the case's, with a `distinct` that is a
+/// positive integer where the lane counts the case's states and none otherwise, and with no
+/// other member. The judge holds its whole registry to these conditions over its own listing of
+/// the runner's cases; the rule holds the one entry of a case that a credit names.
+fn pinned(pin: &Value, case: &Listed) -> bool {
+    let Value::Object(pin) = pin else {
+        return false;
+    };
+    let outcome = matches!(pin.get("outcome"), Some(Value::String(held)) if held.to_str() == Some(case.outcome.as_str()));
+    let count = pin.get("distinct");
+    let positive = count.is_none_or(
+        |count| matches!(count, Value::Integer(count) if *count > json::Integer::from(0u64)),
+    );
+    let known = |(member, _): &(Text, Value)| *member == "outcome" || *member == "distinct";
+    outcome && count.is_some() == case.counted && positive && pin.iter().all(known)
+}
+
+/// `cases` lends each case that the Quint record `record` names, once, at its first place: its
+/// tests, then the test of each control. A case is taken by its name as the record writes it,
+/// whether or not that name reads as a text of the language, so one such name hides no other
+/// case.
+fn cases(record: &Object) -> Vec<&Text> {
+    let listed = |name: &str| match record.get(name) {
+        Some(Value::Array(listed)) => listed.as_slice(),
+        _ => &[],
+    };
+    let controls = listed("controls")
+        .iter()
+        .filter_map(|control| match control {
+            Value::Object(control) => control.get("test"),
+            _ => None,
+        });
+    let mut taken = std::collections::HashSet::new();
+    let named = listed("tests").iter().chain(controls);
+    let named = named.filter_map(|case| match case {
+        Value::String(case) => Some(case),
+        _ => None,
+    });
+    named.filter(|case| taken.insert(*case)).collect()
+}
+
+/// One compared item: a value of the entry or of its registries as bytes, or the file at a path,
+/// which the comparison reads on both sides when it reaches the item.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Item {
+    Bytes(Option<Vec<u8>>),
+    File(String),
+}
+
+/// The items of one entry on one side, each under the name a refusal gives it. An item stands
+/// behind the item its presence depends on, so two lists differ first at a pair of one name; a
+/// row's own members stand in the order of their names, so two rows differ first at a member
+/// both hold or at the lesser name, which one of them holds alone.
+pub(super) type Items = Vec<(String, Item)>;
+
+fn shown(value: Option<&Value>) -> Item {
+    Item::Bytes(value.map(|value| json::line_sorted(value).into_bytes()))
+}
+
+/// `member_item` is the member `name` of `entry` as an item, under the name `its <name>`.
+pub(super) fn member_item(entry: &Object, name: &str) -> (String, Item) {
+    (format!("its {name}"), shown(entry.get(name)))
+}
+
+/// `rest_items` is each member of `row` but its `status` as an item under the name `its
+/// <name>`, in the order of the names: a row whole without its status, where neither the order
+/// of its keys nor white space counts. A member is compared under its exact name: the item's
+/// bytes are the count of the name's bytes, the name as the row writes it and the value's text,
+/// so two members whose names a refusal shows alike, as a name with an unpaired surrogate and
+/// one with the characters of its escape, are two items. The shown name is the label of a
+/// refusal alone.
+pub(super) fn rest_items(row: &Object) -> Items {
+    let mut rest: Vec<_> = row.iter().collect();
+    rest.retain(|(name, _)| name.to_str() != Some("status"));
+    rest.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let item = |(name, value): &(Text, Value)| {
+        let exact = name.as_bytes();
+        let mut bytes = format!("{}:", exact.len()).into_bytes();
+        bytes.extend_from_slice(exact);
+        bytes.extend_from_slice(json::line_sorted(value).as_bytes());
+        (format!("its {name}"), Item::Bytes(Some(bytes)))
+    };
+    rest.into_iter().map(item).collect()
+}
+
+/// `record_items` adds the record `id` names in the side's catalog, whole, and for a Quint
+/// record the expected outcome and the block of each of its [`cases`]. The record's own item
+/// holds every place a case is named at, so a case named again adds no item.
+pub(super) fn record_items(
+    side: &Registered,
+    id: Option<&str>,
+    items: &mut Items,
+) -> Result<(), Fault> {
+    let record = match id {
+        Some(id) => side.record(id)?,
+        None => None,
+    };
+    items.push(("the obligation record".into(), shown(record)));
+    let Some(Value::Object(record)) = record else {
+        return Ok(());
+    };
+    if text(record, "job") != Some(QUINT) {
+        return Ok(());
+    }
+    for case in cases(record) {
+        let name = format!("the expected outcome of the case {case}");
+        items.push((name, shown(side.outcome(case)?)));
+        items.push((format!("the block of the case {case}"), side.block(case)?));
+    }
+    Ok(())
+}
+
+/// `row_items` is the items of a row's link: the record its judge names, none for a selection
+/// of exact tests, and, for a Quint record, the expected outcome and the block of each case it
+/// names.
+pub(super) fn row_items(side: &Registered, row: &Object) -> Result<Items, Fault> {
+    let mut items = Vec::new();
+    let named = judge(row).and_then(|named| named.record());
+    record_items(side, named, &mut items)?;
+    Ok(items)
+}
+
+/// `property_items` is what the rule compares of a held property of `ledger`: its `intent.ref`,
+/// `name` and `target`, the target's `artifact`, `bounds` and `paths`, the record it names with
+/// the expected outcome and the block of each of that record's cases, and the file at each of
+/// the target's paths where those are an array of texts.
+pub(super) fn property_items(
+    side: &Registered,
+    ledger: &Value,
+    property: &Object,
+) -> Result<Items, Fault> {
+    let named = reference(property).map(|named| Value::String(named.clone()));
+    let mut items = vec![("its intent.ref".to_owned(), shown(named.as_ref()))];
+    for name in ["name", "target"] {
+        items.push((format!("its {name}"), shown(property.get(name))));
+    }
+    let target = text(property, "target").and_then(|id| entry(ledger, "targets", id));
+    for name in ["artifact", "bounds", "paths"] {
+        let held = target.and_then(|target| target.get(name));
+        items.push((format!("its target's {name}"), shown(held)));
+    }
+    record_items(side, linked(property), &mut items)?;
+    for path in texts(target.and_then(|target| target.get("paths"))).unwrap_or_default() {
+        items.push((format!("the file {path}"), Item::File(path.to_owned())));
+    }
+    Ok(items)
+}
+
+/// `differing` names the first item of `left` that `right` holds otherwise at its place, the
+/// lesser of two names that stand at one place, or the first item that one of the two holds past
+/// the other's end. `same` tells whether the file at a
+/// path is the same on both sides; it is asked for a pair of file items alone, when the
+/// comparison reaches the pair, so no file behind a differing item is read.
+///
+/// # Errors
+///
+/// `differing` returns the fault of `same`.
+pub(super) fn differing<'a>(
+    left: &'a Items,
+    right: &'a Items,
+    mut same: impl FnMut(&str) -> Result<bool, Fault>,
+) -> Result<Option<&'a str>, Fault> {
+    for at in 0..left.len().max(right.len()) {
+        let (Some((name, was)), Some((other, is))) = (left.get(at), right.get(at)) else {
+            let found = left.get(at).or(right.get(at));
+            return Ok(found.map(|(name, _)| name.as_str()));
+        };
+        let equal = name == other
+            && match (was, is) {
+                (Item::File(was), Item::File(is)) => was == is && same(was)?,
+                (was, is) => was == is,
+            };
+        if !equal {
+            return Ok(Some(name.min(other)));
+        }
+    }
+    Ok(None)
+}

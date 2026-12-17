@@ -17,13 +17,16 @@ pub(super) struct Part {
 pub(super) struct Declaration {
     pub(super) inline: Vec<Part>,
     pub(super) external: Part,
+    /// The segments this declaration adds to its file's module label: the
+    /// identity of each enclosing inline module, then the declared name.
+    pub(super) label: String,
     pub(super) place: Place,
 }
 
 #[derive(PartialEq, Eq)]
 struct Edge<'a> {
     parent: &'a str,
-    name: String,
+    name: &'a str,
     explicit: bool,
 }
 
@@ -127,14 +130,9 @@ pub(super) fn map<'a>(
                     errors.push(format!("{source}:{site}: ambiguous module file"));
                     continue;
                 }
-                let mut name = String::new();
-                for part in declaration.inline.iter().chain([&declaration.external]) {
-                    name.push_str(&part.name);
-                    name.push('/');
-                }
                 let edge = Edge {
                     parent: source,
-                    name,
+                    name: &declaration.label,
                     explicit: declaration.external.path.is_some(),
                 };
                 if let Some(other) = next.insert(target, edge)
@@ -170,7 +168,7 @@ pub(super) fn map<'a>(
                 failures.push(format!("{path}: cycle in module declarations"));
                 break;
             }
-            names.push(edge.name.as_str());
+            names.push(edge.name);
             current = edge.parent;
         }
         let mut name = fallback(current);

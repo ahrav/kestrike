@@ -60,7 +60,7 @@ use kestrike_tools::tools;
 
 use super::judges::{now, receipt};
 use super::named;
-use super::roots::{Capture, read};
+use super::roots::{Capture, broken, read};
 use super::support::{
     Document, Outcome, PLACE, Part, Tree, document, items_of, object, probe_words, rules, snapshot,
     string, text_of, top, with_exit, with_text,
@@ -416,9 +416,7 @@ fn shaped_by(tree: &Tree, row: &Object, start: &Object, binary: &Path) -> Result
     let mut captures = [None, None];
     for (at, name) in ["stdout", "stderr"].into_iter().enumerate() {
         let stream = if end(name) == "broken" {
-            let (reader, writer) = std::io::pipe().expect("a pipe is made");
-            drop(reader);
-            Stdio::from(writer)
+            Stdio::from(broken())
         } else if let (0, Some(columns)) = (at, &columns) {
             let columns = columns.clone().expect("a terminal's columns fit");
             let (end, other) = terminal(columns);

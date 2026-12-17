@@ -91,7 +91,8 @@ pub fn check_shape(record: &Value, fuzz: &[Text]) -> Option<&'static str> {
     None
 }
 
-/// `receipt_shape_gap` returns the sentence of the first rule `receipt` fails.
+/// `receipt_shape_gap` returns the sentence of the first rule `receipt` fails: that it is a JSON
+/// object, and then the rules of [`receipt_object_gap`].
 #[must_use]
 pub fn receipt_shape_gap(receipt: &Value) -> Option<String> {
     let Value::Object(receipt) = receipt else {
@@ -100,6 +101,12 @@ pub fn receipt_shape_gap(receipt: &Value) -> Option<String> {
             python::type_name(receipt)
         ));
     };
+    receipt_object_gap(receipt)
+}
+
+/// `receipt_object_gap` returns the sentence of the first rule the saved receipt's members fail.
+#[must_use]
+pub fn receipt_object_gap(receipt: &Object) -> Option<String> {
     for (field, kinds) in RECEIPT_SHAPES {
         let Some(value) = receipt.get(field) else {
             continue;

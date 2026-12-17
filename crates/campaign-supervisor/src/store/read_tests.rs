@@ -5,7 +5,7 @@ use std::ffi::CStr;
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, symlink};
 
-use super::fixture::{Case, bind, name, observed, scripted};
+use super::fixture::{Case, bind, name, observed, scripted, vanished};
 use super::{Error, Name, Store, Unreadable};
 use crate::exit::Supervisor;
 use crate::step::{Outcome, Step};
@@ -127,6 +127,72 @@ fn resolution_errors_map_to_their_refusals() {
     assert!(matches!(unreadable(libc::ELOOP), Unreadable::Symlink));
     assert!(matches!(unreadable(libc::EXDEV), Unreadable::CrossMount));
     assert!(matches!(unreadable(libc::ENOENT), Unreadable::Io(_)));
+}
+
+#[test]
+fn read_host_takes_the_open_s_enoent_alone_as_an_absent_file() {
+    let case = Case::new();
+    let path = case.root.join("file");
+    fs::write(&path, b"bytes").expect("the file is written");
+    let absent = super::read_host(&case.root.join("absent"), 64);
+    assert!(matches!(absent, Ok(None)), "{absent:?}");
+    let enoent = Outcome::Errno(libc::ENOENT);
+    let (opened, reached) = scripted([(0, enoent)], || super::read_host(&path, 64));
+    assert!(
+        matches!(opened, Some(Ok(None))),
+        "the open's ENOENT reads as an absent file: {opened:?}"
+    );
+    assert_eq!(reached, [Step::Open]);
+    let (status, reached) = scripted([(1, enoent)], || super::read_host(&path, 64));
+    assert!(
+        matches!(&status, Some(Err(error)) if vanished(error)),
+        "the status query's ENOENT is a host fault: {status:?}"
+    );
+    assert_eq!(reached, [Step::Open, Step::Stat]);
+    let (read, _) = scripted([], || super::read_host(&path, 64));
+    assert!(
+        matches!(&read, Some(Ok(Some(bytes))) if bytes == b"bytes"),
+        "{read:?}"
+    );
+}
+
+/// For both the opened file and its pinned descriptor, `current_mode`
+/// queries `Step::Stat` once and returns the mode masked with `0o7777`,
+/// preserving the set-user-ID bit. If the query fails, `current_mode`
+/// propagates its errno.
+#[test]
+fn the_current_mode_is_the_permission_bits_of_one_status_query() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new();
+    let path = case.root.join("file");
+    fs::write(&path, b"bytes").expect("the file is written");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o4750)).expect("the mode is set");
+    let status = fs::metadata(&path).expect("the file has a status").mode();
+    assert_eq!(
+        (status & 0o7777, status & libc::S_IFMT),
+        (0o4750, libc::S_IFREG),
+        "premise: the status holds the set-user-ID bit and the file type"
+    );
+    let read = |mode: &dyn Fn() -> std::io::Result<u32>, fault: Option<i32>| {
+        let fault = fault.map(|errno| (0, Outcome::Errno(errno)));
+        let (mode, reached) = scripted(fault, mode);
+        let mode = mode.expect("the read returns");
+        (mode.map_err(|error| error.raw_os_error()), reached)
+    };
+    let opened = super::open_host(&path).expect("the file opens");
+    let mode = || opened.current_mode();
+    assert_eq!(read(&mode, None), (Ok(0o4750), vec![Step::Stat]));
+    assert_eq!(
+        read(&mode, Some(libc::EIO)),
+        (Err(Some(libc::EIO)), vec![Step::Stat])
+    );
+    let pinned = opened.pinned().expect("the file is pinned");
+    let mode = || pinned.current_mode();
+    assert_eq!(read(&mode, None), (Ok(0o4750), vec![Step::Stat]));
+    assert_eq!(
+        read(&mode, Some(libc::EIO)),
+        (Err(Some(libc::EIO)), vec![Step::Stat])
+    );
 }
 
 /// The confined open refuses a parent component, a mount crossing and a
@@ -456,16 +522,16 @@ fn a_trim_cuts_an_unterminated_record_from_the_end() {
         (long.as_str(), ""),
     ] {
         fs::write(&path, before).expect("the file");
-        super::trim_host(&path).expect("the trim");
+        super::trim_host(&path, 1 << 20).expect("the trim");
         assert_eq!(fs::read_to_string(&path).expect("the file reads"), after);
     }
     fs::remove_file(&path).expect("the file is removed");
-    super::trim_host(&path).expect("a trim of no entry");
+    super::trim_host(&path, 1 << 20).expect("a trim of no entry");
     assert!(!path.exists());
     let victim = case.root.join("victim");
     fs::write(&victim, b"kept\nrest").expect("the target");
     symlink(&victim, &path).expect("the symlink");
-    let refused = super::trim_host(&path).expect_err("the symlink is refused");
+    let refused = super::trim_host(&path, 1 << 20).expect_err("the symlink is refused");
     assert_eq!(refused.raw_os_error(), Some(libc::ELOOP));
     assert_eq!(fs::read(&victim).expect("the target reads"), b"kept\nrest");
 }
@@ -485,6 +551,40 @@ fn an_append_follows_no_symlink_at_its_path() {
         Some(libc::ELOOP)
     );
     assert_eq!(fs::read(&victim).expect("the target reads"), b"kept");
+}
+
+/// The trim and the append each refuse a FIFO at the list's path with
+/// `InvalidData` within 10 seconds while the FIFO has no reader or writer,
+/// and the FIFO stays. A reader opened after that bound releases a call
+/// blocked opening the FIFO for writing. The saved timeout still fails the
+/// test.
+#[test]
+fn a_trim_and_an_append_refuse_a_fifo_at_the_list_without_a_wait() {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    use std::path::Path;
+    let case = Case::new();
+    let root = File::open(&case.root).expect("the root opens");
+    sys::mkfifo(&root, c"suspects.jsonl").expect("the FIFO is made");
+    let path = case.root.join("suspects.jsonl");
+    let trim: fn(&Path) -> std::io::Result<()> = |path| super::trim_host(path, 1 << 20);
+    let append: fn(&Path) -> std::io::Result<()> = |path| super::append_host(path, b"line\n");
+    for (name, call) in [("trim", trim), ("append", append)] {
+        let (sent, ends) = std::sync::mpsc::channel();
+        let called = path.clone();
+        let thread = std::thread::spawn(move || sent.send(call(&called)).unwrap());
+        let ended = ends.recv_timeout(std::time::Duration::from_secs(10));
+        let reader = ended.is_err().then(|| {
+            let mut open = fs::OpenOptions::new();
+            open.read(true).custom_flags(libc::O_NONBLOCK).open(&path)
+        });
+        thread.join().expect("the call's thread ends");
+        drop(reader);
+        let ended = ended.unwrap_or_else(|_| panic!("the {name} waited on the FIFO"));
+        let refused = ended.expect_err("the FIFO is refused");
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{name}");
+    }
+    let status = fs::symlink_metadata(&path).expect("the FIFO stays");
+    assert!(status.file_type().is_fifo());
 }
 
 /// An append that creates its file syncs the directory after the file,
@@ -619,4 +719,228 @@ fn a_private_directory_on_tmpfs_is_refused() {
         ),
         "{opened:?}"
     );
+}
+
+/// If an ancestor becomes a symlink between the ancestor check and the
+/// root's open, `private_dir` returns `ELOOP`.
+#[test]
+fn a_link_at_an_ancestor_behind_the_ancestor_check_fails_a_private_directory_s_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new();
+    let (real, other) = (case.root.join("real"), case.root.join("other"));
+    let root = real.join("inner/root");
+    for private in [&root, &other.join("root")] {
+        fs::create_dir_all(private).expect("the directory is made");
+        let owner_only = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(private, owner_only).expect("its mode is set");
+    }
+    let (opened, reached) = scripted([], || super::private_dir(&root).map(drop));
+    let opened = opened.expect("the open returns");
+    assert!(opened.is_ok(), "premise: the root opens: {opened:?}");
+    let pair = [Step::Open, Step::Open];
+    let own = reached.windows(2).position(|steps| steps == pair);
+    let own = own.expect("the root's open follows the open that ends the creation") + 1;
+    let (inner, aside, mut step) = (real.join("inner"), real.join("aside"), 0);
+    let observe = move |_| {
+        if step == own {
+            fs::rename(&inner, &aside).expect("the ancestor moves aside");
+            symlink(&other, &inner).expect("the link takes its name");
+        }
+        step += 1;
+    };
+    let recorded = || {
+        let claim = super::private_dir(&root)?;
+        claim.dir().replace(&name("fuzz.json"), b"{}")?;
+        Ok::<_, Error>(())
+    };
+    let refused = observed(observe, recorded);
+    assert!(
+        matches!(&refused, Err(Error::Io(error)) if error.raw_os_error() == Some(libc::ELOOP)),
+        "{refused:?}"
+    );
+    let linked = case.root.join("other/root");
+    let written = fs::read_dir(&linked).expect("the link's target lists");
+    assert_eq!(written.count(), 0, "the link's target holds no entry");
+}
+
+#[test]
+fn a_list_with_a_second_link_is_refused_by_the_trim_and_the_append() {
+    let case = Case::new();
+    let (path, link) = (case.root.join("suspects.jsonl"), case.root.join("link"));
+    fs::write(&path, b"first\npart").expect("the file");
+    fs::hard_link(&path, &link).expect("the second link");
+    let trimmed = super::trim_host(&path, 64).expect_err("the trim refuses two links");
+    assert_eq!(trimmed.kind(), std::io::ErrorKind::InvalidData);
+    let appended = super::append_host(&path, b"line\n").expect_err("the append refuses two links");
+    assert_eq!(appended.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&link).expect("the link reads"), b"first\npart");
+    fs::remove_file(&link).expect("the second link goes");
+    super::trim_host(&path, 64).expect("the trim of one link");
+    super::append_host(&path, b"line\n").expect("the append to one link");
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\nline\n");
+}
+
+#[test]
+fn a_trim_started_during_an_append_is_refused_and_the_appended_line_stays_whole() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    fs::write(&path, b"first\n").expect("the file");
+    let write = first_write(&path, b"line\n");
+    let trimmed = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (seen, listed, mut writes) = (trimmed.clone(), path.clone(), 0);
+    let script = crate::step::Script {
+        at: vec![(write, Outcome::Short(2))],
+        observe: Some(Box::new(move |step| {
+            writes += usize::from(step == Step::Write);
+            if step == Step::Write && writes == 2 {
+                *seen.borrow_mut() = Some(super::trim_host(&listed, 64));
+            }
+        })),
+        ..crate::step::Script::default()
+    };
+    let prior = crate::step::install(Some(script));
+    let appended = super::append_host(&path, b"line\n");
+    crate::step::install(prior);
+    appended.expect("the append succeeds");
+    let trimmed = trimmed.borrow_mut().take().expect("the trim ran");
+    let refused = trimmed.expect_err("the trim beside the append is refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::ResourceBusy);
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\nline\n");
+}
+
+#[test]
+fn an_append_refuses_a_list_that_ends_in_a_partial_record_until_a_trim_cuts_it() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    fs::write(&path, b"first\npart").expect("the file");
+    let refused = super::append_host(&path, b"line\n").expect_err("the torn list is refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\npart");
+    super::trim_host(&path, 64).expect("the trim");
+    super::append_host(&path, b"line\n").expect("the append behind the trim");
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\nline\n");
+}
+
+#[test]
+fn a_trim_takes_the_open_s_enoent_alone_as_no_list() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    fs::write(&path, b"first\npart").expect("the file");
+    let (trimmed, reached) = scripted([], || super::trim_host(&path, 64));
+    trimmed.expect("the run completes").expect("the trim");
+    assert_eq!(reached[..2], [Step::Open, Step::Stat], "{reached:?}");
+    fs::write(&path, b"first\npart").expect("the file");
+    let absent = [(0, Outcome::Errno(libc::ENOENT))];
+    let (trimmed, _) = scripted(absent, || super::trim_host(&path, 64));
+    trimmed
+        .expect("the run completes")
+        .expect("the open's ENOENT reads as no list");
+    let vanished = [(1, Outcome::Errno(libc::ENOENT))];
+    let (trimmed, _) = scripted(vanished, || super::trim_host(&path, 64));
+    let fault = trimmed
+        .expect("the run completes")
+        .expect_err("the status query's ENOENT is a fault");
+    assert_eq!(fault.kind(), std::io::ErrorKind::Other);
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\npart");
+}
+
+#[test]
+fn a_trim_refuses_a_partial_record_past_its_bound_and_cuts_one_within_it() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    let tail = "x".repeat(70_000);
+    for (before, bound, after) in [
+        (format!("first\n{}", &tail[..8]), 8, Some("first\n")),
+        (format!("first\n{}", &tail[..9]), 8, None),
+        (tail[..8].to_owned(), 8, Some("")),
+        (tail[..9].to_owned(), 8, None),
+        (format!("first\n{tail}"), 70_000, Some("first\n")),
+        (format!("first\n{tail}"), 69_999, None),
+        ("first\nsecond\n".to_owned(), 0, Some("first\nsecond\n")),
+        ("first\np".to_owned(), 0, None),
+    ] {
+        fs::write(&path, &before).expect("the file");
+        let trimmed = super::trim_host(&path, bound);
+        let read = fs::read_to_string(&path).expect("the file reads");
+        match after {
+            Some(after) => {
+                trimmed.expect("a record within the bound is cut");
+                assert_eq!(read, after, "{bound}");
+            }
+            None => {
+                let refused = trimmed.expect_err("a record past the bound is refused");
+                assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{bound}");
+                assert_eq!(read, before, "{bound}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_list_s_lock_ends_with_its_handle_while_a_copy_of_its_descriptor_stays_open() {
+    let case = Case::new();
+    let path = case.root.join("suspects.jsonl");
+    fs::write(&path, b"first\n").expect("the file");
+    let list = super::list_host(&path).expect("the list opens");
+    let copy = list.duplicate().expect("a copy of the list's descriptor");
+    drop(list);
+    super::append_host(&path, b"line\n").expect("the append behind the dropped handle");
+    drop(copy);
+    assert_eq!(fs::read(&path).expect("the file reads"), b"first\nline\n");
+}
+
+#[test]
+fn an_output_measures_the_file_it_holds_and_gives_no_length_once_no_name_links_to_it() {
+    use std::io::Write;
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.root).expect("the directory opens");
+    let output = held.create(&name("w0.stderr")).expect("the output file");
+    let (path, aside) = (case.root.join("w0.stderr"), case.root.join("aside"));
+    let mut writer = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("the output file opens");
+    writer.write_all(b"four").expect("the write");
+    assert_eq!(output.written().expect("the status query"), Some(4));
+    fs::rename(&path, &aside).expect("the output file moves aside");
+    fs::write(&path, b"another file").expect("another file at the name");
+    let copy = output.duplicate().expect("a second handle");
+    assert_eq!(copy.written().expect("the status query"), Some(4));
+    assert_eq!(output.reopened().expect("the held file reopens").len(), 4);
+    let failed = [(0, Outcome::Errno(libc::EIO))];
+    let (unread, reached) = scripted(failed, || output.written());
+    assert_eq!(reached, [Step::Stat]);
+    assert!(unread.expect("the run completes").is_err());
+    fs::remove_file(&aside).expect("the held file's last name goes");
+    assert_eq!(output.written().expect("the status query"), None);
+    assert_eq!(fs::read(&path).expect("the name reads"), b"another file");
+}
+
+#[test]
+fn an_append_that_waited_for_the_lock_refuses_a_list_whose_name_gives_another_file() {
+    let case = Case::new();
+    let (path, aside) = (case.root.join("suspects.jsonl"), case.root.join("aside"));
+    fs::write(&path, b"first\n").expect("the file");
+    let held = super::list_host(&path).expect("the list opens");
+    let (opened, opens) = std::sync::mpsc::channel();
+    let appended = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let mut sent = false;
+            let observe = move |step| {
+                if step == Step::Stat && !std::mem::replace(&mut sent, true) {
+                    opened.send(()).expect("the case waits for the open");
+                }
+            };
+            observed(observe, || super::append_host(&path, b"line\n"))
+        });
+        opens.recv().expect("the append opened the list");
+        fs::rename(&path, &aside).expect("the list moves aside");
+        fs::write(&path, b"other\n").expect("another file at the name");
+        drop(held);
+        waiting.join().expect("the append returns")
+    });
+    let refused = appended.expect_err("the append refuses the list that left its name");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&aside).expect("the moved list reads"), b"first\n");
+    assert_eq!(fs::read(&path).expect("the name reads"), b"other\n");
 }

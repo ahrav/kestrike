@@ -15,9 +15,12 @@
 //! peer, the owner's live upload count, the device's outstanding commands and
 //! the key's visibility to match the model state. At the DATA where the
 //! model submits both ranges, the replay attributes the upload's two write
-//! commands to their ranges; from then on the replay requires each attributed
-//! command to be outstanding on the device exactly while the model's range is
-//! `submitted`. At a
+//! commands to their ranges. After every step the replay derives each
+//! range's state from the device's capture and requires the recorded state
+//! to match it: `none` while the range has no attributed command,
+//! `submitted` while the command is outstanding, `written` once the capture
+//! shows the command delivered with `success` true, and `failed` once it
+//! shows the command delivered with `success` false. At a
 //! trace's end it reads the key back and requires the bytes of the upload the
 //! model published. Range 0 of the model is the write that carries the
 //! record's header, the command at the lower device offset, and range 1 the
@@ -38,10 +41,12 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::adapters::boundary;
 use super::frame::{Header, Kind, Status};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner_tests::{PRINCIPALS, key, payload};
 use super::put_tests::{Scene, cancel, error, prepare, request, scene};
+use crate::oracle::BoundaryEvent;
 use crate::storage::device::sim::{Captured, Fault};
 use crate::storage::owner_fixture::write_tokens;
 use crate::storage::{CommandToken, DeviceStatus, WorkBudget};
@@ -254,18 +259,17 @@ fn recorded(act: &str, ev: &Value) -> String {
     }
 }
 
-/// The commands whose completions the device handed to the owner.
-fn delivered(scene: &Scene<'_, '_>) -> Vec<CommandToken> {
-    scene
-        .control
-        .capture()
-        .events
-        .iter()
-        .filter_map(|event| match *event {
-            Captured::Delivered { token, .. } => Some(token),
+/// `ended` returns `None` while write command `token` is outstanding and `Some(success)` once the capture records [`BoundaryEvent::Delivered`] for `token`.
+fn ended(scene: &Scene<'_, '_>, token: CommandToken) -> Option<bool> {
+    boundary(&scene.control.capture())
+        .into_iter()
+        .find_map(|event| match event {
+            BoundaryEvent::Delivered {
+                token: delivered,
+                success,
+            } if delivered == token.raw() => Some(success),
             _ => None,
         })
-        .collect()
 }
 
 /// What one replayed upload holds between steps.
@@ -400,7 +404,7 @@ impl Replay {
                     .and_then(|range| self.writes.get(range))
                     .ok_or("no range of that number")?;
                 let token = slot.ok_or("no write command of that range")?;
-                if delivered(scene).contains(&token) {
+                if ended(scene, token).is_some() {
                     return Err("the range's write command has already completed".into());
                 }
                 self.end(scene, token, ok);
@@ -442,7 +446,7 @@ impl Replay {
             }
             "sterminal" => {
                 let token = self.successor.ok_or("no successor write command")?;
-                if delivered(scene).contains(&token) {
+                if ended(scene, token).is_some() {
                     return Err("the successor's write command has already completed".into());
                 }
                 self.end(scene, token, ok);
@@ -480,7 +484,7 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 /// recipe, whose production input fails (an unexpected reply, another
 /// number or order of accepted write commands, an invalidation that revokes
 /// another serial), or whose production frames, live upload count,
-/// outstanding device commands, delivered range commands or visibility
+/// outstanding device commands, range states or visibility
 /// differ from the model's state, each named with its index; or `read back` when the bytes the key holds at the trace's end are
 /// another upload's than the one the model published.
 ///
@@ -575,15 +579,17 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                         scene.control.outstanding() - idle
                     ));
                 }
-                let delivered = delivered(&scene);
-                for (range, state) in ws.iter().enumerate() {
-                    let Some(token) = replay.writes[range] else {
-                        continue;
+                for (range, recorded) in ws.iter().enumerate() {
+                    let found = match replay.writes[range].map(|token| ended(&scene, token)) {
+                        None => "none",
+                        Some(None) => "submitted",
+                        Some(Some(true)) => "written",
+                        Some(Some(false)) => "failed",
                     };
-                    let ended = delivered.contains(&token);
-                    if (*state == "submitted") == ended {
-                        let found = if ended { "delivered" } else { "outstanding" };
-                        return Err(format!("range {range} at {i}: {found}"));
+                    if found != *recorded {
+                        return Err(format!(
+                            "range {range} at {i}: {found}, recorded {recorded}"
+                        ));
                     }
                 }
                 published = published_of(model).map_err(at)?;
@@ -712,8 +718,87 @@ fn negative_control_exchanged_range_states_fail_at_the_delivered_range() {
     trace["states"][5][STATE]["ws"]["#map"][1][1] = ws[0][1].clone();
     assert_eq!(
         replay(&trace.to_string(), Driver::Faithful).unwrap_err(),
-        "range 0 at 5: delivered"
+        "range 0 at 5: written, recorded submitted"
     );
+}
+
+#[test]
+fn negative_control_a_dropped_fault_of_a_draining_upload_fails_at_the_failed_range() {
+    let trace: Value = serde_json::from_str(fixture("conflict_draining")).unwrap();
+    let ev = &trace["states"][7][STATE]["ev"];
+    assert_eq!(
+        (&ev["act"], &ev["arg"], &ev["ok"], &ev["reply"]),
+        (
+            &"terminal".into(),
+            &serde_json::json!({ "#bigint": "1" }),
+            &false.into(),
+            &"".into()
+        )
+    );
+    assert_eq!(
+        replay(fixture("conflict_draining"), Driver::FaultDropped).unwrap_err(),
+        "range 1 at 7: written, recorded failed"
+    );
+}
+
+#[test]
+fn negative_control_a_published_upload_whose_header_range_reads_failed_fails_at_its_state() {
+    let mut trace: Value = serde_json::from_str(fixture("published")).unwrap();
+    let model = &mut trace["states"][7][STATE];
+    assert_eq!(model["published"], serde_json::json!({ "#bigint": "1" }));
+    let state = &mut model["ws"]["#map"][0][1];
+    assert_eq!(*state, "written");
+    *state = "failed".into();
+    assert_eq!(
+        replay(&trace.to_string(), Driver::Faithful),
+        Err("range 0 at 7: written, recorded failed".into())
+    );
+}
+
+#[test]
+fn negative_control_a_range_state_other_than_its_write_commands_fails_at_its_state() {
+    let rows = [
+        (
+            "published",
+            7,
+            0,
+            "written",
+            "none",
+            "range 0 at 7: written, recorded none",
+        ),
+        (
+            "failed_header",
+            6,
+            0,
+            "failed",
+            "written",
+            "range 0 at 6: failed, recorded written",
+        ),
+        (
+            "cancel_authority",
+            1,
+            1,
+            "none",
+            "written",
+            "range 1 at 1: none, recorded written",
+        ),
+        (
+            "cancel_authority",
+            2,
+            0,
+            "none",
+            "failed",
+            "range 0 at 2: none, recorded failed",
+        ),
+    ];
+    let replayed = rows.map(|(name, at, range, recorded, altered, _)| {
+        let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
+        let state = &mut trace["states"][at][STATE]["ws"]["#map"][range][1];
+        assert_eq!(*state, recorded, "{name} at {at}");
+        *state = altered.into();
+        replay(&trace.to_string(), Driver::Faithful)
+    });
+    assert_eq!(replayed, rows.map(|row| Err(row.5.to_owned())));
 }
 
 /// A trace altered in one recorded field fails through the comparison that

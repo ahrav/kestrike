@@ -53,12 +53,24 @@ pub fn reach(family: &str, witness: &str) -> Result<Case, Refusal> {
 }
 
 /// Callers provide the full safety-case name; its `-reached` companion shares the recipe and bound.
+/// The companion's witness holds at the turn the recipe's last action reaches, so it declares a violating
+/// trace of the recipe's length plus one states: the initial state and the state after each action.
+///
+/// # Errors
+///
+/// For an empty `recipe`, `directed` returns a `Refusal` containing `name`. An empty recipe would place
+/// the companion's witness at turn 0, the initial state.
 pub fn directed(
     family: &str,
     name: &str,
     recipe: &[&str],
     outcome: &str,
 ) -> Result<[Case; 2], Refusal> {
+    if recipe.is_empty() {
+        return Err(Refusal(format!(
+            "{name}: a directed run takes a recipe of one action or more"
+        )));
+    }
     let mut run = declaration(family, name.into());
     let len = recipe.len();
     run.recipe = recipe.iter().map(|&action| action.into()).collect();
@@ -69,6 +81,7 @@ pub fn directed(
     reached.name.push_str("-reached");
     reached.expected = Expected::Violation;
     reached.invariant = Some("runWitness".into());
+    reached.trace = Some(Integer::from(len + 1));
     reached.extra = format!("  val runWitness = not(turn == {len} and ({outcome}))\n");
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }

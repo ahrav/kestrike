@@ -53,12 +53,12 @@ pub(crate) struct Spanned {
     pub(crate) compared_bytes: Option<u64>,
 }
 
-/// `Sized` returns the byte count the read path compares on a hit for the given key, or `None` if the size is unknown.
-pub(crate) type Sized<'s> = &'s dyn Fn(u64) -> Option<u64>;
+/// `HitSize` returns the byte count the read path compares on a hit for the given key, or `None` if the size is unknown.
+pub(crate) type HitSize<'s> = &'s dyn Fn(u64) -> Option<u64>;
 
 enum Hits<'s> {
     Kept,
-    Sized(Sized<'s>),
+    Sized(HitSize<'s>),
     Passed,
 }
 
@@ -278,12 +278,12 @@ impl Samples {
         self.ended(end_us, None)
     }
 
-    /// Like [`Samples::end`], `end_compared` closes the phase. It sets `compared_bytes` to the sum of `size(key)` over every get hit of the phase: the staged hits and the hits that [`Samples::rows`] wrote while the phase was open, whose keys `flushed` holds. If a flush could not retain its hit keys, the close records no compared sum.
-    pub(crate) fn end_compared(&mut self, end_us: u64, size: Sized<'_>) -> Result<(), Cut> {
+    /// `end_compared` pushes a [`Spanned`] only when it successfully closes an open phase. Under the conditions [`Spanned`] specifies, `compared_bytes` is `Some` of the sum of `size(key)` over all get hits in that phase, including staged hits and hits [`Samples::rows`] wrote during the phase. Otherwise, `compared_bytes` is `None`. Between phases, `end_compared` flushes staged rows through [`Samples::rows`].
+    pub(crate) fn end_compared(&mut self, end_us: u64, size: HitSize<'_>) -> Result<(), Cut> {
         self.ended(end_us, Some(size))
     }
 
-    fn ended(&mut self, end_us: u64, size: Option<Sized<'_>>) -> Result<(), Cut> {
+    fn ended(&mut self, end_us: u64, size: Option<HitSize<'_>>) -> Result<(), Cut> {
         let Some(phase) = self.open else {
             return self.rows();
         };

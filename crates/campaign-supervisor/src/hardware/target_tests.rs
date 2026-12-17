@@ -327,3 +327,87 @@ fn argv_strings_are_bounded_before_allocation() {
         assert!(!case.state.join("runs").exists());
     }
 }
+
+#[test]
+fn an_unreleased_gate_is_retained_behind_a_failed_wait_and_behind_its_second_bound() {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicI64, Ordering};
+    const ID: &str = "hardware::target_tests::\
+        an_unreleased_gate_is_retained_behind_a_failed_wait_and_behind_its_second_bound";
+    static WAIT: AtomicI64 = AtomicI64::new(0);
+    static KILL: AtomicI64 = AtomicI64::new(0);
+    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
+        return;
+    }
+    crate::sys::tests::answered_each(&[libc::SYS_wait4, libc::SYS_kill], |data| {
+        let answer = if libc::c_long::from(data.nr) == libc::SYS_kill {
+            KILL.load(Ordering::SeqCst)
+        } else {
+            WAIT.load(Ordering::SeqCst)
+        };
+        (answer != 0).then_some(answer)
+    });
+    let gate = || {
+        Command::new("/bin/sleep")
+            .arg("600")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let bound = Duration::from_millis(100);
+    let unreleased = |gate, wait: i32| {
+        WAIT.store(-i64::from(wait), Ordering::SeqCst);
+        let reaped = super::controller::unreleased(gate, bound);
+        WAIT.store(0, Ordering::SeqCst);
+        reaped.map_err(|error| error.raw_os_error())
+    };
+
+    let failed = gate();
+    let mut kept = vec![failed.id()];
+    assert_eq!(unreleased(failed, libc::EIO), Err(Some(libc::EIO)));
+    assert_eq!(
+        crate::sys::tests::retained(),
+        kept,
+        "a gate whose wait failed is retained"
+    );
+
+    let gone = gate();
+    let gone_id = gone.id();
+    assert_eq!(unreleased(gone, libc::ECHILD), Err(Some(libc::ECHILD)));
+    assert_eq!(
+        crate::sys::tests::retained(),
+        kept,
+        "a gate whose wait reports ECHILD is no child to retain"
+    );
+
+    KILL.store(-i64::from(libc::EPERM), Ordering::SeqCst);
+    let running = gate();
+    kept.push(running.id());
+    assert_eq!(unreleased(running, 0), Ok(None));
+    KILL.store(0, Ordering::SeqCst);
+    assert_eq!(
+        crate::sys::tests::retained(),
+        kept,
+        "a gate unreaped at its second bound is retained"
+    );
+
+    let killed = gate();
+    let status = unreleased(killed, 0).expect("the gate's kill is sent");
+    assert!(status.is_some_and(|status| !status.success()), "{status:?}");
+    assert_eq!(
+        crate::sys::tests::retained(),
+        kept,
+        "a reaped gate is dropped"
+    );
+
+    for pid in kept.iter().copied().chain([gone_id]) {
+        let killed = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success(), "premise: the case ends gate {pid}");
+    }
+}

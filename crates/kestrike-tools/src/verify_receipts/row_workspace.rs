@@ -22,6 +22,7 @@ use super::row_receipt::{Outcome, refusal};
 use crate::environ::{self, Environ};
 use crate::json::{Text, Value};
 use crate::process::INTERRUPT;
+use crate::red_green::evidence::STREAMS;
 use crate::red_green::expected::unframed;
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
 use crate::test_run::{Stop, Supervised, supervise};
@@ -162,7 +163,8 @@ fn tests<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
 
 /// `stored` is the line of a failed test's stored output, in the one run directory under
 /// `artifacts`, that holds `expect` outside the lines the harness prints around a failure, with
-/// the worktree's own path cut from it; `None` where no such line holds the text.
+/// the worktree's own path cut from it; `None` where no such line holds the text. Each stream
+/// of the attempt is read as the reproducer's own reader takes it, by the stream's name.
 fn stored(
     artifacts: &Path,
     tree: &Path,
@@ -177,10 +179,10 @@ fn stored(
             "{artifacts} holds no single run of the reproducer"
         )));
     };
-    for stream in ["attempt-1.stdout", "attempt-1.stderr"] {
-        let file = run.path().join(stream);
+    for stream in STREAMS {
+        let file = run.path().join(format!("attempt-1.{stream}"));
         let output = fs::read(&file).map_err(|error| unread(&file, error))?;
-        let kept = unframed(&output, &Text::from(test));
+        let kept = unframed(&output, &Text::from(test), stream);
         let holds = |line: &&[u8]| {
             line.windows(expect.len())
                 .any(|part| part == expect.as_bytes())

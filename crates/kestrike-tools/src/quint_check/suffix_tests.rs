@@ -10,9 +10,9 @@ use super::*;
 use crate::json::{Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::quint_check::case_tests::{array, count, fields, object, text};
+use crate::quint_check::case_tests::{array, count, fields, object, text, violation};
 use crate::quint_check::recorded_tests::{other_blob, unmutated};
-use crate::quint_check::{DISPATCH, recorded_tests};
+use crate::quint_check::{DISPATCH, Refused, SessionModel, judge, recorded_tests};
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
 
@@ -128,18 +128,27 @@ fn paired() -> Vec<(Case, &'static Object)> {
 fn the_cases_are_the_recorded_cases_in_order() {
     assert_eq!(
         CASES.len(),
-        98,
+        120,
         "recorded case count differs from the reviewed count"
     );
     let pairs = paired();
     let generated = generated();
     assert_eq!(generated.len(), pairs.len());
+    let mut departed = Vec::new();
     for ((case, row), raw) in pairs.into_iter().zip(generated) {
         assert_eq!(case, raw);
         let recorded = row.get("case").unwrap();
         assert_eq!(object(recorded).len(), 16);
-        assert_eq!(case.fields(), &fields(recorded));
+        if recorded_tests::departs(case.fields(), &fields(recorded)).unwrap() {
+            departed.push(case.fields().name.clone());
+        }
     }
+    let twins: Vec<_> = RUNS
+        .iter()
+        .map(|row| format!("suffix-run-{}-reached", row.0))
+        .collect();
+    assert_eq!(departed, twins);
+    assert_eq!(departed.len(), 26);
 }
 
 #[test]
@@ -573,7 +582,7 @@ fn original_mutants_use_their_runs_settings_and_the_selected_recipe() {
 }
 
 #[test]
-fn the_original_run_twins_leave_trace_unset_and_their_mutants_set_it_to_recipe_length_plus_one() {
+fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_states() {
     let generated = generated();
     for case in &generated {
         let f = case.fields();
@@ -587,20 +596,66 @@ fn the_original_run_twins_leave_trace_unset_and_their_mutants_set_it_to_recipe_l
             );
         }
     }
-    for &(run, _, _) in RUNS {
-        let f = named(&generated, &format!("suffix-run-{run}-reached"));
-        assert_eq!((&f.trace, &f.after), (&None, &None), "{}", f.name);
+    let twins = RUNS.iter().chain(HANDOFF_RUNS).map(|row| row.0);
+    let twins = twins.map(|run| format!("suffix-run-{run}-reached"));
+    let mutants = MUTANTS.iter().map(|row| row.0);
+    let mutants = mutants.chain(HANDOFF_MUTANTS.iter().map(|row| row.0));
+    let mutants = mutants.map(|name| format!("suffix-mutant-{name}"));
+    let declared: Vec<_> = twins.chain(mutants).collect();
+    assert_eq!(
+        declared.len(),
+        RUNS.len() + HANDOFF_RUNS.len() + MUTANTS.len() + HANDOFF_MUTANTS.len()
+    );
+    for name in &declared {
+        let f = named(&generated, name);
+        assert!(!f.recipe.is_empty(), "{name}");
+        assert_eq!(f.expected, Expected::Violation, "{name}");
+        assert_eq!(f.trace, Some(Integer::from(f.recipe.len() + 1)), "{name}");
+        assert_eq!(f.after, None, "{name}");
     }
-    for &(name, _, _, _) in MUTANTS {
-        let f = named(&generated, &format!("suffix-mutant-{name}"));
+    for case in &generated {
+        let f = case.fields();
+        assert_eq!(f.trace.is_some(), declared.contains(&f.name), "{}", f.name);
+    }
+}
+
+/// A reach twin's witness includes the initial state and one state per recipe action.
+#[test]
+fn the_judge_passes_a_run_s_twin_on_its_recipe_s_whole_trace_and_refuses_a_shorter_or_longer_one() {
+    let generated = generated();
+    let session = SessionModel::no_session();
+    let failed = Value::Integer(Integer::from(1u64));
+    let judged =
+        |case: &Case, states: usize| judge(&DISPATCH, case, &violation(states), &failed, &session);
+    let mut twins = 0;
+    for &(run, recipe, _) in RUNS.iter().chain(HANDOFF_RUNS) {
+        let name = format!("suffix-run-{run}-reached");
+        let case = generated
+            .iter()
+            .find(|case| case.fields().name == name)
+            .unwrap();
+        let whole = recipe.concat().len() + 1;
+        assert!(whole > 2, "{name}");
+        let facts = judged(case, whole).unwrap();
         assert_eq!(
-            f.trace,
-            Some(Integer::from(f.recipe.len() + 1)),
-            "{}",
-            f.name
+            facts.get("trace"),
+            Some(&Value::Integer(Integer::from(whole))),
+            "{name}"
         );
-        assert_eq!(f.after, None, "{}", f.name);
+        for states in [2, whole - 1, whole + 1] {
+            assert_eq!(
+                judged(case, states),
+                Err(Refused::Mismatch(format!(
+                    "{name}: the violation's trace holds {states} states, not states 1 to {whole} in order"
+                ))),
+                "{name}"
+            );
+        }
+        twins += 1;
     }
+    assert_eq!(twins, 26 + HANDOFF_RUNS.len());
+    let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
+    assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }
 
 #[test]
@@ -759,20 +814,15 @@ fn the_argv_takes_the_caller_s_quint_directory_and_port() {
 }
 
 #[test]
-fn a_run_s_twin_takes_the_given_trace_and_its_safety_case_none() {
-    let settings = settings(2, TIGHT);
-    let [run, reached] = run_cases(
-        "given",
-        &["seal", "lose"],
-        "done",
-        settings,
-        Some(Integer::from(7u64)),
-    )
-    .unwrap();
+fn a_run_s_twin_declares_its_recipe_s_length_plus_one_states_and_its_safety_case_none() {
+    let [run, reached] = run_cases("given", &["seal", "lose"], "done", settings(2, TIGHT)).unwrap();
     assert_eq!(run.fields().trace, None);
-    assert_eq!(reached.fields().trace, Some(Integer::from(7u64)));
+    assert_eq!(reached.fields().trace, Some(Integer::from(3u64)));
     assert_eq!(reached.fields().name, "suffix-run-given-reached");
     assert_eq!(reached.fields().settings, run.fields().settings);
+    let recipe = ["seal", "lose", "recover"];
+    let [_, longer] = run_cases("given", &recipe, "done", settings(3, &[])).unwrap();
+    assert_eq!(longer.fields().trace, Some(Integer::from(4u64)));
 }
 
 #[test]

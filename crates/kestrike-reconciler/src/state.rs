@@ -16,7 +16,7 @@ use std::fmt;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use kestrike::storage::store::{FileLog, Key, Watermark, WatermarkLog};
@@ -37,6 +37,8 @@ pub enum StateError {
     Uninitialized,
     /// `init` found a watermark already recorded.
     Initialized,
+    /// The watermark entry is a regular file with more than one hard link.
+    Linked,
     /// `init` found no `watermark` and an entry other than `watermark.tmp`. A file of an earlier run and an entry
     /// that preceded the service, such as a file system root's `lost+found`, look alike, and an empty watermark
     /// could reset the one an earlier run raised.
@@ -56,6 +58,7 @@ impl fmt::Display for StateError {
                  that has run before",
             ),
             Self::Initialized => f.write_str("a watermark is already recorded"),
+            Self::Linked => f.write_str("the watermark file has more than one hard link"),
             Self::Used => f.write_str(
                 "the directory holds no watermark and an entry other than `watermark.tmp`, and `init` records the \
                  empty watermark only in a directory without such an entry; restore the watermark of a directory \
@@ -206,7 +209,7 @@ impl State {
             return Err(StateError::Uninitialized);
         }
         let log = self.file_log()?;
-        Ok(Watermarks { log, _state: self })
+        Ok(Watermarks { log, state: self })
     }
 
     fn file_log(&self) -> Result<FileLog, StateError> {
@@ -218,7 +221,19 @@ impl State {
 /// descriptor, beside the [`State`] that holds that descriptor and its lock.
 pub struct Watermarks {
     log: FileLog,
-    _state: State,
+    state: State,
+}
+
+impl Watermarks {
+    /// `unshared` returns [`StateError::Linked`] when the watermark entry is a regular file with more than one hard
+    /// link.
+    pub fn unshared(&self) -> Result<(), StateError> {
+        let entry = (self.state.at(WATERMARK).symlink_metadata()).map_err(StateError::Io)?;
+        match entry.is_file() && entry.nlink() > 1 {
+            true => Err(StateError::Linked),
+            false => Ok(()),
+        }
+    }
 }
 
 impl WatermarkLog for Watermarks {

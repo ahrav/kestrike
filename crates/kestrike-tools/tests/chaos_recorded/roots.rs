@@ -99,13 +99,7 @@ fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
 /// for a pipe or device.
 pub(super) fn stream(row: &Object, kept: &Path, name: &str) -> (File, Option<Capture>) {
     match end(row, name) {
-        "broken" => {
-            let (reader, writer) = std::io::pipe().expect("a pipe is made");
-            drop(reader);
-            let writer = File::from(std::os::fd::OwnedFd::from(writer));
-            unread(&writer);
-            (writer, None)
-        }
+        "broken" => (broken(), None),
         "full" => {
             let full = File::options().write(true).open("/dev/full");
             (full.expect("/dev/full opens"), None)
@@ -119,6 +113,16 @@ pub(super) fn stream(row: &Object, kept: &Path, name: &str) -> (File, Option<Cap
             (file, Some(capture))
         }
     }
+}
+
+/// `broken` gives the writing end of a pipe once [`unread`] finds the pipe without a reader, so a
+/// write to it fails with `EPIPE`.
+pub(super) fn broken() -> File {
+    let (reader, writer) = std::io::pipe().expect("a pipe is made");
+    drop(reader);
+    let writer = File::from(std::os::fd::OwnedFd::from(writer));
+    unread(&writer);
+    writer
 }
 
 /// `Capture` holds the file of one output stream open from its creation. [`Capture::read`] reads

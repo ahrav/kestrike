@@ -11,7 +11,9 @@
 //! files through [`read`].
 //! [`run`] and [`serve`] read the checkout under the supplied root, standard input for `summaries`
 //! without `--output`, the clock for a default `--today`, and, for `check`, the output of
-//! `git ls-files`; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
+//! `git ls-files`; [`judged_through`] reads the committed inventory, registry and catalog under the
+//! supplied root and the clock for a default `--today`, and takes its three inputs' texts from its
+//! caller; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
 //! [`judge_rows`] read a crate's manifest under the supplied root. Each other function computes its
 //! result from its arguments alone.
 
@@ -35,9 +37,11 @@ mod summaries;
 
 pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;
+pub use documents::judged_through;
 pub use fleet_scenarios::judge_fleet_scenarios;
+#[cfg(target_os = "linux")]
 pub(crate) use input::read_within;
-pub use input::{READ_BYTES, read, read_stream};
+pub use input::{Inputs, READ_BYTES, read, read_bytes, read_stream};
 pub use inventory::{
     Committed, FLEET_JUDGE_IDS, FUZZ_TARGETS, ISA_ARCHES, Lanes, TEST_KINDS, check_inventory,
     cited_tests, declare, load_inventory, qualified_lanes, read_committed,

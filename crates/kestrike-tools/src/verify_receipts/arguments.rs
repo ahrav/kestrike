@@ -4,7 +4,9 @@ use std::ffi::{OsStr, OsString};
 
 use super::policy::EVENT_HEAVY;
 
-use super::report::{Output, TOOL};
+#[cfg(target_os = "linux")]
+use super::report::Output;
+use super::report::TOOL;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any};
 use crate::text::Text;
 
@@ -110,12 +112,23 @@ const OPTIONS: &[Opt] = &[
 ];
 
 /// `refused` returns the reader's diagnostic for `message` with exit code 2.
+#[cfg(target_os = "linux")]
 pub(super) fn refused(message: String) -> Output {
     let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, OPTIONS);
     match reader.refuse::<Values>(message) {
         Parsed::Refused { code, text } => Output::diagnostic(code, text),
         _ => Output::diagnostic(2, String::new()),
     }
+}
+
+/// `taken_as_values` tells whether the command's reader takes each of `words` as a value: not as
+/// an option of its table, an unknown option, a prefix of several options or the `--` that ends
+/// the options. Its one caller, the pointer rule's reading of a judge, is compiled on Linux alone.
+#[cfg(target_os = "linux")]
+pub(super) fn taken_as_values(words: &[&str]) -> bool {
+    let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, OPTIONS);
+    let value = |word: &&str| matches!(reader.reads(OsStr::new(word)), Ok(Reads::Value));
+    words.iter().all(value)
 }
 
 /// Finding the command before a later refusal can take one parse per argument.

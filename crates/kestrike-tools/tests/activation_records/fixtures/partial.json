@@ -1,0 +1,49 @@
+{
+  "runbook": {
+    "path": "docs/runbooks/failover/RB-activation.md",
+    "revision": 4,
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "marked_step": 9
+  },
+  "steps": [
+    {
+      "step": 1,
+      "title": "The supervisor retries",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": true, "reading": "the change bears on step 1"},
+      "result": "holds",
+      "evidence": [
+        {"shows": "step 1's condition on the host pair", "record": "exercises.jsonl", "run": "owner-supervised-1"},
+        {"shows": "the reading of step 1's precondition", "record": "decisions.jsonl", "id": "ruling-step-1"}
+      ],
+      "prepared_by": "campaign-seat-a"
+    },
+    {
+      "step": 2,
+      "title": "The settle time covers a detach",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": true, "reading": "the change bears on step 2"},
+      "result": "part",
+      "evidence": [
+        {"shows": "the settle time on one host of the pair", "record": "exercises.jsonl", "run": "owner-supervised-2"}
+      ],
+      "prepared_by": "campaign-seat-a"
+    },
+    {
+      "step": 3,
+      "title": "Every host has its storage",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": true, "reading": "the change bears on step 3"},
+      "result": "open",
+      "evidence": [],
+      "prepared_by": "campaign-seat-a"
+    }
+  ],
+  "step11": {
+    "step": 9,
+    "record": "the record of steps 1 to 8, handed over unsigned",
+    "decides": "whether the change ships",
+    "handed_to": ["escalation_owner", "approver"],
+    "signed_by": []
+  }
+}

@@ -97,6 +97,9 @@ pub struct ZoneLoop<S, L> {
     displaced: replace::Displaced,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
     rejected: replace::Rejected,
+    /// The abandons this loop decided, from their write spend until their receipt writes land (ABANDON-OWED in
+    /// [`replace`]).
+    owed: replace::Owed,
     /// `sighted` records when a survey of the current run first found each live, unenrolled entry in a state that
     /// starts its stuck clock in `ZoneLoop::stuck`. A survey that reads the shard and finds the entry waiting for
     /// its first attach request under a listing that omits its instance ends the run, and one that finds it so
@@ -162,6 +165,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             unissued: replace::Unissued::new(),
             displaced: replace::Displaced::new(),
             rejected: replace::Rejected::new(),
+            owed: replace::Owed::new(),
             sighted: actuate::Sighted::new(),
             displacing: actuate::Sightings::new(),
             attached: actuate::Sightings::new(),

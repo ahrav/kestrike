@@ -31,7 +31,7 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::step;
 use super::WriteSet;
 use super::checkpoint::UnitDone;
-use super::placement_tests::test_layout;
+use super::placement_tests::default_prefix_layout;
 use super::volume_tests::{
     BUFFER, DEPTH, TICK, TestVolume, arena_with, attach, last_submitted, storage, write, write_set,
 };
@@ -167,7 +167,7 @@ fn staged_history() -> Staged {
     let at_idle = volume.report().metadata_submitted;
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        test_layout(),
+        default_prefix_layout(),
         None,
     );
     let staged = volume.stage_unit_read(&possible, (0, 0)).is_ok();

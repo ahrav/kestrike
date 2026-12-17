@@ -365,24 +365,80 @@ fn the_identity_line_and_named_inputs_leave_the_judgment_as_the_tracked_inputs_g
     assert!(!refused.exists());
 }
 
-/// `env --default-signal=XFSZ` makes the exit at the limit depend on the tool's own ignore of `SIGXFSZ`, whatever
-/// disposition this test process passes on.
-fn limited(record: &Path, blocks: &str) -> std::process::Output {
-    Command::new("/bin/sh")
-        .args([
-            "-c",
-            "ulimit -f \"$0\" && exec /usr/bin/env --default-signal=XFSZ \"$@\"",
-        ])
-        .arg(blocks)
+/// The hard file size limit, in bytes, of a forked child. It holds the judge's record and is one
+/// byte above a multiple of a shell's 512-byte block.
+const CEILING: u64 = (1 << 20) + 1;
+
+/// A forked child applies one `Step` to its soft file size limit.
+#[derive(Clone, Copy)]
+enum Step {
+    /// An unprivileged child can raise its soft limit to its hard limit.
+    Raised,
+    /// The child sets its soft limit to this many bytes. The kernel refuses a count above the
+    /// child's hard limit with `EINVAL`, whatever privilege the child holds.
+    Soft(u64),
+}
+
+/// The caller appends the program and its arguments to the returned `Command`. Ahead of `env`,
+/// the forked child sets its file size limits in bytes: `Some((soft, hard))` sets both, and
+/// `step` then sets the soft limit. If a limit call fails, `Command::output` returns the OS
+/// error before `env` starts.
+///
+/// `env --default-signal=XFSZ` restores the default `SIGXFSZ` disposition before it executes the
+/// program.
+fn behind_the_limit_step(step: Step, start: Option<(u64, u64)>) -> Command {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = Command::new("/usr/bin/env");
+    command.arg("--default-signal=XFSZ").stdin(Stdio::null());
+    // SAFETY: the closure runs in the child between fork and exec. It passes an `rlimit64` of
+    // its own frame to `setrlimit64` and `getrlimit64`, each a single `prlimit64` system call in
+    // glibc, and reads `errno`.
+    unsafe {
+        command.pre_exec(move || {
+            let mut limit = libc::rlimit64 {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if let Some((soft, hard)) = start {
+                (limit.rlim_cur, limit.rlim_max) = (soft, hard);
+                if libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            if libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_cur = match step {
+                Step::Raised => limit.rlim_max,
+                Step::Soft(bytes) => bytes,
+            };
+            if libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+}
+
+/// # Errors
+///
+/// `limited` returns the OS error of a limit call the kernel refused in the forked child, or of
+/// an `env` that failed to start.
+fn limited(
+    record: &Path,
+    step: Step,
+    start: Option<(u64, u64)>,
+) -> std::io::Result<std::process::Output> {
+    behind_the_limit_step(step, start)
         .arg(BINARY)
         .arg(tree())
         .args(["gameday-judge", "--evidence"])
         .arg(held())
         .arg("--record")
         .arg(record)
-        .stdin(Stdio::null())
         .output()
-        .expect("the judge runs")
 }
 
 #[test]
@@ -437,26 +493,89 @@ fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_code
     let head = format!("{usage}\nJudge one run of GD-2 from its evidence directory.\n");
     assert!(shown.starts_with(&head), "{shown}");
     assert!(help.stderr.is_empty());
-    let unbounded = scratch.0.join("unbounded.json");
-    let output = limited(&unbounded, "unlimited");
+    let raised = scratch.0.join("raised.json");
+    let output = limited(&raised, Step::Raised, None).expect("the child raises its soft limit");
     assert!(
         matches!(output.status.code(), Some(0 | 1)),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(unbounded.exists());
+    assert!(raised.exists());
     let out = scratch.0.join("out");
     DirBuilder::new()
         .mode(0o700)
         .create(&out)
         .expect("the directory is made");
-    let output = limited(&out.join("record.json"), "1");
+    let output = limited(&out.join("record.json"), Step::Soft(512), None)
+        .expect("the child lowers its soft limit");
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "gameday-judge: the record cannot be written: File too large; no record written\n"
     );
     assert_eq!(fs::read_dir(&out).expect("the directory lists").count(), 0);
+}
+
+fn ceiling() -> u64 {
+    let own = rustix::process::getrlimit(rustix::process::Resource::Fsize).maximum;
+    own.map_or(CEILING, |own| own.min(CEILING))
+}
+
+/// [`Step::Raised`] raises the soft file size limit to the hard limit.
+#[test]
+fn a_raised_start_below_a_finite_hard_file_size_limit_runs_the_judge_at_that_limit() {
+    let scratch = Scratch::new();
+    let ceiling = ceiling();
+    let no_room_for_a_record = Some((0, ceiling));
+    let shown = behind_the_limit_step(Step::Raised, no_room_for_a_record)
+        .args(["cat", "/proc/self/limits"])
+        .output()
+        .expect("the child raises its soft limit");
+    let text = String::from_utf8_lossy(&shown.stdout);
+    let row = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Max file size"));
+    let read: Vec<&str> = row.unwrap_or_default().split_whitespace().collect();
+    let bytes = ceiling.to_string();
+    assert_eq!(
+        read,
+        [bytes.as_str(), bytes.as_str(), "bytes"],
+        "{text}{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let own = behind_the_limit_step(Step::Raised, no_room_for_a_record)
+        .args(["sh", "-c", "echo said >&2; exit 125"])
+        .output()
+        .expect("the child raises its soft limit");
+    assert_eq!(
+        (
+            own.status.code(),
+            String::from_utf8_lossy(&own.stderr).as_ref()
+        ),
+        (Some(125), "said\n")
+    );
+    let record = scratch.0.join("record.json");
+    let output = limited(&record, Step::Raised, no_room_for_a_record)
+        .expect("the child raises its soft limit");
+    assert!(
+        matches!(output.status.code(), Some(0 | 1)),
+        "under a hard file size limit of {ceiling} bytes: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let written = fs::metadata(&record).expect("the judge wrote its record");
+    assert!(written.len() > 0, "the record holds no byte");
+}
+
+#[test]
+fn a_limit_step_above_the_hard_file_size_limit_is_refused_and_starts_no_judge() {
+    let scratch = Scratch::new();
+    let ceiling = ceiling();
+    let record = scratch.0.join("record.json");
+    let room_for_a_record = Some((ceiling, ceiling));
+    let refused = limited(&record, Step::Soft(ceiling + 1), room_for_a_record)
+        .expect_err("a soft limit above the hard limit is refused");
+    assert_eq!(refused.raw_os_error(), Some(libc::EINVAL), "{refused}");
+    assert!(!record.exists());
 }
 
 fn changed(path: &Path, change: impl FnOnce(&mut Value)) {

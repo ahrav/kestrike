@@ -395,6 +395,55 @@ fn the_head_refuses_at_the_reserved_end_capacity_and_tenure_bound_and_extends_on
     refused(&mut limit, 0, &insert(1, 8), SuffixRefusal::Exhausted);
 }
 
+/// LSN-WITHIN-LIMIT: `LSN_LIMIT` is the highest LSN a position names, and a log opens at that start. At that head,
+/// a five-block append returns `Exhausted` and preserves the log; a one-block append returns
+/// `Ok(position(LSN_LIMIT, 0))`. An open at a start above `LSN_LIMIT` returns `false` and sets the head to that
+/// start, even when adding the five-block record's offset of four to `start` would exceed `u64::MAX`. Each append
+/// then returns `Closed` and preserves the log, and an open at `LSN_LIMIT` opens the same log.
+#[test]
+fn a_log_opens_at_the_lsn_limit_and_stays_closed_at_a_start_above_it() {
+    let five = SuffixLimits {
+        queue_blocks: 5,
+        ..LIMITS
+    };
+    let mut log = opened((five, 5), (LSN_LIMIT, LSN_LIMIT + 1), LSN_LIMIT);
+    assert!(log.is_open(), "the last LSN a position names opens the log");
+    refused(&mut log, 0, &widest(), SuffixRefusal::Exhausted);
+    assert_eq!(log.append(0, &insert(0, 0)), Ok(position(LSN_LIMIT, 0)));
+    assert_eq!(log.seal_cut(), LSN_LIMIT + 1);
+    refused(&mut log, 0, &widest(), SuffixRefusal::Exhausted);
+    refused(&mut log, 0, &insert(1, 8), SuffixRefusal::Exhausted);
+    let identity = (Crc32c::detect(), shard());
+    for start in [LSN_LIMIT + 1, u64::MAX - 4, u64::MAX - 3, u64::MAX] {
+        let mut log = SuffixLog::default();
+        let above = Suffix {
+            session: SESSION,
+            start,
+            certified: start,
+            end: start.saturating_add(5),
+        };
+        assert!(
+            !log.open(identity, (five, &layout(5)), above, start),
+            "a start of {start:#x} lies above the last LSN a position names"
+        );
+        assert!(!log.is_open(), "{start:#x}");
+        assert_eq!((log.head(), log.durable()), (start, start), "{start:#x}");
+        refused(&mut log, 0, &widest(), SuffixRefusal::Closed);
+        refused(&mut log, 0, &insert(0, 0), SuffixRefusal::Closed);
+        let within = Suffix {
+            session: SESSION,
+            start: LSN_LIMIT,
+            certified: LSN_LIMIT,
+            end: LSN_LIMIT + 1,
+        };
+        assert!(
+            log.open(identity, (five, &layout(5)), within, LSN_LIMIT),
+            "{start:#x}: the refused open leaves the log unused"
+        );
+        assert_eq!(log.append(0, &insert(0, 0)), Ok(position(LSN_LIMIT, 0)));
+    }
+}
+
 #[test]
 fn a_successor_of_an_exhausted_predecessor_admits_mutations_after_its_first_settled_publish() {
     // The predecessor wrote LSNs 0..8 of an 8-block region, so the floor 0 leaves the successor at 8 no capacity.
@@ -823,7 +872,7 @@ fn incarnation(unit: u64, serial: u64) -> CaptureEntry {
 }
 
 /// The removals and inserts a record makes.
-fn effects(record: &Record) -> (Option<Identity>, Option<&CaptureEntry>) {
+pub(crate) fn effects(record: &Record) -> (Option<Identity>, Option<&CaptureEntry>) {
     match record {
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, .. } => (Some(*identity), None),
@@ -1700,4 +1749,29 @@ fn forty_one_small_records_fill_one_atomic_block_and_two_sealed_blocks_and_a_one
     }
     assert_eq!(atomic.append(0, &records[40]), Ok(position(0, 0)));
     refused(&mut sealed, 0, &records[40], SuffixRefusal::Queue);
+}
+
+/// A replay from the floor reads no block below it, so a log opens only at a suffix that starts at or above the
+/// floor it is given; below it the log is placed with admission closed.
+#[test]
+fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
+    let crc = (Crc32c::detect(), shard());
+    let own = Suffix {
+        session: SESSION,
+        start: 7,
+        certified: 7,
+        end: 17,
+    };
+    for (floor, opens) in [(8, false), (7, true), (6, true)] {
+        let mut log = SuffixLog::default();
+        let opened = log.open(crc, (LIMITS, &layout(10)), own, floor);
+        assert_eq!((opened, log.is_open()), (opens, opens), "floor {floor}");
+        let appended = log.append(0, &insert(0, 0));
+        if opens {
+            assert!(appended.is_ok(), "floor {floor}: {appended:?}");
+        } else {
+            assert_eq!(appended, Err(SuffixRefusal::Closed), "floor {floor}");
+            assert_eq!((log.head(), log.durable()), (7, 7), "floor {floor}");
+        }
+    }
 }

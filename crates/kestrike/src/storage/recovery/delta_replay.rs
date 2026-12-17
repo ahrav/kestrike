@@ -4,11 +4,13 @@
 //!
 //! - CHECK-BEFORE-APPLY: a block applies only after its identity, crc, content and continuation checks, and a record
 //!   only when whole; any failed check is a hole.
-//! - FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a whole record of any suffix excludes its
-//!   identity whatever the holes: a tombstone depends on no other record, and an identity names one incarnation.
-//! - NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it are named as dropped. A
-//!   hole below the certified end, in a block that passed its identity and crc checks, or followed by such a block
-//!   of its suffix, which the one-outstanding writer wrote only after it, is damage; any other hole is the tail.
+//! - FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a record that decoded whole of any suffix
+//!   excludes its identity whatever the holes: a tombstone depends on no other record, and an identity names one
+//!   incarnation.
+//! - NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it, each in a whole record
+//!   that passes its own checks, are named as dropped. A hole below the certified end, in a block that passed its
+//!   identity and crc checks, or followed by such a block of its suffix, which the one-outstanding writer wrote only
+//!   after it, is damage; any other hole is the tail.
 //! - ONE-OWNER: the checkpoint is level 0 and suffix `k` level `k + 1`. A later entry of a key supersedes earlier
 //!   ones; an entry sharing a payload unit or a slot with an entry of a later level, superseded or not, is
 //!   superseded, because that level's tenure allocated it only after its recovery excluded the earlier owner; two
@@ -58,7 +60,7 @@ pub struct SuffixReport {
     pub superseded: Vec<Identity>,
     /// Identities withheld because an entry of their level shares a unit or slot.
     pub withheld: Vec<Identity>,
-    /// Whole inserts behind their suffix's first hole.
+    /// The inserts behind their suffix's first hole, each in a whole record that passes its own checks.
     pub dropped: Vec<Identity>,
     /// The first hole of each suffix that is damage.
     pub damage: Vec<Hole>,
@@ -548,7 +550,8 @@ pub fn bytes(blocks: u64) -> Option<usize> {
 /// Replays the records of `ancestry` from `cut` after `entries`, for the reader of session `reader` over the delta
 /// region of `layout`: `entries` followed by the inserts each record applies, in replay order, the end of each level,
 /// `entries` first, and the report without supersession. An insert that does not fit `limits` for the reader is a
-/// hole. `read` fills the buffer with LSN `lsn`'s unit and returns whether it did, once per LSN of each suffix's
+/// hole at its record, and a REPLACE whose insert is such a hole still excludes its old identity (FRONTIER). `read`
+/// fills the buffer with LSN `lsn`'s unit and returns whether it did, once per LSN of each suffix's
 /// [`lsns`], oldest suffix first, LSNs ascending: blocks after a hole are still read for their exclusions; a failed
 /// read is `Unread`. A suffix longer than the region is read to the region's end, which is then unread, and a record
 /// still open at a suffix's end is damage.
@@ -623,15 +626,17 @@ fn records(
                     Record::Remove { identity, .. } => (Some(identity), None),
                     Record::Replace { old, new, .. } => (Some(old), Some(new)),
                 };
+                // FRONTIER: a record that decoded whole, one `Record::decode` returned, excludes its removed identity
+                // ahead of the reader's limits and session check of its insert, whatever that check finds.
+                #[cfg(test)]
+                let removed = removed.filter(|_| !planted(Plant::NoExclusion));
+                load.excluded.extend(removed);
                 #[cfg(test)]
                 let inserted = inserted.filter(|_| !planted(Plant::DropInserts));
                 if let Some(cause) = (inserted.as_ref()).and_then(|entry| ranged(entry).err()) {
                     failed.get_or_insert((BlockHole::Content, cause == LoadCause::Limit));
                     continue;
                 }
-                #[cfg(test)]
-                let removed = removed.filter(|_| !planted(Plant::NoExclusion));
-                load.excluded.extend(removed);
                 #[cfg(test)]
                 let first = first.filter(|_| !planted(Plant::SkipHoles));
                 #[cfg(test)]
@@ -766,7 +771,8 @@ fn resolve(
     let ordered = |(b, a): (&(u64, usize), (u64, usize))| (a.1.min(b.1), a.1.max(b.1));
     let laps = || (0..owned.len()).flat_map(lapping).map(ordered);
     let clashes = || pairs.iter().copied().chain(laps());
-    // A later level supersedes; in one level an earlier entry that is not superseded is withheld, and so is its peer.
+    // A later level supersedes; in one level an earlier entry that is not superseded is withheld, and so is its peer,
+    // except that a later entry that is superseded stays superseded.
     let higher = |(a, b): (usize, usize)| levels.iter().any(|&end| a < end && end <= b);
     let superseded = clashes().filter(|&pair| higher(pair));
     superseded.for_each(|(earlier, _)| fate[earlier] = 2);

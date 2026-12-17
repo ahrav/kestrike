@@ -21,7 +21,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
@@ -768,6 +768,26 @@ fn unread(end: &impl AsRawFd) -> usize {
     usize::try_from(held).expect("a count of bytes")
 }
 
+fn readerless(end: &impl AsRawFd) -> bool {
+    let mut state = libc::pollfd {
+        fd: end.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
+    let polled = unsafe { libc::poll(&raw mut state, 1, 0) };
+    if polled < 0 {
+        let error = io::Error::last_os_error();
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::Interrupted,
+            "the pipe is polled: {error}"
+        );
+        return false;
+    }
+    state.revents & libc::POLLERR != 0
+}
+
 /// Sends the process `pid` the signal `number`.
 fn signal(pid: u32, number: i32) -> bool {
     let pid = libc::pid_t::try_from(pid).expect("a process id");
@@ -935,7 +955,7 @@ fn stopped(number: i32) -> String {
 
 /// The first line the tool prints on standard output, once it stands there, and the reader behind it.
 /// The case fails where no line has come in [`LIMIT`].
-fn first_line(mut reader: BufReader<ChildStdout>) -> (String, BufReader<ChildStdout>) {
+fn first_line<R: Read + Send + 'static>(mut reader: BufReader<R>) -> (String, BufReader<R>) {
     within("the tool printed no line", move || {
         let mut line = String::new();
         reader
@@ -1582,22 +1602,47 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
     planned.suite.sleep = Some(LONG);
     planned.suite.sleep_behind = 1;
     planned.suite.trap = true;
-    let mut started = case.start(&planned, &[]);
-    let reader = BufReader::new(started.stdout.take().expect("standard output is a pipe"));
-    let (first, reader) = first_line(reader);
+    let (output, write) = pipe();
+    let kept = write
+        .try_clone()
+        .expect("the pipe's write end is duplicated");
+    let (errors, second) = pipe();
+    let mut started = case.start_on(&planned, write, second);
+    let (first, reader) = first_line(BufReader::new(output));
     assert_eq!(first, planned.suite.chunks[0].text);
     let (suite, _) = case.suite_call();
     drop(reader);
+    until(
+        || readerless(&kept).then_some(()),
+        "the pipe did not lose its last reader",
+    );
     File::create(&released).expect("the release is made");
     let code = ends(&mut started, "a closed standard output");
     assert!(gone(suite));
-    let err = rest(started.stderr.take().expect("standard error is a pipe"));
+    let err = rest(errors);
     assert_eq!(code, 1, "{err}");
     assert_eq!(
         err,
         "suite-with-selection: cannot write to descriptor 1: Broken pipe (os error 32)\n"
     );
     assert_eq!(steps(&case.checked()), ["suite", "signal TERM"]);
+}
+
+/// The second copy of the read end stands in for the one that a child forked by another test thread
+/// holds until its `execve`.
+#[test]
+fn a_pipe_is_readerless_once_each_copy_of_its_read_end_is_closed() {
+    let (output, write) = pipe();
+    let copy = output
+        .try_clone()
+        .expect("the pipe's read end is duplicated");
+    drop(output);
+    assert!(!readerless(&write), "the copy reads the pipe");
+    drop(copy);
+    until(
+        || readerless(&write).then_some(()),
+        "the pipe did not lose its last reader",
+    );
 }
 
 /// A standard output that is opened for reading alone takes no write, and no poll ever reports it ready:

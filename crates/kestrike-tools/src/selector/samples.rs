@@ -8,6 +8,7 @@
 //! Two rules of `check` read the samples: the rows of the test lanes and the rows with sample lines are
 //! one set, and the judge credits each lane's run that prints its rows' sample lines.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::Write;
@@ -628,9 +629,9 @@ pub(super) fn sampled_runs(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             (PathBuf::from("run.txt"), run),
         ]
         .map(|(path, text)| (path, normalized(text)));
-        let inputs = |path: &Path| -> Result<Text, Error> {
+        let inputs = |path: &Path| -> Result<Cow<'_, Text>, Error> {
             let found = texts.iter().find(|(held, _)| held == path);
-            Ok(found.map(|(_, text)| text.clone()).unwrap_or_default())
+            Ok(found.map_or_else(Cow::default, |(_, text)| Cow::Borrowed(text)))
         };
         let args = Args {
             command: Text::from("run"),

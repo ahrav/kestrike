@@ -15,7 +15,7 @@ use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::evidence::{named, opened, read_once, read_open};
+use super::evidence::{named, read_once};
 use super::fault::Fault;
 use super::shared::{READ_LIMIT, dict_of, spelled};
 use super::values::{key, member, members, said};
@@ -717,31 +717,18 @@ fn is_zero(value: &Value) -> bool {
     matches!(value, Value::Integer(_)) && python::equal(value, &Value::Integer(Integer::from(0u64)))
 }
 
-/// `evidence_text` returns the file `name` of `evidence` as UTF-8 text with `\r\n` and `\r`
-/// read as `\n`, or `None` where no entry stands at that name.
-///
-/// # Errors
-///
-/// `evidence_text` returns a fault where the file is a link or cannot be read within
-/// [`READ_LIMIT`], and a `UnicodeDecodeError` fault where it is no UTF-8.
-pub(super) fn evidence_text(evidence: &Path, name: &str) -> Result<Option<String>, Fault> {
-    let path = named(evidence, name);
-    let Some(file) = opened(evidence, name)? else {
-        return Ok(None);
-    };
-    String::from_utf8(read_open(file, &path, READ_LIMIT)?)
-        .map(|read| Some(newlines(read)))
-        .map_err(|error| {
-            Fault::new(
-                "UnicodeDecodeError",
-                text!(path, ": ", error.utf8_error().to_string()),
-            )
-        })
+pub(super) fn evidence_text(evidence: &Path, name: &str, bytes: Vec<u8>) -> Result<String, Fault> {
+    String::from_utf8(bytes).map(newlines).map_err(|error| {
+        Fault::new(
+            "UnicodeDecodeError",
+            text!(named(evidence, name), ": ", error.utf8_error().to_string()),
+        )
+    })
 }
 
 /// `console_gaps` returns why the guest lane's logged console does not support the `guest`
-/// record of `receipt`. The console is `run.txt` of `evidence` behind its first line, split into
-/// lines by [`console_lines`]; a missing `run.txt` is an empty console. The gaps, in order: the
+/// record of `receipt`. [`console_lines`] splits the text after the first newline in `console`.
+/// The gaps, in order: the
 /// gaps of [`namespace_gaps`] over every report against `ids`; more counted reports than
 /// [`REPORT_BOUND`]; a console of [`CONSOLE_BYTES`] characters or more; the first
 /// [`REPORT_BOUND`] counted reports other than the record's `reports`; no handshake, or one
@@ -751,14 +738,27 @@ pub(super) fn evidence_text(evidence: &Path, name: &str) -> Result<Option<String
 ///
 /// # Errors
 ///
-/// `console_gaps` returns an `AttributeError` fault for a `receipt` that is no object, a fault
-/// where `run.txt` is a link or cannot be read within [`READ_LIMIT`], and a `UnicodeDecodeError`
-/// fault where it is no UTF-8.
-pub fn console_gaps(receipt: &Value, evidence: &Path, ids: &[Text]) -> Result<Vec<Text>, Fault> {
+/// `console_gaps` propagates faults from `members(receipt)`.
+pub fn console_gaps(receipt: &Value, console: &str, ids: &[Text]) -> Result<Vec<Text>, Fault> {
+    console_gaps_with(receipt, console, ids, console_lines)
+}
+
+pub(super) fn console_gaps_with<'a>(
+    receipt: &Value,
+    console: &'a str,
+    ids: &[Text],
+    table: impl FnOnce(&'a str) -> Vec<&'a str>,
+) -> Result<Vec<Text>, Fault> {
     let receipt = members(receipt)?;
-    let console = evidence_text(evidence, "run.txt")?.unwrap_or_default();
     let log = console.split_once('\n').map_or("", |(_, log)| log);
-    let lines = console_lines(log);
+    if log.len() >= CONSOLE_BYTES && log.chars().count() >= CONSOLE_BYTES {
+        return Ok(vec![text!(
+            "the log reached its bound of ",
+            CONSOLE_BYTES,
+            " characters"
+        )]);
+    }
+    let lines = table(log);
     let guest = dict_of(get(receipt, "guest"));
     let reports: Vec<&str> = console_entries(&lines)
         .into_iter()
@@ -772,13 +772,6 @@ pub fn console_gaps(receipt: &Value, evidence: &Path, ids: &[Text]) -> Result<Ve
         gaps.push(text!(
             "the report count exceeded its bound of ",
             REPORT_BOUND
-        ));
-    }
-    if log.len() >= CONSOLE_BYTES && log.chars().count() >= CONSOLE_BYTES {
-        gaps.push(text!(
-            "the log reached its bound of ",
-            CONSOLE_BYTES,
-            " characters"
         ));
     }
     let mut kept = console_reports(&lines);

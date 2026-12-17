@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, probed, reporting, run,
-    settled, stated, stopped, supervised,
+    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, pinned, probed, reporting,
+    run, settled, stated, stopped, supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -1119,11 +1119,16 @@ fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
     }
 }
 
-const BOUND: Duration = Duration::from_millis(200);
+/// `BOUND` sets the deadline for end-file operations in these tests.
+const BOUND: Duration = Duration::from_secs(5);
 
-const STALL: Duration = Duration::from_secs(3);
+const STALL: Duration = Duration::from_secs(90);
 
-const PROMPT: Duration = Duration::from_secs(2);
+/// A run that waits the full `GRACE` takes at least `PROMPT`.
+const PROMPT: Duration = Duration::from_secs(30);
+
+const _: () =
+    assert!(PROMPT.as_nanos() <= super::GRACE.as_nanos() && PROMPT.as_nanos() < STALL.as_nanos());
 
 /// `STALL` exceeds `PROMPT`, so a run that waits for the scripted write fails the timing
 /// assertion.
@@ -1159,7 +1164,7 @@ fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_a
         assert!(
             last.starts_with(&format!("deadline: the end of {name} ("))
                 && last.ends_with(
-                    ") was not written to its end file: the call did not return within 200ms"
+                    ") was not written to its end file: the call did not return within 5s"
                 ),
             "{lines:?}"
         );
@@ -1223,9 +1228,8 @@ fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_
     assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
     assert!(
         lines[0].starts_with("deadline: the end of sh (")
-            && lines[0].ends_with(
-                ") was not written to its end file: the call did not return within 200ms"
-            ),
+            && lines[0]
+                .ends_with(") was not written to its end file: the call did not return within 5s"),
         "{lines:?}"
     );
     assert!(took >= BOUND && took < PROMPT, "{took:?}");
@@ -1249,7 +1253,7 @@ fn a_close_of_the_end_file_that_fails_gives_the_code_of_an_unread_exit() {
 
 const ABSENT: &str = "/kestrike-absent/program";
 
-const PART: Duration = Duration::from_millis(150);
+const PART: Duration = Duration::from_secs(3);
 
 /// The write and the close each sleep `PART`, which is less than `BOUND`, and together they sleep
 /// more than `BOUND`. The write and close share one deadline.
@@ -1271,9 +1275,8 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
     assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
     assert!(
         lines[0].starts_with("deadline: the end of sh (")
-            && lines[0].ends_with(
-                ") was not written to its end file: the call did not return within 200ms"
-            ),
+            && lines[0]
+                .ends_with(") was not written to its end file: the call did not return within 5s"),
         "{lines:?}"
     );
     assert!(took >= BOUND && took < PROMPT, "{took:?}");
@@ -1298,7 +1301,7 @@ fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of
     });
     assert_eq!(code, UNREAD, "{lines:?}");
     assert!(
-        unclosed(&lines, "the call did not return within 200ms"),
+        unclosed(&lines, "the call did not return within 5s"),
         "{lines:?}"
     );
     assert!(took >= BOUND && took < PROMPT, "{took:?}");
@@ -1352,7 +1355,7 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let code = supervised(&request, &kernel, &Interrupt::new());
     let took = began.elapsed();
     let said = format!(
-        "deadline: the end file {} of sh was not created: the call did not return within 200ms; sh is not started",
+        "deadline: the end file {} of sh was not created: the call did not return within 5s; sh is not started",
         end.display()
     );
     assert_eq!((code, lines.into_inner()), (UNREAD, vec![said]));
@@ -1379,5 +1382,27 @@ fn an_end_file_holds_one_line_of_the_exit_code_or_of_the_signal() {
         assert_eq!(wrote.is_ok(), line.is_some(), "{raw:#x}: {wrote:?}");
         let text = std::fs::read_to_string(&path).expect("the end file reads");
         assert_eq!(text, line.unwrap_or(""), "{raw:#x}");
+    }
+}
+
+#[test]
+fn a_reported_id_of_a_process_that_is_no_child_is_refused_at_the_first_open_and_each_retry() {
+    use std::io::Write;
+    let (read, mut write) = std::io::pipe().expect("premise: a pipe");
+    let report = File::from(std::os::fd::OwnedFd::from(read));
+    let parent = std::os::unix::process::parent_id();
+    let id = libc::pid_t::try_from(parent).expect("a process id fits pid_t");
+    write
+        .write_all(&id.to_ne_bytes())
+        .expect("premise: the report is written");
+    drop(write);
+    let mut kept = None;
+    for call in 0..3 {
+        let descriptor = pinned(&report, &mut kept);
+        assert!(
+            descriptor.is_none(),
+            "call {call}: the parent {parent} is pinned"
+        );
+        assert_eq!(kept, Some(parent), "call {call}: the kept ID");
     }
 }

@@ -1279,7 +1279,7 @@ fn sanitized_and_lanes(
 fn parsed(
     path: &Path,
     kind: &str,
-    reader: fn(&Path) -> Result<Text, Error>,
+    reader: &dyn Fn(&Path) -> Result<Text, Error>,
 ) -> Result<Value, Error> {
     let text = reader(path)?;
     // `reader` decodes the file's bytes as UTF-8, so its text holds no lone surrogate.
@@ -1314,7 +1314,7 @@ fn parsed(
 /// [`check_inventory`] gives, or its fault; an error of [`load_registry`]; an error of [`parsed`] for
 /// the catalog; and an error of [`declare`].
 pub fn load_inventory(inventory: &Path, registry: &Path, catalog: &Path) -> Result<Value, Error> {
-    declared_with_registry(inventory, registry, catalog, read).map(|loaded| loaded.declared)
+    declared_with_registry(inventory, registry, catalog, &read).map(|loaded| loaded.declared)
 }
 
 /// `Committed` holds the three documents a load reads ahead of its declaration: the inventory, which
@@ -1338,7 +1338,7 @@ pub fn read_committed(
     registry: &Path,
     catalog: &Path,
 ) -> Result<Committed, Error> {
-    committed_through(inventory, registry, catalog, read)
+    committed_through(inventory, registry, catalog, &read)
 }
 
 pub(super) struct Documents {
@@ -1352,7 +1352,7 @@ pub(super) fn declared_with_registry(
     inventory: &Path,
     registry: &Path,
     catalog: &Path,
-    reader: fn(&Path) -> Result<Text, Error>,
+    reader: &dyn Fn(&Path) -> Result<Text, Error>,
 ) -> Result<Documents, Error> {
     let read = committed_through(inventory, registry, catalog, reader)?;
     Ok(Documents {
@@ -1367,7 +1367,7 @@ fn committed_through(
     inventory: &Path,
     registry: &Path,
     catalog: &Path,
-    reader: fn(&Path) -> Result<Text, Error>,
+    reader: &dyn Fn(&Path) -> Result<Text, Error>,
 ) -> Result<Committed, Error> {
     let document = parsed(inventory, "inventory", reader)?;
     if let Some(problem) = check_inventory(&document)? {

@@ -245,18 +245,24 @@ pub fn mappings_path(state_dir: &Path) -> PathBuf {
 /// canonical form, and every entry the resolution of `state_dir` reads on
 /// the way, a link inside another link's target and the directories above
 /// it included, must be owned by root or `owner`, and every directory among
-/// them writable by neither group nor others.
+/// them writable by neither group nor others. The kernel reports every owner
+/// that the caller's user namespace leaves unmapped as the overflow user ID
+/// of `/proc/sys/kernel/overflowuid`, so the check rejects an owner that
+/// reads as that ID even when the ID equals root or `owner`.
 ///
 /// # Errors
 ///
-/// The first path, walking up the ancestors of `state_dir` as given and then
-/// those of its canonical form, whose `lstat` fails, such as a missing one,
-/// or reports an owner other than root or `owner`, or a non-link with a group
-/// or other write bit; `state_dir` itself when its canonical form or, for a
-/// relative path, the working directory cannot be resolved; otherwise the
-/// first such entry the resolution reads, from the root down, spelled by the
-/// link-free path that reaches it. A final component spelled with a trailing
-/// `/`, `//` or `/.` makes `lstat` read the entry that a final link names.
+/// `state_dir` itself when `/proc/sys/kernel/overflowuid` cannot be read or
+/// holds text other than decimal digits and one line feed; then the first
+/// path, walking up the ancestors of `state_dir` as given and then those of
+/// its canonical form, whose `lstat` fails or reports an owner other than
+/// root or `owner`, an owner equal to the overflow user ID, or a non-link
+/// with a group or other write bit; `state_dir` itself when its canonical
+/// form or, for a relative path, the working directory cannot be resolved;
+/// otherwise the first such entry the resolution reads, from the root down,
+/// spelled by the link-free path that reaches it. A final component spelled
+/// with a trailing `/`, `//` or `/.` makes `lstat` read the entry that a
+/// final link names.
 pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
     private_canonical(state_dir, owner).map(drop)
 }
@@ -267,32 +273,65 @@ pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
 /// canonical form; one walk then checks both chains and the path is returned
 /// as given.
 pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
-    canonical_where(state_dir, |component| private(component, owner))
+    let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
+    trusted.canonical(state_dir)
 }
 
+/// Checks `state_dir` as [`private_canonical`] does and returns its
+/// canonical form, and refuses each path the walk reads at or below `/proc`
+/// or a mount point in `proc_mounts`, naming that path, ahead of its owner
+/// and mode check.
 pub(crate) fn private_canonical_outside_proc(
     state_dir: &Path,
     owner: u32,
     proc_mounts: &[PathBuf],
 ) -> Result<PathBuf, PathBuf> {
+    let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
     canonical_where(state_dir, |component| {
         if component.starts_with("/proc")
             || proc_mounts.iter().any(|mount| component.starts_with(mount))
         {
             return Err(component.to_owned());
         }
-        private(component, owner)
+        trusted.private(component)
     })
 }
 
-fn private(component: &Path, owner: u32) -> Result<fs::Metadata, PathBuf> {
-    fs::symlink_metadata(component)
-        .ok()
-        .filter(|meta| {
-            (meta.uid() == 0 || meta.uid() == owner)
-                && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
-        })
-        .ok_or_else(|| component.to_owned())
+/// The owners the state-directory rule trusts: root and `owner`, each only
+/// where it differs from the kernel's overflow user ID.
+#[derive(Clone, Copy)]
+pub(super) struct Trusted {
+    owner: u32,
+    overflow: u32,
+}
+
+impl Trusted {
+    pub(super) fn read(owner: u32) -> io::Result<Self> {
+        let overflow = super::lock::overflow_uid()?;
+        Ok(Self { owner, overflow })
+    }
+
+    /// Each walk reuses the overflow UID that `Trusted::read` captured.
+    pub(super) fn canonical(self, state_dir: &Path) -> Result<PathBuf, PathBuf> {
+        canonical_where(state_dir, |component| self.private(component))
+    }
+
+    /// The check returns the metadata from `lstat` when it reports a trusted
+    /// owner and the component is a symlink or has both group and other
+    /// write bits clear. On failure, the check returns `component`.
+    fn private(self, component: &Path) -> Result<fs::Metadata, PathBuf> {
+        fs::symlink_metadata(component)
+            .ok()
+            .filter(|meta| {
+                self.admits(meta.uid())
+                    && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
+            })
+            .ok_or_else(|| component.to_owned())
+    }
+
+    pub(super) fn admits(self, uid: u32) -> bool {
+        uid != self.overflow && (uid == 0 || uid == self.owner)
+    }
 }
 
 fn canonical_where(
@@ -370,10 +409,14 @@ fn canonical_where(
 ///
 /// # Errors
 ///
-/// `PermissionDenied` naming the component another user owns or could write;
-/// otherwise the creation error.
+/// `prepare_state_dir` propagates errors from `Trusted::read(owner)` before
+/// creating any directory. If `canonical_where` returns an error,
+/// `prepare_state_dir` returns `PermissionDenied` with a message naming the
+/// failing component. `prepare_state_dir` propagates unhandled directory
+/// creation errors.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
+    let trusted = Trusted::read(owner)?;
     let shared = |component: PathBuf| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -383,6 +426,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             ),
         )
     };
+    let private = |path: &Path| trusted.canonical(path).map(drop).map_err(shared);
     let levels: Vec<&Path> = state_dir
         .ancestors()
         .map(|ancestor| {
@@ -398,7 +442,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         .take_while(|level| fs::symlink_metadata(level).is_err())
         .count();
     let existing = levels.get(missing).copied().unwrap_or(Path::new("/"));
-    private_state_dir(existing, owner).map_err(shared)?;
+    private(existing)?;
     if missing == 0 {
         // Nothing to create: an existing entry that is no directory fails
         // as its creation does.
@@ -409,7 +453,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     }
     for depth in (0..missing).rev() {
         if depth + 1 < missing {
-            private_state_dir(levels[depth + 1], owner).map_err(shared)?;
+            private(levels[depth + 1])?;
         }
         match fs::DirBuilder::new().mode(0o700).create(levels[depth]) {
             Ok(()) => {}
@@ -417,7 +461,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
-    private_state_dir(state_dir, owner).map_err(shared)
+    private(state_dir)
 }
 
 impl<K: Kernel> Binder<K> {

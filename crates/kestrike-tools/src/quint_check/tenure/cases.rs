@@ -26,11 +26,6 @@ fn at(recipe: &[String], case: &str, action: &str, from: usize) -> Result<usize,
     found.map(|found| found + from).ok_or_else(refusal)
 }
 
-fn first(mutants: &[ModelMutant], case: &str, name: &str) -> Result<(String, String), Refusal> {
-    let mutant = found(mutants, |mutant| mutant.name(), case, "model mutants", name)?;
-    Ok(edit(mutant.replacements()[0]))
-}
-
 fn control(
     name: &str,
     invariant: &str,
@@ -160,7 +155,7 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
 
     let recipe = mid_tenure("reset", true);
     let len = recipe.len();
-    let drops = first(mutants, "tenure-run-midTenureReset-drop-report-2", "restart-drops-report-2")?;
+    let drops = first_edit(mutants, "tenure-run-midTenureReset-drop-report-2", "restart-drops-report-2")?;
     cases.push(control("midTenureReset-drop-report-2", "NoPredecessorEffectAfterFB", &recipe, vec![drops], String::new())?);
     let name = "midTenureResetUnregisters-keeps-registration";
     let (_, _, end) = run(name, "midTenureResetUnregisters")?;
@@ -265,7 +260,7 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
         "Set((q.host, q.prkey, rc.rereads.contains((p, true))",
         "Set((q.host, q.key, rc.rereads.contains((p, true))",
     );
-    let on_read = first(mutants, "tenure-run-armPreemptsBeforeBump", "target-activates-on-read")?;
+    let on_read = first_edit(mutants, "tenure-run-armPreemptsBeforeBump", "target-activates-on-read")?;
     let armed = [&UNKNOWN_RESTART[..], &arm(3)].concat();
     let arms = [
         ("armRereadRefusesMovedRecord-skips-reread", "NoPreemptOfForeignKey",

@@ -208,7 +208,10 @@ fn linked(path: &Path) -> std::io::Result<bool> {
 /// `plant` writes each member of `files` below `root`: a text or an array of bytes as a file, an
 /// object as the symbolic link to its `link`, a name that ends in `/` as a directory, and `null`
 /// as the removal of the entry. `plant` requires a name of one part or more, each a plain name
-/// (`Component::Normal`). It rejects a member where a directory of its name below `root` is a
+/// (`Component::Normal`), none of them the repository's own `.git` in any case of its letters:
+/// the harness alone writes a repository's own entries, so no recorded name turns a Git command
+/// of a fixture to a repository outside the scratch checkout. It rejects a member where a
+/// directory of its name below `root` is a
 /// symbolic link, before any write or removal for that member. A file, a link or a directory
 /// replaces a symbolic link at its own path, leaving the link's target unchanged.
 pub(super) fn plant(root: &Path, files: &Object) -> Result<(), String> {
@@ -221,6 +224,12 @@ pub(super) fn plant(root: &Path, files: &Object) -> Result<(), String> {
         let Some((last, directories)) = parts.split_last().filter(|_| inside) else {
             return Err(format!("{name:?} names no place below its directory"));
         };
+        let own = |part: &std::path::Component| part.as_os_str().eq_ignore_ascii_case(".git");
+        if parts.iter().any(own) {
+            return Err(format!(
+                "{name:?} names an entry of the repository's own directory"
+            ));
+        }
         let failed = |error: std::io::Error| format!("{name} cannot be planted: {error}");
         let mut path = root.to_path_buf();
         for directory in directories {

@@ -238,15 +238,46 @@ fn decoded(
     tear: bool,
 ) -> SlotLoad {
     let (layout, ck, bytes) = slot_image_under(entries, tear, entries[0].session);
+    let whole = super::super::super::checkpoint::READ_LEN;
+    let cap = limits(storage).n_max;
+    decoded_from(
+        storage,
+        (&layout, ck, &[]),
+        (reader, cap),
+        (&bytes, whole, None),
+    )
+}
+
+/// The load a slot reader decodes under `storage`'s hasher and the fixture's [`limits`] over it with the entry cap
+/// `cap` in place of their own, limits with no reserve where an attach's carry its pool's, over [`DESTINATIONS`]
+/// destinations,
+/// for the reader session `reader` from `prefix`, the bytes of a metadata prefix under `layout`: the checkpoint
+/// `named` and, from cut 0, the suffixes of `ancestry`, read in windows of `read_len` bytes. The read that starts at
+/// the device byte `unread` fails, and every other read completes whole.
+pub(super) fn decoded_from(
+    storage: &Storage<TestPlatform>,
+    (layout, named, ancestry): (
+        &crate::failover::records::Layout,
+        crate::failover::records::NamedCheckpoint,
+        &[crate::failover::records::Suffix],
+    ),
+    (reader, cap): (u64, usize),
+    (prefix, read_len, unread): (&[u8], u64, Option<u64>),
+) -> SlotLoad {
     let index = storage.index().unwrap();
-    let mut slot = SlotReader::new(
-        Crc32c::detect(),
-        &layout,
+    let limits = LoadLimits {
+        n_max: cap,
+        ..limits(storage)
+    };
+    let mut slot = SlotReader::with_read_len(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        layout,
         shard(),
-        (ck, 0, &[]),
+        (named, 0, ancestry),
         reader,
-        (limits(storage), &EngineBudget::unlimited()),
+        (limits, &EngineBudget::unlimited()),
         (index.hasher.clone(), DESTINATIONS),
+        read_len,
     )
     .unwrap();
     while !slot.done() {
@@ -254,7 +285,11 @@ fn decoded(
             .next_read()
             .expect("a reader that is not done issues a read");
         let start = range.start() as usize;
-        slot.complete(range, &bytes[start..start + range.byte_len() as usize]);
+        if unread == Some(range.start()) {
+            slot.fail_read(range);
+        } else {
+            slot.complete(range, &prefix[start..start + range.byte_len() as usize]);
+        }
     }
     slot.load()
 }
@@ -309,7 +344,7 @@ fn relaunch_covered<R>(
     relaunch_in(narrow, store, covered, of, body)
 }
 
-fn relaunch_in<R>(
+pub(super) fn relaunch_in<R>(
     make: fn() -> Storage<TestPlatform>,
     store: &Media,
     covered: &[[u8; 32]],
@@ -1384,7 +1419,7 @@ fn a_reused_payload_unit_fails_identity_at_residency() {
 }
 
 /// A planted edit of a decoded load.
-type Edit = fn(&mut SlotLoad);
+pub(super) type Edit = fn(&mut SlotLoad);
 
 /// A slot torn in its last data unit loads the entries of its intact units only with its loss record: the damage
 /// names the failed unit and raises the stale-write alarm, the survivors serve, the lost entries miss and their units

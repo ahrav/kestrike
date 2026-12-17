@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::json::{self, Value};
@@ -33,6 +34,146 @@ fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
         Value::Object(object) => object.get(key).unwrap_or_else(|| panic!("{key} stands")),
         other => panic!("{other:?} is no object"),
     }
+}
+
+fn copied(scratch: &Scratch) -> PathBuf {
+    let made = scratch.0.join("top");
+    for file in [
+        "scripts/test-inventory.json",
+        "scripts/test-registry.json",
+        "verification/obligations.json",
+    ] {
+        let path = made.join(file);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        fs::copy(top().join(file), path).expect("the file is copied");
+    }
+    made
+}
+
+fn relinked(top: &Path, name: &str) {
+    let held = format!("{name}-held");
+    fs::rename(top.join(name), top.join(&held)).expect("the directory is moved");
+    symlink(&held, top.join(name)).expect("the link is made");
+}
+
+fn refusal(path: &Path, link: &Path) -> String {
+    format!(
+        "select-tests: unreadable input {}: {} is a symbolic link\n",
+        path.display(),
+        link.display()
+    )
+}
+
+/// Matching the checkout's `inventory` output establishes a working baseline before `relinked`
+/// introduces the symlink.
+#[test]
+fn a_linked_directory_of_the_catalog_or_of_the_inventory_is_refused() {
+    for (directory, file) in [
+        ("verification", "verification/obligations.json"),
+        ("scripts", "scripts/test-inventory.json"),
+    ] {
+        let scratch = Scratch::new("selector-documents");
+        let made = copied(&scratch);
+        let whole = served_at(&made, &["inventory"]);
+        assert_eq!((whole.0, whole.2.as_str()), (0, ""), "{directory}");
+        assert_eq!(whole.1, served_at(&top(), &["inventory"]).1, "{directory}");
+        relinked(&made, directory);
+        let words = refusal(&made.join(file), &made.join(directory));
+        for args in [
+            &["inventory"][..],
+            &["registry", "--today", "9999-01-01"],
+            &["harness", "--module", "none"],
+            &["samples"],
+        ] {
+            let (code, out, err) = served_at(&made, args);
+            assert_eq!((code, out.as_str()), (2, ""), "{directory} {args:?}");
+            assert_eq!(err, words, "{directory} {args:?}");
+        }
+        let reason = words
+            .strip_prefix("select-tests: ")
+            .and_then(|rest| rest.strip_suffix('\n'))
+            .expect("the refusal's line");
+        let absent = made.join("absent.txt");
+        let absent = absent.to_str().expect("UTF-8");
+        let judging = [
+            "--cfg",
+            "loom",
+            "--module",
+            "credit_model",
+            "--list",
+            absent,
+            "--ignored",
+            absent,
+        ];
+        let refused = |report: &Value| {
+            assert_eq!(json::line(member(report, "code")), "2", "{directory}");
+            let Value::String(found) = member(report, "reason") else {
+                panic!("{report:?} holds no reason");
+            };
+            assert_eq!(found.to_str(), Some(reason), "{directory}");
+        };
+        let (code, out, err) = served_at(&made, &[&["listing"][..], &judging].concat());
+        assert_eq!((code, err.as_str()), (2, words.as_str()), "{directory}");
+        refused(&json::parse(out.trim_end()).expect("the report is JSON"));
+        let run = [
+            &["judged"][..],
+            &judging,
+            &["--output", absent, "--exit", "0"],
+        ]
+        .concat();
+        let (code, out, err) = served_at(&made, &run);
+        assert_eq!((code, err.as_str()), (0, ""), "{directory}");
+        let judged = json::parse(out.trim_end()).expect("the document is JSON");
+        refused(member(&judged, "report"));
+    }
+}
+
+#[test]
+fn a_catalog_operand_is_walked_from_the_top_where_it_lies_below_it_and_from_the_root_otherwise() {
+    let scratch = Scratch::new("selector-documents");
+    let made = copied(&scratch);
+    let whole = served_at(&made, &["inventory"]);
+    assert_eq!((whole.0, whole.2.as_str()), (0, ""));
+    let outside = scratch.0.join("outside");
+    fs::create_dir(&outside).expect("the directory is made");
+    fs::copy(
+        made.join("verification/obligations.json"),
+        outside.join("catalog.json"),
+    )
+    .expect("the catalog is copied");
+    symlink("outside", scratch.0.join("alias")).expect("the link is made");
+    symlink("verification", made.join("alias")).expect("the link is made");
+    let served = |catalog: &Path| {
+        let operand = catalog.to_str().expect("UTF-8");
+        served_at(&made, &["inventory", "--catalog", operand])
+    };
+    for direct in [
+        outside.join("catalog.json"),
+        made.join("verification/obligations.json"),
+    ] {
+        assert_eq!(served(&direct), whole, "{direct:?}");
+    }
+    for (linked, link) in [
+        (
+            scratch.0.join("alias/catalog.json"),
+            scratch.0.join("alias"),
+        ),
+        (made.join("alias/obligations.json"), made.join("alias")),
+    ] {
+        let (code, out, err) = served(&linked);
+        assert_eq!((code, out.as_str()), (2, ""), "{linked:?}");
+        assert_eq!(err, refusal(&linked, &link), "{linked:?}");
+    }
+    let reached = scratch.0.join("reached");
+    symlink("top", &reached).expect("the link is made");
+    assert_eq!(served_at(&reached, &["inventory"]), whole);
+    let below = reached.join("verification/obligations.json");
+    let operand = below.to_str().expect("UTF-8");
+    let through = served_at(&reached, &["inventory", "--catalog", operand]);
+    assert_eq!(through, whole);
+    let (code, out, err) = served(&below);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert_eq!(err, refusal(&below, &reached));
 }
 
 #[test]
@@ -176,4 +317,90 @@ fn the_judged_document_exits_0_whatever_the_report_s_code() {
     let judged = json::parse(out.trim_end()).expect("JSON");
     assert_eq!(json::line(member(member(&judged, "report"), "code")), "2");
     assert_eq!(member(&judged, "summaries"), &Value::Null);
+}
+
+fn cited(out: &str, test: &str) -> bool {
+    let inventory = json::parse(out.trim_end()).expect("the inventory is JSON");
+    let mut held = &inventory;
+    for key in ["ordinary", "kestrike", "required", "kestrike", "tests"] {
+        held = member(held, key);
+    }
+    let Value::Array(tests) = held else {
+        panic!("{held:?} is no list of tests");
+    };
+    tests
+        .iter()
+        .any(|name| matches!(name, Value::String(name) if name.to_str() == Some(test)))
+}
+
+#[test]
+fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
+    let scratch = Scratch::new("selector-documents");
+    let made = copied(&scratch);
+    let probe = "catalog_fixture::only_here";
+    let held =
+        fs::read_to_string(made.join("verification/obligations.json")).expect("the catalog reads");
+    let cites = "\"job\": \"workspace\", \"tests\": [";
+    assert!(held.contains(cites), "the catalog holds a workspace record");
+    let alternate = held.replacen(cites, &format!("{cites}\"{probe}\", "), 1);
+    let reached = scratch.0.join("reached");
+    symlink("top", &reached).expect("the link is made");
+    let default = served_at(&made, &["inventory"]);
+    assert_eq!((default.0, default.2.as_str()), (0, ""));
+    assert!(!cited(&default.1, probe));
+    for (top, catalog) in [
+        (&made, scratch.0.join("alternate.json")),
+        (&made, made.join("verification/alternate.json")),
+        (&reached, reached.join("verification/alternate.json")),
+    ] {
+        fs::write(&catalog, &alternate).expect("the catalog is written");
+        let operand = catalog.to_str().expect("UTF-8");
+        let (code, out, err) = served_at(top, &["inventory", "--catalog", operand]);
+        assert_eq!((code, err.as_str()), (0, ""), "{operand}");
+        assert!(cited(&out, probe), "{operand}");
+    }
+}
+
+#[test]
+fn a_catalog_operand_spelled_with_a_trailing_separator_is_refused_as_no_directory() {
+    let scratch = Scratch::new("selector-documents");
+    let made = copied(&scratch);
+    let whole = served_at(&made, &["inventory"]);
+    assert_eq!((whole.0, whole.2.as_str()), (0, ""));
+    let below = made.join("verification/obligations.json");
+    let outside = scratch.0.join("catalog.json");
+    fs::copy(&below, &outside).expect("the catalog is copied");
+    let served = |operand: &str| served_at(&made, &["inventory", "--catalog", operand]);
+    let no_directory = std::io::Error::from_raw_os_error(libc::ENOTDIR);
+    for catalog in [&below, &outside] {
+        let plain = catalog.to_str().expect("UTF-8");
+        assert_eq!(served(plain), whole, "{plain}");
+        for suffix in ["/", "/."] {
+            let operand = format!("{plain}{suffix}");
+            let words = format!("select-tests: unreadable input {operand}: {no_directory}\n");
+            assert_eq!(served(&operand), (2, String::new(), words), "{operand}");
+        }
+    }
+    let interior = made.join("verification/./obligations.json");
+    assert_eq!(served(interior.to_str().expect("UTF-8")), whole);
+}
+
+#[test]
+fn a_catalog_operand_that_is_a_fifo_is_refused_as_no_regular_file_inside_ten_seconds() {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+
+    let scratch = Scratch::new("selector-documents");
+    let made = copied(&scratch);
+    let pipe = scratch.0.join("pipe.json");
+    mknodat(CWD, &pipe, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("the FIFO is made");
+    let operand = pipe.to_str().expect("UTF-8").to_owned();
+    let words = format!("select-tests: unreadable input {operand}: not a regular file\n");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(served_at(&made, &["inventory", "--catalog", &operand]));
+    });
+    let served = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the command ends with no writer at the FIFO");
+    assert_eq!(served, (2, String::new(), words));
 }

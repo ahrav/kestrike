@@ -649,7 +649,7 @@ impl<'a> ArenaRegistration<'a> {
     fn undo(&mut self, watchdog: &Watchdog) -> Result<(), (RegistrationStep, Option<i32>)> {
         let (base, extent) = self.range();
         let alive = || {
-            if watchdog.expired() {
+            if watchdog.due() {
                 Err((RegistrationStep::Watchdog, None))
             } else {
                 Ok(())

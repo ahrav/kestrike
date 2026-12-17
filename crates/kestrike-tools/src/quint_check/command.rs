@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::dispatch::named;
 use super::run::Runner;
 use super::{Case, DISPATCH, Dispatch, LoadedCases, RUN_TABLE};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
@@ -102,8 +103,9 @@ pub enum End {
 pub type RunCase<'r> =
     dyn FnMut(&LoadedCases<'_>, &Case, &Path, &Path, &OsStr, &Integer) -> End + 'r;
 
-/// The dispatch whose `load_cases` gives [`command`] its cases, the environment its starts and its
-/// record read, the limit of each start, and the real-time clock the record's `date` reads once.
+/// [`command`] passes the `--case` values to `dispatch.load_chosen` and builds the roster from the result.
+/// [`command`] uses `environ` to launch starts and read the record.
+/// `bound` limits each start, and [`command`] calls `now` once for the record's `date`.
 pub struct Setting<'a> {
     pub dispatch: &'a Dispatch,
     pub environ: &'a Environ,
@@ -293,11 +295,11 @@ fn run(
     }
     let named = top.join("quint");
     let source = paths::resolve(&named).map_err(|error| failed(&named, &error))?;
+    let chosen = values.all("--case");
     let loaded = setting
         .dispatch
-        .load_cases(&source)
+        .load_chosen(&source, chosen)
         .map_err(|refusal| Stop::Failed(Text::from(refusal.0)))?;
-    let chosen = values.all("--case");
     let roster = roster(&loaded)?;
     let selected = selected(reader, chosen, roster)?;
     registered(&selected, callback.is_some(), table)?;
@@ -316,7 +318,7 @@ fn run(
         .into_os_string();
     let evidence = [b"Evidence: ", output.as_os_str().as_bytes(), b"\n"].concat();
     written(out, &evidence).map_err(Stop::Output)?;
-    let mut record = heading(setting, err, &quint, &source, top)?;
+    let mut record = heading(setting, err, &quint, top)?;
     let mut results = Vec::new();
     let mut ended = None;
     let mut progress_fault = None;
@@ -431,10 +433,6 @@ fn signal_exit(signal: i32) -> u8 {
     u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
 }
 
-pub(super) fn named(case: &Case, name: &OsStr) -> bool {
-    OsStr::new(&case.fields().name) == name
-}
-
 fn roster<'a>(loaded: &'a LoadedCases<'_>) -> Result<Vec<&'a Case>, Stop> {
     let cases: Vec<_> = loaded.cases().iter().collect();
     let mut names = std::collections::BTreeSet::new();
@@ -506,7 +504,6 @@ fn heading(
     setting: &Setting<'_>,
     err: &mut dyn Write,
     quint: &OsStr,
-    source: &Path,
     top: &Path,
 ) -> Result<Object, Stop> {
     process::refuse_ignored_sigchld().map_err(|sentence| Stop::Failed(Text::from(sentence)))?;
@@ -521,9 +518,11 @@ fn heading(
         tree: &tree,
         ceiling: ceiling.as_deref(),
     });
-    let at = ["-C".as_ref(), source.as_os_str()];
-    let head = [&at[..], &["rev-parse".as_ref(), "HEAD".as_ref()]].concat();
-    let revision = probe(setting, err, git, &head, pinned)?;
+    // Starting in `quint`, Git finds `quint/.git` before `top/.git`.
+    let at = ["-C".as_ref(), tree.as_os_str()];
+    // `show-ref --verify` reads the ref `HEAD` by its exact name and fails for an unborn HEAD.
+    let exact = ["show-ref", "--verify", "--hash", "HEAD"].map(OsStr::new);
+    let revision = probe(setting, err, git, &[&at[..], &exact].concat(), pinned)?;
     let flags = ["status", "--porcelain", "--untracked-files=no"].map(OsStr::new);
     let dirty = probe(setting, err, git, &[&at[..], &flags].concat(), pinned)?;
     let lines = Text::from(dirty).splitlines();

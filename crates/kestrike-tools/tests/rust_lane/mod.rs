@@ -20,6 +20,10 @@
 //! stand-in reads the `STUB_` values of [`Lane::new`] and of the case alone.
 //! Clearing `COPY_PID` restricts the lane's stop handler to a copier the lane itself starts.
 //! Clearing `CDPATH` makes a `cd` to a relative name resolve against the shell's working directory.
+//! [`Lane::command`] sets `GIT_CONFIG_NOSYSTEM` to `1` and `GIT_CONFIG_GLOBAL` to the empty file
+//! `git-config` of the scratch directory, and [`removed`] takes out each inherited `GIT_*` name, so a
+//! `git` the lane starts finds its repository from its working directory and reads no system or
+//! user configuration.
 
 #![cfg(target_os = "linux")]
 
@@ -49,7 +53,7 @@ use crate::fis_support::process::{Running, spawn};
 use crate::pre_push_checks::push::{Run, signal, top};
 use crate::process_support::{Pinned, Stat, marker as read_marker};
 use crate::restart::{bounded, executable};
-use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
+use crate::rust_lane_workflows::workflow::checkout_lane_commands;
 use crate::scratch_support::scratch_root;
 use tree::{EVIDENCE_LIMIT, Tree};
 
@@ -70,6 +74,7 @@ const PASS: Duration = Duration::from_millis(10);
 /// `STUB_RUN_KILL=supervisor`. A call that no arm of its `case` answers exits with `STUB_EXIT` when
 /// that value is nonempty; otherwise the stand-in appends its PID to `STUB_PIDS` and runs until a
 /// signal ends it. A `TERM` there appends its PID to `STUB_PIDS.stopped` and ends it with 143.
+/// A doctest run (`--doc`) exits 0, so the first long command of a fuzz lane is its frame run.
 pub(crate) const STUB_CARGO: &str = r#"#!/usr/bin/env bash
 [ -z "${STUB_ENV_DUMP:-}" ] || env > "$STUB_ENV_DUMP"
 
@@ -89,13 +94,14 @@ case " $* " in
   *" kani list "*) [ -z "${STUB_LISTING:-}" ] || { cp "$STUB_LISTING" kani-list.json; exit 0; } ;;&
   *" tree "*) echo "loom v$LOOM"; exit 0 ;;
   *" fuzz --version "*) echo "cargo-fuzz $CARGO_FUZZ"; exit 0 ;;
+  *" --doc "*) exit 0 ;;
   *" miri setup "*) exit 0 ;;
   *" miri --version "*) echo "miri 0.1.0 (stub)"; exit 0 ;;
   *" --no-run --message-format=json-render-diagnostics "*) [ -z "${STUB_BUILD:-}" ] || { cat "$STUB_BUILD"; exit 0; } ;;
   *" -Zbuild-std "*" --no-run ") [ -z "${STUB_RUN:-}" ] || exit 0 ;;
   *" --list --ignored "*) [ -z "${STUB_IGNORED:-}" ] || { cat "$STUB_IGNORED"; exit 0; } ;;
   *" --list "*) [ -z "${STUB_LIST:-}" ] || { cat "$STUB_LIST"; exit 0; } ;;
-  *" --exact "*"::negative_control_"*)
+  *"::negative_control_"*)
     if [ -n "${STUB_CONTROL_DIR:-}" ]; then
         [ "$#" -eq 11 ] || exit 97
         case "${10}" in ''|*[!a-zA-Z0-9_:]*) exit 97 ;; esac
@@ -165,6 +171,13 @@ impl Lane {
         Self::new_named("rust-lane-")
     }
 
+    /// `new_named` is [`Lane::new`] with `prefix` leading the scratch directory's name in place of
+    /// `rust-lane-`.
+    ///
+    /// # Panics
+    ///
+    /// `new_named` panics as [`Lane::new`] does, and where [`Lane::try_named`] returns an error, with
+    /// `prefix` and the error.
     pub(crate) fn new_named(prefix: &str) -> Self {
         Self::try_named(prefix).unwrap_or_else(|error| panic!("a lane named {prefix:?}: {error}"))
     }
@@ -238,12 +251,27 @@ impl Lane {
         &self.tree
     }
 
+    /// `read_path` reads `path`, which lies in the scratch directory, as UTF-8 text through
+    /// [`Lane::bytes`].
+    ///
+    /// # Panics
+    ///
+    /// `read_path` panics where [`Lane::bytes`] panics and where the file holds no UTF-8 text.
     #[track_caller]
     pub(crate) fn read_path(&self, path: &Path) -> String {
         String::from_utf8(self.bytes(path))
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     }
 
+    /// `bytes` reads `path` through the held scratch directory: the part of `path` below that
+    /// directory resolves beneath it with no symbolic link and no mount boundary, and the file
+    /// holds at most [`EVIDENCE_LIMIT`] bytes.
+    ///
+    /// # Panics
+    ///
+    /// `bytes` panics where `path` lies outside the scratch directory and where [`Tree::bytes`]
+    /// panics, as its doc lists: among them a missing file, a link or mount boundary on the way, an
+    /// entry other than a regular file, a file longer than the limit and a failed open or read.
     #[track_caller]
     pub(crate) fn bytes(&self, path: &Path) -> Vec<u8> {
         let relative = path
@@ -359,6 +387,21 @@ impl Lane {
         );
     }
 
+    /// `assert_no_remaining_processes` waits up to `limit` for [`scanned`] to find no process that
+    /// carries this lane's marker, and panics with `step` and each survivor's ID and command line
+    /// where the last scan still finds one. A process the check meets is in one of four states:
+    ///
+    /// - Running, or stopped by a signal: the scan lists it where the test may read its `environ`,
+    ///   so the check waits for its end and fails where it outlasts `limit`.
+    /// - Exited and unreaped: its `stat` reads `Z`, the scan passes over it, and the check counts
+    ///   it as ended whoever reaps it later.
+    /// - Reaped: its `/proc` entry is gone and the scan does not meet it.
+    /// - In another PID namespace: a process of a namespace below the test's stands in the test's
+    ///   `/proc` under its ID in the test's namespace, so the scan lists it by that ID; a
+    ///   process of a namespace that the test's `/proc` does not show goes unseen.
+    ///
+    /// A running process whose `environ` reads empty, as inside `execve`, goes unseen as one whose
+    /// `environ` the test may not read does. The check also panics where a scan of `/proc` fails.
     #[track_caller]
     pub(crate) fn assert_no_remaining_processes(&self, limit: Duration, step: &str) {
         let found = self.remaining_processes(limit);
@@ -369,6 +412,8 @@ impl Lane {
         );
     }
 
+    /// `remaining_processes` polls until a scan finds no survivors or `limit` elapses, then returns
+    /// the surviving PIDs from a fresh scan.
     fn remaining_processes(&self, limit: Duration) -> Vec<libc::pid_t> {
         let scan = || scanned(self.marker()).expect("/proc lists the step's processes");
         let begun = Instant::now();
@@ -467,6 +512,22 @@ impl Drop for Lane {
     }
 }
 
+/// `pid_record` reads the PIDs that the lane's stand-ins append to the file `name` of the scratch
+/// directory, split at white space, and returns `None` where that file is missing. It reads the
+/// file alone, so each number stands as its writer wrote it whatever state the process holds at
+/// the read:
+///
+/// - Running, or exited and unreaped: the number names that process, and `/proc` still holds it.
+/// - Reaped: the number names no process, or a later one the kernel gave it, so the record alone
+///   shows no process alive.
+/// - In another PID namespace: a stand-in records `$$` of its own namespace, which names another
+///   process or none in the test's namespace, so the record holds only for stand-ins that run in
+///   the test's namespace.
+///
+/// # Panics
+///
+/// `pid_record` panics where the file cannot be read for another reason than its absence, where it
+/// holds no UTF-8 text and where a word of it is no PID in the canonical form of a `/proc` name.
 pub(crate) fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
     let path = lane.path(name);
     let bytes = match read_marker(&path) {
@@ -486,8 +547,17 @@ pub(crate) fn pid_record(lane: &Lane, name: &str) -> Option<Vec<libc::pid_t>> {
     )
 }
 
+/// `workflow_step` writes the workflow's lane command for `job` to `step.sh` in the lane's scratch
+/// directory and returns a `bash` command that runs that file from the checkout's top, with
+/// `RUNNER_TEMP` set to the lane's `tmp`. Each [`Lane`] takes one call, since `File::create_new`
+/// requires a fresh `step.sh`.
+///
+/// # Panics
+///
+/// `workflow_step` panics where [`checkout_lane_commands`] panics, where the workflows hold no lane
+/// command for `job`, and where `step.sh` cannot be created new or written.
 pub(crate) fn workflow_step(lane: &Lane, job: &str) -> Command {
-    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)));
+    let commands = checkout_lane_commands();
     let script = lane.path("step.sh");
     File::create_new(&script)
         .and_then(|mut file| writeln!(file, "{}", commands.get(job)))
@@ -502,6 +572,15 @@ pub(crate) fn workflow_step(lane: &Lane, job: &str) -> Command {
 }
 
 /// The first PID in `pids` marks the start of a long command and triggers SIGINT to the workflow step.
+/// A PID already in `pids` at the call triggers SIGINT ahead of the step's long command, so each
+/// [`Lane`] takes one call. The call returns the text of `evidence/pins.txt`.
+///
+/// # Panics
+///
+/// `cancelled_workflow_pins` panics when the step ends ahead of the first PID, when that PID or the
+/// step's end takes longer than 120 seconds, when a PID of `pids` is missing from `pids.stopped`,
+/// when a process still carries the lane's marker after a further 120 seconds, when the step's exit
+/// status or `evidence/exit.txt` differs from 143, or when the pins lack `rustc 1.99.0`.
 pub(crate) fn cancelled_workflow_pins(lane: &Lane, job: &str) -> String {
     const HANG: Duration = Duration::from_secs(120);
     let mut shell = workflow_step(lane, job);

@@ -1,8 +1,7 @@
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::bounds::{check_grace, check_profiles, episode_bound};
@@ -30,6 +29,7 @@ use crate::host_stop_controller::os_error_class;
 use crate::json::{self, Value};
 use crate::python::{format_g, hexdigest, repr, truthy};
 use crate::text::{Text, text};
+use crate::tools::fis_controller::writable_and_searchable;
 
 const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 
@@ -274,15 +274,6 @@ fn parsed(text: &str) -> Result<Value, Ended> {
 fn utf8(bytes: &[u8]) -> Result<&str, Ended> {
     std::str::from_utf8(bytes)
         .map_err(|error| Ended::Rejected(text!("UnicodeDecodeError: ", error.to_string())))
-}
-
-pub(crate) fn writable_and_searchable(directory: &OsStr) -> bool {
-    let Ok(path) = CString::new(directory.as_bytes()) else {
-        return false;
-    };
-    // SAFETY: `path` is a NUL-terminated string that outlives the call, and `access` only reads
-    // it.
-    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
 }
 
 fn shown(path: &OsStr) -> Text {

@@ -7,6 +7,7 @@
 //! Visits, budgets, the ledger's terms and the placeable count are outside the model; the replay funds each reservation with the allocator's own bound, leaves visits to the allocator's debug bounds and the ledger and placeable count to `check`.
 //!
 //! `bash scripts/tool.sh extent_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: four directed recipes and six traces of twenty-four steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
+//! An empty recipe identifies a `step` trace; a nonempty recipe identifies a recipe trace. For `reserve` and `release`, `mbt::actionTaken` names the wrapper (`someReserve` or `someRelease`) in a `step` trace and the action itself in a recipe trace. Replay rejects the other trace type's label and, in a `step` trace, values outside the wrapper's draw.
 //! The replay is evidence for exactly the schedules these traces record.
 //!
 //! `plain` takes each number of a trace as a `u64`, from a single-member `#bigint` object whose text parses as a `u64` or from a JSON integer a `u64` represents; every other number makes `replay` fail as `fixture number` before any state replays.
@@ -136,6 +137,10 @@ fn free_runs(model: &Value) -> Result<Vec<(u64, u64)>, String> {
 ///
 /// `replay` requires state 0 to record `init`, each recorded length to fit a `u32`, and each return's start and length to sum within `u64` and to pass `ExtentLocator::new`; on failure the error names the state.
 ///
+/// `replay` requires `#meta.extent.recipe` to be an array.
+/// An empty `#meta.extent.recipe` array identifies a `step` trace; a nonempty array identifies a recipe trace.
+/// For `reserve` and `release`, `replay` requires `someReserve` and `someRelease`, respectively, in a `step` trace and the event's action name in a recipe trace.
+///
 /// `someReserve` and `someRelease` draw lengths from `1..=3`, and `someRelease` draws starts from `0..=8`; for a step of the model's own `step` with a value outside its draw, `replay` reports the state index and the value.
 ///
 /// For a return with a recorded outcome other than `NotHeld`, `replay` fails at the return's state when `reserved` lacks the recorded `(start, length)`.
@@ -162,6 +167,11 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     if steps.is_none() || steps != trace["#meta"]["extent"]["steps"].as_u64() {
         return Err("fixture length".into());
     }
+    // An empty recipe marks a trace of the model's own `step`.
+    let seeded = trace["#meta"]["extent"]["recipe"]
+        .as_array()
+        .ok_or("fixture recipe")?
+        .is_empty();
     let mut root = ExtentRoot::default();
     let mut space = vec![u64::MAX; space_words(UNITS)];
     let mut nodes = vec![RunNode::default(); index_nodes(CAPACITY)];
@@ -188,16 +198,30 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         if i == 0 && act != "init" {
             return Err(format!("action 0: the trace starts at {act}, not at init"));
         }
-        // A trace of the model's `step` names the wrapper that draws the action's arguments.
+        // For `reserve` and `release`, `mbt::actionTaken` names the wrapper in a trace of the model's `step` and the action itself in a recipe's trace.
+        let wrapper = match act {
+            "reserve" => "someReserve",
+            "release" => "someRelease",
+            other => other,
+        };
         let taken = state["mbt::actionTaken"].as_str().ok_or("action taken")?;
-        let drawn = taken.strip_prefix("some");
-        if drawn.unwrap_or(taken).to_lowercase() != act {
+        if taken != act && taken != wrapper {
             return Err(format!("action {i}: the event names another action"));
+        }
+        let (run, label) = if seeded {
+            ("the model's step", wrapper)
+        } else {
+            ("a recipe", act)
+        };
+        if taken != label {
+            return Err(format!(
+                "action {i}: a trace of {run} labels this action {label}, not {taken}"
+            ));
         }
         let (start, len) = (n(ev, "start"), n(ev, "len"));
         let length = u32::try_from(len)
             .map_err(|_| format!("{act} at {i}: length {len} does not fit a locator"))?;
-        if drawn.is_some() {
+        if seeded {
             if matches!(act, "reserve" | "release") && !(1..=3).contains(&len) {
                 return Err(format!(
                     "{act} at {i}: the model's step draws no length {len}"
@@ -578,15 +602,109 @@ fn negative_control_the_last_address_as_a_free_unit_fails_the_trace() {
 }
 
 #[test]
-fn negative_control_a_seeded_reservation_under_another_spelling_of_its_label_keeps_the_draw() {
+fn negative_control_a_seeded_reservation_under_another_spelling_of_its_label_fails_at_its_state() {
+    // Labels compare case-sensitively: the model's wrapper of `reserve` is `someReserve`.
     let relabelled = edited("step_a", Driver::Faithful, |trace| {
         trace["states"][6]["mbt::actionTaken"] = "someRESERVE".into();
-        trace["states"][6][STATE]["ev"]["len"] = serde_json::json!({ "#bigint": "4" });
     });
     assert_eq!(
         relabelled,
-        Err("reserve at 6: the model's step draws no length 4".into())
+        Err("action 6: the event names another action".into())
     );
+}
+
+#[test]
+fn negative_control_a_seeded_return_under_the_bare_label_fails_at_its_state() {
+    let relabelled = edited("step_a", Driver::Faithful, |trace| {
+        let state = &mut trace["states"][1];
+        assert_eq!(state["mbt::actionTaken"], "someRelease");
+        state["mbt::actionTaken"] = "release".into();
+        state[STATE]["ev"]["start"] = serde_json::json!({ "#bigint": "9" });
+    });
+    assert_eq!(
+        relabelled,
+        Err(
+            "action 1: a trace of the model's step labels this action someRelease, not release"
+                .into()
+        )
+    );
+}
+
+#[test]
+fn negative_control_a_seeded_reservation_under_the_bare_label_fails_at_its_state() {
+    let relabelled = edited("step_a", Driver::Faithful, |trace| {
+        let state = &mut trace["states"][6];
+        assert_eq!(state["mbt::actionTaken"], "someReserve");
+        state["mbt::actionTaken"] = "reserve".into();
+        state[STATE]["ev"]["len"] = serde_json::json!({ "#bigint": "4" });
+    });
+    assert_eq!(
+        relabelled,
+        Err(
+            "action 6: a trace of the model's step labels this action someReserve, not reserve"
+                .into()
+        )
+    );
+}
+
+#[test]
+fn negative_control_a_recipe_state_under_a_wrapper_label_fails_at_its_state() {
+    let rows = [
+        (
+            3,
+            "reserve(1)",
+            "someReserve",
+            "action 3: a trace of a recipe labels this action reserve, not someReserve",
+        ),
+        (
+            8,
+            "release(1, 1)",
+            "someRelease",
+            "action 8: a trace of a recipe labels this action release, not someRelease",
+        ),
+    ];
+    let relabelled = rows.map(|(at, entry, label, _)| {
+        edited("fullIndexDrop", Driver::Faithful, |trace| {
+            assert_eq!(trace["#meta"]["extent"]["recipe"][at - 1], entry);
+            trace["states"][at]["mbt::actionTaken"] = label.into();
+        })
+    });
+    assert_eq!(relabelled, rows.map(|row| Err(row.3.to_owned())));
+}
+
+#[test]
+fn negative_control_a_trace_under_the_other_runs_recipe_fails_at_its_first_step() {
+    let emptied = edited("fullIndexDrop", Driver::Faithful, |trace| {
+        trace["#meta"]["extent"]["recipe"] = serde_json::json!([]);
+    });
+    assert_eq!(
+        emptied,
+        Err(
+            "action 1: a trace of the model's step labels this action someReserve, not reserve"
+                .into()
+        )
+    );
+    let named = edited("step_a", Driver::Faithful, |trace| {
+        trace["#meta"]["extent"]["recipe"] = serde_json::json!(["release(1, 2)"]);
+    });
+    assert_eq!(
+        named,
+        Err("action 1: a trace of a recipe labels this action release, not someRelease".into())
+    );
+}
+
+#[test]
+fn negative_control_a_trace_whose_recipe_is_another_value_than_an_array_fails_the_trace() {
+    let replayed = [None, Some(Value::Null), Some("reserve(1)".into())].map(|recipe| {
+        edited("step_a", Driver::Faithful, |trace| {
+            let meta = trace["#meta"]["extent"].as_object_mut().unwrap();
+            match recipe {
+                Some(recipe) => meta.insert("recipe".into(), recipe),
+                None => meta.remove("recipe"),
+            };
+        })
+    });
+    assert_eq!(replayed, [(); 3].map(|()| Err("fixture recipe".to_owned())));
 }
 
 #[test]

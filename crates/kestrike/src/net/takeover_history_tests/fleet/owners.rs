@@ -106,21 +106,29 @@ impl LocalRecords for OwnerLocal {
 
 impl HoldSource for OwnerLocal {
     fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
-        Ok(false)
+        unreachable!(
+            "the fleet's shard records are of shared reach, and only a single-reach restart reads the hold"
+        )
     }
 
     fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        Ok(())
+        unreachable!(
+            "the fleet's shard records are of shared reach, and only a single-reach restart releases the hold"
+        )
     }
 }
 
 impl HoldRecords for OwnerLocal {
     fn hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        Ok(())
+        unreachable!(
+            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence writes the hold"
+        )
     }
 
     fn release_hold(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        Ok(())
+        unreachable!(
+            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence releases the hold"
+        )
     }
 }
 

@@ -39,7 +39,7 @@ use super::options::{local_episode, option, seconds as seconds_given};
 use super::role::{CREDITED, REJECTED, write_line};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::{self, Environ};
-use crate::fis_controller::{SystemError, writable_and_searchable};
+use crate::fis_controller::SystemError;
 use crate::fixtures::close;
 use crate::hardware_host::{POLL, Reservation, held_custody, mark_dead_supervisor, reserve_host};
 use crate::hardware_lane as hl;
@@ -49,6 +49,7 @@ use crate::paths::pure_bytes;
 use crate::process::{Environment, Interrupt, blocked, drain, exit_code, joined, mask};
 use crate::python::{iterated, repr, repr_float};
 use crate::text::{Text, newlines, text};
+use crate::tools::fis_controller::writable_and_searchable;
 
 const TOOL: &str = "hardware-lane sweep";
 const USAGE: &str = "usage: hardware-lane sweep [options]";

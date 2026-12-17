@@ -9,6 +9,77 @@ use crate::paths::tests::Scratch;
 
 use super::module_scopes;
 use super::recorded_tests::padded;
+use super::walk::{Declared, Input, walk, walk_with};
+
+fn replaced(path: &Path, text: &str) {
+    let other = path.with_extension("other");
+    fs::write(&other, text).unwrap();
+    fs::rename(&other, path).unwrap();
+}
+
+#[test]
+fn a_module_file_swapped_behind_its_open_gives_the_text_of_the_file_the_open_found() {
+    let scratch = Scratch::new("module-swap");
+    let directory = scratch.0.join("named");
+    fs::create_dir(&directory).unwrap();
+    let flat = scratch.0.join("named.rs");
+    let nested = directory.join("mod.rs");
+    let conventional = || Input::Conventional {
+        flat: flat.clone(),
+        directory: directory.clone(),
+    };
+    let walked = |input: Input, step: &mut dyn FnMut(&Path)| {
+        walk_with(input, &[], &mut Declared::default(), step).unwrap()
+    };
+    let plain = |input: Input| walk(input, &[], &mut Declared::default()).unwrap();
+
+    fs::write(&flat, "flat").unwrap();
+    let swap = &mut |path: &Path| replaced(path, "later");
+    assert_eq!(walked(conventional(), swap), ["flat"]);
+    assert_eq!(plain(conventional()), ["later"]);
+
+    fs::write(&flat, "flat").unwrap();
+    let gone = &mut |path: &Path| fs::remove_file(path).unwrap();
+    assert_eq!(walked(conventional(), gone), ["flat"]);
+    assert!(plain(conventional()).is_empty());
+
+    fs::write(&nested, "nested").unwrap();
+    assert_eq!(walked(conventional(), swap), ["nested"]);
+    assert_eq!(plain(conventional()), ["later"]);
+
+    fs::write(&flat, "flat").unwrap();
+    assert_eq!(walked(Input::Override(flat.clone()), swap), ["flat"]);
+    assert_eq!(plain(Input::Override(flat.clone())), ["later"]);
+}
+
+#[test]
+fn a_module_file_over_the_source_limit_is_a_fault_that_names_it() {
+    let scratch = Scratch::new("module-limit");
+    let directory = scratch.0.join("named");
+    fs::create_dir(&directory).unwrap();
+    let flat = scratch.0.join("named.rs");
+    let nested = directory.join("mod.rs");
+    let limit: u64 = 8 << 20;
+    let over = |path: &Path, input: Input| {
+        let file = File::create_new(path).unwrap();
+        file.set_len(limit).unwrap();
+        let found = walk(input, &[], &mut Declared::default()).unwrap();
+        assert_eq!(found[0].len() as u64, limit);
+        file.set_len(limit + 1).unwrap();
+        let conventional = Input::Conventional {
+            flat: flat.clone(),
+            directory: directory.clone(),
+        };
+        for input in [conventional, Input::Override(path.to_owned())] {
+            let error = walk(input, &[], &mut Declared::default()).unwrap_err();
+            assert_eq!(error.path(), path);
+            assert_eq!(error.error().kind(), ErrorKind::FileTooLarge);
+        }
+        fs::remove_file(path).unwrap();
+    };
+    over(&flat, Input::Override(flat.clone()));
+    over(&nested, Input::Override(nested.clone()));
+}
 
 #[test]
 fn selectors_distinguish_invalid_names_from_absent_packages() {
@@ -170,4 +241,70 @@ fn a_listed_entry_is_asked_by_name_once_its_joined_path_passes_the_longest_path(
     let error = module_scopes(&past, "test", "*".as_ref()).unwrap_err();
     assert_eq!(error.path().as_os_str(), joined(&past).as_os_str());
     assert_eq!(error.error().raw_os_error(), Some(libc::ENAMETOOLONG));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fifo_at_a_module_path_gets_no_data_open_and_the_flat_file_beside_it_gets_one() {
+    use super::roots_tests::{fifo, opens, watched};
+
+    let scratch = Scratch::new("module-opens");
+    let directory = scratch.0.join("named");
+    fs::create_dir(&directory).unwrap();
+    let flat = scratch.0.join("named.rs");
+    let nested = directory.join("mod.rs");
+    let conventional = || Input::Conventional {
+        flat: flat.clone(),
+        directory: directory.clone(),
+    };
+    let found = |input: Input| walk(input, &[], &mut Declared::default()).unwrap();
+    fs::write(&flat, "flat").unwrap();
+    fifo(&nested);
+    let (mut at_flat, mut at_nested) = (watched(&flat), watched(&nested));
+    assert_eq!(found(conventional()), ["flat"]);
+    assert_eq!((opens(&mut at_flat), opens(&mut at_nested)), (1, 0));
+    assert!(found(Input::Override(nested.clone())).is_empty());
+    assert_eq!(opens(&mut at_nested), 0);
+    fs::remove_file(&flat).unwrap();
+    fifo(&flat);
+    let mut at_flat = watched(&flat);
+    assert!(found(conventional()).is_empty());
+    assert_eq!((opens(&mut at_flat), opens(&mut at_nested)), (0, 0));
+    fs::remove_file(&nested).unwrap();
+    fs::write(&nested, "nested").unwrap();
+    let mut at_nested = watched(&nested);
+    assert_eq!(found(conventional()), ["nested"]);
+    assert_eq!((opens(&mut at_flat), opens(&mut at_nested)), (0, 1));
+}
+
+#[test]
+fn a_nested_file_this_process_may_not_read_is_a_fault_ahead_of_the_flat_file_s_text() {
+    let scratch = Scratch::new("module-denied");
+    let directory = scratch.0.join("named");
+    fs::create_dir(&directory).unwrap();
+    let flat = scratch.0.join("named.rs");
+    let nested = directory.join("mod.rs");
+    fs::write(&flat, "flat").unwrap();
+    fs::write(&nested, "nested").unwrap();
+    fs::set_permissions(&nested, Permissions::from_mode(0o000)).unwrap();
+    let conventional = Input::Conventional {
+        flat: flat.clone(),
+        directory: directory.clone(),
+    };
+    let found = walk(conventional, &[], &mut Declared::default());
+    if File::open(&nested).is_ok() {
+        assert_eq!(found.unwrap(), ["flat"]);
+        return;
+    }
+    let fault = found.unwrap_err();
+    assert_eq!(fault.path(), nested);
+    assert_eq!(fault.error().kind(), ErrorKind::PermissionDenied);
+    let fault = walk(
+        Input::Override(nested.clone()),
+        &[],
+        &mut Declared::default(),
+    )
+    .unwrap_err();
+    assert_eq!(fault.path(), nested);
+    assert_eq!(fault.error().kind(), ErrorKind::PermissionDenied);
 }

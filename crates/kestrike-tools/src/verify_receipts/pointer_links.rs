@@ -5,13 +5,14 @@
 //! rule and the command `row` both take a row's judge through it.
 
 use super::admit::CATALOG;
+use super::arguments::taken_as_values;
 use super::fault::Fault;
 use super::records::records_of;
 use crate::classes::is_word;
 use crate::json::{Object, Text, Value};
 
 /// The forms of a row's judge.
-pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>` and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more, each value a word of `[A-Za-z0-9_./:-]` that opens with no `-` and each test an id of `[A-Za-z0-9_:]` named once";
+pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>` and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more, each value a word of `[A-Za-z0-9_./:-]` that the command's reader takes as a value and each test an id of `[A-Za-z0-9_:]` named once";
 /// The words every judge opens with.
 const OPENING: [&str; 3] = ["scripts/tool.sh", "verify-receipts", "row"];
 /// The opening of an `intent.ref` that links a property to a record.
@@ -114,13 +115,16 @@ impl<'a> Judge<'a> {
         words
     }
 
-    /// `whole` holds where each value is a word of `[A-Za-z0-9_./:-]+` that opens with no `-`,
-    /// so that no value reads as an option or as the syntax of a shell, and a selection of
-    /// exact tests holds a test, each an id of `[A-Za-z0-9_:]+` that it holds once.
+    /// `whole` holds where each value is a word of `[A-Za-z0-9_./:-]+` that the command's own
+    /// reader takes as a value, by [`taken_as_values`], so that no value reads as an option or
+    /// as the syntax of a shell: an option, an unknown option, a prefix of two options and the
+    /// `--` that ends the options name nothing, and `-` or a negative number is a value. A
+    /// selection of exact tests holds a test, each an id of `[A-Za-z0-9_:]+` that it holds
+    /// once.
     pub(super) fn whole(&self) -> bool {
         let of = |word: &str, marks: &str| {
             let named = |c: char| c.is_ascii_alphanumeric() || marks.contains(c);
-            !word.is_empty() && !word.starts_with('-') && word.chars().all(named)
+            !word.is_empty() && word.chars().all(named)
         };
         let mut values = vec![self.ledger, self.row, self.job];
         values.extend(self.project);
@@ -141,7 +145,7 @@ impl<'a> Judge<'a> {
                     && (0..tests.len()).all(once)
             }
         };
-        tests && values.into_iter().all(|value| of(value, "_./:-"))
+        tests && values.iter().all(|value| of(value, "_./:-")) && taken_as_values(&values)
     }
 }
 
@@ -205,24 +209,36 @@ pub(super) fn linked(property: &Object) -> Option<&str> {
 }
 
 /// `names_catalog` holds where `named`, an `intent.ref` that [`linked`] does not read, holds the
-/// catalog's path as a path of its own: no part of a longer path stands ahead of it, and none of
-/// a longer name behind it, an extension among them. A text that names another file whose path
-/// only holds the catalog's is none of the rule's.
+/// catalog's path as a path of its own: no part of a longer path stands ahead of it but a run
+/// of `./` that opens the path, a `~`, a `+` or a `@` there joining it to a longer one, and none
+/// of a longer name behind it, an extension, a `~` and a `+`
+/// among them. A text that names another file whose path only holds the catalog's, a file of
+/// another directory or of an address among them, is none of the rule's. The path is found in
+/// the text's bytes, and only the characters beside a place it stands at are read, so a long
+/// text costs no copy of it; a surrogate beside the path joins it to nothing.
 pub(super) fn names_catalog(named: &Text) -> bool {
-    let held: Vec<u32> = named.code_points().collect();
-    let path: Vec<u32> = CATALOG.chars().map(u32::from).collect();
-    let joined = |code: Option<&u32>, marks: &str| {
-        let read = code.and_then(|code| char::from_u32(*code));
-        read.is_some_and(|c| c.is_alphanumeric() || marks.contains(c))
-    };
+    let (held, path) = (named.as_bytes(), CATALOG.as_bytes());
+    let joined =
+        |c: Option<char>, marks: &str| c.is_some_and(|c| c.is_alphanumeric() || marks.contains(c));
     let stands = |at: usize| {
-        let behind = at + path.len();
-        let longer = joined(held.get(behind), "_-/")
-            || (held.get(behind) == Some(&u32::from('.')) && joined(held.get(behind + 1), "_-"));
-        let ahead = at.checked_sub(1).and_then(|before| held.get(before));
-        held[at..].starts_with(&path) && !longer && !joined(ahead, "._-/")
+        let rest = &held[at + path.len()..];
+        let rest = &rest[..rest.len().min(8)];
+        let read = rest.utf8_chunks().next().map_or("", |chunk| chunk.valid());
+        let mut behind = read.chars();
+        let (next, second) = (behind.next(), behind.next());
+        let longer = joined(next, "_-/~+") || (next == Some('.') && joined(second, "_-~+"));
+        let mut start = at;
+        while held[..start].ends_with(b"./") {
+            start -= 2;
+        }
+        let front = &held[start.saturating_sub(4)..start];
+        let read = front.utf8_chunks().last();
+        let read = read.filter(|chunk| chunk.invalid().is_empty());
+        let one = read.map_or("", |chunk| chunk.valid()).chars().next_back();
+        !longer && !joined(one, "._-/~+@")
     };
-    (0..held.len()).any(stands)
+    let mut places = held.windows(path.len()).enumerate();
+    places.any(|(at, part)| part == path && stands(at))
 }
 
 /// What a held property's `check` names: `<job>:<record id>@<commit>`.

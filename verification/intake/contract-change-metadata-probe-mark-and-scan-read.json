@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-metadata-probe-mark-and-scan-read",
+  "kind": "contract-change",
+  "changed": "Volume::apply_metadata in crates/kestrike/src/storage/volume/metadata.rs, the item the PersistFence row of tla/Recovery.tla cites in verification/models/links.json. The arms for a root probe's terminal match the probe target's new form, Target::Probe with its slot and its charged mark, which stage sets from the wider read, the cold rereads and the slot B scan's phase, and which Volume::submit and the refund behind a refused submit read in place of the bootstrap's fields. A block decoded while the phase is the slot B scan goes from the probe read arm to Volume::scanned with its decode, where it went through Volume::probed, and an unread scan candidate ends in Volume::unprobed. Every read, charge and outcome of an attach is as before. The arm for a Written terminal, which turns a root write's completion into persistence evidence through Persisted::of, is unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "PersistFence pairs the model's step with the persistence evidence apply_metadata records for a root write's Written terminal. The change touches the probe read arms and the probe target's form alone, which the model does not describe. The row's pairing and its note stand as written, and the anchor's digest is recorded anew."
+  }
+}
