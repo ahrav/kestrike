@@ -1267,7 +1267,7 @@ impl Drop for Scratch {
     }
 }
 
-fn shard_of(name: &str) -> usize {
+pub(crate) fn shard_of(name: &str) -> usize {
     let odd = ['1', '3', '5', '7', '9', 'b', 'd', 'f'];
     usize::from(hexdigest(name.as_bytes()).ends_with(odd))
 }

@@ -433,10 +433,10 @@ fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_record
     let hexdigest = kestrike_tools::python::hexdigest;
     let born = crate::quint_starts::born_in_rust();
     let born = born.iter().flat_map(|family| &family.names);
-    let even = |name: &&String| {
-        hexdigest(name.as_bytes()).ends_with(['0', '2', '4', '6', '8', 'a', 'c', 'e'])
-    };
-    let born: Vec<&str> = born.filter(even).map(String::as_str).collect();
+    let born: Vec<&str> = born
+        .filter(|name| crate::judge_quint_replay::shard_of(name) == 0)
+        .map(String::as_str)
+        .collect();
     let lines: Vec<&str> = ended.out.lines().collect();
     for name in &born {
         let held = lines.iter().filter(|line| *line == name).count();
