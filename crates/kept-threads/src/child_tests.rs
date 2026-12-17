@@ -3707,6 +3707,8 @@ const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
 
 const WAITS: &[libc::c_long] = &[libc::SYS_waitid];
 
+const SLEEPS: &[libc::c_long] = &[libc::SYS_nanosleep, libc::SYS_clock_nanosleep];
+
 /// Runs `during` on the calling thread while a scoped sender signals the
 /// calling thread each time `/proc` shows that thread blocked in one of
 /// `calls`, at most once every 100 ms. After the `after`th signal the
@@ -3784,16 +3786,26 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
     let id =
         "child::tests::an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper";
     run(id, DEADLINE, || {
+        handling(libc::SIGUSR1);
         let threads = || fs::read_dir("/proc/self/task").map(Iterator::count).ok();
         let before = threads();
+        let ended = AtomicBool::new(false);
+        let guard = Stopping(&ended);
         let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             interrupting(
-                POLLS,
+                SLEEPS,
                 0,
-                || {},
-                || -> () { std::panic::resume_unwind(Box::new("the target's own panic")) },
+                move || drop(guard),
+                || -> () {
+                    let until = Instant::now() + REAP;
+                    while INTERRUPTS.load(Ordering::SeqCst) == 0 && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    std::panic::resume_unwind(Box::new("the target's own panic"))
+                },
             )
         }));
+        let ended = ended.load(Ordering::SeqCst);
         let until = Instant::now() + Duration::from_secs(1);
         let mut after = threads();
         while after != before && Instant::now() < until {
@@ -3804,8 +3816,16 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
             .err()
             .and_then(|payload| payload.downcast_ref::<&str>().copied());
         assert_eq!(payload, Some("the target's own panic"));
+        assert!(
+            INTERRUPTS.load(Ordering::SeqCst) > 0,
+            "premise: the sender signals the target ahead of the panic"
+        );
+        assert!(ended, "the sender ended ahead of the panic");
         assert!(before.is_some(), "premise: the case lists its threads");
-        assert_eq!(after, before, "the sender ended ahead of the panic");
+        assert_eq!(
+            after, before,
+            "the sender's thread left the task list inside a second"
+        );
     });
 }
 
