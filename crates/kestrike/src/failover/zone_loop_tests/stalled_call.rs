@@ -107,6 +107,14 @@ fn recover(cell: &mut Cell, n: u64) {
     cell.silent.retain(|silent| *silent != n);
 }
 
+fn judged(cell: &Cell, landed: usize) {
+    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
+    let early = cell.fixture.early.borrow();
+    assert!(early.is_empty(), "{early:?}");
+    let breaks = &cell.fixture.world.breaks;
+    assert_eq!(breaks.len(), landed, "{breaks:?}");
+}
+
 fn cell_of(hosts: u64, settle_us: u64) -> Cell {
     let mut config = config_of(8);
     config.attach_stuck_us = 120 * S;
@@ -252,6 +260,7 @@ fn stuck_row(settle_us: u64, peer: Peer, landing: Landing, lingers: bool) {
                  owner {owner:?}",
                 settle_us / S,
             );
+            judged(&pair.cell, 0);
             return;
         }
         Landing::Ended => EventKind::Ended,
@@ -279,6 +288,7 @@ fn stuck_row(settle_us: u64, peer: Peer, landing: Landing, lingers: bool) {
         settle_us / S,
         (reached - held.at_us) / S + 10,
     );
+    judged(&pair.cell, 1);
 }
 
 #[test]
@@ -320,6 +330,7 @@ fn replaced_row(settle_us: u64) {
         (gone - held.at_us) / S + 10,
         (gone - impaired) / S + 10,
     );
+    judged(&pair.cell, 1);
 }
 
 #[test]
@@ -420,6 +431,7 @@ fn detach_row(hosts: u64, settle_us: u64, enrolls: bool, listed: bool) {
         );
     }
     LISTED_STANDBY.set(false);
+    judged(&pair.cell, 1);
 }
 
 #[test]
@@ -478,6 +490,7 @@ fn relisted_row(settle_us: u64) {
         settle_us / S,
         (reached - held.at_us) / S + 10,
     );
+    judged(&pair.cell, 1);
 }
 
 #[test]
