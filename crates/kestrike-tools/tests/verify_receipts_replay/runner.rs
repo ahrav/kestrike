@@ -184,7 +184,7 @@ impl Places {
 /// One entry of a planted or written tree: a file's bytes, a symbolic link's target, an empty
 /// directory, or an entry of another type.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Entry {
+pub(super) enum Entry {
     File(Vec<u8>),
     Link(PathBuf),
     Directory,
@@ -192,7 +192,7 @@ enum Entry {
 }
 
 /// The entries under one directory by their path below it. An empty directory's name ends in `/`.
-type Tree = BTreeMap<String, Entry>;
+pub(super) type Tree = BTreeMap<String, Entry>;
 
 /// `linked` returns `Ok(true)` where the last part of `path` is itself a symbolic link and
 /// `Ok(false)` where that part is missing or has another type. It hands on every other error of
@@ -208,10 +208,13 @@ fn linked(path: &Path) -> std::io::Result<bool> {
 /// `plant` writes each member of `files` below `root`: a text or an array of bytes as a file, an
 /// object as the symbolic link to its `link`, a name that ends in `/` as a directory, and `null`
 /// as the removal of the entry. `plant` requires a name of one part or more, each a plain name
-/// (`Component::Normal`). It rejects a member where a directory of its name below `root` is a
+/// (`Component::Normal`), none of them the repository's own `.git` in any case of its letters:
+/// the harness alone writes a repository's own entries, so no recorded name turns a Git command
+/// of a fixture to a repository outside the scratch checkout. It rejects a member where a
+/// directory of its name below `root` is a
 /// symbolic link, before any write or removal for that member. A file, a link or a directory
 /// replaces a symbolic link at its own path, leaving the link's target unchanged.
-fn plant(root: &Path, files: &Object) -> Result<(), String> {
+pub(super) fn plant(root: &Path, files: &Object) -> Result<(), String> {
     for (name, value) in files.iter() {
         let name = name.to_str().ok_or("a planted name holds a surrogate")?;
         let parts: Vec<_> = Path::new(name).components().collect();
@@ -221,6 +224,12 @@ fn plant(root: &Path, files: &Object) -> Result<(), String> {
         let Some((last, directories)) = parts.split_last().filter(|_| inside) else {
             return Err(format!("{name:?} names no place below its directory"));
         };
+        let own = |part: &std::path::Component| part.as_os_str().eq_ignore_ascii_case(".git");
+        if parts.iter().any(own) {
+            return Err(format!(
+                "{name:?} names an entry of the repository's own directory"
+            ));
+        }
         let failed = |error: std::io::Error| format!("{name} cannot be planted: {error}");
         let mut path = root.to_path_buf();
         for directory in directories {
@@ -266,7 +275,7 @@ fn plant(root: &Path, files: &Object) -> Result<(), String> {
 }
 
 /// `snapshot` reads every entry below `root` but the repository directory `.git` at its top.
-fn snapshot(root: &Path) -> Tree {
+pub(super) fn snapshot(root: &Path) -> Tree {
     fn walk(root: &Path, at: &Path, tree: &mut Tree) {
         let below = |path: &Path| {
             let name = path
@@ -305,12 +314,31 @@ fn snapshot(root: &Path) -> Tree {
     tree
 }
 
+/// `git` runs `git -C <top> <words>` under [`AUTHOR`] and the caller's `PATH` alone and returns
+/// its standard output, so a commit's id is a function of the files it holds.
+pub(super) fn git(top: &Path, words: &[&str]) -> Result<Vec<u8>, String> {
+    let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
+    let mut git = Command::new("git");
+    git.arg("-C").arg(top).args(words);
+    git.env_clear().env("PATH", &search).envs(AUTHOR);
+    let run = git
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
+    if !run.status.success() {
+        let said = String::from_utf8_lossy(&run.stderr);
+        return Err(format!(
+            "git {} ended with {}: {said}",
+            words[0], run.status
+        ));
+    }
+    Ok(run.stdout)
+}
+
 /// `committed` makes `top` a repository whose one commit holds the files that stand in it, on the
 /// branch `replay` and under the name `origin/main`. The repository names its objects by SHA-1
-/// and starts from an empty template. Each Git command runs under [`AUTHOR`] and the caller's
-/// `PATH` alone, so the commit's id is a function of the files.
+/// and starts from an empty template.
 fn committed(top: &Path) -> Result<(), String> {
-    let search = std::env::var_os("PATH").unwrap_or_else(|| SEARCH.into());
     for words in [
         &[
             "init",
@@ -324,20 +352,7 @@ fn committed(top: &Path) -> Result<(), String> {
         &["commit", "-q", "-m", "the base"],
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
     ] {
-        let mut git = Command::new("git");
-        git.arg("-C").arg(top).args(words);
-        git.env_clear().env("PATH", &search).envs(AUTHOR);
-        let run = git
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| format!("git {} cannot start: {error}", words[0]))?;
-        if !run.status.success() {
-            let said = String::from_utf8_lossy(&run.stderr);
-            return Err(format!(
-                "git {} ended with {}: {said}",
-                words[0], run.status
-            ));
-        }
+        git(top, words)?;
     }
     Ok(())
 }

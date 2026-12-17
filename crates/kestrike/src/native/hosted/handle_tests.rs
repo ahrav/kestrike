@@ -36,19 +36,27 @@ fn turn(shell: &Shell, mut answer: impl FnMut(Submit, u64) -> Terminal) -> Vec<R
     let (mut work, mut reports, mut started) = (Vec::new(), Vec::new(), Vec::new());
     let (now_us, _) = shell.lock.drain(&mut work);
     for next in work {
-        let Work::Start { entry, submit } = next else {
+        let Work::Start {
+            started: key,
+            submit,
+        } = next
+        else {
             continue;
         };
         started.push(submit.request);
         reports.push(Report::Admitted {
-            entry,
+            started: key,
             admitted_us: now_us,
         });
         let terminal = answer(submit, now_us);
-        reports.push(Report::Ended { entry, terminal });
-        reports.push(Report::Retired { entry });
+        reports.push(Report::Ended {
+            started: key,
+            terminal,
+        });
+        reports.push(Report::Retired { started: key });
     }
-    shell.lock.publish(&mut reports);
+    let refused = shell.lock.publish(&mut reports);
+    assert_eq!(refused, 0, "the table takes each report of a turn");
     started
 }
 
@@ -327,13 +335,20 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
     let ticket = get(&handle);
     let (mut work, mut reports) = (Vec::new(), Vec::new());
     let (now_us, _) = shell.lock.drain(&mut work);
-    let Some(Work::Start { entry, submit }) = work.pop() else {
+    let Some(Work::Start { started, submit }) = work.pop() else {
         panic!("the turn starts the get");
     };
     assert!(handle.cancel(ticket));
     let terminal = Terminal::of(submit, Outcome::Complete, now_us);
-    reports.extend([Report::Ended { entry, terminal }, Report::Retired { entry }]);
-    shell.lock.publish(&mut reports);
+    reports.extend([
+        Report::Ended { started, terminal },
+        Report::Retired { started },
+    ]);
+    assert_eq!(
+        shell.lock.publish(&mut reports),
+        0,
+        "a result behind a cancel is dropped and counted late, not refused"
+    );
     let counters = handle.counters();
     assert_eq!(counters.fetch, Some(FetchReport::default()));
     assert_eq!(counters.refusals, Some(refusals));
@@ -344,7 +359,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
     assert_eq!(counters.entries_in_use, 0);
 }
 
-/// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 1, and the second shell's names generation 0.
+/// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.
 fn two_runtimes() -> ([Arc<Shell>; 2], [Ticket; 2]) {
     let (reused, fresh) = (shell(1), shell(1));
     let handle = reused.handle();
@@ -355,7 +370,7 @@ fn two_runtimes() -> ([Arc<Shell>; 2], [Ticket; 2]) {
     let tickets = [get(&handle), get(&fresh.handle())];
     assert_eq!(
         tickets.map(|ticket| (ticket.entry, ticket.generation)),
-        [(0, 1), (0, 0)]
+        [(0, 2), (0, 1)]
     );
     ([reused, fresh], tickets)
 }
@@ -391,7 +406,7 @@ fn a_ticket_of_another_runtime_at_the_same_entry_and_generation_names_that_runti
     let (of_first, of_second) = (get(&first.handle()), get(&second.handle()));
     assert_eq!(
         of_first, of_second,
-        "both tables issue entry 0 at generation 0"
+        "both tables issue entry 0 at generation 1"
     );
     answer(&second, Outcome::Complete);
     let read = done(second.handle().take(of_first));
@@ -401,4 +416,63 @@ fn a_ticket_of_another_runtime_at_the_same_entry_and_generation_names_that_runti
         "the second runtime's own request"
     );
     assert!(matches!(first.handle().take(of_first), Taken::Pending));
+}
+
+#[test]
+fn the_all_zero_ticket_names_no_request_of_a_runtime() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let zero = Ticket {
+        entry: 0,
+        generation: 0,
+    };
+    let own = get(&handle);
+    assert_ne!(own, zero, "a table's first ticket names generation 1");
+    assert!(matches!(handle.take(zero), Taken::Gone));
+    assert!(matches!(handle.wait(zero), Taken::Gone));
+    assert!(!handle.cancel(zero));
+    answer(&shell, Outcome::Missing);
+    assert!(matches!(handle.take(zero), Taken::Gone));
+    assert_eq!(done(handle.take(own)).outcome(), Outcome::Missing);
+}
+
+#[test]
+fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_the_stop() {
+    let shell = shell(3);
+    let handle = shell.handle();
+    let soon_us = handle.now_us() + 2_000;
+    let (taken, turned) = (written(&handle, b"abc"), written(&handle, b"abc"));
+    let put_at = |lent: Lent, deadline_us| {
+        let submitted = lent.put(KEY, 1, 1, 2, 1_000, 0, deadline_us);
+        submitted.expect("the table takes the put").ticket
+    };
+    let (taken, turned) = (put_at(taken, soon_us), put_at(turned, soon_us));
+    while handle.now_us() < soon_us {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        done(handle.take(taken)).outcome(),
+        Outcome::NotStarted,
+        "a take at the deadline"
+    );
+    assert_eq!(
+        answer(&shell, Outcome::Published),
+        [],
+        "the turn starts none"
+    );
+    assert_eq!(
+        done(handle.take(turned)).outcome(),
+        Outcome::NotStarted,
+        "a turn at the deadline"
+    );
+    let stopped = written(&handle, b"abc");
+    let (stopped, read) = (put_at(stopped, handle.now_us() + FAR_US), get(&handle));
+    shell.lock.close();
+    shell.lock.stop();
+    assert_eq!(done(handle.take(stopped)).outcome(), Outcome::NotStarted);
+    assert_eq!(
+        done(handle.take(read)).outcome(),
+        Outcome::Stopped,
+        "a get that waits in its entry ends as the stop's"
+    );
 }
