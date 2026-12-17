@@ -4065,7 +4065,7 @@ fn the_statuses_of_a_run_carry_the_exit_label_its_starter_gave_it() {
     for held in [false, true] {
         let world = World::warm(false);
         let link: &'static Link = Box::leak(Box::default());
-        let seen: Rc<RefCell<Vec<(Phase, Option<Label>)>>> = Rc::default();
+        let seen = Rc::new(RefCell::new(Vec::<(Phase, Option<Label>)>::new()));
         let taken = Rc::clone(&seen);
         let hold: Rc<RefCell<Option<Hold>>> = Rc::default();
         let holding = Rc::clone(&hold);
