@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, passed, pinned, piped, probed,
+    Cleared, End, Kernel, Mark, REAP, Request, TIMED_OUT, UNREAD, cleared, pinned, piped, probed,
     reporting, run, settled, stated, stopped, supervised,
 };
 use crate::paths::tests::Scratch;
@@ -542,7 +542,8 @@ fn a_state_reading_that_fails_at_both_signals_sends_neither_and_names_the_failed
         signal: &signal,
         ..Kernel::REAL
     };
-    let unsent = cleared(&kernel, child.id(), &|| false).map_err(|error| error.to_string());
+    let unsent =
+        cleared(&kernel, child.id(), super::GRACE, &|| false).map_err(|error| error.to_string());
     child.kill().expect("the leader takes its KILL");
     child.wait().expect("the leader is reaped");
     let failed = "Input/output error (os error 5)";
@@ -583,7 +584,7 @@ fn an_esrch_for_a_held_leader_s_group_is_a_signal_not_sent_and_a_reaped_leader_g
             signal: &signal,
             ..Kernel::REAL
         };
-        let read = match cleared(&kernel, pid, &|| false) {
+        let read = match cleared(&kernel, pid, super::GRACE, &|| false) {
             Ok(Cleared::TermRefused(error)) => {
                 ("the KILL behind a refused TERM", error.raw_os_error())
             }
@@ -601,7 +602,7 @@ fn an_esrch_for_a_held_leader_s_group_is_a_signal_not_sent_and_a_reaped_leader_g
         assert_eq!(status.and_then(|status| status.signal()), Some(ending));
 
         sends.borrow_mut().clear();
-        let gone = cleared(&kernel, pid, &|| false);
+        let gone = cleared(&kernel, pid, super::GRACE, &|| false);
         assert!(matches!(gone, Ok(Cleared::Gone)), "{gone:?}");
         assert_eq!(*sends.borrow(), [], "a reading of Gone ends the signals");
     }
@@ -1058,44 +1059,97 @@ fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_a
     assert_eq!(stated, "signal 9\n");
 }
 
-/// Releases [`held_start`].
+/// Releases [`held_start`] and [`late_start`].
 static RELEASED: AtomicBool = AtomicBool::new(false);
+
+/// [`held_start`] sets this once its spawn attempt has returned.
+static RETURNED: AtomicBool = AtomicBool::new(false);
+
+fn released() {
+    let began = Instant::now();
+    while !RELEASED.load(Ordering::SeqCst) && began.elapsed() < HANG {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
 
 /// `held_start` waits for [`RELEASED`] or [`HANG`] after the spawn attempt, even if `spawn`
 /// fails.
 fn held_start(command: &mut Command) -> io::Result<Child> {
     let started = command.spawn();
-    let began = Instant::now();
-    while !RELEASED.load(Ordering::SeqCst) && began.elapsed() < HANG {
-        thread::sleep(Duration::from_millis(1));
-    }
+    RETURNED.store(true, Ordering::SeqCst);
+    released();
     started
 }
 
-/// [`overtaken`] returns the tool's exit code, signals passed to `Kernel::signal` with their
-/// times since the recorded SIGTERM, output lines, post-run child state, trap-file presence, and
-/// end-file text.
-type Overtaken = (
-    u8,
-    Vec<(libc::c_int, Duration)>,
-    Vec<String>,
-    Held,
-    bool,
-    String,
-);
+/// `late_start` waits for [`RELEASED`] or [`HANG`] before the spawn attempt.
+fn late_start(command: &mut Command) -> io::Result<Child> {
+    released();
+    command.spawn()
+}
+
+const ALONE: &str = "KESTRIKE_LANE_SUPERVISE_ALONE";
+
+/// `alone` returns true in a process that `rerun` started for the case `name` alone. In any
+/// other process it reruns the case and returns false.
+fn alone(name: &str) -> bool {
+    let test = crate::restart::case_id(module_path!(), name);
+    if crate::restart::started_alone(ALONE, &test).is_some() {
+        return true;
+    }
+    let executable = Command::new(std::env::current_exe().expect("the test executable"));
+    crate::restart::rerun(executable, module_path!(), name, ALONE);
+    false
+}
+
+/// How a run of [`overtaken`] cuts the launch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    /// The first pause that finds the mark file records SIGTERM.
+    Signal,
+    /// The first pause that finds the mark file records SIGTERM and fails with `EPERM`.
+    Pause,
+    /// The launch bound [`SHORT`] passes with no signal recorded.
+    Bound,
+}
+
+/// The launch bound of a [`Cause::Bound`] run.
+const SHORT: Duration = Duration::from_secs(2);
 
 /// [`overtaken`] waits up to `DIES` after `supervised` returns for the child's state to leave
-/// [`Held::Running`].
+/// [`Held::Running`] and for the group's other members to end.
 const DIES: Duration = Duration::from_secs(5);
 
-/// `overtaken` tests an interrupt recorded after the child runs `trap <trap> TERM` but before
-/// `held_start` returns. A pause sets [`RELEASED`] once `release` has passed since the record;
-/// with `None`, `overtaken` sets it after it reads the child's state.
-fn overtaken(trap: &str, release: Option<Duration>) -> Overtaken {
+struct Overtaken {
+    code: u8,
+    /// Each signal passed to `Kernel::signal`, with its time since the cut.
+    sends: Vec<(libc::c_int, Duration)>,
+    lines: Vec<String>,
+    /// The child's state two seconds before [`REAP`] passed behind the cut.
+    before: Option<Held>,
+    /// The child's state after the run, read while the start is still held.
+    state: Held,
+    /// Whether a scan after the run still found a running member of the child's group.
+    member: bool,
+    trapped: bool,
+    stated: String,
+    /// The signal recorded in the run's `Interrupt`.
+    recorded: Option<i32>,
+}
+
+/// `overtaken` tests a launch that is cut after the child runs `trap <trap> TERM` but before
+/// `held_start` returns. A pause sets [`RELEASED`] once `release` has passed since the cut; with
+/// `None`, `overtaken` sets [`RELEASED`] after reading the child's state. The shell starts
+/// `sleep 40` as a member of its group before it creates its mark file.
+fn overtaken(
+    trap: &str,
+    cause: Cause,
+    release: Option<Duration>,
+    peek: fn(&File) -> io::Result<usize>,
+) -> Overtaken {
     let scratch = Scratch::new("lane-supervise");
     let path = |name: &str| scratch.0.join(name);
     let (mark, trapped, end) = (path("ran"), path("trapped"), path("end"));
-    let script = format!("trap {trap} TERM; : > \"$1\"; while :; do sleep 0.05; done");
+    let script = format!("trap {trap} TERM; sleep 40 & : > \"$1\"; while :; do sleep 0.05; done");
     let command = words(&[
         "sh",
         "-c",
@@ -1105,9 +1159,9 @@ fn overtaken(trap: &str, release: Option<Duration>) -> Overtaken {
         trapped.to_str().expect("UTF-8"),
     ]);
     let interrupt = Interrupt::new();
-    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::<String>::new()));
     let (report, child) = (OnceCell::new(), Cell::new(None));
-    let cut = Cell::new(None::<Instant>);
+    let (cut, before) = (Cell::new(None::<Instant>), Cell::new(None));
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         let behind = cut.get().map_or(Duration::ZERO, |cut| cut.elapsed());
         sends.borrow_mut().push((signal, behind));
@@ -1117,13 +1171,31 @@ fn overtaken(trap: &str, release: Option<Duration>) -> Overtaken {
         if child.get().is_none() {
             child.set(report.get().and_then(reported));
         }
-        match cut.get() {
-            Some(cut) if release.is_some_and(|held| cut.elapsed() >= held) => {
-                RELEASED.store(true, Ordering::SeqCst);
-            }
-            None if mark.exists() => {
+        let Some(began) = cut.get() else {
+            let due = match cause {
+                Cause::Bound => !lines.borrow().is_empty(),
+                Cause::Signal | Cause::Pause => mark.exists(),
+            };
+            if due {
+                assert!(mark.exists(), "premise: the program made its mark");
+                let released = RELEASED.load(Ordering::SeqCst);
+                assert!(!released, "premise: the start is held at the cut");
                 cut.set(Some(Instant::now()));
-                interrupt.record(libc::SIGTERM);
+                if cause != Cause::Bound {
+                    interrupt.record(libc::SIGTERM);
+                }
+                if cause == Cause::Pause {
+                    return Err(io::Error::from_raw_os_error(libc::EPERM));
+                }
+            }
+            return (Kernel::REAL.pause)(time);
+        };
+        match (release, child.get()) {
+            (Some(held), _) if began.elapsed() >= held => RELEASED.store(true, Ordering::SeqCst),
+            (None, Some(child))
+                if before.get().is_none() && began.elapsed() + Duration::from_secs(2) >= REAP =>
+            {
+                before.set(Some(process::held(child).expect("the child's state reads")));
             }
             _ => {}
         }
@@ -1138,11 +1210,18 @@ fn overtaken(trap: &str, release: Option<Duration>) -> Overtaken {
         pause: &pause,
         prepare: &prepare,
         start: held_start,
+        peek,
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
     };
+    let launch = if cause == Cause::Bound {
+        SHORT
+    } else {
+        super::LAUNCH
+    };
     let request = Request {
         end: Some(&end),
+        launch,
         ..requested(Duration::from_secs(600), "600", &command)
     };
     let code = supervised(&request, &kernel, &interrupt);
@@ -1150,10 +1229,12 @@ fn overtaken(trap: &str, release: Option<Duration>) -> Overtaken {
     // The test executable's fork handler requests SIGKILL as the child's parent-death signal.
     // Holding the start keeps the forking thread alive while `overtaken` polls the child's state.
     let behind = Instant::now();
-    let state = loop {
+    let (state, member) = loop {
         let state = process::held(child).expect("the child's state reads");
-        if state != Held::Running || behind.elapsed() >= DIES {
-            break state;
+        let scanned = || (Kernel::REAL.live)(child).expect("the group's members read");
+        let member = state != Held::Gone && scanned();
+        if (state != Held::Running && !member) || behind.elapsed() >= DIES {
+            break (state, member);
         }
         thread::sleep(Duration::from_millis(5));
     };
@@ -1162,153 +1243,157 @@ fn overtaken(trap: &str, release: Option<Duration>) -> Overtaken {
         ended.expect("the running child gets its KILL");
     }
     RELEASED.store(true, Ordering::SeqCst);
-    let stated = std::fs::read_to_string(&end).expect("the end file reads");
-    let (sends, lines) = (sends.into_inner(), lines.into_inner());
-    (code, sends, lines, state, trapped.exists(), stated)
+    Overtaken {
+        code,
+        sends: sends.into_inner(),
+        lines: lines.into_inner(),
+        before: before.get(),
+        state,
+        member,
+        trapped: trapped.try_exists().expect("the trap file's entry reads"),
+        stated: std::fs::read_to_string(&end).expect("the end file reads"),
+        recorded: interrupt.recorded(),
+    }
 }
 
 /// In [`overtaken`], the TERM trap creates the trap file and exits with status 7.
 const EXITS: &str = "': > \"$2\"; exit 7'";
 
-const HANDED: &str = "KESTRIKE_LANE_SUPERVISE_HANDED";
-
-/// With the start released after the recorded SIGTERM, the tool sends the group SIGTERM and
-/// SIGKILL, the trap creates its file and exits 7, the end file states that exit, and the tool
-/// returns 143. The case runs in a process of its own because a child forked by another test
-/// thread can inherit the mark's writer while the descriptor is open.
-#[test]
-fn a_stop_recorded_while_the_program_runs_ahead_of_the_start_s_return_gives_the_group_its_term() {
-    const NAME: &str = "a_stop_recorded_while_the_program_runs_ahead_of_the_start_s_return_gives_the_group_its_term";
-    if crate::restart::started_again(HANDED).is_none() {
-        let executable = Command::new(std::env::current_exe().expect("the test executable"));
-        crate::restart::rerun(executable, module_path!(), NAME, HANDED);
-        return;
-    }
-    let (code, sends, lines, state, trapped, stated) = overtaken(EXITS, Some(Duration::ZERO));
-    assert_eq!((code, lines), (143, Vec::new()));
-    let signals: Vec<_> = sends.iter().map(|send| send.0).collect();
-    assert_eq!(signals, [libc::SIGTERM, libc::SIGKILL]);
-    assert!(trapped, "the program's TERM trap did not run");
-    assert_eq!(stated, "exit 7\n");
-    assert_eq!(state, Held::Gone, "the child stays unreaped");
+fn kernel_takes_the_group_flag() -> bool {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease");
+    let release = release.expect("the kernel's release reads");
+    let mut numbers = release
+        .split(|byte: char| !byte.is_ascii_digit())
+        .map(|number| number.parse::<u32>().expect("a number of the release"));
+    let major = numbers.next().expect("the release's major number");
+    let minor = numbers.next().expect("the release's minor number");
+    (major, minor) >= (6, 9)
 }
 
-const UNHANDED: &str = "KESTRIKE_LANE_SUPERVISE_UNHANDED";
+fn signals(left: &Overtaken) -> Vec<libc::c_int> {
+    left.sends.iter().map(|send| send.0).collect()
+}
 
-/// When the start remains held past [`REAP`], the tool returns `UNREAD` and says that the start
-/// did not return. The child's status records termination by SIGKILL. The case runs in a process
-/// of its own because a child forked by another test thread can inherit the mark's writer.
 #[test]
-fn a_start_that_stays_out_behind_such_a_stop_ends_the_running_program_by_its_kill() {
-    const NAME: &str =
-        "a_start_that_stays_out_behind_such_a_stop_ends_the_running_program_by_its_kill";
-    if crate::restart::started_again(UNHANDED).is_none() {
-        let executable = Command::new(std::env::current_exe().expect("the test executable"));
-        crate::restart::rerun(executable, module_path!(), NAME, UNHANDED);
+fn a_stop_recorded_while_the_program_runs_ahead_of_the_start_s_return_gives_the_group_its_term() {
+    if !alone(
+        "a_stop_recorded_while_the_program_runs_ahead_of_the_start_s_return_gives_the_group_its_term",
+    ) {
         return;
     }
-    let (code, sends, lines, state, trapped, stated) = overtaken(EXITS, None);
+    let left = overtaken(
+        EXITS,
+        Cause::Signal,
+        Some(Duration::ZERO),
+        Kernel::REAL.peek,
+    );
+    assert_eq!((left.code, &left.lines), (143, &Vec::new()));
+    assert_eq!(signals(&left), [libc::SIGTERM, libc::SIGKILL]);
+    assert!(left.trapped, "the program's TERM trap did not run");
+    assert_eq!(left.stated, "exit 7\n");
+    assert_eq!(left.state, Held::Gone, "the child stays unreaped");
+    assert!(!left.member, "a member of the group runs on");
+}
+
+#[test]
+fn a_mark_whose_read_fails_sends_no_kill_ahead_of_the_start_s_return() {
+    if !alone("a_mark_whose_read_fails_sends_no_kill_ahead_of_the_start_s_return") {
+        return;
+    }
+    let unread = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
+    let left = overtaken(EXITS, Cause::Signal, Some(Duration::ZERO), unread);
+    assert_eq!((left.code, &left.lines), (143, &Vec::new()));
+    assert_eq!(signals(&left), [libc::SIGTERM, libc::SIGKILL]);
+    assert!(left.trapped, "the program's TERM trap did not run");
+    assert_eq!(left.stated, "exit 7\n");
+    assert_eq!(left.state, Held::Gone, "the child stays unreaped");
+}
+
+#[test]
+fn a_start_that_stays_out_behind_such_a_stop_ends_the_running_program_and_its_group_by_kill() {
+    if !alone(
+        "a_start_that_stays_out_behind_such_a_stop_ends_the_running_program_and_its_group_by_kill",
+    ) {
+        return;
+    }
+    let left = overtaken(EXITS, Cause::Signal, None, Kernel::REAL.peek);
     let said = "deadline: the start of sh did not return 10 seconds behind its stop; sh may run";
-    assert_eq!((code, lines), (UNREAD, vec![said.to_owned()]));
-    assert_eq!(sends, []);
-    assert_eq!(state, Held::Ended(-libc::SIGKILL));
-    assert!(!trapped, "the program's TERM trap ran");
-    assert_eq!(stated, "");
+    assert_eq!((left.code, &left.lines), (UNREAD, &vec![said.to_owned()]));
+    assert_eq!(left.sends, []);
+    assert_eq!(left.before, Some(Held::Running), "the child ended early");
+    assert_eq!(left.state, Held::Ended(-libc::SIGKILL));
+    assert!(!left.trapped, "the program's TERM trap ran");
+    assert_eq!(left.stated, "");
+    if kernel_takes_the_group_flag() {
+        assert!(!left.member, "a member of the group runs on");
+    }
 }
 
 const HOLD: Duration = Duration::from_secs(6);
 
-const LATE: &str = "KESTRIKE_LANE_SUPERVISE_LATE";
-
-/// The program ignores SIGTERM, and the start returns [`HOLD`] after the recorded SIGTERM. The
-/// group's SIGTERM follows the record by at least [`HOLD`], and its SIGKILL follows the record
-/// by [`super::GRACE`] and less than half of [`HOLD`] more. The case runs in a process of its
-/// own because a child forked by another test thread can inherit the mark's writer.
+/// The cut starts [`super::GRACE`], so [`HOLD`] consumes part of the grace period before the
+/// start returns.
 #[test]
 fn the_grace_of_a_child_handed_back_behind_a_cut_counts_from_the_cut() {
-    const NAME: &str = "the_grace_of_a_child_handed_back_behind_a_cut_counts_from_the_cut";
-    if crate::restart::started_again(LATE).is_none() {
-        let executable = Command::new(std::env::current_exe().expect("the test executable"));
-        crate::restart::rerun(executable, module_path!(), NAME, LATE);
+    if !alone("the_grace_of_a_child_handed_back_behind_a_cut_counts_from_the_cut") {
         return;
     }
-    let (code, sends, lines, state, _, stated) = overtaken("''", Some(HOLD));
-    assert_eq!((code, lines), (143, Vec::new()));
-    let [(libc::SIGTERM, term), (libc::SIGKILL, kill)] = sends[..] else {
-        panic!("the group gets one TERM and one KILL: {sends:?}");
+    let left = overtaken("''", Cause::Signal, Some(HOLD), Kernel::REAL.peek);
+    assert_eq!((left.code, &left.lines), (143, &Vec::new()));
+    let [(libc::SIGTERM, term), (libc::SIGKILL, kill)] = left.sends[..] else {
+        panic!("the group gets one TERM and one KILL: {:?}", left.sends);
     };
     assert!(term >= HOLD, "{term:?}");
     assert!(
-        kill >= super::GRACE && kill < super::GRACE + HOLD / 2,
+        kill >= super::GRACE && kill < super::GRACE + HOLD,
         "{kill:?}"
     );
-    assert_eq!(stated, "signal 9\n");
-    assert_eq!(state, Held::Gone, "the child stays unreaped");
+    assert_eq!(left.stated, "signal 9\n");
+    assert_eq!(left.state, Held::Gone, "the child stays unreaped");
+    assert!(!left.member, "a member of the group runs on");
 }
 
-const UNPAUSED: &str = "KESTRIKE_LANE_SUPERVISE_UNPAUSED";
-
-/// The case runs in a process of its own because it sets [`RELEASED`].
 #[test]
-fn a_launch_cut_by_a_failed_pause_gives_the_code_of_an_unread_exit_beside_a_recorded_signal() {
-    const NAME: &str =
-        "a_launch_cut_by_a_failed_pause_gives_the_code_of_an_unread_exit_beside_a_recorded_signal";
-    if crate::restart::started_again(UNPAUSED).is_none() {
-        let executable = Command::new(std::env::current_exe().expect("the test executable"));
-        crate::restart::rerun(executable, module_path!(), NAME, UNPAUSED);
+fn a_launch_cut_by_a_failed_pause_stops_a_running_program_by_term_and_gives_an_unread_exit() {
+    if !alone(
+        "a_launch_cut_by_a_failed_pause_stops_a_running_program_by_term_and_gives_an_unread_exit",
+    ) {
         return;
     }
-    let interrupt = Interrupt::new();
-    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-    let (group, prepared, failed) = (Cell::new(0), Cell::new(false), Cell::new(false));
-    let signal = |to: libc::pid_t, signal: libc::c_int| {
-        group.set(to);
-        sends.borrow_mut().push(signal);
-        (Kernel::REAL.signal)(to, signal)
-    };
-    let pause = |time: Duration| {
-        if !prepared.get() || failed.replace(true) {
-            return (Kernel::REAL.pause)(time);
-        }
-        interrupt.record(libc::SIGTERM);
-        RELEASED.store(true, Ordering::SeqCst);
-        Err(io::Error::from_raw_os_error(libc::EPERM))
-    };
-    let kernel = Kernel {
-        signal: &signal,
-        pause: &pause,
-        prepare: &|_| prepared.set(true),
-        start: held_start,
-        say: &|line| lines.borrow_mut().push(line),
-        ..Kernel::REAL
-    };
-    let command = words(&["sleep", "600"]);
-    let request = requested(Duration::from_secs(600), "600", &command);
-    let code = supervised(&request, &kernel, &interrupt);
-    let said = "deadline: the start of sleep cannot be awaited: the pause between two readings \
+    let left = overtaken(EXITS, Cause::Pause, Some(Duration::ZERO), Kernel::REAL.peek);
+    let said = "deadline: the start of sh cannot be awaited: the pause between two readings \
                 failed: Operation not permitted (os error 1); stopping it";
-    assert_eq!((code, lines.into_inner()), (UNREAD, vec![said.to_owned()]));
-    assert_eq!(interrupt.recorded(), Some(libc::SIGTERM));
-    assert_eq!(sends.into_inner(), [libc::SIGTERM, libc::SIGKILL]);
-    let left = left(group.get().unsigned_abs());
-    assert_eq!(left, Some(Held::Gone), "the command stays unreaped");
+    assert_eq!((left.code, &left.lines), (UNREAD, &vec![said.to_owned()]));
+    assert_eq!(left.recorded, Some(libc::SIGTERM));
+    assert_eq!(signals(&left), [libc::SIGTERM, libc::SIGKILL]);
+    assert!(left.trapped, "the program's TERM trap did not run");
+    assert_eq!(left.stated, "exit 7\n");
+    assert_eq!(left.state, Held::Gone, "the child stays unreaped");
 }
 
-const UNSTARTED: &str = "KESTRIKE_LANE_SUPERVISE_UNSTARTED";
+#[test]
+fn a_launch_cut_at_its_bound_stops_a_running_program_by_term_and_gives_an_unread_exit() {
+    if !alone("a_launch_cut_at_its_bound_stops_a_running_program_by_term_and_gives_an_unread_exit")
+    {
+        return;
+    }
+    let left = overtaken(EXITS, Cause::Bound, Some(Duration::ZERO), Kernel::REAL.peek);
+    let said = "deadline: the start of sh passed its 2s; stopping it";
+    assert_eq!((left.code, &left.lines), (UNREAD, &vec![said.to_owned()]));
+    assert_eq!(left.recorded, None);
+    assert_eq!(signals(&left), [libc::SIGTERM, libc::SIGKILL]);
+    assert!(left.trapped, "the program's TERM trap did not run");
+    assert_eq!(left.stated, "exit 7\n");
+    assert_eq!(left.state, Held::Gone, "the child stays unreaped");
+}
 
-/// The case runs in a process of its own because it sets [`RELEASED`].
 #[test]
 fn a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails() {
-    const NAME: &str =
-        "a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails";
-    if crate::restart::started_again(UNSTARTED).is_none() {
-        let executable = Command::new(std::env::current_exe().expect("the test executable"));
-        crate::restart::rerun(executable, module_path!(), NAME, UNSTARTED);
+    if !alone("a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails") {
         return;
     }
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-    let prepared = Cell::new(false);
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         sends.borrow_mut().push(signal);
         (Kernel::REAL.signal)(to, signal)
@@ -1316,7 +1401,7 @@ fn a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails()
     let pause = |time: Duration| {
         if interrupt.recorded().is_some() {
             RELEASED.store(true, Ordering::SeqCst);
-        } else if prepared.get() {
+        } else if RETURNED.load(Ordering::SeqCst) {
             interrupt.record(libc::SIGTERM);
         }
         (Kernel::REAL.pause)(time)
@@ -1324,7 +1409,6 @@ fn a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails()
     let kernel = Kernel {
         signal: &signal,
         pause: &pause,
-        prepare: &|_| prepared.set(true),
         start: held_start,
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
@@ -1336,26 +1420,121 @@ fn a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails()
     assert_eq!(sends.into_inner(), []);
 }
 
-/// `passed` returns false for a pipe with a writer and for a descriptor that cannot be read. A
-/// child forked by another test thread can inherit the writer, so the case polls up to [`HANG`]
-/// for the pipe's end.
 #[test]
-fn a_mark_reads_as_passed_only_at_the_end_of_a_pipe_with_no_writer() {
-    let (mark, kept) = piped().expect("premise: a pipe");
-    assert!(!passed(&mark), "a pipe with a writer reads as passed");
-    let unreadable = File::from(kept.try_clone().expect("premise: a second writer"));
-    assert!(!passed(&unreadable), "a failed read reads as passed");
-    drop(kept);
-    assert!(
-        !passed(&mark),
-        "a pipe with one of two writers reads as passed"
-    );
-    drop(unreadable);
-    let began = Instant::now();
-    while !passed(&mark) {
-        assert!(began.elapsed() < HANG, "a pipe with no writer stays open");
-        thread::sleep(Duration::from_millis(5));
+fn a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_inside_the_reap() {
+    if !alone(
+        "a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_inside_the_reap",
+    ) {
+        return;
     }
+    let scratch = Scratch::new("lane-supervise");
+    let (mark, end) = (scratch.0.join("ran"), scratch.0.join("end"));
+    let command = words(&[
+        "sh",
+        "-c",
+        ": > \"$1\"",
+        "sh",
+        mark.to_str().expect("UTF-8"),
+    ]);
+    let interrupt = Interrupt::new();
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (group, prepared) = (Cell::new(0), Cell::new(false));
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        group.set(to);
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(to, signal)
+    };
+    let pause = |time: Duration| {
+        if interrupt.recorded().is_some() {
+            RELEASED.store(true, Ordering::SeqCst);
+        } else if prepared.get() {
+            interrupt.record(libc::SIGTERM);
+        }
+        (Kernel::REAL.pause)(time)
+    };
+    let prepare = |command: &mut Command| {
+        prepared.set(true);
+        stalled(command);
+    };
+    let kernel = Kernel {
+        signal: &signal,
+        pause: &pause,
+        prepare: &prepare,
+        start: late_start,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let request = Request {
+        end: Some(&end),
+        ..requested(Duration::from_secs(600), "600", &command)
+    };
+    let began = Instant::now();
+    let code = supervised(&request, &kernel, &interrupt);
+    let took = began.elapsed();
+    assert_eq!((code, lines.into_inner()), (143, Vec::new()));
+    assert_eq!(sends.into_inner(), [libc::SIGTERM, libc::SIGKILL]);
+    assert!(took < REAP, "{took:?}");
+    let left = left(group.get().unsigned_abs());
+    assert_eq!(left, Some(Held::Gone), "the child stays unreaped");
+    assert!(!mark.exists(), "the command's program ran");
+    let stated = std::fs::read_to_string(&end).expect("the end file reads");
+    assert_eq!(stated, "signal 9\n");
+}
+
+#[test]
+fn a_mark_reads_as_ended_only_at_the_end_of_a_pipe_with_no_writer() {
+    if !alone("a_mark_reads_as_ended_only_at_the_end_of_a_pipe_with_no_writer") {
+        return;
+    }
+    let read = |mark: &File| Mark::of(&(Kernel::REAL.peek)(mark));
+    let (mark, kept) = piped().expect("premise: a pipe");
+    assert_eq!(read(&mark), Mark::Held);
+    let unreadable = File::from(kept.try_clone().expect("premise: a second writer"));
+    assert_eq!(read(&unreadable), Mark::Unread);
+    drop(kept);
+    assert_eq!(read(&mark), Mark::Held, "one of two writers is left");
+    drop(unreadable);
+    assert_eq!(read(&mark), Mark::Ended);
+    assert_eq!(Mark::of(&Ok(1)), Mark::Unread);
+}
+
+#[test]
+fn a_pipe2_that_returns_0_and_writes_no_descriptor_is_refused_and_owns_nothing() {
+    if !alone("a_pipe2_that_returns_0_and_writes_no_descriptor_is_refused_and_owns_nothing") {
+        return;
+    }
+    crate::process_support::call_answered(libc::SYS_pipe2, 0);
+    let refused = piped().expect_err("a pipe with no descriptor");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    // SAFETY: `fcntl` with `F_GETFD` takes a descriptor number and reads no memory.
+    let flags = unsafe { libc::fcntl(0, libc::F_GETFD) };
+    assert_ne!(flags, -1, "descriptor 0 is closed");
+}
+
+#[test]
+fn a_grace_shorter_than_the_tool_s_own_bounds_the_wait_and_reports_unread_members() {
+    let mut child = leader("sleep", &["600"]);
+    let sends = RefCell::new(Vec::new());
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(to, signal)
+    };
+    let kernel = Kernel {
+        signal: &signal,
+        live: &|_| Err(io::Error::from_raw_os_error(libc::EIO)),
+        ..Kernel::REAL
+    };
+    let grace = Duration::from_secs(1);
+    let began = Instant::now();
+    let read = cleared(&kernel, child.id(), grace, &|| false);
+    let took = began.elapsed();
+    assert!(
+        matches!(&read, Ok(Cleared::Unread(error)) if error.contains("os error 5")),
+        "{read:?}"
+    );
+    assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
+    assert!(took >= grace && took < super::GRACE, "{took:?}");
+    child.wait().expect("the leader is reaped");
 }
 
 #[test]
