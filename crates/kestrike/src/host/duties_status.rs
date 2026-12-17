@@ -9,7 +9,13 @@
 //!   refuses on that turn stays with the duties for [`Duties::take_unpublished`]. A turn ends the tenure when the
 //!   duties return an exit, or when the owner's state at the publication names one through
 //!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties: a lost
-//!   device, a poisoned owner, or an authority that withdrew or closed with an exit.
+//!   device, a poisoned owner, or an authority that withdrew or closed with an exit. A turn that the caller's
+//!   work behind the duties ended builds its status through [`Duties::end_turn`], from the owner as that work
+//!   left it; on a turn the duties ended too, that build replaces theirs, and the caller makes it where the
+//!   state its work left names another exit than the one the duties' status was built under. An exit the
+//!   owner's state first shows at the serving loop's own reading, behind the caller's work, has no status built
+//!   behind it: the tenure's ending status is the one this turn built ahead of that reading, and none where the
+//!   turn built none.
 
 use super::super::link::{Inbound, Link, Request, Run, Status};
 use super::Duties;
@@ -75,17 +81,28 @@ pub(super) struct Linking<'l> {
     /// The status of the turn that ended the tenure with an exit of the duties or of the owner's state, which the
     /// held cell refused.
     unpublished: Option<Status>,
+    /// The status of the turn that ended the tenure, whether the cell took it or refused it.
+    ending: Option<Status>,
 }
 
 impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     pub fn linked(mut self, linked: Linked<'l>) -> Self {
+        self.set_linked(linked);
+        self
+    }
+
+    /// [`Duties::linked`] on duties that stay where their caller keeps them, so an unwind of this builder leaves
+    /// the duties, and the lane they hold, with that caller.
+    pub(in crate::host) fn set_linked(&mut self, linked: Linked<'l>) {
+        #[cfg(test)]
+        super::tests::building(super::tests::Builder::Linked);
         self.linking = Some(Linking {
             linked,
             status_at: 0,
             phase: None,
             unpublished: None,
+            ending: None,
         });
-        self
     }
 
     /// The driver's part of the owner's entry. `enumeration` is the listing result of the last poll: the check of the
@@ -140,12 +157,39 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// The status of the turn that ended the tenure, when the link side held the cell at that turn's publication:
-    /// the turn on which the duties returned an exit, or on which the owner's state named one
-    /// ([`serve::ended`](super::super::serve::ended)) when the duties published. That turn has no successor to
+    /// the turn on which the duties returned an exit, on which the owner's state named one
+    /// ([`serve::ended`](super::super::serve::ended)) when the duties published, or which
+    /// [`Duties::end_turn`] published. That turn has no successor to
     /// publish it, so the caller takes it after the serving loop and publishes it there, where a retry delays no
     /// owner turn.
     pub fn take_unpublished(&mut self) -> Option<Status> {
         self.linking.as_mut()?.unpublished.take()
+    }
+
+    /// The status of the turn that ended the tenure, as that turn built it, whether the cell took it or refused it:
+    /// the status a process that parks behind the tenure publishes on as [`Status::parked`], which keeps its entry
+    /// and its flip flag. The duties build it on a turn they end, and [`Duties::end_turn`] builds it behind the
+    /// caller's work, where its build replaces the duties'. `None` for duties with no link and before a turn
+    /// ended the tenure.
+    pub fn ending_status(&self) -> Option<Status> {
+        self.linking.as_ref()?.ending
+    }
+
+    /// Publishes the ending status of a turn that ended the tenure behind the duties' own turn: the caller's work
+    /// behind [`Duties::turn`] returned an exit, left the owner in a state that names one
+    /// ([`serve::ended`](super::super::serve::ended)), or read its stop request set. The status is built whatever
+    /// the period, from the owner as
+    /// that work left it, and it becomes the tenure's [`Duties::ending_status`]; where the held cell refuses it,
+    /// it waits for [`Duties::take_unpublished`], so both describe that one snapshot. Each call builds the status
+    /// again: on a turn the duties themselves ended, the build replaces the status they built ahead of the
+    /// caller's work, as the ending status and as its unpublished copy, so a caller calls it on such a turn only
+    /// where its work changed what ends the turn. Duties with no link publish nothing and read no clock.
+    pub fn end_turn<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+    ) {
+        self.publish(owner, now, true);
     }
 
     pub(super) fn inbound<'a, D: Disk, T: Datagrams<'a>>(
@@ -234,6 +278,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let Some(linking) = self.linking.as_mut() else {
             return;
         };
+        if last {
+            linking.ending = Some(status);
+            // The ending status and its unpublished copy describe one snapshot: a status the cell took leaves no
+            // older refused copy behind it.
+            linking.unpublished = (!published).then_some(status);
+        }
         if published {
             linking.phase = Some(phase);
             let period = match linking.linked.status_us {
@@ -241,8 +291,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 period => period.min(STATUS_US),
             };
             linking.status_at = now.saturating_add(period);
-        } else if last {
-            linking.unpublished = Some(status);
         }
     }
 }

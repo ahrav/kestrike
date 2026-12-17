@@ -283,6 +283,7 @@ where
                 exit,
                 device,
                 refusal,
+                ..
             } = *ended;
             // A table that still owns a command ends through the proven stop, which returns its buffers to the
             // arena the slot's next tenure attaches over.
@@ -498,6 +499,7 @@ where
                 exit,
                 device,
                 refusal,
+                ..
             } = *ended;
             if let host::fencer::Release::Outstanding(table) = device {
                 let control = control.as_ref().expect("a connected device");
