@@ -68,8 +68,8 @@ pub(super) enum Resolved<'a> {
     Lane(Place<'a>),
     /// A holder, named here, answers for the test: it lists the test, or it is the `workspace`
     /// holder and the committed list of a target of another crate took the test from it. A
-    /// holder whose target is its crate's library resolves the test from each root of its
-    /// crate, and every other holder from the one root of its target.
+    /// holder resolves the test from the one root of its target: for a holder at its crate's
+    /// library, the library file that the crate's manifest selects.
     Holder(Place<'a>),
     /// A record of a lane that runs one crate's library, `miri` or `sweep`, cites the test:
     /// the library of the crate held here, the one the inventory's `miri` entry names and the

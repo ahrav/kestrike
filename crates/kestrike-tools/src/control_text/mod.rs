@@ -11,6 +11,12 @@
 //! other spelling and no other declaration in its place. The lenient walk, the library
 //! holder's read through it and a citation with no placed origin search more widely, and their
 //! answer names no exact target.
+//!
+//! No admission of the receipt verifier rests on such an answer. The verifier reads a holder
+//! at its crate's library, and a citation that no list places, by a strict lookup, or it
+//! refuses the citation. The lenient walk answers two reports alone, the tool
+//! `classify-atomics` and the verifier's bulk check of witness sources, and neither decides
+//! an admission.
 
 mod cases;
 mod cfg;

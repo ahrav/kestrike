@@ -670,8 +670,8 @@ fn candidates(
 /// a file that another table of the same kind claims by its path is no candidate. One
 /// candidate roots the target, none gives [`Rooting::Unbuilt`], and two or more give
 /// [`Rooting::Unread`] with a clause that names them. For a target named as the crate's library it reads the `[package]`
-/// and `[lib]` tables; a caller that reads the library with no manifest tests
-/// [`names_library`] ahead of the call. With `package.autolib = false`, `rooting` requires an
+/// and `[lib]` tables: every reader of a library takes its root from this manifest read, a
+/// holder at its crate's library among them. With `package.autolib = false`, `rooting` requires an
 /// explicit `[lib]` table to recognize the library; otherwise it returns [`Rooting::Unread`].
 /// [`Rooting::First`] requires a regular `src/lib.rs`. Without that file the library's lookup
 /// delegates to [`plain_binary`], and a table that names `src/lib.rs` yields
