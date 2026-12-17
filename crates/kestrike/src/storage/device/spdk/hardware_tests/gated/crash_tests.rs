@@ -370,11 +370,24 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
             let name = record_name("instant", 1);
             state::publish(cycle.dir(), &name, line(&named).as_bytes()).unwrap();
         }
-        let (second, (reused, (checked, out)), parks) =
+        let (second, (reused, late, (checked, out)), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
-                let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
-                (reused, check(exercise))
+                let late = Cell::new(0);
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    let call = commands::remote(exercise, acts, opening)?;
+                    Ok(Past {
+                        call,
+                        of: (exercise.base.clone(), 2),
+                        late: &late,
+                    })
+                };
+                let reused = reusing(exercise, own_euid(), connect, &mut clock_us);
+                (reused, late.get(), check(exercise))
             });
+        assert_eq!(
+            late, 0,
+            "{word}: the reuse sends nothing behind the answer that states every range covered"
+        );
         assert_eq!(
             (second.open, &second.stopped, parks),
             (Opened::Warm, &Stopped::Clean, 0),
@@ -451,6 +464,26 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
                 "a hold with no fill in flight names no range, and its reuse tries each filled key once: {record:?}"
             );
         }
+    }
+}
+
+/// A connection that passes each call through and counts in `late` the calls it is handed while the owner's
+/// record of the start `of` names states each recorded range of the earlier start covered.
+struct Past<'p, C> {
+    call: C,
+    of: (Base, u64),
+    late: &'p Cell<u32>,
+}
+
+impl<C: Call> Call for Past<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let (base, ordinal) = &self.of;
+        let stated = Record::read(&base.state, base, *ordinal).ok().flatten();
+        let reuse = stated.and_then(|record| record.reuse);
+        if reuse.is_some_and(|reuse| reuse.ranges > 0 && reuse.covered >= reuse.ranges) {
+            self.late.set(self.late.get() + 1);
+        }
+        self.call.call(request)
     }
 }
 
