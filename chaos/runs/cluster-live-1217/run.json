@@ -1,0 +1,135 @@
+{
+  "archive": "/data/tsw/campaigns/remake-1217/archive",
+  "archive_build_after": "6ac5f4c90b85704f8fe0621a3d534d2c7cfc8aa011ed8a73feb10b3ac45c3e91",
+  "batch_s": 30,
+  "campaign": "cluster-live-1217",
+  "campaign_binary": {
+    "path": "/data/tsw/campaigns/remake-1217/campaign",
+    "sha256": "f95880c2cda1f3158e7f1aacefb80ae929c090de72abbe00c9d02f73fe6b7bd7",
+    "sha256_after": "f95880c2cda1f3158e7f1aacefb80ae929c090de72abbe00c9d02f73fe6b7bd7",
+    "source_sha256_after": "f95880c2cda1f3158e7f1aacefb80ae929c090de72abbe00c9d02f73fe6b7bd7",
+    "staged": "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217.harness/campaign"
+  },
+  "cgroup_root": "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/chaos-cluster-live-1217.scope/campaign",
+  "commands": {
+    "confirm": [
+      "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217.harness/campaign",
+      "confirm",
+      "--root",
+      "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217",
+      "--archive",
+      "/data/tsw/campaigns/remake-1217/archive"
+    ],
+    "findings": [
+      "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217.harness/campaign",
+      "findings",
+      "--state",
+      "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217/confirm/state"
+    ],
+    "listing": [
+      "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217.harness/campaign",
+      "sim",
+      "capabilities",
+      "--archive",
+      "/data/tsw/campaigns/remake-1217/archive",
+      "--artifacts",
+      "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217.harness/listing"
+    ],
+    "sweep": [
+      "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217.harness/campaign",
+      "sweep",
+      "--root",
+      "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217",
+      "--archive",
+      "/data/tsw/campaigns/remake-1217/archive",
+      "--campaign",
+      "cluster-live-1217",
+      "--profiles",
+      "cluster-broad",
+      "--workers",
+      "28",
+      "--batch",
+      "30",
+      "--for",
+      "120"
+    ],
+    "sweep-status": [
+      "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217.harness/campaign",
+      "sweep-status",
+      "--root",
+      "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217"
+    ]
+  },
+  "complete": true,
+  "confirm_dispatch": "queue_empty",
+  "confirm_exit": 0,
+  "constants": {
+    "checkpoint_bytes": 16777216,
+    "judge_wait_s": 600,
+    "ledger_bytes": 16777216,
+    "line_bytes": 16777216,
+    "output_bytes": 268435456,
+    "poll_s": 0.5,
+    "receipt_bytes": 16777216,
+    "stop_wait_s": 120
+  },
+  "counts": {},
+  "deadline_fired": false,
+  "deadline_s": 3600,
+  "defect": "",
+  "environment": [
+    "CAMPAIGN_CGROUP_ROOT",
+    "HOME",
+    "LANG",
+    "LOGNAME",
+    "PATH",
+    "TMPDIR",
+    "USER",
+    "XDG_RUNTIME_DIR"
+  ],
+  "error": null,
+  "findings_exit": 0,
+  "for_s": 120,
+  "harness": {
+    "chaos-run-scenario": "91803d2351d9ff620c8eff6474d70e7746549555bf54760d8e22e19af4e01177"
+  },
+  "interpreter": "chaos-run-scenario 0.1.0",
+  "listing": {
+    "cluster-broad": {
+      "class": "live",
+      "cluster": true,
+      "fails": null
+    }
+  },
+  "listing_exit": 0,
+  "mode": "live",
+  "profiles": [
+    "cluster-broad"
+  ],
+  "restored": {
+    "archive_verified": true,
+    "cause": null,
+    "left_a_process": 0
+  },
+  "root": "/data/tsw/campaigns/remake-1217/roots/cluster-live-1217",
+  "root_build": "6ac5f4c90b85704f8fe0621a3d534d2c7cfc8aa011ed8a73feb10b3ac45c3e91",
+  "run_id": "cluster-live-1217",
+  "runs": {
+    "cluster-broad": {
+      "first": 0,
+      "next": 333389
+    }
+  },
+  "scenario": "ks-cluster-link-faults",
+  "scenario_row": "59ca36787af2a42cc79dcec14cb0941c6bfbfc1114dd7d736458e8fc18474d37",
+  "schema": 1,
+  "seconds": 124.614,
+  "signal": null,
+  "started": "2026-12-17T15:12:37Z",
+  "status_exit": 0,
+  "status_refusal": null,
+  "sweep_elapsed_s": 120.774,
+  "sweep_exit": 0,
+  "system_build": "6ac5f4c90b85704f8fe0621a3d534d2c7cfc8aa011ed8a73feb10b3ac45c3e91",
+  "workers": 28
+}
