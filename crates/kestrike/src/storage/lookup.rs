@@ -668,6 +668,10 @@ impl<'s, P: Platform> Bracket<'_, 's, P> {
         {
             return Ok(Examined::Lease(reserved, self.id));
         }
+        #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+        if reserved.is_some() {
+            super::outside_deadline::renew(self.record, now);
+        }
         Err(LookupError::Expired)
     }
 }

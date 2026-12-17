@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::ops::{
-    Class, FILLED, Local, Op, Ops, Outcome, REFUSAL, Request, TURN_EXTENTS, TURN_WAITS,
+    Class, EXPIRES_AT, FILLED, Local, Op, Ops, Outcome, REFUSAL, Request, TURN_EXTENTS, TURN_WAITS,
 };
 use super::outside_probe_tests::{SEED, asked, classes};
 use super::owner::{BUDGET, GUARD, HEADROOM, Opened, Shape, Storages, open};
@@ -11,10 +11,12 @@ use super::owner_tests::Scratch;
 use super::shape::Record;
 use super::sim::Sim;
 use crate::storage::device::sim::{Captured, SimControl};
+use crate::storage::outside_deadline;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
-    EXTENT_PAYLOAD, IO_UNIT, Maintained, Operation, PoolLedger, Storage, StorageCharges, WorkBudget,
+    EXTENT_PAYLOAD, IO_UNIT, MaintainStage, Maintained, Operation, PoolLedger, Storage,
+    StorageCharges, WorkBudget,
 };
 
 /// The shape record of 262,144-byte commands with no command read ahead.
@@ -30,6 +32,7 @@ const SEQUENCE_KEYS: u64 = 1 << 40;
 /// The first key index of the keys with a life under a mixed law.
 const LIVE_KEYS: u64 = 1 << 44;
 const PART_KEYS: u64 = 2 << 40;
+const NANOS: u64 = 1_000_000_000;
 
 fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
     let read = std::env::var(name).ok().and_then(|text| text.parse().ok());
@@ -77,6 +80,20 @@ struct Settings {
     requests: u64,
     /// With a power law, the draws in a thousand that fall on keys with a life of `life` requests, and the pools of such keys alive at a time.
     live: (u64, f64),
+    /// The lifetime of a fill and the span the sweep keeps an expired object, both in units of the draws a key's life spans (the keys of the window times `life`, or the keys alone under still keys); a lifetime of 0 gives no deadline.
+    ttl: (f64, f64),
+    /// Whether a get that finds its object expired gives it a new lifetime in place of a fill.
+    renew: bool,
+    /// The draws in one second of the storage's clock.
+    rate: u64,
+    /// The work one maintenance call is funded with.
+    work: usize,
+    /// The draw at which every earlier fill's deadline falls; 0 for none.
+    wave: u64,
+    /// Whether a fill's lifetime counts from the draw at which its key entered the window, in place of the fill's own draw.
+    anchored: bool,
+    /// The span between the end of one pass of the sweep and the start of the next, in the lifetime's unit.
+    rest: f64,
 }
 
 /// The device ranges of a list of commands, each from its first byte to the byte past its last.
@@ -157,6 +174,15 @@ struct Window {
     live_hits: u64,
     once_requests: u64,
     once_fills: u64,
+    expired: u64,
+    sweep_visits: u64,
+    most_sweep: u64,
+    sweep_calls: u64,
+    both: u64,
+    evicted_fresh: u64,
+    evicted_gone: u64,
+    refills: u64,
+    renewed: u64,
     reasons: std::collections::BTreeMap<String, u64>,
 }
 
@@ -179,6 +205,9 @@ struct Run<'s> {
     digest: u64,
     /// The end of the last payload write command.
     last_end: Option<u64>,
+    /// The storage clock's reading for the request in hand; 0 while no fill carries a deadline.
+    now: u64,
+    work: usize,
 }
 
 struct Flying {
@@ -197,7 +226,7 @@ struct Flights {
 
 impl Run<'_> {
     fn maintain(&mut self) {
-        let mut work = WorkBudget::new(1 << 20);
+        let mut work = WorkBudget::new(self.work);
         self.window.maintain_calls += 1;
         let start = std::time::Instant::now();
         let maintained = self.storage.maintain(&mut work);
@@ -208,6 +237,20 @@ impl Run<'_> {
                 self.window.hand_visits += report.headroom.visited as u64;
                 self.window.most_visits =
                     (self.window.most_visits).max(report.headroom.visited as u64);
+                self.window.expired += report.expired as u64;
+                self.window.sweep_visits += report.expiry.visited as u64;
+                self.window.most_sweep = (self.window.most_sweep).max(report.expiry.visited as u64);
+                self.window.sweep_calls += u64::from(report.expiry.visited > 0);
+                self.window.both += u64::from(report.expired > 0 && report.evicted > 0);
+                let first = report.expired == 0 || report.started_in == MaintainStage::Headroom;
+                let victim = report.removed[usize::from(!first)].filter(|_| report.evicted > 0);
+                if let (Some(member), true) = (victim, self.now > 0) {
+                    let slot = member.allocation.slot_index();
+                    match outside_deadline::gone(self.storage, slot, self.now) {
+                        true => self.window.evicted_gone += 1,
+                        false => self.window.evicted_fresh += 1,
+                    }
+                }
             }
             Ok(Maintained::Closed(_)) => panic!("the storage closed"),
             Err(_) => {}
@@ -433,6 +476,7 @@ impl Run<'_> {
                 window.whole + window.small_hits,
                 window.fills + window.small_fills,
             ),
+            left: (window.expired, window.evicted, window.renewed),
         };
         println!(
             "LO {name} published_payloads={:.2} large requests={} whole={} partial={} whole_share={:.4} read_commands={:.2} read_breaks={:.2} read_runs_p50={} read_runs_p90={} read_runs_max={} break_jump_of_payload={:.5} read_span_of_payload={:.5} peak_reads={}",
@@ -514,6 +558,23 @@ impl Run<'_> {
             window.once_requests,
             window.once_fills,
         );
+        let (residents, gone) = match self.now {
+            0 => (0, 0),
+            now => outside_deadline::standing(self.storage, now),
+        };
+        println!(
+            "LO {name} deadline expired={} sweep_visits={} most_sweep={} sweep_calls={} both={} evicted_fresh={} evicted_gone={} refills={} renewed={} residents={residents} standing_gone={gone} now_s={}",
+            window.expired,
+            window.sweep_visits,
+            window.most_sweep,
+            window.sweep_calls,
+            window.both,
+            window.evicted_fresh,
+            window.evicted_gone,
+            window.refills,
+            window.renewed,
+            self.now / NANOS,
+        );
         reading
     }
 }
@@ -533,6 +594,8 @@ struct Reading {
     digest: u64,
     /// The requests, the hits and the fills of every class.
     all: (u64, u64, u64),
+    /// The residents the sweep removed, the eviction's victims, and the renewals.
+    left: (u64, u64, u64),
 }
 
 /// The bytes a record of one extent charges: its bytes and its header, in whole units.
@@ -571,6 +634,13 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         once,
         requests,
         live,
+        ttl,
+        renew,
+        rate,
+        work,
+        wave,
+        anchored,
+        rest,
         ..
     } = settings;
     let body = |extents: u64| (extents * EXTENT_PAYLOAD) as usize - METADATA;
@@ -623,8 +693,8 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
     let payload = shape.payload(&layout).expect("a payload") as u64;
     let objects = (((payload / group) as f64 * universe) as u64).max(1);
     let name = format!(
-        "mib={mib} extents={extents} small={small} form={form:?} shape={} seed={seed} promises={} allowance={} fit={fit} life={life} expire={expire} flight={flight} turn={turn} patience={patience} fund={fund} order={} share={} zipf={zipf} drift={drift} once={once} live={} live_pools={} universe={objects}",
-        settings.shape, headroom.0, headroom.1, order.0, order.1, live.0, live.1,
+        "mib={mib} extents={extents} small={small} form={form:?} shape={} seed={seed} promises={} allowance={} fit={fit} life={life} expire={expire} flight={flight} turn={turn} patience={patience} fund={fund} order={} share={} zipf={zipf} drift={drift} once={once} live={} live_pools={} ttl={} keep={} renew={renew} rate={rate} work={work} wave={wave} anchored={anchored} rest={rest} universe={objects}",
+        settings.shape, headroom.0, headroom.1, order.0, order.1, live.0, live.1, ttl.0, ttl.1,
     );
     let (_, validated, index) = shape.plan(false).expect("a plan");
     let charges = StorageCharges::of(&validated, Some(&index)).expect("the plan's charges");
@@ -668,6 +738,8 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
         dump: (0, setting("OUTSIDE_LO_DUMP", 0)),
         digest: 0,
         last_end: None,
+        now: 0,
+        work,
     };
     let mut flights = Flights {
         limit: flight,
@@ -702,7 +774,28 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
     let mut fresh = keys;
     let live_keys = ((((payload / group) as f64 * live.1) as u64).max(1)) * (small + 1);
     let mut live_drawn = 0u64;
+    let unit = keys * life.max(1);
+    let ticks = |spans: f64| ((spans * unit as f64) as u64).saturating_mul(NANOS) / rate;
+    let (lifetime, keep) = (ticks(ttl.0), ticks(ttl.1));
+    let timed = lifetime > 0 || wave > 0;
+    outside_deadline::set(keep, if renew { lifetime } else { 0 }, ticks(rest));
+    EXPIRES_AT.with(|at| at.set(u64::MAX));
+    println!(
+        "LO {name} clock unit_draws={unit} lifetime_draws={} keep_draws={} keys={keys}",
+        lifetime / (NANOS / rate),
+        keep / (NANOS / rate),
+    );
     while run.published < goal && (requests == 0 || drawn < requests) {
+        if timed {
+            run.now = NANOS + drawn * NANOS / rate;
+            run.storage.platform.ticks(&[Some(run.now)]);
+            let deadline = match (lifetime, drawn < wave) {
+                (0, true) => NANOS + wave * NANOS / rate,
+                (0, false) => u64::MAX,
+                (lifetime, _) => run.now + lifetime,
+            };
+            EXPIRES_AT.with(|at| at.set(deadline));
+        }
         let alone = once > 0 && chance.next_u64() % 1000 < once;
         let lively = live.0 > 0 && !alone && !cdf.is_empty() && chance.next_u64() % 1000 < live.0;
         let draw = match (alone, cdf.is_empty()) {
@@ -755,6 +848,10 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
             swept += 1;
         }
         let (object, place) = (base + draw / (small + 1), draw % (small + 1));
+        if anchored && lifetime > 0 {
+            let born = object.saturating_sub(objects - 1) * life * (small + 1);
+            EXPIRES_AT.with(|at| at.set(NANOS + born * NANOS / rate + lifetime));
+        }
         if place < small {
             let class = (place % 4) as usize;
             let key = object * (small + 1) + place;
@@ -772,8 +869,12 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
                     run.window.small_hits += 1;
                     run.window.live_hits += u64::from(lively);
                 }
+                Outcome::Miss if outside_deadline::take_renewed() > 0 => {
+                    run.window.renewed += 1;
+                }
                 Outcome::Miss => {
                     run.window.once_fills += u64::from(alone);
+                    run.window.refills += u64::from(versions.contains_key(&key));
                     let fill = Request {
                         op: Op::Fill,
                         version: version(&mut versions, key),
@@ -811,6 +912,8 @@ fn large_objects(settings: &Settings) -> Vec<Reading> {
     TURN_EXTENTS.with(|setting| setting.set(0));
     crate::storage::extent::SPAN_FUND.with(|setting| setting.set(false));
     crate::storage::outside_order::set(0, 20);
+    outside_deadline::set(0, 0, 0);
+    EXPIRES_AT.with(|at| at.set(u64::MAX));
     readings
 }
 
@@ -884,14 +987,20 @@ fn large_request(
     };
     run.window.requests += 1;
     let mut missing = Vec::new();
+    let mut renewed = 0;
     for &key in &keys {
         match run.one(ops, request(Op::Get, key, 1)) {
             Outcome::Hit => {}
+            Outcome::Miss if outside_deadline::take_renewed() > 0 => renewed += 1,
             Outcome::Miss => missing.push(key),
             other => panic!("get {key}: {other:?}"),
         }
     }
     let (reads, _, peak) = run.take();
+    run.window.renewed += renewed;
+    if missing.is_empty() && renewed > 0 {
+        return;
+    }
     if missing.is_empty() {
         run.window.whole += 1;
         run.window.read.push(laid(&reads));
@@ -901,6 +1010,7 @@ fn large_request(
     run.window.partial += u64::from(missing.len() < keys.len());
     let mut tries = 0;
     for &key in &missing {
+        run.window.refills += u64::from(versions.contains_key(&key));
         let fill = request(Op::Fill, key, version(versions, key));
         tries += run.fill(ops, fill);
     }
@@ -962,6 +1072,16 @@ fn outside_probe_runs_large_objects() {
             setting("OUTSIDE_LO_LIVE", 0),
             setting("OUTSIDE_LO_LIVE_POOLS", 0.3),
         ),
+        ttl: (
+            setting("OUTSIDE_LO_TTL", 0.0),
+            setting("OUTSIDE_LO_KEEP", 0.0),
+        ),
+        renew: setting("OUTSIDE_LO_RENEW", false),
+        rate: setting("OUTSIDE_LO_RATE", 1),
+        work: setting("OUTSIDE_LO_WORK", 1 << 20),
+        wave: setting("OUTSIDE_LO_WAVE", 0),
+        anchored: setting("OUTSIDE_LO_ANCHORED", false),
+        rest: setting("OUTSIDE_LO_REST", 0.0),
     });
 }
 
@@ -1080,6 +1200,13 @@ fn outside_probe_a_full_pool_scatters_a_sequences_extents_and_the_span_fit_joins
         once: 0,
         requests: 0,
         live: (0, 0.3),
+        ttl: (0.0, 0.0),
+        renew: false,
+        rate: 1,
+        work: 1 << 20,
+        wave: 0,
+        anchored: false,
+        rest: 0.0,
     };
     let present = large_objects(&settings(0));
     let spanned = large_objects(&settings(2));
@@ -1129,6 +1256,13 @@ fn turned(fit: u8, fund: bool) -> Settings {
         once: 0,
         requests: 0,
         live: (0, 0.3),
+        ttl: (0.0, 0.0),
+        renew: false,
+        rate: 1,
+        work: 1 << 20,
+        wave: 0,
+        anchored: false,
+        rest: 0.0,
     }
 }
 
@@ -1225,4 +1359,48 @@ fn outside_probe_keys_with_a_life_hit_under_the_clock_and_the_split_orders() {
             "order {order}: {other:?} {sieve:?}"
         );
     }
+}
+
+/// The share of the requests that hit, the fills a request, and the sweep's removals, the evictions and the renewals a request, over the later half of a run's windows.
+fn later_half(readings: &[Reading]) -> (f64, f64, [f64; 3]) {
+    let from = &readings[readings.len() / 2..];
+    let sum = |of: fn(&Reading) -> u64| from.iter().map(of).sum::<u64>() as f64;
+    let asked = sum(|reading| reading.all.0);
+    (
+        sum(|reading| reading.all.1) / asked,
+        sum(|reading| reading.all.2) / asked,
+        [
+            sum(|reading| reading.left.0) / asked,
+            sum(|reading| reading.left.1) / asked,
+            sum(|reading| reading.left.2) / asked,
+        ],
+    )
+}
+
+/// On a pool of 256 MiB with keys asked for 10 times over their life and one pool of live keys, over the later half of twelve spans of a key's life: a lifetime of one span counted from the draw at which the key entered the window hits 0.88 or more with no eviction; the same lifetime counted from each fill hits under 0.80 and evicts; and a lifetime of one and a half spans from the key's entry hits under 0.70.
+#[test]
+fn outside_probe_a_lifetime_carries_keys_with_a_life_only_from_the_key() {
+    let run = |spans: f64, anchored: bool| {
+        later_half(&large_objects(&Settings {
+            mib: 256,
+            payloads: 1.0e6,
+            requests: 12 * 10 * 2480,
+            universe: 1.0,
+            extents: 1,
+            headroom: (1, 1),
+            flight: 0,
+            turn: 0,
+            life: 10,
+            ttl: (spans, 0.0),
+            anchored,
+            ..turned(0, false)
+        }))
+    };
+    let from_key = run(1.0, true);
+    assert!(from_key.0 >= 0.88 && from_key.2[1] == 0.0, "{from_key:?}");
+    assert!(from_key.2[0] > 0.09, "{from_key:?}");
+    let from_fill = run(1.0, false);
+    assert!(from_fill.0 < 0.80 && from_fill.2[1] > 0.05, "{from_fill:?}");
+    let long = run(1.5, true);
+    assert!(long.0 < 0.70 && long.2[1] > 0.05, "{long:?}");
 }

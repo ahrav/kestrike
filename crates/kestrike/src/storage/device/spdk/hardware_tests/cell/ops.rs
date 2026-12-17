@@ -192,6 +192,7 @@ thread_local! {
     pub(super) static JOURNALED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// While set, a fill whose device write failed keeps its reservation for the executor's life, so its extent stays out of the free set. The write-failure probe sets it as a stand-in for an allocator that passes a place whose write failed.
     pub(super) static HOLD_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static EXPIRES_AT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
     pub(super) static TURN_EXTENTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(super) static TURN_WAITS: std::cell::Cell<u32> = const { std::cell::Cell::new(256) };
     pub(super) static FILLED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -660,7 +661,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 ended.push((id, Outcome::Error));
                 continue;
             }
-            let published = fill.publish(self.volume, u64::MAX, TRIES, &mut budget());
+            let expires_at = EXPIRES_AT.with(std::cell::Cell::get);
+            let published = fill.publish(self.volume, expires_at, TRIES, &mut budget());
             if let (Err(error), true) = (&published, JOURNALED.with(std::cell::Cell::get)) {
                 REFUSAL.with(|refusal| refusal.borrow_mut().push(format!("Publish{error:?}")));
             }

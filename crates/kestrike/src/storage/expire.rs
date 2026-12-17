@@ -139,6 +139,8 @@ impl<P: Platform> Storage<P> {
             report.clock_unavailable = true;
             return Ok(report);
         };
+        #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+        let sample = super::outside_deadline::kept(sample);
         if !expired(sample, bound) {
             return Ok(report);
         }
@@ -228,6 +230,11 @@ pub(super) fn sweep(
         let slot = cursor + passed - 1;
         cursor = if slot + 1 == count {
             tables.state.earliest_deadline = std::mem::replace(&mut pass_earliest, u32::MAX);
+            #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+            {
+                let bound = tables.state.earliest_deadline;
+                tables.state.earliest_deadline = super::outside_deadline::rested(bound, sample);
+            }
             live.publish_deadline_bound(tables.state.earliest_deadline);
             0
         } else {
