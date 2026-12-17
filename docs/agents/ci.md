@@ -4305,7 +4305,14 @@ cases' directory `crates/kestrike-tools/tests/suite_with_selection/`, the
 selector library's directory `crates/kestrike-tools/src/selector/` and the
 three files those cases read from the tree: the inventory, the registry and
 the catalog that the selector library loads. Its cases start the
-tool's binary and the stand-ins they write, so the lists end there, and they
+tool's binary and the stand-ins they write, and one of them reads the manifest
+of each member under `crates/` for its library's `doctest` field. No list of
+the row names a member's manifest: a push that changes such a manifest alone
+does not start the row, and that case then first fails in the workspace
+suite. The tool's unit cases, in `tests.rs` of its root directory, are cases of
+the library's test executable, which the row does not run:
+`cargo test -p kestrike-tools --lib -- suite_with_selection::` runs them, as
+the workspace suite does. The cases of the row
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test
