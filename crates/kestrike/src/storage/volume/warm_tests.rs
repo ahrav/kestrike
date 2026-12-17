@@ -195,6 +195,43 @@ fn written_bodies(
     (store, entries, units(&storage))
 }
 
+/// The media, captured entries and units of [`written`] for its two objects, with the fill of key 1 begun at
+/// `version` where every fill of [`written`] begins at version 0: each object is reserved, filled and published by
+/// the steps [`publish`] runs for a fill begun at version 0.
+fn written_with_key_one_at(version: u64) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
+    use super::super::super::publication_tests::{DEADLINE, admit};
+    use super::super::super::publish_tests::{TRIES, budget};
+    let store = media(MEDIA);
+    let storage = narrow();
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::over(&storage, &buffers, Rc::clone(&store));
+    for (n, version) in [(1, version), (2, 0)] {
+        let (key, body) = (key(n), [n; 40]);
+        let version = super::super::super::CacheVersion(version);
+        let attempt = storage.begin_fill(&key, version, TRIES, &mut budget());
+        let admitted = admit(&storage, 4, body.len());
+        let reserved = (attempt.unwrap()).reserve_storage(
+            admitted,
+            Some(4),
+            Some(body.len()),
+            TRIES,
+            &mut budget(),
+        );
+        let mut fill = reserved.unwrap();
+        dev.fill(&mut fill, &payload(&key, &body));
+        let published = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget());
+        drop(published.unwrap());
+        let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
+        storage
+            .service_fills(crate::index::ShardIndex(0), 8, &mut budget)
+            .unwrap();
+    }
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(&storage);
+    assert_eq!(entries.len(), 2);
+    (store, entries, units(&storage))
+}
+
 /// The allocator's free units and its placeable units, in that order, read in one pool-gate hold.
 pub(super) fn units(storage: &Storage<TestPlatform>) -> (u64, u64) {
     let pool = storage.live_pool().unwrap();
@@ -3717,22 +3754,37 @@ fn saturating(page: u16, [held, over]: [u8; 2]) -> (CoveragePage, CoveragePage) 
     (before, after)
 }
 
-/// The bytes [`written`] published under each of its two keys, as a read delivers them.
+/// The bytes [`written`] and [`written_with_key_one_at`] publish under each of their two keys, as a read delivers
+/// them.
 fn published() -> [([u8; 32], Vec<u8>); 2] {
     [1, 2].map(|n| (key(n), payload(&key(n), &[n; 40])))
 }
 
-/// Runs a warm load of the two entries [`written`] captured, under the coverage of `pages`, the values of pages 0 and
-/// 1, to `Live`. Asserts as premises that keys 1 and 2 lie on pages 1 and 0 and that each captured entry stands at
-/// version 0, then that the load ends open and that its recovery report holds the warm attempt's own installed and
-/// omitted counts. Returns what the load counted and what a read of each captured key showed, in key order.
+/// [`loaded_from`] on a relaunch of [`narrow`] for the entries [`written`] captured, each at version 0.
 fn loaded_under(pages: &[CoveragePage; 2]) -> (Counts, Vec<Shown>) {
+    loaded_from(narrow, written(2), 0, pages)
+}
+
+/// Runs a warm load of the two entries a writer captured, `written` as [`written`] returns them, on a relaunch of
+/// `make` under the coverage of `pages`, the values of pages 0 and 1, to `Live`. Asserts as premises that keys 1 and 2
+/// lie on pages 1 and 0 and that the captured entry of key 1 stands at version `first` and that of key 2 at version
+/// 0, then that the load ends open and that its recovery report holds the warm attempt's own installed and omitted
+/// counts. Returns what the load counted and what a read of each captured key showed, in key order.
+fn loaded_from(
+    make: fn() -> Storage<TestPlatform>,
+    (store, entries, writer): (Media, Vec<CaptureEntry>, (u64, u64)),
+    first: u64,
+    pages: &[CoveragePage; 2],
+) -> (Counts, Vec<Shown>) {
     use super::super::super::cache::coverage::{Coverage, page_of};
     assert_eq!([1, 2].map(|n| page_of(&key(n), PAGES)), [1, 0]);
-    let (store, entries, writer) = written(2);
-    assert!(entries.iter().all(|entry| entry.version == 0));
+    let mut captured: Vec<_> = (entries.iter())
+        .map(|entry| (entry.key, entry.version))
+        .collect();
+    captured.sort();
+    assert_eq!(captured, [(key(1), first), (key(2), 0)]);
     relaunch_under(
-        narrow,
+        make,
         &store,
         Coverage::of_pages(PAGES, pages),
         whole(&entries),
@@ -3805,7 +3857,8 @@ fn judged(
 /// though no invalidation named the key, counts it once and serves the other entry: under the empty page 0 and the
 /// saturated page 1 the load ends open with one entry installed, one omitted and one unit more free than the writer
 /// left, key 1 reads missing, key 2 is served its exact published bytes, and the judge accepts the load against the
-/// page values and the published bytes.
+/// page values and the published bytes. Held to published bytes that differ from key 2's in any one byte, the same
+/// load fails by the judge's second rule: the key that nothing excludes is then served other bytes.
 #[test]
 fn a_load_handed_a_saturated_coverage_page_omits_its_member_and_serves_the_other_entry() {
     let (_, saturated) = saturating(1, [3, 5]);
@@ -3813,14 +3866,24 @@ fn a_load_handed_a_saturated_coverage_page_omits_its_member_and_serves_the_other
     let [_, (_, two)] = published();
     let (counts, shown) = loaded_under(&pages);
     assert_eq!((counts.installed, counts.omitted, counts.freed), (1, 1, 1));
-    assert_eq!(shown, [(key(1), None), (key(2), Some(two))]);
+    assert_eq!(shown, [(key(1), None), (key(2), Some(two.clone()))]);
     assert_eq!(judged(&shown, &pages, &published()), Ok(()));
+    for at in 0..two.len() {
+        let mut other = published();
+        other[1].1[at] ^= 1;
+        assert_eq!(
+            judged(&shown, &pages, &other),
+            Err("a captured key that nothing excludes is missing or is served other bytes"),
+            "held to published bytes of key 2 that differ in byte {at}"
+        );
+    }
 }
 
 /// Control: the judge fails a load that serves a member of a saturated page. Under page 1 as it stood before the
 /// saturating invalidation, one entry and no saturation, the load omits nothing and serves both keys their exact
 /// bytes, which the judge accepts against the page values the load was handed; held to the saturated value of page 1,
-/// that load fails by the judge's first rule.
+/// that load fails by the judge's first rule, against the published bytes and against published bytes of key 1 that
+/// differ from the served ones.
 #[test]
 fn a_served_member_of_a_saturated_page_fails_the_judge_of_the_page_values() {
     let (before, saturated) = saturating(1, [3, 5]);
@@ -3831,9 +3894,17 @@ fn a_served_member_of_a_saturated_page_fails_the_judge_of_the_page_values() {
     let served = published().map(|(key, bytes)| (key, Some(bytes)));
     assert_eq!(shown, served, "premise: key 1 is served its exact bytes");
     assert_eq!(judged(&shown, &handed, &published()), Ok(()));
+    let saturated = [CoveragePage::default(), saturated];
     assert_eq!(
-        judged(&shown, &[CoveragePage::default(), saturated], &published()),
+        judged(&shown, &saturated, &published()),
         Err("a captured key on a saturated page is served")
+    );
+    let mut other = published();
+    other[0].1[0] ^= 1;
+    assert_eq!(
+        judged(&shown, &saturated, &other),
+        Err("a captured key on a saturated page is served"),
+        "whatever bytes the key is served"
     );
 }
 
@@ -3862,6 +3933,129 @@ fn an_omitted_entry_that_nothing_excludes_fails_the_judge_of_the_page_values() {
             Err("a captured key that nothing excludes is missing or is served other bytes"),
             "held to {reference:?}"
         );
+    }
+}
+
+/// The version at which the later-version cases begin the fill of key 1.
+const LATER: u64 = 5;
+
+/// A warm load that is handed a coverage with a saturated page omits the member of that page at a later version as it
+/// omits one at version 0: with the fill of key 1 begun at version [`LATER`], under the empty page 0 and the
+/// saturated page 1 the load ends open with one entry installed, one omitted and one unit more free than the writer
+/// left, key 1 reads missing, key 2 is served its exact published bytes, and the judge accepts the load against the
+/// page values and the published bytes.
+#[test]
+fn a_load_handed_a_saturated_coverage_page_omits_its_member_at_a_later_version() {
+    let (_, saturated) = saturating(1, [3, 5]);
+    let pages = [CoveragePage::default(), saturated];
+    let [_, (_, two)] = published();
+    let (counts, shown) = loaded_from(narrow, written_with_key_one_at(LATER), LATER, &pages);
+    assert_eq!((counts.installed, counts.omitted, counts.freed), (1, 1, 1));
+    assert_eq!(shown, [(key(1), None), (key(2), Some(two))]);
+    assert_eq!(judged(&shown, &pages, &published()), Ok(()));
+}
+
+/// Control: the judge fails a load that serves a member of a saturated page at a later version. With the fill of key
+/// 1 begun at version [`LATER`], under page 1 as it stood before the saturating invalidation the load omits nothing
+/// and serves both keys their exact bytes, which the judge accepts against the page values the load was handed; held
+/// to the saturated value of page 1, that load fails by the judge's first rule.
+#[test]
+fn a_served_member_of_a_saturated_page_at_a_later_version_fails_the_judge_of_the_page_values() {
+    let (before, saturated) = saturating(1, [3, 5]);
+    let handed = [CoveragePage::default(), before];
+    let (counts, shown) = loaded_from(narrow, written_with_key_one_at(LATER), LATER, &handed);
+    let counted = (counts.installed, counts.omitted, counts.freed);
+    assert_eq!(counted, (2, 0, 0), "premise: nothing is omitted");
+    let served = published().map(|(key, bytes)| (key, Some(bytes)));
+    assert_eq!(shown, served, "premise: key 1 is served its exact bytes");
+    assert_eq!(judged(&shown, &handed, &published()), Ok(()));
+    assert_eq!(
+        judged(&shown, &[CoveragePage::default(), saturated], &published()),
+        Err("a captured key on a saturated page is served")
+    );
+}
+
+/// [`narrow`] under a hasher that routes key 1 to destination `ONE` and key 2 to destination `TWO` of the slot
+/// reader's [`DESTINATIONS`]: the first key pair `(n, !n)` under which the two keys' fingerprints reduce so. A storage
+/// draws its hash keys from the host when it starts, so a relaunch of [`narrow`] routes the two captured entries, and
+/// with them fills the conversion's pieces, differently from run to run.
+fn routed<const ONE: usize, const TWO: usize>() -> Storage<TestPlatform> {
+    use crate::index::{KeyHasher, LANES, reduce};
+    let destination = |hasher: &KeyHasher, n: u8| {
+        let mut words = [0; LANES];
+        hasher.fingerprints(std::slice::from_ref(&key(n)), &mut words);
+        reduce(words[0], DESTINATIONS)
+    };
+    let hasher = (0u64..)
+        .map(|n| KeyHasher::with_key_pair(n, !n))
+        .find(|hasher| (destination(hasher, 1), destination(hasher, 2)) == (ONE, TWO));
+    let mut storage = narrow();
+    storage.install_hasher(hasher.expect("a key pair routes the two keys so"));
+    storage
+}
+
+/// [`routed`] for each of the nine ways the slot reader's three destinations can hold keys 1 and 2.
+const ROUTED: [fn() -> Storage<TestPlatform>; 9] = [
+    routed::<0, 0>,
+    routed::<0, 1>,
+    routed::<0, 2>,
+    routed::<1, 0>,
+    routed::<1, 1>,
+    routed::<1, 2>,
+    routed::<2, 0>,
+    routed::<2, 1>,
+    routed::<2, 2>,
+];
+
+/// What a load omits and serves turns on the saturated pages alone, whatever page is saturated and however the slot
+/// reader routes the two captured entries: for each choice of the saturated pages among the two, page 1 alone, page 0
+/// alone, both and neither, and under each of the nine routings of [`ROUTED`], the load installs the entries off the
+/// saturated pages, omits and counts the entries on them, leaves one unit free for each omitted entry, and the judge
+/// accepts what it showed against the page values and the published bytes. Asserts as a premise that a slot reader
+/// under each routing's storage decodes keys 1 and 2 into the destinations the routing names.
+#[test]
+fn a_load_omits_the_members_of_its_saturated_pages_under_every_routing_of_its_entries() {
+    let (_, zero) = saturating(0, [4, 6]);
+    let (_, one) = saturating(1, [3, 5]);
+    let empty = CoveragePage::default();
+    let choices = [
+        [empty.clone(), one.clone()],
+        [zero.clone(), empty.clone()],
+        [zero, one],
+        [empty.clone(), empty],
+    ];
+    let (_, entries, _) = written(2);
+    for (routing, make) in ROUTED.into_iter().enumerate() {
+        let load = decoded(&make(), &entries, entries[0].session + 1, false);
+        let held = |n: u8| {
+            let holds = |chunk: &Chunk| {
+                chunk
+                    .placed()
+                    .any(|(_, held, _)| held.identity.key == key(n))
+            };
+            (load.shards.iter()).position(|chunks| chunks.iter().any(holds))
+        };
+        assert_eq!(
+            [held(1), held(2)],
+            [Some(routing / 3), Some(routing % 3)],
+            "premise: the slot reader routes keys 1 and 2 as routing {routing} names"
+        );
+    }
+    for pages in &choices {
+        let gone = pages.iter().filter(|page| page.saturated).count() as u64;
+        for (routing, make) in ROUTED.into_iter().enumerate() {
+            let (counts, shown) = loaded_from(make, written(2), 0, pages);
+            assert_eq!(
+                (counts.installed, counts.omitted, counts.freed),
+                (2 - gone, gone, gone),
+                "routing {routing} under {pages:?}"
+            );
+            assert_eq!(
+                judged(&shown, pages, &published()),
+                Ok(()),
+                "routing {routing} under {pages:?}"
+            );
+        }
     }
 }
 
