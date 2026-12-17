@@ -64,7 +64,7 @@ use super::geometry::{BUFFERS_PER_READ, FragmentGeometry, GeometryError, Geometr
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
-use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, Retag, Verdict};
+use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, Retag, Verdict, next_set};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
     Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, ReadEnd, ServeConfig, ServeCore,
@@ -3674,15 +3674,23 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Cancels the read of every request that ended while its read runs.
-    /// The GET scheduler marks each logical end; this pass consumes that mark before scanning running reads.
+    /// The GET scheduler marks each logical end; this pass consumes that mark before visiting the reads bound at the ended slots.
     fn cancel_ended(&mut self) {
         if !self.serve.take_ends() {
             return;
         }
+        let ended = self.serve.ended_slots();
         // An ended request's parked follower detaches at its next visit.
-        self.parked.owe_ended(self.serve.ended_slots());
-        for read in self.bound.iter_mut().flatten().take(self.reads as usize) {
-            if !read.done && !read.cancelled && self.requests.get_is_ended(read.request) {
+        self.parked.owe_ended(ended);
+        // `ended_slots()` and `bound` share the request table's slot numbering, so each set bit identifies the `bound` entry to check.
+        let mut from = 0;
+        while let Some(slot) = next_set(ended, from) {
+            from = slot + 1;
+            if let Some(read) = self.bound[slot as usize].as_mut()
+                && !read.done
+                && !read.cancelled
+                && self.requests.get_is_ended(read.request)
+            {
                 read.cancelled = true;
                 // A read already decided or a closed volume refuses; its Done or the close ends it.
                 let _: Result<(), ControlRefusal> = self.volume.cancel_read(read.op);
