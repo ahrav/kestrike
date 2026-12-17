@@ -53,6 +53,10 @@ impl Corpus {
             .iter()
             .map(|file| (file.path.as_str(), &file.possible_modules))
             .collect();
+        let item_macros = files
+            .iter()
+            .map(|file| (file.path.as_str(), &file.item_macros))
+            .collect();
         // Rust rejects cyclic `include!` expansion, and a file that its own
         // includes reach would keep itself live in the dead-route pass.
         let graph: BTreeMap<&str, &[String]> = files
@@ -93,6 +97,7 @@ impl Corpus {
                 included: &included,
                 dead: &dead,
                 possible: &possible,
+                item_macros: &item_macros,
             };
             let map = modules::map(
                 files

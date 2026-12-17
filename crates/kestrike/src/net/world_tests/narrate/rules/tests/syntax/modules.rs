@@ -165,12 +165,14 @@ fn inactive_target<'a>(
 /// The routes of a module map: `dead` holds the files whose every route
 /// passes a known-false declaration, which contribute no owner, body or
 /// path diagnostic; `possible` holds, by source, the module names a macro
-/// of that source can declare.
+/// of that source can declare; `item_macros` holds each source's
+/// `File::item_macros`.
 pub(super) struct Routes<'a, 'b> {
     pub(super) omitted: &'b BTreeSet<&'a str>,
     pub(super) included: &'b BTreeSet<&'a str>,
     pub(super) dead: &'b BTreeSet<&'a str>,
     pub(super) possible: &'b BTreeMap<&'a str, &'a BTreeSet<String>>,
+    pub(super) item_macros: &'b BTreeMap<&'a str, &'a BTreeMap<String, String>>,
 }
 
 pub(super) fn map<'a>(
@@ -183,6 +185,7 @@ pub(super) fn map<'a>(
         included,
         dead,
         possible,
+        item_macros,
     } = *routes;
     let files: BTreeMap<_, _> = files.collect();
     let mut owners: BTreeMap<&str, Modes> = BTreeMap::new();
@@ -309,13 +312,34 @@ pub(super) fn map<'a>(
         {
             // A dead source holds no live macro, and a pathless macro route
             // names no `#[path]` target.
-            let reachable = !dead_source
-                && declaration.external.path.is_none()
+            let pathless = !dead_source && declaration.external.path.is_none();
+            let reachable = pathless
                 && possible
                     .get(source)
                     .is_some_and(|labels| labels.contains(&declaration.label));
+            // An item macro of the declaration's module, or of a module
+            // that encloses it, can expand to a pathless declaration of the
+            // same file.
+            let module = format!("{}/", declaration.external.name);
+            let item_macro = declaration
+                .label
+                .strip_suffix(&module)
+                .filter(|_| pathless)
+                .and_then(|inline| {
+                    item_macros
+                        .get(source)?
+                        .iter()
+                        .find(|(holder, _)| inline.starts_with(holder.as_str()))
+                });
             for target in inactive_target(&files, source, declaration, mode) {
                 if edges.contains_key(target) || included.contains(target) || reachable {
+                    continue;
+                }
+                if let Some((_, name)) = item_macro {
+                    failures.push(format!(
+                        "{source}:{}: opaque {name} can hide a module declaration",
+                        declaration.place
+                    ));
                     continue;
                 }
                 let has_path = declaration.external.path.is_some();

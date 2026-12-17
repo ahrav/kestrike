@@ -371,6 +371,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
             includes: Vec::new(),
             include_modules: Vec::new(),
             possible_modules: BTreeSet::new(),
+            item_macros: BTreeMap::new(),
             macros: BTreeSet::new(),
             guarded: Vec::new(),
         },
@@ -2194,12 +2195,33 @@ impl<'ast> Visit<'ast> for Index {
                 }
             }
         }
+        if self.scopes.is_empty() && item.ident.is_none() && !included {
+            let path = path_names(&item.mac.path).join("::");
+            self.file
+                .item_macros
+                .entry(self.inline_name())
+                .or_insert(path);
+        }
         self.macro_tokens(
             &item.mac,
             item.ident.is_none(),
             item.ident.as_ref(),
             included,
         );
+    }
+
+    /// In the crate root, an `extern crate` item that renames a crate to
+    /// `core` or `std` rebinds the first segment of a rooted library path.
+    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
+        if let Some((_, alias)) = &item.rename
+            && (alias.unraw() == "core" || alias.unraw() == "std")
+        {
+            self.error(
+                alias.span(),
+                format!("extern crate renames a crate to {}", alias.unraw()),
+            );
+        }
+        visit::visit_item_extern_crate(self, item);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
