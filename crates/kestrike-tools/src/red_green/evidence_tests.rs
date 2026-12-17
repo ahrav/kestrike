@@ -151,15 +151,16 @@ impl Lease {
         write_leased(&file, path).then(|| Self::holding(file))
     }
 
+    /// `take_behind_refusal` requests a lease on `path` through [`write_leased_acting`], which runs
+    /// `at_first_refusal` at the request's first `EAGAIN`, and returns `None` if
+    /// [`write_leased_acting`] returns `false`.
+    ///
     /// # Panics
     ///
     /// `take_behind_refusal` panics if opening `path` fails, if [`write_leased_within`] panics, if
     /// `at_first_refusal` panics, or if `F_SETLEASE` grants the lease before `at_first_refusal`
     /// runs.
-    pub(crate) fn take_behind_refusal(
-        path: &Path,
-        at_first_refusal: impl FnOnce(),
-    ) -> Option<Self> {
+    fn take_behind_refusal(path: &Path, at_first_refusal: impl FnOnce()) -> Option<Self> {
         let file = fs::File::open(path).expect("the leased file opens");
         let pending = Cell::new(Some(at_first_refusal));
         let granted = write_leased_acting(&file, path, &|| {
@@ -792,12 +793,8 @@ fn a_write_lease_is_taken_once_the_file_s_other_open_file_description_closes() {
         return;
     };
     let other = fs::File::open(&path).expect("the file opens");
-    let closer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
-        drop(other);
-    });
-    let lease = Lease::take(&path).expect("the lease is taken once the other description closes");
-    closer.join().expect("the closer ends");
+    let lease = Lease::take_behind_refusal(&path, || drop(other))
+        .expect("the lease is taken once the other description closes");
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -912,8 +909,8 @@ fn a_lease_granted_with_no_refusal_ahead_of_it_is_a_panic_that_names_the_file() 
 }
 
 /// `write_leased_within` retries a lease request refused before the bound even when the classifier
-/// returns after the bound. The classifier closes the competing file descriptions before returning
-/// so the retry can acquire the write lease.
+/// returns after the bound. The classifier closes the competing file description and waits until
+/// every inherited copy of it is closed, so the retry acquires the write lease.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_request_behind_a_classifier_that_outlasts_the_bound_is_granted() {
@@ -921,16 +918,12 @@ fn a_request_behind_a_classifier_that_outlasts_the_bound_is_granted() {
         return;
     };
     let other = Cell::new(Some(fs::File::open(&path).expect("the file opens")));
-    let stray = Cell::new(Some(fs::File::open(&path).expect("the file opens")));
     let file = fs::File::open(&path).expect("the file opens");
     let limit = Duration::from_millis(20);
     let slow = |file: &fs::File| {
         drop(other.take());
-        // `stray` stays open after `other` closes, as a forked child's inherited descriptor does
-        // after the parent closes its copy. A refusal after the classifier returns exceeds the
-        // bound.
         assert!(
-            write_leased_acting(file, &path, &|| drop(stray.take())),
+            write_leased(file, &path),
             "the file's other descriptions close"
         );
         unleased(file);

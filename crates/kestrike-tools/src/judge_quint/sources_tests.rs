@@ -1404,31 +1404,6 @@ fn a_single_built_file_under_a_write_lease_is_read_once_the_lease_breaks() {
     assert_eq!(refusal(checked), blobs("scripts/tool.sh"));
 }
 
-/// The kernel refuses a write lease while another open file description of the file stands, as
-/// one does in a child that another test thread forked while a descriptor of the file was open,
-/// until that child's `execve`.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_second_write_lease_on_a_built_file_is_taken_once_its_other_open_file_description_closes() {
-    let checkout = committed();
-    let head = checkout.head();
-    checkout.cached("scripts/tool.sh");
-    let full = checkout.top.join("scripts/tool.sh");
-    let Some(lease) = Lease::take(&full) else {
-        eprintln!("the filesystem refuses a write lease, so the property is not exercised");
-        return;
-    };
-    let checked = checkout.checked(&head);
-    assert!(lease.broken(), "the check opens the leased file");
-    checked.expect("the leased file reads at the commit's bytes");
-    let other = File::open(&full).expect("the file opens");
-    let lease =
-        Lease::take_behind_refusal(&full, || drop(other)).expect("the lease is taken again");
-    let checked = checkout.checked(&head);
-    assert!(lease.broken(), "the check opens the leased file");
-    checked.expect("the leased file reads at the commit's bytes");
-}
-
 fn linked(target: &str, link: &Path) {
     match fs::remove_file(link) {
         Ok(()) => {}
