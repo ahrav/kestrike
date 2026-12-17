@@ -617,6 +617,35 @@ fn libtest_lane_is_false_for_a_target_among_its_crate_s_custom_harnesses() {
 }
 
 #[test]
+fn a_lane_s_target_and_a_hyphenated_custom_harness_match_by_the_executable_key() {
+    let top = Top::new();
+    let tables = "[[test]]\nname = \"pro-be\"\nharness = false\n\n[[test]]\nname = \"plain\"\n";
+    top.write(
+        "composed",
+        format!("[package]\nname = \"composed\"\n\n{tables}").as_bytes(),
+    );
+    let libtest = |target: &str| {
+        let lane = format!(r#"{{"crate": "composed", "target": "{target}"}}"#);
+        let lane = json::parse(&lane).expect("the lane is JSON");
+        libtest_lane(top.path(), &lane).expect("the manifest reads")
+    };
+    for (target, expected) in [
+        ("pro-be", false),
+        ("pro_be", false),
+        ("plain", true),
+        ("probe", true),
+        ("pro", true),
+    ] {
+        assert_eq!(libtest(target), expected, "{target}");
+    }
+    let custom = custom_harnesses(top.path(), &Text::from("composed")).expect("the manifest reads");
+    assert_eq!(
+        custom.into_iter().collect::<Vec<Text>>(),
+        [Text::from("pro-be")]
+    );
+}
+
+#[test]
 fn test_outputs_gives_each_case_the_lines_its_start_and_outcome_frame() {
     assert_eq!(compared("test_outputs"), 114 - 6);
     let framed = row(

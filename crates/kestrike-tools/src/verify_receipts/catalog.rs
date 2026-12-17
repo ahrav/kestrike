@@ -25,7 +25,7 @@ use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::{Reader, Start, live_text};
 use crate::json::{Integer, Object, Text, Value};
-use crate::selector::{self, custom_harnesses, selection_of};
+use crate::selector::{self, custom_harnesses, runs_custom_harness, selection_of};
 use crate::text::text;
 use crate::{python, tla_check};
 
@@ -242,7 +242,7 @@ pub(super) struct Catalog<'a> {
     texts: HashMap<Item, String>,
     tests: HashMap<Item, bool>,
     rooted: HashMap<(String, String), Rooting>,
-    harnesses: HashMap<String, BTreeSet<String>>,
+    harnesses: HashMap<String, BTreeSet<Text>>,
     cases: HashMap<(String, Origin, Builds), Result<Vec<String>, String>>,
     /// The package the `kani` checker's declaration names, read once.
     package: Option<Option<Text>>,
@@ -590,11 +590,10 @@ impl<'a> Catalog<'a> {
                     }
                     selector::Error::Fault(sentence) => Fault::new("RuntimeError", sentence),
                 })?;
-            let keys = found.iter().filter_map(|name| name.to_str());
-            let keys = keys.map(|name| name.replace('-', "_")).collect();
-            self.harnesses.insert(krate.to_owned(), keys);
+            self.harnesses.insert(krate.to_owned(), found);
         }
-        Ok(self.harnesses[krate].contains(target))
+        let custom = &self.harnesses[krate];
+        Ok(runs_custom_harness(custom, &Text::from(target)))
     }
 
     /// `case_problem` returns why `test` names no case of the target of `krate` whose root

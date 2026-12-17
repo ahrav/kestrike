@@ -19,7 +19,9 @@ use crate::paths::tests::Scratch;
 use crate::rust_text::{Lexeme, lexemes};
 use crate::selector::command::load_declared;
 use crate::selector::other_crate_tests::{TOOL_TEST, WORD_CHECK, checkout_with_tools_lists};
-use crate::selector::{custom_harnesses, judge_ordinary, parse_listing, serve};
+use crate::selector::{
+    custom_harnesses, judge_ordinary, parse_listing, runs_custom_harness, serve,
+};
 use crate::text::Text;
 
 const ARCHES: [&str; 2] = ["x86_64", "aarch64"];
@@ -764,7 +766,7 @@ fn libtest_roots(declared: &Value) -> Vec<Root> {
         };
         for (target, _) in required.iter() {
             let target = target.to_str().expect("UTF-8").to_owned();
-            if custom.contains(&Text::from(target.as_str())) {
+            if runs_custom_harness(&custom, &Text::from(target.as_str())) {
                 continue;
             }
             let root = if target == krate.replace('-', "_") || trees.contains(&target) {

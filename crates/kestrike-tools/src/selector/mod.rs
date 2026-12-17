@@ -68,7 +68,7 @@ pub use report::{
 pub use rows::{
     FLEET_CYCLE_RECONCILERS, FLEET_CYCLE_ROUNDS, FLEET_CYCLE_ZONES, FLEET_JUDGES,
     FLEET_LINK_ROUNDS, custom_harnesses, judge_fleet_cycle_set, judge_fleet_cycles, judge_rows,
-    libtest_lane, test_outputs,
+    libtest_lane, runs_custom_harness, test_outputs,
 };
 pub(crate) use summaries::STARTED;
 pub use summaries::{

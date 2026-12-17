@@ -603,6 +603,13 @@ fn harnessed(manifest: &str) -> Result<BTreeSet<Text>, String> {
     Ok(found)
 }
 
+pub fn runs_custom_harness(custom: &BTreeSet<Text>, target: &Text) -> bool {
+    let (hyphen, underscore) = (Text::from("-"), Text::from("_"));
+    let key = |name: &Text| name.replace(&hyphen, &underscore);
+    let wanted = key(target);
+    custom.iter().any(|name| key(name) == wanted)
+}
+
 /// `libtest_lane` tells whether the target of the qualified lane `declared` runs libtest's harness.
 /// With one test thread and capture disabled, libtest prints `test NAME ... ` before each case. The
 /// function returns `false` for a `target` among the [`custom_harnesses`] of the lane's `crate` and
@@ -622,7 +629,7 @@ pub fn libtest_lane(top: &Path, declared: &Value) -> Result<bool, Error> {
     };
     let custom = custom_harnesses(top, krate)?;
     match target {
-        Value::String(target) => Ok(!custom.contains(target)),
+        Value::String(target) => Ok(!runs_custom_harness(&custom, target)),
         Value::Array(_) | Value::Object(_) => Err(unreadable("`target` of the lane", Some(target))),
         _ => Ok(true),
     }

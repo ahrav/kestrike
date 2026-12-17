@@ -192,6 +192,30 @@ fn a_required_target_is_skipped_for_a_test_table_with_harness_false_and_for_no_l
 }
 
 #[test]
+fn a_hyphenated_custom_harness_is_skipped_under_either_spelling_of_its_target() {
+    let manifest = "[package]\nname = \"demo\"\n\n[[test]]\nname = \"pro-be\"\n\
+                    path = \"tests/pro_be.rs\"\nharness = false\n";
+    let targets = |spelled: &str, manifest: &str| {
+        let declared = DECLARED.replace("\"bench\": {", &format!("\"{spelled}\": {{"));
+        assert_ne!(declared, DECLARED);
+        let inventory = json::parse(&declared).unwrap();
+        let checkout = planted_with("listings-hyphenated", manifest, LIBRARY);
+        written(
+            &checkout.0,
+            &[("crates/demo/tests/pro_be.rs", "fn main() {}\n")],
+        );
+        let roots = libtest_roots(&checkout.0, &inventory).unwrap();
+        let named = roots.into_iter();
+        named.map(|(_, target, _)| target).collect::<Vec<String>>()
+    };
+    for spelled in ["pro_be", "pro-be"] {
+        assert_eq!(targets(spelled, manifest), ["demo", "service"], "{spelled}");
+    }
+    let libtest = manifest.replace("harness = false\n", "");
+    assert_eq!(targets("pro_be", &libtest), ["demo", "pro_be", "service"]);
+}
+
+#[test]
 fn a_declaration_the_sources_contradict_is_refused_by_the_listing_they_compile() {
     let committed = json::parse(&fs::read_to_string(top().join(INVENTORY)).unwrap()).unwrap();
     let registry = registry(at(&committed, &["baseline"]));
