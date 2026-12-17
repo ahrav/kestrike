@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::cell::binding::{self, OwnerLock, Records};
+use super::super::cell::commands::{own_euid, within};
 use super::super::cell::ops::{Class, Op, Outcome, STAGED_LIMIT, TRIES, budget, key_bytes};
 use super::super::cell::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::super::cell::phases::Plan;
@@ -30,10 +31,12 @@ pub(super) const TAPE: &str =
 pub(super) const FIRST_US: u64 = 5_000_000;
 pub(super) const STEP_US: u64 = 250;
 
-/// A state directory of the calling case alone, in a root of the case's own. The root is a directory that this value makes under a base that `cell_form::scratch_checked` takes: only root and the cases' own user can rename an entry on the way to such a base, so under it the root's name stays the root's and the root never moves. The state directory is the root's one child at first: a case that renames the state directory away vacates a name inside that root, which no other user can take, and the drop removes the root, by the root's name, with what stands in it. Both directories are set to mode 0700 behind their making, whatever a base that hands its group down adds to it.
+/// A state directory of the calling case alone, in a root of the case's own. The root is a directory that this value makes under a base that `cell_form::scratch_checked` takes: only root and the cases' own user can rename an entry on the way to such a base. The fixture holds the root by a descriptor it opens on it, following no link, and takes the root only where its owner, read through that descriptor, is the user the check trusts: mode 0700 admits whoever owns the root, and the owner of an entry can rename it in a sticky parent, so a root that a file system hands to another account is that account's to enter and to move. Under a base the check takes, a root that the trusted user owns keeps its name and never moves. The state directory is the root's one child at first, made through the root's descriptor: a case that renames the state directory away vacates a name inside that root, which no other user can take. Both directories are set to mode 0700 behind their making, each through a descriptor on it and neither by its name, whatever a base that hands its group down adds to it. The drop removes what stands in the root, through the root's descriptor, and then the root at its name where that name still holds the directory behind the descriptor.
 pub(super) struct Dir {
     root: PathBuf,
     dir: PathBuf,
+    /// The descriptor on the root, opened as a directory with no following of a link.
+    held: std::fs::File,
 }
 
 impl Dir {
@@ -45,19 +48,76 @@ impl Dir {
         })
     }
 
-    /// A state directory in a root made under `base`, or the entry at which `cell_form::scratch_checked` refuses `base`, with nothing made under it. A root whose state directory cannot be made is removed again by the drop.
+    /// A state directory in a root made under `base` and trusted to the calling thread's effective user, the user that `cell_form::scratch_checked` trusts on the way to `base`: [`rooted_for`](Self::rooted_for) with that user.
     fn rooted(base: &Path) -> Result<Self, PathBuf> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        let private = || std::fs::Permissions::from_mode(0o700);
+        Self::rooted_for(base, own_euid())
+    }
+
+    /// A state directory in a root made under `base`, or the path that `cell_form::scratch_checked` refuses `base` with, with nothing made under it, or the path of a root that is not `owner`'s. `owner` is the user the root is trusted to, taken as `scratch::checked` takes its user, so a case hands another user than its own.
+    ///
+    /// The root is made by one exclusive `mkdir` and opened as a directory with no following of a link, and its owner and its mode are read through that descriptor and by no name. A root that cannot be opened so, whose owner is not `owner`, or that does not read mode 0700 behind the fixture's setting of it through the descriptor is refused with the root's path: the fixture removes the root where its name still holds the directory it opened, which is empty and its own making, and leaves every other entry as it stands. A root whose state directory cannot be made is removed again by the drop.
+    fn rooted_for(base: &Path, owner: u32) -> Result<Self, PathBuf> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        // Whether the directory behind `held` is `owner`'s and reads mode 0700 once it is set through `held`.
+        let private = |held: &std::fs::File| -> std::io::Result<bool> {
+            if held.metadata()?.uid() != owner {
+                return Ok(false);
+            }
+            held.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+            Ok(held.metadata()?.mode() & 0o7777 == 0o700)
+        };
         let base = cell_form::scratch_checked(base)?;
         let root = crate::scratch::own_dir(&base, "io2", 0o700);
+        let Ok(held) = Self::directory(&root) else {
+            return Err(root);
+        };
+        if !private(&held).unwrap_or(false) {
+            let _ = Self::unmade(&root, &held);
+            return Err(root);
+        }
         let dir = root.join("state");
-        let own = Self { root, dir };
-        std::fs::set_permissions(&own.root, private()).expect("the root's mode");
-        let made = std::fs::DirBuilder::new().mode(0o700).create(&own.dir);
+        let own = Self { root, dir, held };
+        let inside = within(&own.held).join("state");
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&inside);
         made.expect("the state directory in the case's root");
-        std::fs::set_permissions(&own.dir, private()).expect("the state directory's mode");
+        let state = Self::directory(&inside).expect("the state directory, opened in its root");
+        let kept = private(&state).expect("the state directory's owner and mode");
+        assert!(
+            kept,
+            "the state directory is the root's owner's, of mode 0700"
+        );
         Ok(own)
+    }
+
+    /// Opens `path` as a directory, following no link at its last name.
+    fn directory(path: &Path) -> std::io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).custom_flags(flags).open(path)
+    }
+
+    /// Removes the empty directory at the name `root` where that name still holds the directory behind `held`, by their device and inode numbers. An entry that took the name is another's making and stays, with an error.
+    fn unmade(root: &Path, held: &std::fs::File) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let (named, own) = (std::fs::symlink_metadata(root)?, held.metadata()?);
+        if (named.dev(), named.ino()) != (own.dev(), own.ino()) {
+            let another = "the root's name holds another entry, which stays";
+            return Err(std::io::Error::other(another));
+        }
+        std::fs::remove_dir(root)
+    }
+
+    /// Removes what the fixture made and what the case left in it: each entry of the root, through the root's descriptor, and then the root itself by [`unmade`](Self::unmade).
+    fn removed(&self) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(within(&self.held))? {
+            let entry = entry?;
+            match entry.file_type()?.is_dir() {
+                true => std::fs::remove_dir_all(entry.path())?,
+                false => std::fs::remove_file(entry.path())?,
+            }
+        }
+        Self::unmade(&self.root, &self.held)
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -67,7 +127,7 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        let removed = std::fs::remove_dir_all(&self.root);
+        let removed = self.removed();
         if !std::thread::panicking() {
             removed.unwrap();
         }
@@ -148,6 +208,7 @@ impl<'a> Rig<'a> for Hooked<'a, '_> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        STEPS.set(STEPS.get() + 1);
         self.sim.step(volume, out);
         if self.now.get() >= self.at_us
             && let Some(hook) = self.hook.take()
@@ -844,6 +905,8 @@ fn a_tenure_cut_at_the_reading_behind_the_encoding_poll_states_the_encode_s_time
 thread_local! {
     /// What the storage's capture slot read in the one step a case's hook ran in: `Ok` under a pass in flight and the slot's refusal otherwise. `None` where the hook ran in no step.
     static SLOT: Cell<Option<Result<(), CaptureError>>> = const { Cell::new(None) };
+    /// The count of the steps that the hooked rigs of the calling case have taken.
+    static STEPS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A cut at the clock's reading behind the storage's start of the pass leaves no pass in flight for the tenure's stop. The clock gives no reading there, so the pass's start returns the cut with the pass started, and the tenure ends that pass ahead of the cut's handing on: the rig's first step behind the cut, which stands ahead of the stop and its teardown of the driver, reads the storage's capture slot idle. The clock is asked for no reading behind the cut. The tenure is cut with `clock` and stopped, and leaves no span and no unit.
@@ -888,6 +951,44 @@ fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_t
         (steady.word.as_str(), steady.begin_us),
         ("steady", opened_us)
     );
+}
+
+/// A pass whose end finds the capture mutex busy is left after one step behind the cut, and the cut is handed on. The rig holds the capture mutex for good from a step inside the capture `steady`, behind the pass's start, so the pass stays at the turn it stood at. The clock then gives no reading, which cuts the span: the tenure cuts its pass off, which puts the pass at its end's turn, and steps the owner's loop. That step's try at the pass's end finds the mutex busy, as every later step's would, so the tenure takes one step of the rig behind the cut and no second, where the rig's patience allows 2^20 of them. The tenure is cut with `clock` and stopped, and its pass is not intact. The same tenure with the mutex free ends its pass at that one step.
+#[test]
+fn a_pass_whose_end_finds_the_capture_busy_is_left_after_one_step_behind_the_cut() {
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let opened_us = phases(played(&plan, &Dir::new()).0.samples.text())[1].begin_us;
+    let hold: fn(&Storage<TestPlatform>) = |storage| {
+        std::mem::forget(storage.pool().capture_membership_lock().unwrap());
+    };
+    let free: fn(&Storage<TestPlatform>) = |_| {};
+    // The hook runs in a step a few readings behind the pass's start, and the clock gives no reading a few readings behind that step.
+    let (held_us, cut_us) = (opened_us + 4 * STEP_US, opened_us + 12 * STEP_US);
+    for (hook, word) in [(hold, "held"), (free, "free")] {
+        let (dir, now, at_cut) = (Dir::new(), Cell::new(FIRST_US), Cell::new(None));
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Hooked {
+            sim: Sim::shaped(&arena, &plan.shape),
+            now: &now,
+            at_us: held_us,
+            hook: Some(hook),
+            close_us: None,
+        };
+        let ran = captured(&mut rig, dir.path(), &plan, &tape, || {
+            if now.get() >= cut_us {
+                at_cut.set(at_cut.get().or(Some(STEPS.get())));
+                return None;
+            }
+            now.set(now.get() + STEP_US);
+            Some(now.get())
+        });
+        assert!(rig.hook.is_none(), "premise: the hook ran: {word}");
+        let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+        assert_eq!(cut, Some("clock"), "the cut is handed on: {word}");
+        let at_cut = at_cut.get().expect("premise: the clock cut the span");
+        assert_eq!(STEPS.get() - at_cut, 1, "the steps behind the cut: {word}");
+        assert_eq!((ran.intact, rig.sim.stops), (false, 2), "{word}");
+    }
 }
 
 /// An open that the rig refuses cuts the tenure with the open's refusal and keeps the open's record. A stop that fails behind a cut span is named behind that cut, and a stop that fails behind spans that ran whole is the tenure's cut, over an intact pass and a whole samples file.
@@ -1997,6 +2098,80 @@ fn a_base_that_another_user_can_write_is_refused_with_no_root_made_under_it() {
     let root = taken.path().parent().expect("a root");
     assert_eq!(root.parent(), Some(private.as_path()), "the root's place");
     assert_eq!(listed(&private), 1);
+}
+
+/// The user that owns the state directory of `own`: the cases' own, which the fixture trusted when it made that directory.
+fn owner_of(own: &Dir) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(own.path()).unwrap().uid()
+}
+
+/// A root whose owner is another user than the one the fixture is told to trust is refused at the root's path, with nothing of the fixture's left under the base. The fixture reads the owner through the descriptor it opened on the root it made: told to trust another user than the cases' own, it finds its root owned by a user it does not trust, as it finds a root that a file system handed to another account, and removes that root, which is empty and its own making. A fixture that read no owner would take the root.
+#[test]
+fn a_root_that_another_user_than_the_trusted_one_owns_is_refused_with_nothing_left_under_the_base()
+{
+    let own = Dir::new();
+    let private = moded(&own, "private", 0o700);
+    let listed = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+    let user = owner_of(&own);
+    for other in [user ^ 1, user.wrapping_add(1000), u32::MAX - user] {
+        assert_ne!(other, user, "premise: another user");
+        let Some(refused) = Dir::rooted_for(&private, other).err() else {
+            panic!("a root of user {user} is taken for user {other}");
+        };
+        assert_eq!(refused.parent(), Some(private.as_path()), "at the root");
+        assert_eq!(listed(&private), 0, "{other}: nothing is left");
+    }
+}
+
+/// The cases' own user passes: a fixture told to trust the user that owns the cases' directories takes the root it makes. The descriptor it holds is on the directory at the root's name, both directories are that user's and of mode 0700, and the drop leaves nothing under the base.
+#[test]
+fn a_root_that_the_trusted_user_owns_is_taken_and_held_by_its_descriptor() {
+    use std::os::unix::fs::MetadataExt;
+    let own = Dir::new();
+    let private = moded(&own, "private", 0o700);
+    let user = owner_of(&own);
+    let Ok(taken) = Dir::rooted_for(&private, user) else {
+        panic!("the cases' own user is trusted");
+    };
+    let root = taken.path().parent().expect("a root").to_owned();
+    assert_eq!(root.parent(), Some(private.as_path()), "the root's place");
+    let (named, held) = (
+        std::fs::symlink_metadata(&root).unwrap(),
+        taken.held.metadata().unwrap(),
+    );
+    assert_eq!((named.dev(), named.ino()), (held.dev(), held.ino()));
+    for made in [root.as_path(), taken.path()] {
+        let meta = std::fs::symlink_metadata(made).unwrap();
+        assert!(meta.is_dir() && meta.uid() == user, "{made:?}");
+        assert_eq!(meta.mode() & 0o7777, 0o700, "{made:?}");
+    }
+    drop(taken);
+    assert_eq!(std::fs::read_dir(&private).unwrap().count(), 0);
+}
+
+/// The fixture removes only what stands in the root it made and that root itself. With the root moved aside and another directory at its name, the removal empties the root through its descriptor, wherever it stands by then, and leaves the directory at the name with what it holds, with an error: an entry that took the root's name is not the fixture's making.
+#[test]
+fn the_fixture_removes_no_entry_that_took_its_root_s_name() {
+    let own = Dir::new();
+    let private = moded(&own, "private", 0o700);
+    let Ok(taken) = Dir::rooted(&private) else {
+        panic!("a private base is taken");
+    };
+    let root = taken.path().parent().expect("a root").to_owned();
+    let aside = private.join("aside");
+    std::fs::write(taken.path().join("left"), "the case's\n").unwrap();
+    std::fs::rename(&root, &aside).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("kept"), "another's\n").unwrap();
+    assert!(taken.removed().is_err(), "the name holds another entry");
+    let kept = std::fs::read_to_string(root.join("kept")).unwrap();
+    assert_eq!(kept, "another's\n", "the entry at the root's name");
+    let emptied = std::fs::read_dir(&aside).unwrap().count();
+    assert_eq!(emptied, 0, "the root, emptied where it stands");
+    // The root goes back to its name, so the drop finds what it made there.
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::rename(&aside, &root).unwrap();
 }
 
 /// The root and the state directory hold mode 0700 and no bit more under a base that hands its group down, where a directory is made with the set-group-ID bit of the one it is made in.

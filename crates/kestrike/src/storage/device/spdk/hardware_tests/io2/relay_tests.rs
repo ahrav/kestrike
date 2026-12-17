@@ -288,6 +288,36 @@ fn a_repeated_id_refuses_the_file_for_both_arms_also_on_a_row_that_neither_arm_k
     assert_eq!(copies(&filed(&unique)), Ok(plain), "ids that differ");
 }
 
+/// The other side of the judge's two refusals over a whole file: the fault on a row that one arm takes. Each of the case's eight rows is one arm's own: a file that lacks it gives that arm a copy that lacks it and the other arm the copy it had. With the retired member `target` on that row, where the row stands, and with the row's `id` repeated on a row at the file's end, the file is refused for both arms, by the split's words with the faulty row's place, through the pair and through each arm's copy: for the arm that takes the row and for the other arm, whose copy holds nothing of it. A split that refused the file only for the arm whose copy the row stands in would hand the other judge run a copy of a file the judge refuses whole.
+#[test]
+fn a_retired_member_and_a_repeated_id_on_a_row_that_one_arm_takes_refuse_the_file_for_both_arms() {
+    let eight = eight();
+    let plain = copies(&filed(&eight)).expect("premise: the eight rows");
+    for (at, row) in eight.iter().enumerate() {
+        let id = row["id"].as_str().expect("premise: an id");
+        let mut lacking = eight.clone();
+        lacking.remove(at);
+        let lacking = copies(&filed(&lacking)).expect("premise: seven rows");
+        let taken = (lacking.none != plain.none, lacking.capture != plain.capture);
+        let none_s = at < NONE.len();
+        assert_eq!(taken, (none_s, !none_s), "premise: {id} is one arm's row");
+        let mut retired = eight.clone();
+        retired[at]["target"] = json!(id);
+        let mut repeated = eight.clone();
+        repeated.push(json!({"id": id, "value": 2}));
+        for (rows, refusal) in [
+            (retired, format!("{RETIRED}: targets[{at}]")),
+            (repeated, format!("{REPEATED}: targets[{}]", eight.len())),
+        ] {
+            let file = filed(&rows);
+            assert_eq!(copies(&file), Err(refusal.clone()), "{id}");
+            for arm in [Copied::None, Copied::Capture] {
+                assert_eq!(copy_of(&file, arm), Err(refusal.clone()), "{id}: {arm:?}");
+            }
+        }
+    }
+}
+
 /// A number of a targets file stands in a copy as the file spelled it, and no number or key of a row refuses a file the judge's grammar takes. A value of more digits than a binary float holds and an integer past the floats' exact range stand in the arm "none"'s copy digit for digit. A decimal past every float's range, in a capture row and in a row that neither arm measures, and a member under a key that a JSON library keeps for its own raw values, refuse nothing: the capture row stands in its copy with both, and the arm "none"'s copy is the same bytes with those rows in the file and without them.
 #[test]
 fn the_targets_copies_keep_each_number_as_the_file_spelled_it() {
