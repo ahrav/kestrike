@@ -137,7 +137,7 @@ fn a_whole_run_reads_ok_with_its_restart_open_and_its_two_figures() {
     assert_eq!(members, six);
 }
 
-/// The record counts relayed lines, so `hit-throughput` alone satisfies the `none` arm's contribution to `ok`.
+/// `ok` reads the two flags of the record's arms and no target id: the arm "none" of this record relayed one of its five rows, `hit-throughput`, beside its two recovery lines, and `ok` reads true. The case pins that limit, so a check that each arm relayed every row it owes has to change it.
 #[test]
 fn a_run_whose_arm_none_relayed_one_of_its_five_rows_reads_ok() {
     let run = Run::new(None);

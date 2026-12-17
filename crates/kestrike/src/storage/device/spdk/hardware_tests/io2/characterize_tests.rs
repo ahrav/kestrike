@@ -7,19 +7,21 @@ use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 
-use super::super::cell::binding::{BOOT, Host, INSTANCE, OwnerLock};
+use super::super::cell::binding::{
+    BOOT, Check, Host, INSTANCE, OwnerLock, Record, Recorded, Resolved, controller_of,
+};
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
-use super::super::cell::measure::clock_us;
+use super::super::cell::measure::{Reads, clock_us};
 use super::super::cell::record::{Binding, Ended};
 use super::super::cell::state;
 use super::super::cell::tools::{Hashed, Pinned, Tools, sha256_of};
 use super::admission::admitted;
 use super::characterize::{
     Collected, FIO_BYTES, JOB, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums, class_admitted,
-    executable_sha256, fio_of, held_admitted, limit_admitted, node_of, printed, unbound,
-    under_targets, volume_admitted,
+    executable_sha256, fio_of, fio_placed, held_admitted, limit_admitted, node_of, printed,
+    unbound, under_targets, volume_admitted,
 };
-use super::measure::CAPTURE_SAMPLES;
+use super::measure::{CAPTURE_SAMPLES, reserved_input};
 use super::measure_tests::{inputs, quoted};
 use super::relay::{CAPTURED, NONE};
 use super::tenure_tests::Dir;
@@ -1057,7 +1059,7 @@ fn a_run_under_its_owner_lock_refuses_a_state_name_that_leads_elsewhere() {
         let parked = aside.path().join("parked");
         let (here, there) = (quoted(state.path()), quoted(&parked));
         let script = std::fs::read_to_string(&inputs.top).unwrap();
-        let swap = format!(" mv -T {here} {there} && mkdir {here};{arm}");
+        let swap = format!(" {{ mv -T {here} {there} && mkdir {here}; }} || exit 9;{arm}");
         let swapping = script.replacen(arm, &swap, 1);
         assert_ne!(swapping, script, "{arm}");
         std::fs::write(&inputs.top, swapping).unwrap();
@@ -1592,7 +1594,7 @@ fn a_collection_that_held_is_ended_by_a_reading_at_the_limit_and_states_the_load
     assert_eq!(inside.record["load_end"], "0.70 0.80 0.90");
 }
 
-/// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable, the limit's floor, the sums, the second read of the workload and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the cell's probe, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
+/// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable, the limit's floor, the sums, the second read of the workload and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory, the cell's probe, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
 #[test]
 fn the_admission_holds_each_refusal_once_and_in_its_order() {
     let source = include_str!("characterize.rs");
@@ -1620,6 +1622,8 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "OwnerLock::acquire(&inputs.state)",
         "identity(&lock) != guard.identity()",
         "held_admitted(&binding::held_state(&lock), 0)?;",
+        "reserved_input(var, &held_inputs).or_else(|| colliding_input(var, &held_inputs));",
+        "fio_placed(&held_inputs.state, &fio)?;",
         "device(&inputs.base(), &binder, &lock)",
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
         "node_of(&binder, (&device.serial, &device.namespace))?;",
@@ -1641,4 +1645,138 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
     ] {
         assert_eq!(driver.matches(held).count(), 1, "{held}");
     }
+}
+
+/// fio's program stands clear of the capture samples' names in the state directory by every form of its path: a path below such a name and a link that leads to one are refused by fio's variable, against the state path and against the form the driver gives the directory its lock holds, and a path outside the state directory is taken by both.
+#[test]
+fn fio_s_program_below_a_capture_samples_name_or_behind_a_link_to_one_is_refused() {
+    let (state, aside) = (Dir::new(), Dir::new());
+    let executable = |path: &Path| {
+        std::fs::write(path, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let below = state.path().join(CAPTURE_SAMPLES);
+    std::fs::create_dir(&below).unwrap();
+    let (fio, link, clear) = (
+        below.join("fio"),
+        aside.path().join("link"),
+        aside.path().join("fio"),
+    );
+    executable(&fio);
+    executable(&clear);
+    std::os::unix::fs::symlink(&fio, &link).unwrap();
+    let held = state.path().join(".");
+    let refused = Err("KESTRIKE_CELL_FIO".to_owned());
+    for dir in [state.path(), &held] {
+        assert_eq!(fio_placed(dir, &fio), refused, "below the name");
+        assert_eq!(fio_placed(dir, &link), refused, "a link to it");
+        assert_eq!(fio_placed(dir, &clear), Ok(()), "outside");
+    }
+}
+
+/// The shared inputs of a characterization are held off the capture samples' names by their own variables, against the state path and against the form the driver gives the directory its lock holds: the workload at the name and the tools' top word at the staging name are each refused by the variable that names them, and inputs outside the state directory by none.
+#[test]
+fn a_shared_input_at_a_capture_samples_name_is_refused_by_its_own_variable() {
+    let (state, aside) = (Dir::new(), Dir::new());
+    let free = Inputs {
+        state: state.path().to_owned(),
+        ..characterizing(aside.path())
+    };
+    let at_name = Inputs {
+        workload: state.path().join(CAPTURE_SAMPLES),
+        ..free.clone()
+    };
+    let at_staging = Inputs {
+        top: state.path().join(format!("{CAPTURE_SAMPLES}.tmp")),
+        ..free.clone()
+    };
+    let unset = |_: &str| None;
+    let held = |inputs: &Inputs| Inputs {
+        state: state.path().join("."),
+        ..inputs.clone()
+    };
+    for (inputs, name) in [
+        (&free, None),
+        (&at_name, Some("KESTRIKE_CELL_WORKLOAD")),
+        (&at_staging, Some("KESTRIKE_CELL_TOP")),
+    ] {
+        assert_eq!(reserved_input(&unset, inputs), name);
+        assert_eq!(reserved_input(&unset, &held(inputs)), name, "held");
+    }
+}
+
+/// A host's view that resolves every serial to the cell's sample controller, whose namespace is `nvme1n1`.
+struct Shown(Host);
+
+impl Reads for Shown {
+    fn host(&self) -> &Host {
+        &self.0
+    }
+
+    fn held(&self, _: &OwnerLock, _: (&str, &str)) -> Result<Option<(Recorded, bool)>, String> {
+        Ok(None)
+    }
+
+    fn resolved(&self, _: &str) -> Result<Resolved, String> {
+        let (recorded, _) = Record::sample().standing(Check::Current)?;
+        Ok(controller_of(&recorded, (1, 1 << 40)))
+    }
+}
+
+/// A regular file at the node's name is refused where the host shows everything else of the volume: the serial resolves to a controller of the node's name, and the kernel's attribute under that name states a device number. Without the node's own check that number would be returned. A node of the probed volume and a block device of another number need a block device at the name, which no case of a user without root can make, so no case holds those two.
+#[test]
+fn a_regular_file_at_the_node_s_name_is_refused_though_the_host_shows_its_number() {
+    let root = Dir::new();
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let shown = root.path().join("sys/block/nvme1n1");
+    std::fs::create_dir_all(&shown).unwrap();
+    std::fs::write(shown.join("dev"), "259:1\n").unwrap();
+    std::fs::create_dir_all(root.path().join("dev")).unwrap();
+    std::fs::write(root.path().join("dev/nvme1n1"), b"a regular file").unwrap();
+    let refused = node_of(&Shown(host), ("vol0123456789abcdef", "nvme1n1")).unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read"
+    );
+}
+
+/// A writer that outlives `fio-run` meets a refused probe. A stand-in `fio-run` starts a child that lives on and then stalls; the runner ends the tools program at the limit, the child still lives behind the run, and the next run of the same state directory is refused by the mark, in the cell's words on an unproven stop, with no tool started.
+#[test]
+fn a_writer_that_outlives_fio_run_leaves_the_next_run_refused_by_the_mark() {
+    let state = Dir::new();
+    let inputs = characterizing(state.path());
+    let fio = StandIn::whole().written(&inputs);
+    let child = state.path().join("child");
+    let living = format!(
+        "  fio-run) sleep 5 & echo $! > {}; exec sleep 30;",
+        quoted(&child)
+    );
+    let script = std::fs::read_to_string(&inputs.top).unwrap();
+    let stalled = script.replacen("  fio-run)", &living, 1);
+    assert_ne!(stalled, script);
+    std::fs::write(&inputs.top, stalled).unwrap();
+    let (tools, digest) = (tools(), fio_sha256());
+    let limit_us = clock_us().unwrap() + 600_000_000;
+    let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
+    let mut clock = || match std::fs::read_to_string(&child) {
+        Ok(pid) if pid.ends_with('\n') => Some(u64::MAX),
+        _ => clock_us(),
+    };
+    let ended = run
+        .marked(&stated(), &mut clock, &loaded)
+        .expect("the mark");
+    assert_eq!((ended.exit, ended.measures.len()), (1, 0));
+    assert!(ended.record["unstopped"].is_string(), "{}", ended.record);
+    let pid = std::fs::read_to_string(&child).unwrap();
+    let alive = Path::new("/proc").join(pid.trim()).exists();
+    assert!(alive, "the child of fio-run outlived the runner's kill");
+    let again = run.marked(&stated(), &mut clock_us, &loaded);
+    let Err(refused) = again else {
+        panic!("the mark admitted a run beside a living writer");
+    };
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_DEVICE: a driver's stop was unproven in this boot: reboot the host before the next bind"
+    );
+    assert_eq!(words(state.path()).len(), 1, "no tool started");
 }

@@ -25,7 +25,8 @@ use super::super::cell::tools::{
 };
 use super::admission::admitted;
 use super::measure::{
-    AdmittedDir, GUARDED_ELSEWHERE, load, reread, reserved, reserved_input, stepped,
+    AdmittedDir, GUARDED_ELSEWHERE, colliding_input, load, reread, reserved, reserved_input,
+    stepped,
 };
 use super::relay::{CAPTURED, SUFFIX, clipped, renamed};
 use super::tenure::identity;
@@ -98,8 +99,10 @@ binding of the volume, bound or stale: the cell's stop, or its pass that empties
 first. It is refused by KESTRIKE_CELL_BYTES where the volume holds no block of 4096 bytes behind that span,
 as the measure case refuses such a volume. Ahead of every tool the node at the device's name is opened once,
 with no link followed, and held to the volume the probe read: a block device whose number is the one the
-kernel shows under the volume's name and whose serial is the probe's. Behind fio-run the receipt's device
-is held to a block device of that number, so a run that wrote another target prints no line.
+kernel shows under the volume's name and whose serial is the probe's. fio-run is handed the node's name and
+opens it itself, so a node put at the name between that check and the tool's open is written; behind
+fio-run the receipt's device, which the tool read through its own descriptor, is held to a block device of
+that number, so a run that wrote another target prints no line.
 The run takes the guard of this module's runs on the state directory and then its owner lock, and holds
 both to its end. The directory the lock holds is one of mode 0700 that root owns, by the cell's rule of a
 state directory, and it holds no owner file, cell-owner: this entry writes the volume and retires no owner
@@ -220,16 +223,22 @@ pub(super) fn fio_of(
 ) -> Result<(PathBuf, String), String> {
     let refused = || Reader::name("FIO");
     let path = fio_named(var)?;
-    let named = std::fs::canonicalize(state).map_err(|_| Reader::name("STATE"))?;
-    if collides(&named, &path).unwrap_or(true) || reserved(state, &path) {
-        return Err(refused());
-    }
+    fio_placed(state, &path)?;
     match executable_sha256(&path, &mut || inside(clock(), limit_us)) {
         Some(Hashed::Whole(sha256)) => Ok((path, sha256)),
         Some(Hashed::Late) => {
             Err("KESTRIKE_CELL_LIMIT_S: the limit passed in the read of fio's program".to_owned())
         }
         Some(Hashed::Longer) | None => Err(refused()),
+    }
+}
+
+/// Whether fio's program at `path` stands clear of the state directory `state`: at or below no name the cell's run writes there, which that check holds as taken where it cannot read it, and at or below neither name of the measure case's capture samples, by the entry of any level of the path or of a link's target it leads through. A path that is not clear is refused by fio's variable, and a state directory that cannot be resolved by the state's. The driver asks it of the state path ahead of the lock and again of the directory the lock holds.
+pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
+    let named = std::fs::canonicalize(state).map_err(|_| Reader::name("STATE"))?;
+    match collides(&named, path).unwrap_or(true) || reserved(state, path) {
+        true => Err(Reader::name("FIO")),
+        false => Ok(()),
     }
 }
 
@@ -265,7 +274,7 @@ pub(super) fn unbound(step: Binding) -> Result<(), String> {
     }
 }
 
-/// Whether this case runs on the volume the cell's probe read, by the probe's step and the volume's bytes `size`: the volume stands with no binding on record, as [`unbound`] holds it, and it holds the run's span of `bytes` with the margin the cell's measure asks of a volume, one block of 4,096 bytes behind the span. A volume with no such block is refused by the bytes' variable, as the measure case refuses it, so the raw run writes no volume under inputs that the measure case would refuse.
+/// Whether this case runs on the volume the cell's probe read, by the probe's step and the volume's bytes `size`: the volume stands with no binding on record, as [`unbound`] holds it, and it holds the run's span of `bytes` with the margin the cell's measure asks of a volume, one block of 4,096 bytes behind the span. A volume with no such block is refused by the bytes' variable, as the measure case refuses it, so the raw run writes no volume that the measure case refuses for its size.
 pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Result<(), String> {
     unbound(step)?;
     match fits(bytes, size) {
@@ -274,7 +283,7 @@ pub(super) fn volume_admitted((step, size): (Binding, u64), bytes: u64) -> Resul
     }
 }
 
-/// The device number of the volume's kernel node, where the node at the device's name is the volume the cell's probe read: `serial` is the probe's serial and `namespace` the node's name, which the probe held to the controller of that serial. The cell's own read of an unrecorded volume opens the node once with no link followed and holds it to a block device whose number is the one the kernel shows under the volume's name and whose serial is `serial`; the number is then read from the kernel's attribute of that name. A node that is another entry, a block device of another number or of another serial, and a number that cannot be read are refused by the device's variable, ahead of every tool: `fio-run` takes a regular file and any block device at the name it is handed, so without this check a run could write another target under the probed volume's serial.
+/// The device number of the volume's kernel node, where the node at the device's name is the volume the cell's probe read: `serial` is the probe's serial and `namespace` the node's name, which the probe held to the controller of that serial. The cell's own read of an unrecorded volume opens the node once with no link followed and holds it to a block device whose number is the one the kernel shows under the volume's name and whose serial is `serial`; the number is then read from the kernel's attribute of that name. A node that is another entry, a block device of another number or of another serial, and a number that cannot be read are refused by the device's variable, ahead of every tool: `fio-run` takes a regular file and any block device at the name it is handed, so without this check a run could write another target under the probed volume's serial. The check and the tool's open are two reads of one name: `fio-run` refuses a path through a descriptor's link, so it is handed the node's name and opens it itself, and a node put at the name between the two is written. The receipt's device, which the tool reads through its own descriptor, then refuses the run's lines.
 pub(super) fn node_of(kind: &dyn Reads, (serial, namespace): (&str, &str)) -> Result<u64, String> {
     let refused = |what: &str| format!("KESTRIKE_CELL_DEVICE: {what}");
     if unrecorded_read(kind, serial).is_none() {
@@ -658,7 +667,11 @@ impl Raw<'_> {
                 "{what}: the mark could not be written again, and fio-run or a fio it started can still write the volume"
             ))),
             Ok(((), Custody::Unfinished(what))) => Err(what),
-            Err(refused) => Err(refused.why().to_owned()),
+            // The cell's end returns a refusal only for an end it is handed as one, and this case hands it none: were it to, nothing would be known of the mark, and the run states that.
+            Err(refused) => Ok(Some(format!(
+                "{}: the run's mark is unread behind the run",
+                refused.why()
+            ))),
         }
     }
 
@@ -880,6 +893,17 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
         return Err(GUARDED_ELSEWHERE.to_owned());
     }
     held_admitted(&binding::held_state(&lock), 0)?;
+    // The inputs and fio's program are held against the admitted directory as well, through the lock's own descriptor: the checks ahead of the lock read the state path as it led then.
+    let held_inputs = Inputs {
+        state: binding::held_state(&lock).join("."),
+        ..inputs.clone()
+    };
+    let held_name =
+        reserved_input(var, &held_inputs).or_else(|| colliding_input(var, &held_inputs));
+    if let Some(name) = held_name {
+        return Err(name.to_owned());
+    }
+    fio_placed(&held_inputs.state, &fio)?;
     // The cell's own probe reads the volume under the lock: its node, its serial and what the state directory records of a binding.
     let device = device(&inputs.base(), &binder, &lock)
         .map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
