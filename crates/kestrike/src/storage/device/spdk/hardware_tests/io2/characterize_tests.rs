@@ -1748,7 +1748,7 @@ fn a_writer_that_outlives_fio_run_leaves_the_next_run_refused_by_the_mark() {
     let fio = StandIn::whole().written(&inputs);
     let child = state.path().join("child");
     let living = format!(
-        "  fio-run) sleep 5 & echo $! > {}; exec sleep 30;",
+        "  fio-run) sleep 60 & echo $! > {}; exec sleep 30;",
         quoted(&child)
     );
     let script = std::fs::read_to_string(&inputs.top).unwrap();
@@ -1779,4 +1779,8 @@ fn a_writer_that_outlives_fio_run_leaves_the_next_run_refused_by_the_mark() {
         "KESTRIKE_CELL_DEVICE: a driver's stop was unproven in this boot: reboot the host before the next bind"
     );
     assert_eq!(words(state.path()).len(), 1, "no tool started");
+    // The child would live for a minute behind the case; it has shown what the case reads of it.
+    let pid: libc::pid_t = pid.trim().parse().expect("the child's id");
+    // SAFETY: `kill` takes a process id and a signal's number and reads no memory of this process.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
 }
