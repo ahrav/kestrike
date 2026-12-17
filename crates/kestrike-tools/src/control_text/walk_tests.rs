@@ -485,7 +485,7 @@ fn a_strict_walk_reads_a_raw_named_module_from_the_file_of_its_bare_name() {
 /// `mod r#held` is `held`, `mod r#type` is `r#type`, and a name written decomposed is listed
 /// composed. A placed walk follows the module whose name libtest spells as the id's segment,
 /// inline or in the file of its bare name, and no module for another spelling of the segment.
-/// The listing walk and the walk over a package's roots compare the name as written.
+/// The walk over a package's roots compares the name as written.
 #[test]
 fn a_placed_walk_follows_the_module_that_libtest_lists_under_the_segment() {
     let body = |call: &str| format!("#[test]\nfn t() {{\n    {call}()\n}}\n");
@@ -534,12 +534,53 @@ fn a_placed_walk_follows_the_module_that_libtest_lists_under_the_segment() {
     assert!(!reader.declares_test("outer::t", k).unwrap());
     let text = reader.control_text("r#outer::t", k).unwrap();
     assert!(text.contains("spelled()"), "{text}");
-    let tests = top.0.join("crates/k/tests");
+}
+
+/// The listing walk follows the module whose name libtest lists as the segment, as the placed
+/// walk does: `outer` reaches `mod r#outer;` in the file of its bare name, `held` the inline
+/// `mod r#held` and the module file below its bare directory, and `r#type` the inline
+/// `mod r#type`. A segment libtest does not print for the declaration, `r#outer` or `r#held`
+/// or `type`, reaches no module, so one declaration answers to one id.
+#[test]
+fn a_listing_walk_follows_the_module_that_libtest_lists_under_the_segment() {
+    let body = |call: &str| format!("#[test]\nfn t() {{\n    {call}()\n}}\n");
+    let root = concat!(
+        "mod r#held {\n    #[test]\n    fn t() {\n        inline()\n    }\n    mod below;\n}\n",
+        "mod r#outer;\n",
+        "mod r#type {\n    #[test]\n    fn t() {\n        keyword()\n    }\n}\n",
+    );
+    let (below, file, spelled) = (body("below"), body("file"), body("spelled"));
+    let top = planted(
+        "walk-listed-listing",
+        &[
+            ("tests/held/below.rs", below.as_str()),
+            ("tests/outer.rs", file.as_str()),
+            ("tests/r#outer.rs", spelled.as_str()),
+        ],
+    );
+    let tests = top.0.join("tests");
     let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
-    let listed = listing_walk(first(), &["outer"], &mut Declared::default());
-    assert!(listed.unwrap().is_empty());
-    let listed = listing_walk(first(), &["r#outer"], &mut Declared::default());
-    assert_eq!(listed.unwrap(), [file]);
+    let listed = |names: &[&str]| listing_walk(first(), names, &mut Declared::default()).unwrap();
+    assert_eq!(listed(&["outer"]), [file]);
+    assert_eq!(listed(&["held", "below"]), [below]);
+    let [held] = &listed(&["held"])[..] else {
+        panic!("one scope for the inline module");
+    };
+    assert!(held.contains("inline()"), "{held}");
+    let [keyword] = &listed(&["r#type"])[..] else {
+        panic!("one scope for the inline module");
+    };
+    assert!(keyword.contains("keyword()"), "{keyword}");
+    for names in [
+        &["r#outer"][..],
+        &["r#held"],
+        &["r#held", "below"],
+        &["type"],
+    ] {
+        assert!(listed(names).is_empty(), "{names:?}");
+    }
+    let read = walk(first(), &["r#outer"], &mut Declared::default());
+    assert_eq!(read.unwrap(), [spelled]);
 }
 
 /// `cfg(any())` and `cfg(false)` evaluate to false in every build. The placed walk skips a module

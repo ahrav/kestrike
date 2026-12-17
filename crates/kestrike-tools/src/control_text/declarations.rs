@@ -22,6 +22,14 @@ static INLINE: LazyLock<Regex> = LazyLock::new(|| {
         header_prefix()
     ))
 });
+/// [`INLINE`] with the `r#` of a raw identifier ahead of the name, as a strict walk reads an
+/// inline module's header.
+static LISTED_INLINE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?m)^[ \t]*(?:#\[[^\n]*?\]{SPACE}*)*{}{SPACE}*(?:r#)?{WORD}+{SPACE}*\{{",
+        header_prefix()
+    ))
+});
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r"(?m)^[ \t]*((?:#\[(?:[^\[\]]|\[[^\[\]]*\])*\]{SPACE}*)*){}",
@@ -158,8 +166,18 @@ fn after_listed<'a>(tail: &'a str, name: &str) -> Option<&'a str> {
 }
 
 pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
+    header_spans(code, &INLINE)
+}
+
+/// The spans of [`inline_spans`] with those of the inline modules a raw identifier names: the
+/// spans a strict walk reads, since libtest lists a test below `mod r#name { ... }` too.
+fn listed_spans(code: &str) -> Vec<Range<usize>> {
+    header_spans(code, &LISTED_INLINE)
+}
+
+fn header_spans(code: &str, inline: &Regex) -> Vec<Range<usize>> {
     let mut spans: Vec<Range<usize>> = Vec::new();
-    let mut headers = INLINE.find_iter(code).peekable();
+    let mut headers = inline.find_iter(code).peekable();
     if headers.peek().is_none() {
         return spans;
     }
@@ -244,9 +262,10 @@ pub(super) fn outermost(groups: &[Range<usize>], offset: usize) -> bool {
 }
 
 /// The offset of the brace that opens each inline module of `code`, a text's masked code, in
-/// source order: the brace that ends a header [`inline_spans`] reads.
+/// source order: the brace that ends a header a strict walk reads, a raw identifier's among
+/// them.
 pub(super) fn module_braces(code: &str) -> Vec<usize> {
-    let headers = INLINE.find_iter(code);
+    let headers = LISTED_INLINE.find_iter(code);
     headers.map(|header| header.end() - 1).collect()
 }
 
@@ -272,35 +291,54 @@ pub(super) fn module_depth(code: &str, braces: &[usize], offset: usize) -> Optio
 
 /// The masked code of one scope text with the spans of its closed inline modules and its
 /// outermost delimiter groups, which every name's lookup in that text shares. The first lookup
-/// that needs the groups computes them.
+/// that needs the groups computes them, and the first strict lookup the spans a strict walk
+/// reads.
 pub(super) struct Scan {
     code: String,
     spans: Vec<Range<usize>>,
+    listed: OnceCell<Vec<Range<usize>>>,
     groups: OnceCell<Vec<Range<usize>>>,
+}
+
+/// `spans` without each span that ends at or ahead of the end of one before it: an enclosing
+/// lookup partitions by end offset, so only increasing ends belong in its index.
+fn increasing(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    let mut end = 0;
+    spans.retain(|s| {
+        if s.end <= end {
+            return false;
+        }
+        end = s.end;
+        true
+    });
+    spans
 }
 
 impl Scan {
     pub(super) fn new(source: &str) -> Self {
         let code = rust_text::code(source);
-        let mut spans = inline_spans(&code);
-        // Enclosing lookup partitions by end offset, so only increasing ends belong in its index.
-        let mut end = 0;
-        spans.retain(|s| {
-            if s.end <= end {
-                return false;
-            }
-            end = s.end;
-            true
-        });
+        let spans = increasing(inline_spans(&code));
         Self {
             code,
             spans,
+            listed: OnceCell::new(),
             groups: OnceCell::new(),
         }
     }
 
     fn groups(&self) -> &[Range<usize>] {
         self.groups.get_or_init(|| nested(&self.code))
+    }
+
+    /// The spans of the text's closed inline modules as `walk` reads them: for a strict walk
+    /// with the modules a raw identifier names.
+    fn spans(&self, walk: Walk) -> &[Range<usize>] {
+        if walk.strict() {
+            self.listed
+                .get_or_init(|| increasing(listed_spans(&self.code)))
+        } else {
+            &self.spans
+        }
     }
 
     /// The span between the brace at `open`, which stands at the text's outer depth, and the
@@ -369,11 +407,13 @@ fn owned_path<'a>(source: &'a str, code: &str, run: Range<usize>, start: usize) 
     found
 }
 
-/// `scan` is the [`Scan`] of `source`. For [`Walk::Placed`], only declarations at the text's
-/// outer depth contribute modules to the scope, a declaration whose attributes are
-/// [`disabled`] contributes none, and a declaration is one whose name libtest lists as `name`:
-/// its NFC form, with `r#` kept ahead of a keyword alone. Every other walk compares the name
-/// as written. A strict walk takes a module's path override by [`owned_path`], and a run that
+/// `scan` is the [`Scan`] of `source`. A strict walk follows the declaration whose name libtest
+/// lists as `name`: its NFC form, with `r#` kept ahead of a word every edition reserves alone,
+/// so `mod r#probe` is `probe`, and another spelling of the segment names no module. It reads
+/// an inline module's header with the `r#` of a raw identifier. The walk over a package's
+/// roots compares the name as written. For [`Walk::Placed`], only declarations at the text's
+/// outer depth contribute modules to the scope, and a declaration whose attributes are
+/// [`disabled`] contributes none. A strict walk takes a module's path override by [`owned_path`], and a run that
 /// names `path` in a form it does not read is [`Declaration::Unknown`], never another
 /// attribute's argument and never the default file. The walk over a package's roots takes the
 /// first `path` attribute its pattern finds in the run, with a cooked literal as written.
@@ -383,7 +423,8 @@ pub(super) fn declarations<'a>(
     name: &str,
     walk: Walk,
 ) -> Vec<Declaration<'a>> {
-    let Scan { code, spans, .. } = scan;
+    let code = &scan.code;
+    let spans = scan.spans(walk);
     let enclosing = |offset| {
         spans
             .get(spans.partition_point(|s| s.end <= offset))
@@ -394,7 +435,7 @@ pub(super) fn declarations<'a>(
     while let Some(c) = HEADER.captures_at(code, at) {
         let header = c.get_match();
         let tail = &code[header.end()..];
-        let rest = if walk == Walk::Placed {
+        let rest = if walk.strict() {
             after_listed(tail, name)
         } else {
             after_name(tail, &source[header.end()..], name)
@@ -441,8 +482,8 @@ pub(super) fn declarations<'a>(
         } else if rest.starts_with(';') {
             result.push(Declaration::File(path));
         } else if walk == Walk::Placed {
-            // The pattern of an inline module's span takes no raw or decomposed name, so a
-            // placed walk takes the module's text from the group its brace opens.
+            // The pattern of an inline module's span takes no decomposed name, so a placed
+            // walk takes the module's text from the group its brace opens.
             if let Some(body) = scan.braced(delimiter) {
                 result.push(Declaration::Inline(&source[body], path));
             }

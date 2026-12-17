@@ -240,7 +240,8 @@ const EDITION_WORDS: &[&str] = &["async", "await", "dyn", "gen", "try"];
 /// `lists` compares `name` with libtest's spelling of `word`: its NFC form, with `r#` kept
 /// where `raw` is set and the word is one of [`KEYWORDS`]. A raw identifier of one of
 /// [`EDITION_WORDS`] lists as no name: its spelling depends on the crate's edition, which the
-/// reader does not hold, so neither spelling is certified.
+/// reader does not hold, so neither spelling is certified. [`listed_name`] gives the spelling
+/// itself by the same rule.
 pub(super) fn lists(raw: bool, word: &str, name: &str) -> bool {
     if raw && EDITION_WORDS.contains(&word) {
         return false;
@@ -250,6 +251,24 @@ pub(super) fn lists(raw: bool, word: &str, name: &str) -> bool {
         None => (false, name),
     };
     kept == (raw && KEYWORDS.contains(&bare)) && word.nfc().eq(bare.chars())
+}
+
+/// libtest's spelling of the name that the source token `written` holds, with its `r#` where
+/// it is raw: the identifier's NFC form, with `r#` kept ahead of a word of [`KEYWORDS`] alone,
+/// so `r#probe` lists as `probe` and `r#type` as `r#type`. `None` where `written` is no one
+/// identifier, and for a raw identifier of one of [`EDITION_WORDS`], which [`lists`] certifies
+/// under no spelling.
+pub(crate) fn listed_name(written: &str) -> Option<String> {
+    let (raw, word) = identifier(written)?;
+    let whole = 2 * usize::from(raw) + word.len() == written.len();
+    if !whole || raw && EDITION_WORDS.contains(&word) {
+        return None;
+    }
+    let listed: String = word.nfc().collect();
+    if raw && KEYWORDS.contains(&listed.as_str()) {
+        return Some(format!("r#{listed}"));
+    }
+    Some(listed)
 }
 
 /// `feed` matches `[ \t\r]*\n` starting at byte offset `at` and returns the offset of the

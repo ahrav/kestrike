@@ -44,14 +44,16 @@ pub(super) enum Walk {
     Roots,
     /// A listing walk follows every declaration of a name. It reads a file strictly: it drops
     /// one leading U+FEFF and refuses a carriage return with no line feed behind it.
-    /// A strict walk strips the `r#` prefix from the module identifier when naming its default
-    /// file and directory, and refuses a module declared with no path attribute for which both
+    /// A strict walk follows the module whose name libtest lists as the id's segment, `probe`
+    /// for `mod r#probe` and `r#type` for `mod r#type`, and names a module's default file and
+    /// directory by the identifier's word without `r#`. It refuses a module declared with no
+    /// path attribute for which both
     /// `<name>.rs` and `<name>/mod.rs` stand, as Rust does.
     Listing,
     /// A placed walk follows a module declared at its scope's outer depth alone and reads a
     /// file strictly. For a test listed in one target, the walk skips modules and scope texts
-    /// that `cfg(any())` or `cfg(false)` disables in every build. It follows the module whose
-    /// name libtest lists as the id's segment; the other walks compare the name as written.
+    /// that `cfg(any())` or `cfg(false)` disables in every build. The walk over a package's
+    /// roots compares a module's name as written.
     Placed,
 }
 

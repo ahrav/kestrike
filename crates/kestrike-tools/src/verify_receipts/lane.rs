@@ -306,13 +306,14 @@ impl ScopeViews {
         ahead == 0 || self.braces[ahead - 1].1 == 0
     }
 
-    /// The attribute lines of each `kind` item named `name` that the scope declares directly
-    /// and outside every brace block, with whether one of its direct attributes is the whole
-    /// `#[test]`.
+    /// The attribute lines of each `kind` item that libtest lists as `name` and that the scope
+    /// declares directly and outside every brace block, with whether one of its direct
+    /// attributes is the whole `#[test]`. The name is compared with the one spelling libtest
+    /// prints for the declaration: `probe` finds `fn r#probe`, and `r#probe` finds none.
     fn declared(&self, kind: Kind, name: &str) -> Vec<(&str, bool)> {
         let whole = 0..self.items.masked().len();
         self.items
-            .direct_matches(&whole, kind, name, false)
+            .listed_matches(&whole, kind, name, false)
             .into_iter()
             .filter(|item| self.outside_blocks(item.span().start))
             .map(|item| {
@@ -490,7 +491,7 @@ impl<'a> LaneRoot<'a> {
                 Err(fault) if no_scope(&fault) => continue,
                 read => read?,
             };
-            for (kind, name, found) in scope.items.index() {
+            for (kind, name, found) in scope.items.listed_index() {
                 let test = format!("{path}::{name}");
                 if kind == Kind::Mod {
                     pending.push(test);

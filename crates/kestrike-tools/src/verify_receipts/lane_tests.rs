@@ -691,3 +691,51 @@ fn a_path_literal_that_spells_a_cfg_attribute_opens_no_predicate() {
     let compiled = both(|arch| root.lane_compiles("named::held", arch, false));
     assert_eq!(compiled, (true, true));
 }
+
+const SPELLED: &str = "\
+mod r#probe {
+    #[test]
+    fn r#runs() {}
+    #[test]
+    fn r#type() {}
+    mod r#below {
+        #[test]
+        fn held() {}
+    }
+}
+";
+
+/// libtest lists `fn r#runs` below `mod r#probe` as `probe::runs`, and keeps `r#` ahead of a
+/// keyword. The lane's reader finds a declaration under the one name libtest prints for it,
+/// through a module and an inline module a raw identifier names, and under no second
+/// spelling: the name as the source writes it leads to no scope.
+#[test]
+fn the_lane_s_reader_finds_a_declaration_under_the_name_libtest_lists_alone() {
+    let scratch = Scratch::new("lane-spelled");
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(SPELLED, &scratch.0, &source);
+    for (test, module) in [
+        ("probe::runs", false),
+        ("probe::r#type", false),
+        ("probe::below::held", false),
+        ("probe::below", true),
+    ] {
+        let answer = both(|arch| root.lane_compiles(test, arch, module));
+        assert_eq!(answer, (true, true), "{test}");
+    }
+    for test in [
+        "r#probe::runs",
+        "probe::r#runs",
+        "probe::type",
+        "probe::r#below::held",
+    ] {
+        let fault = root.lane_compiles(test, Arch::Aarch64, false).unwrap_err();
+        assert!(no_scope(&fault), "{test}: {fault}");
+    }
+    let witness = both(|arch| root.lane_witness("probe", arch));
+    let first = Some("probe::runs".to_owned());
+    assert_eq!(witness, (first.clone(), first));
+    let below = both(|arch| root.lane_witness("probe::below", arch));
+    let held = Some("probe::below::held".to_owned());
+    assert_eq!(below, (held.clone(), held));
+}
