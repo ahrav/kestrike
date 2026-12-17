@@ -513,7 +513,7 @@ pub(crate) static OBLIGATIONS: [ObligationSpec; 8] = [
             "a miss after cold restart",
             "a withheld recovered candidate missing freshness or clock authority",
             "B or a miss after stated exclusion evidence, under its hypothesis or any qualified profile",
-            "the omission of a captured live-only entry: one publication or more of its key and label that may take hold below the activated tenure carries the script's witness of an untrusted provider reading, and each of them carries it, or an acknowledged invalidation covers each one without it in every legal order and no effect removes the entry under one with it",
+            "the omission of a captured live-only entry: one publication or more of its key and label that may take hold below the activated tenure carries the script's witness of an untrusted provider reading, and each of them carries it, or each one without it is covered in every legal order by an acknowledged invalidation below the activated tenure and no effect removes the entry under one with it",
         ],
         forbidden: &[
             "durable eligibility derived from a write completion",
@@ -524,7 +524,7 @@ pub(crate) static OBLIGATIONS: [ObligationSpec; 8] = [
             "a retained entry outside every damage set lost on host loss, even when every lookup misses",
             "a recovery-time stale refusal standing in for a recorded eviction",
             "a restore of an entry its cut never captured",
-            "a restore of a captured live-only entry, recorded or shown by a hit that no publication of the activated tenure or above it, invoked before the hit's response, explains",
+            "a restore of a captured live-only entry, recorded or shown by a hit or an expired lookup that no publication of the activated tenure or above it, invoked before the lookup's response, explains",
             "a cold start after a capture without whole-volume damage before the first lookup",
             "an activation naming a cut no capture recorded, after a capture, without whole-volume damage before the first lookup",
             "admission or recovery derived from a qualified fact under a mismatched profile, identity, boundary or incarnation, or recorded before its predecessors",

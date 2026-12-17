@@ -1936,7 +1936,7 @@ pub(super) enum Retained {
     /// explains the hit.
     LiveOnlyRead,
     /// A's publication carries the provider witness and is acknowledged;
-    /// T1 restores A and C and reads neither.
+    /// T1 restores A and C and looks nothing up.
     LiveOnlyRestored,
     /// A's publication at version one carries the provider witness and
     /// times out, a second fill's publication of A at version two, which
@@ -1950,9 +1950,11 @@ pub(super) enum Retained {
     /// The publications and the invalidation of
     /// [`Self::WitnessOnTheUncoveredLanding`]; T1 restores A and C, and a
     /// third fill's publication of A at version three, which carries no
-    /// witness, times out in T1. That publication may take hold in the
-    /// activated tenure alone, so it is not the one the cut captured: it
-    /// keeps A required in no landing and lets no restore of it stand.
+    /// witness, times out in T1. The retention check counts that
+    /// publication as one that may take hold in the activated tenure alone,
+    /// though behind the restore of A the key search can only refuse it; it
+    /// is not the one the cut captured, so it keeps A required in no landing
+    /// and lets no restore of it stand.
     WitnessOnTheUncoveredLandingBelowALaterLanding,
     /// A's publication carries the provider witness and times out, and the
     /// cut captures A; T1 restores C, and a second fill's publication of A,
@@ -2628,8 +2630,12 @@ pub(super) fn retained(retained: Retained) -> History {
         | Retained::RecordedCutLost
         | Retained::WitnessOnOtherPublications => {}
     }
-    s.lookup(K, MISSING, None);
-    s.lookup(J, MISSING, None);
+    // The restore-only row ends at its restores: no lookup of the tenure
+    // could stand in for the restore the row fails by.
+    if retained != Retained::LiveOnlyRestored {
+        s.lookup(K, MISSING, None);
+        s.lookup(J, MISSING, None);
+    }
     match retained {
         Retained::DamagedAfterServing => s.damaged(RECOVERED, Some(1)),
         Retained::ColdStartDamagedAfterServing => s.damaged(RECOVERED, None),

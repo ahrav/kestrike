@@ -67,18 +67,19 @@
 //! entry under the rules above, which require it unless an effect removes
 //! it. The witness and the removal are read on the same publication: one
 //! with the witness keeps no entry required, and an entry is live-only as
-//! well where an acknowledged invalidation covers, in every legal order,
-//! each publication without the witness and no effect removes the entry
+//! well where each publication without the witness is covered in every
+//! legal order by an acknowledged invalidation below the activated tenure,
+//! one invalidation or several, and no effect removes the entry
 //! under one with it, since its omission is right and a restore of it wrong
 //! whichever of them the cut captured
 //! (`Retained::WitnessOnTheUncoveredLanding`). An effect that only may have
 //! removed the entry under a publication without the witness excuses its
 //! omission and leaves a restore of it standing, since that publication may
-//! be the restore's origin. A hit in the activated
+//! be the restore's origin. A hit or an expired lookup in the activated
 //! tenure of a live-only entry's key and label fails as a restore of it
 //! when no publication of them that may take hold in the activated tenure
-//! or above it was invoked before the hit's response: only the cut's member
-//! explains the hit, whether or not a restore row records it
+//! or above it was invoked before the lookup's response: only the cut's
+//! member explains the answer, whether or not a restore row records it
 //! (`Retained::LiveOnlyRead`).
 //!
 //! A publication that takes hold in the activated tenure or above it is not
@@ -90,8 +91,8 @@
 //! publication below it; the retained-set table registers this shape as
 //! `Retained::WitnessOnALaterPublication`. A cancelled or timed-out
 //! publication without the witness that may take hold in the activated
-//! tenure keeps no entry required whose publications below it each carry
-//! the witness, which the table registers as
+//! tenure keeps no entry required whose publications below it, one or more,
+//! each carry the witness, which the table registers as
 //! `Retained::WitnessBelowALaterLanding`, and lets no restore stand of an
 //! entry that is live-only beside a covered publication without the
 //! witness (`Retained::WitnessOnTheUncoveredLandingBelowALaterLanding`).
@@ -103,10 +104,16 @@
 //! [`segments`] decides which publications may take hold. For a cancelled
 //! or timed-out one it reads the fill's segment, the landings, an
 //! acknowledged invalidation that revoked the fill and an acknowledged
-//! publication of the label, and it reads no completed hit of the label, so
-//! a retry without the witness that an earlier hit proves refused still
-//! counts as one that may take hold, and beside it the entry of a witnessed
-//! publication stays under the rules above. An
+//! publication of the label. It reads a completed hit's clock sample as a
+//! bound on the landings and never as proof that the hit's label already
+//! landed. One shape is judged wrongly for that, and no row registers it: a
+//! pending publication that carries the witness, a completed hit of its
+//! label, and a later pending retry of the same key and label with no
+//! witness, invoked behind that hit, both attempts below the activated
+//! tenure and ahead of the capture. The hit proves that the witnessed
+//! publication landed, so the retry can only be refused, yet it counts as
+//! one that may take hold: the entry's omission fails by the loss text, and
+//! a restore of it passes, which is a wrong pass. An
 //! acknowledged publication of the label refuses every cancelled or
 //! timed-out publication of it, in whichever tenure. Beside
 //! one in the activated tenure or above it, a cancelled or timed-out
@@ -115,6 +122,51 @@
 //! witness. An entry none of whose publications below the activated tenure
 //! carries the witness is judged by the rules above alone, over every
 //! publication that may take hold.
+//!
+//! What the class leaves. Beside the shape of [`segments`] above, the check
+//! judges eight shapes wrongly, and no row of the retained-set table
+//! registers any of them. Each arises only in a history that records a
+//! witness.
+//!
+//! - A timed-out invalidation that another recorded observation proves
+//!   landed, such as an early visibility end of another label, covers a
+//!   publication without the witness in every legal order, yet it is read
+//!   as one that may not have taken hold: a restore whose one origin is the
+//!   witnessed publication passes, a wrong pass.
+//! - An acknowledged invalidation that the activated tenure records ahead
+//!   of its restore covers a publication without the witness as surely as
+//!   one below that tenure, yet only one below it counts: the restore, or a
+//!   hit with no restore row, passes, a wrong pass.
+//! - An unversioned acknowledged invalidation that overlaps a publication
+//!   without the witness whose fill was acknowledged before the
+//!   invalidation was invoked covers the label or revokes the fill, so that
+//!   publication is no restore's origin, yet it counts as covered only
+//!   where it precedes the invalidation in every legal order: the restore
+//!   passes, a wrong pass.
+//! - A retry without the witness whose own clock sample cannot fit the
+//!   clock of its fill's tenure still counts as a publication that may take
+//!   hold: the entry's omission fails by the loss text, a wrong failure,
+//!   and a restore of it passes, a wrong pass.
+//! - Where a hit of the label follows a timed-out invalidation of the
+//!   publication without the witness, the witnessed publication may explain
+//!   that hit, and the other one is read as possibly removed in an order
+//!   that exists only if it never landed: the omission of a required entry
+//!   passes, a wrong pass.
+//! - A publication invoked before a hit's response excuses the hit even
+//!   where it could not have supplied it, because its deadline had passed
+//!   at the hit's sample, the tenure's clock orders it behind the hit, or an
+//!   invalidation covered it ahead of the hit: a hit that only the
+//!   live-only member explains passes, a wrong pass.
+//! - A recorded expiry or eviction of a live-only entry's label in the
+//!   activated tenure shows that the tenure held the member, yet only a hit
+//!   or an expired lookup is read as a restore: with no restore row and no
+//!   such lookup the history passes, a wrong pass.
+//! - [`excluded_by_unknown`] drops each cancelled or timed-out row whole,
+//!   its clock sample with it, and classes the entry again on what remains.
+//!   A dropped sample can be the one that ruled out a witnessed publication,
+//!   so the reduced view can read as live-only an entry that the full
+//!   history leaves out for an uncertain removal alone: the preservation
+//!   account then succeeds where an unknown exclusion is due.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure records a use: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
@@ -390,7 +442,9 @@ enum Owed {
     /// A restore, unless a damage row excuses the entry: the entry is in
     /// the activation's retained set.
     Restore,
-    /// Nothing: the tenure may restore the entry or leave it out.
+    /// Nothing: the retained set neither requires a restore of the entry
+    /// nor forbids one. The key model still judges a restore, and fails one
+    /// of a version that an acknowledged invalidation covers.
     Nothing,
     /// An omission: the entry is live-only, and a restore of it fails.
     Omission,
@@ -437,8 +491,9 @@ fn covers_in_every_order(
 /// captured. The tenure must restore the entry while a candidate without
 /// the witness keeps it. Otherwise the entry is live-only when each
 /// candidate carries the witness, or when one that carries it keeps the
-/// entry and an acknowledged invalidation covers each one without it in
-/// every legal order ([`covers_in_every_order`]), so that none of those can
+/// entry and each one without it is covered in every legal order by an
+/// acknowledged invalidation below the activated tenure
+/// ([`covers_in_every_order`]), so that none of those can
 /// be the origin of a restore. The tenure owes the entry nothing in every
 /// other case: an effect that may have removed it under a candidate without
 /// the witness excuses its omission and leaves a restore of it standing.
@@ -2011,10 +2066,10 @@ fn judge_cold_start(
 /// against the restores of `activation`'s tenure from `cut`: each entry of
 /// `retained` is restored or damaged, and no restore names an entry the cut
 /// never captured or a captured live-only entry ([`Owed::Omission`]). A hit
-/// in the tenure of a captured live-only entry's key and label fails as a
-/// restore of it when no publication of them that may take hold in that
-/// tenure or above it was invoked before the hit's response: only the cut's
-/// member explains the hit.
+/// or an expired lookup in the tenure of a captured live-only entry's key
+/// and label fails as a restore of it when no publication of them that may
+/// take hold in that tenure or above it was invoked before the lookup's
+/// response: only the cut's member explains the answer.
 fn judge_cut(
     rows: &[&Row],
     log: &ActivationLog,
@@ -2074,6 +2129,8 @@ fn judge_cut(
         .copied()
         .filter(|row| !row.evidence.is_recovery())
         .collect();
+    // A fast path that changes no verdict: `owed` gives an omission only
+    // beside a witnessed publication of the entry's key and label.
     let witnessed = |entry: &Row| {
         live.iter().any(|row| {
             row.provider.is_some() && row.key() == entry.key() && row.label == entry.label
@@ -2092,7 +2149,7 @@ fn judge_cut(
     let read = || {
         live.iter().copied().find(|hit| {
             hit.kind == ActionKind::Lookup
-                && hit.outcome == Some(Outcome::Hit)
+                && matches!(hit.outcome, Some(Outcome::Hit | Outcome::Expired))
                 && log.tag(hit) == tenure
                 && live_only.iter().any(|entry| {
                     hit.acquired_key() == entry.key()

@@ -2,7 +2,8 @@
 //! two controls.
 //!
 //! The property is the retention the takeover histories judge by the oracle's restart obligation, for the class the
-//! retention module states: a captured entry is live-only at an activation when one publication or more of its key
+//! retention module states, in the one case of it that this history runs: a captured entry is live-only at an
+//! activation when one publication or more of its key
 //! and label may take hold below the activated tenure and each of them carries the script's provider witness. No
 //! load can honor the deadline of such an entry, since its publication stored no portable expiry, and the warm
 //! load's rule RETAINED-OR-REFUSED omits it at every reading the load accepts. The oracle leaves a live-only entry
@@ -16,8 +17,9 @@
 //! 4's publication: the test records it from the reading it queued, and no report, counter, stored pair or omitted
 //! count of the product feeds it.
 //!
-//! It is one seeded takeover over the simulated device and the store double, serial, with recovery inline. It
-//! shows no planned handoff and no expiry across the host loss.
+//! It is one seeded takeover over the simulated device and the store double. The test steps the two tenures
+//! serially with the recovery helper pool's jobs inline, while the successor's warm load starts and joins scoped
+//! workers for its busy shares. It shows no planned handoff and no expiry across the host loss.
 
 use super::*;
 use crate::storage::warm_sim::{RETAIN_ABSENT, tenure_a_untrusted};
@@ -179,6 +181,11 @@ fn a_takeover_omits_a_live_only_member_and_serves_the_trusted_publications_exact
 #[test]
 fn control_a_successor_that_serves_a_live_only_member_fails_the_restart_obligation() {
     let seen = run(true, true);
+    assert!(
+        seen.restored.contains(&LIVE_ONLY),
+        "the history records the planted load's restore of the live-only object: {:?}",
+        seen.restored
+    );
     assert!(
         (seen.hits.iter()).any(|(n, bytes)| *n == LIVE_ONLY && *bytes == content(*n, first(*n))),
         "the planted load restores and serves the live-only object: {:?}",
