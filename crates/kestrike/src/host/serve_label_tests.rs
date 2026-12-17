@@ -1,7 +1,10 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use super::super::{PLANT, Plant};
-use super::{BUFFER, Serving, Tenure, World, key, own, shard_now, start_up, tenure_over, turn};
+use super::{
+    BUFFER, STEP, Serving, Tenure, World, key, own, shard_now, start_up, tenure_over, turn,
+};
 use crate::failover::records::{Label, LabelState, ShardRecord};
 use crate::host::renewal::Renewal;
 use crate::host::serve::Rising;
@@ -936,6 +939,30 @@ fn commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read() {
         "{unenrolled:?}"
     );
     assert!(matches!(handless, Err(Exit::Held { .. })), "{handless:?}");
+    let named = shard_now(&world.store).1;
+    let later = ShardRecord {
+        attempts: named.attempts + 1,
+        label: label(LabelState::Committed, id),
+        ..named
+    };
+    let planted = crate::storage::store_tests::planted(&later);
+    let mut third = world.client();
+    let mut elsewhere = Renewal::new(&mut third);
+    elsewhere.enroll(Some(crate::host::recover::Enrollment::planted(
+        crate::storage::store_tests::client(&planted)
+            .read::<ShardRecord>(crate::storage::store::Key::Shard(later.shard))
+            .expect("the later tenure's read"),
+    )));
+    assert_eq!(
+        owner.volume_format_id(),
+        Some(id),
+        "premise: the later tenure's committed label carries the volume's own format ID"
+    );
+    let foreign = super::super::commit_label(&mut owner, Some(&mut elsewhere));
+    assert!(
+        matches!(foreign, Err(Exit::Held { .. })),
+        "a handle enrolled on a later tenure's committed label holds: {foreign:?}"
+    );
     assert_eq!(
         world.timed.writes.get(),
         requests,
@@ -1621,13 +1648,17 @@ fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another
     }
 }
 
+/// For label states `None`, `Pending` and `Committed`, `bring_up` of a single-reach tenure on a foreign-format volume
+/// returns [`Exit::Fault`] with `SINGLE_REACH_FOREIGN`. The hand-over's status cell retains the original `Starting`
+/// status, the fault ends the process, and the label and the media keep their contents.
 #[test]
 fn a_single_reach_tenure_over_a_foreign_format_ends_as_a_fault_and_requests_no_flip() {
+    use crate::failover::report::Phase;
+    use crate::host::link::{Link, Status};
+    use crate::host::serve::{Custody, Unbrought};
     let root = crate::host::serve::tests::EARLIER_ROOT;
     let id = FormatId([0x5c; 16]);
-    let fault = Rising::Short(Exit::Fault(
-        crate::host::serve::SINGLE_REACH_FOREIGN.to_owned(),
-    ));
+    let fault = Exit::Fault(crate::host::serve::SINGLE_REACH_FOREIGN.to_owned());
     for held in [
         None,
         label(LabelState::Pending, id),
@@ -1636,21 +1667,108 @@ fn a_single_reach_tenure_over_a_foreign_format_ends_as_a_fault_and_requests_no_f
         let device = media(MEDIA);
         device.borrow_mut()[..root.len()].copy_from_slice(root);
         let before = device.borrow().clone();
-        let run = bring_up_over(&device, held, &[]);
+        let world = World::new();
+        crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
+            label: held,
+            attempts: u32::from(held.is_some()),
+            ..record
+        });
+        let arena = arena_with(16, 9);
+        let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
+        let mut tenure: Tenure<'_, _, _> =
+            tenure_over(&world, &arena, disk, &control, own(), false);
+        let read = crate::storage::store_tests::client(&world.store)
+            .read::<ShardRecord>(key())
+            .expect("the bumped record");
+        tenure.authority = tenure
+            .authority
+            .labeled(crate::host::recover::labeled(read.value()));
+        tenure.enrolled = Some(crate::host::recover::Enrollment::planted(read));
+        let mut client = world.client();
+        let mut renewal = Renewal::new(&mut client);
+        let storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let gate = HostGate::qualified();
+        let link = Link::default();
+        let handover = crate::host::serve::tests::unread(&link);
+        let found = Status::idle(
+            handover.shard,
+            handover.holder.volume,
+            handover.run,
+            Phase::Starting,
+        );
         assert!(
-            matches!(run.outcome, MetadataOutcome::ForeignFormat { .. }),
-            "{held:?}: {run:?}"
+            link.status.publish(found),
+            "premise: the cell holds the incarnation's starting status"
+        );
+        let polls = Cell::new(0_u32);
+        let now = || {
+            polls.set(polls.get() + 1);
+            assert!(polls.get() < 4_000, "{held:?}: the bring-up never ended");
+            world.clock.set(world.now() + STEP);
+            control.tick(64);
+            world.now()
+        };
+        let ended = inline(|| {
+            crate::host::serve::bring_up(
+                &gate,
+                tenure,
+                attachment(&storage),
+                endpoint(&wire, &receive),
+                &mut budget,
+                Some(&mut renewal),
+                now,
+                handover,
+            )
+        });
+        let Err(unbrought) = ended else {
+            panic!("{held:?}: the bring-up reached Live")
+        };
+        let Unbrought {
+            exit,
+            custody,
+            unpublished,
+            withheld,
+            ..
+        } = *unbrought;
+        let Custody::Owner(owner) = custody else {
+            panic!("{held:?}: the bring-up ended {exit:?} with no owner")
+        };
+        assert!(
+            matches!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::ForeignFormat { .. }
+            ),
+            "{held:?}: {exit:?}"
         );
         assert_eq!(
-            run.rising, fault,
+            exit, fault,
             "{held:?}: a single-reach tenure ends with no retirement request"
         );
-        let Rising::Short(exit) = &run.rising else {
-            unreachable!("the bring-up ended short of Live")
-        };
         assert!(!exit.parks(), "{held:?}: the fault ends the process");
-        assert_eq!(run.label, held, "{held:?}: the label stands as it was");
-        assert_eq!(run.writes, 0, "{held:?}");
+        assert_eq!(
+            owner.authority_flip(),
+            None,
+            "{held:?}: the authority requests no flip"
+        );
+        assert_eq!(
+            (*link.status.hold(), link.status.waiting()),
+            (Some(found), true),
+            "{held:?}: the hand-over leaves the cell as the case found it"
+        );
+        assert_eq!(
+            (unpublished, withheld),
+            (None, None),
+            "{held:?}: the fault builds no final status"
+        );
+        assert_eq!(
+            shard_now(&world.store).1.label,
+            held,
+            "{held:?}: the label stands as it was"
+        );
+        assert_eq!(control.accepted(Operation::Write), 0, "{held:?}");
         assert!(
             *device.borrow() == before,
             "{held:?}: the media is unchanged"

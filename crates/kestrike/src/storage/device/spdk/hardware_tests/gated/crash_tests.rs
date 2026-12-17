@@ -7610,16 +7610,25 @@ impl Signals for Signalled {
     }
 }
 
-/// The answer of a release as `kill_run` takes it. A release that fails is refused as the cell's release
-/// refuses it: under the stop mark that stands in `dir` for [`FIRST_BOOT`], whose text the refusal carries, and
-/// for another cause where none stands.
-fn answered(dir: &Path, released: bool) -> Result<(), String> {
+/// A release's answer as `kill_run` takes it: `answer` beside the device and inode of `dir`. The standing
+/// release's settle step admits the state directory under the owner lock and answers with that pair, so a
+/// stand-in that released over the directory the kill holds answers with that directory's.
+fn released_in(dir: &Path, answer: Result<(), String>) -> (Result<(), String>, Option<(u64, u64)>) {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(dir).unwrap();
+    (answer, Some((meta.dev(), meta.ino())))
+}
+
+/// The answer of a release as `kill_run` takes it, from a settle step that admitted `dir`. A release that fails
+/// is refused as the cell's release refuses it: under the stop mark that stands in `dir` for [`FIRST_BOOT`],
+/// whose text the refusal carries, and for another cause where none stands.
+fn answered(dir: &Path, released: bool) -> (Result<(), String>, Option<(u64, u64)>) {
     let mark = super::super::cell::measure::marked(dir, FIRST_BOOT).err();
     let refused = mark.map_or_else(
         || "release: the mappings file: absent".to_owned(),
         |mark| format!("release: {mark}"),
     );
-    released.then_some(()).ok_or(refused)
+    released_in(dir, released.then_some(()).ok_or(refused))
 }
 
 #[test]
@@ -7691,8 +7700,11 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         json!({"stop_mark": "this boot", "released": false, "next_bind": "the host's next boot"});
     assert_eq!(tagged(&out, "CUSTODY"), Some(told));
     let mut out = Vec::new();
-    let unrelated =
-        |_: &str, _: u64, _: &mut Vec<u8>| Err("release: the owner lock: WouldBlock".to_owned());
+    // A release that the owner lock refuses took no lock, so its settle step admitted no directory.
+    let unrelated = |_: &str, _: u64, _: &mut Vec<u8>| {
+        let refused = Err("release: the owner lock: WouldBlock".to_owned());
+        (refused, None)
+    };
     let custody = (Some(FIRST_BOOT), true);
     let own = || Ok(unrelated);
     let exit = kill_run(base, &held, early(), &mut clock_us, own, custody, &mut out);
@@ -7730,7 +7742,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         &held,
         units,
         &mut clock_us,
-        || Ok(|_: &str, _: u64, _: &mut Vec<u8>| Ok(())),
+        || Ok(|_: &str, _: u64, _: &mut Vec<u8>| released_in(other.dir(), Ok(()))),
         custody,
         &mut out,
     );
@@ -7749,7 +7761,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         let live = super::super::cell::units::unit_name(unmarked.base(), 1);
         let (units, mut out) = (Signalled(vec![live], true, launched.clone()), Vec::new());
         let custody = (None, no_iommu);
-        let released = |_: &str, _: u64, _: &mut Vec<u8>| Ok(());
+        let released = |_: &str, _: u64, _: &mut Vec<u8>| released_in(unmarked.dir(), Ok(()));
         kill_run(
             unmarked.base(),
             &held,
@@ -7769,7 +7781,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
     let (asked, mut out) = (Cell::new(false), Vec::new());
     let release = |_: &str, _: u64, _: &mut Vec<u8>| {
         asked.set(true);
-        Ok(())
+        released_in(unmarked.dir(), Ok(()))
     };
     let custody = (Some(FIRST_BOOT), false);
     let none = Signalled(Vec::new(), true, launched.clone());
@@ -7832,7 +7844,7 @@ fn kill_names_no_unit_whose_signal_failed_and_exits_1_though_the_unit_left_the_l
     let unit = super::super::cell::units::unit_name(base, 1);
     let (held, launched) = opened(dir);
     let custody = (Some(FIRST_BOOT), false);
-    let released = |_: &str, _: u64, _: &mut Vec<u8>| Ok(());
+    let released = |_: &str, _: u64, _: &mut Vec<u8>| released_in(dir, Ok(()));
     let live = || Signalled(vec![unit.clone()], true, launched.clone());
     let killed = |out: Vec<u8>| tagged(&String::from_utf8(out).unwrap(), "KILL");
     let mut out = Vec::new();
@@ -7910,7 +7922,7 @@ fn kill_exits_1_behind_a_wait_the_standing_stop_refused_as_late_or_a_final_scan_
         let (asked, mut out) = (Cell::new(false), Vec::new());
         let release = |_: &str, _: u64, _: &mut Vec<u8>| {
             asked.set(true);
-            Ok(())
+            released_in(dir, Ok(()))
         };
         let custody = (Some(FIRST_BOOT), false);
         let mut clock = || Some(now.get());
@@ -8158,7 +8170,7 @@ fn kill_chooses_its_path_on_the_one_read_of_the_identity_record_under_the_lifecy
         let (asked, mut out) = (Cell::new(false), Vec::new());
         let release = |_: &str, _: u64, _: &mut Vec<u8>| {
             asked.set(true);
-            Ok(())
+            released_in(dir, Ok(()))
         };
         let mut first = Some(first);
         let mut clock = || {
@@ -8232,7 +8244,7 @@ fn kill_that_read_no_identity_holds_its_lifecycle_lock_through_the_wait_and_runs
         let (releases, mut out) = (Cell::new(0_u32), Vec::new());
         let release = |_: &str, _: u64, _: &mut Vec<u8>| {
             releases.set(releases.get() + 1);
-            Ok(())
+            released_in(dir, Ok(()))
         };
         let mut clock = || {
             probe(false);
@@ -8298,7 +8310,7 @@ fn kill_signals_a_unit_launched_over_the_state_directory_it_holds_and_no_unit_of
         let (releases, mut out) = (Cell::new(0_u32), Vec::new());
         let release = |_: &str, _: u64, _: &mut Vec<u8>| {
             releases.set(releases.get() + 1);
-            Ok(())
+            released_in(dir, Ok(()))
         };
         let custody = (Some(FIRST_BOOT), false);
         let own = || Ok(release);
@@ -8361,7 +8373,7 @@ fn kill_behind_a_lifecycle_lock_that_another_command_frees_reads_its_kind_and_si
         let mut out = Vec::new();
         let release = |_: &str, _: u64, _: &mut Vec<u8>| {
             step("release");
-            Ok(())
+            released_in(dir, Ok(()))
         };
         let own = || {
             step("kind");
@@ -8406,9 +8418,10 @@ fn kill_reads_the_records_of_the_state_directory_it_holds_where_its_state_path_n
     let (held, launched) = opened(dir);
     let units = Signalled(vec![unit], true, launched);
     let (releases, mut out) = (Cell::new(0_u32), Vec::new());
+    // The stand-in released over the directory the kill holds, as the standing release does over the pinned path.
     let release = |_: &str, _: u64, _: &mut Vec<u8>| {
         releases.set(releases.get() + 1);
-        Ok(())
+        released_in(dir, Ok(()))
     };
     let custody = (Some(FIRST_BOOT), false);
     let own = || Ok(release);

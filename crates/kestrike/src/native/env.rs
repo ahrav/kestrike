@@ -626,19 +626,21 @@ impl Environment {
         if live > 0 {
             return Err(Unfinished::Registered(self, live));
         }
-        if watchdog.expired() {
+        if watchdog.due() {
             return Err(Unfinished::Expired(self));
         }
         finalize(Finalizer::Timers);
-        if watchdog.expired() {
+        if watchdog.due() {
             return Err(Unfinished::Contained(Contained {
                 _owner_thread: PhantomData,
             }));
         }
         finalize(Finalizer::Environment);
         // `Ok` lets the caller go on to its later teardown steps, which an
-        // expiry skips, so a finish whose watchdog had expired by the time
-        // the environment finalizer returned ends contained.
+        // expiry skips, so a finish whose deadline had passed by the time
+        // the environment finalizer returned ends contained: the disarm
+        // reads the watchdog's clock, and a deadline it finds passed is
+        // expired whether or not the worker has run.
         match watchdog.disarm() {
             Disarm::Ended => Ok(()),
             Disarm::Expired => Err(Unfinished::Contained(Contained {
@@ -768,6 +770,70 @@ mod tests {
         assert!(
             matches!(outcome, Err(Unfinished::Contained(_))),
             "a watchdog expired after the timer finalizer leaves only Contained: {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_deadline_crossed_ahead_of_a_finalizer_stops_the_finish_before_that_finalizer() {
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = scripted(supervisor.clone());
+        deadline.cross();
+        assert!(!watchdog.expired(), "the worker published no expiry");
+        let outcome = Environment::detached().finish_with(&watchdog, |finalizer| {
+            panic!("{finalizer:?} ran at the deadline")
+        });
+        assert!(
+            matches!(outcome, Err(Unfinished::Expired(_))),
+            "{outcome:?}"
+        );
+        drop(watchdog);
+        assert_eq!(supervisor.requests(), 1);
+
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = scripted(supervisor.clone());
+        let mut calls = Vec::new();
+        let outcome = Environment::detached().finish_with(&watchdog, |finalizer| {
+            calls.push(finalizer);
+            deadline.cross();
+            assert!(!watchdog.expired(), "the worker published no expiry");
+        });
+        assert_eq!(calls, [Finalizer::Timers]);
+        assert!(
+            matches!(outcome, Err(Unfinished::Contained(_))),
+            "{outcome:?}"
+        );
+        drop(watchdog);
+        assert_eq!(supervisor.requests(), 1);
+    }
+
+    /// The clock reaches the deadline inside the environment finalizer while
+    /// the worker stays in its wait, so no expiry is published when the
+    /// finalizer returns. The finish's final checkpoint reads the clock under
+    /// the watchdog's lock: the finish ends contained, and the worker asks
+    /// the supervisor to contain once.
+    #[test]
+    fn a_finalizer_that_crosses_the_deadline_ahead_of_the_disarm_ends_contained() {
+        let supervisor = Arc::new(Recorder::new());
+        let (watchdog, deadline) = scripted(supervisor.clone());
+        let mut calls = Vec::new();
+        let outcome = Environment::detached().finish_with(&watchdog, |finalizer| {
+            calls.push(finalizer);
+            if finalizer == Finalizer::Environment {
+                deadline.cross();
+                assert!(!watchdog.expired(), "the worker published no expiry");
+            }
+        });
+        assert_eq!(calls, [Finalizer::Timers, Finalizer::Environment]);
+        assert!(
+            matches!(outcome, Err(Unfinished::Contained(_))),
+            "a deadline crossed ahead of the last check leaves only Contained: {outcome:?}"
+        );
+        assert!(watchdog.expired(), "the checkpoint published the expiry");
+        drop(watchdog);
+        assert_eq!(
+            supervisor.requests(),
+            1,
+            "the worker contained the latched expiry"
         );
     }
 }

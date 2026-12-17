@@ -763,7 +763,8 @@ each ended entry whose key the Report shows absent (see
 [Reclaim schedule](#reclaim-schedule)); the takeover and restart schedules
 keep their outcomes and state counts. Under the takeover schedules no action
 lists a successor's attachment. A standby attach on an active volume requires
-`StandbyGate`, which only test builds construct.
+`StandbyGate`, which only test builds and a lab build under the lab cfg
+construct.
 The standby's spare check
 retires a spare whose listing names another attachment; the
 reconciler submits a flip only to a spare whose listing names its standby
@@ -1264,7 +1265,8 @@ instance (A3), `Reconciler::end_attach` marks a live entry ended and
 the first and the third, and ends an entry through
 `Reconciler::end_attach_bound`, which runs `end_attach`'s step for an entry
 that binds its instance (`zone_loop::actuate` and `zone_loop::reclaim`). Each
-takes a `StandbyGate`, which only test builds construct. Every later write of a record
+takes a `StandbyGate`, which only test builds and a lab build under the lab cfg
+construct. Every later write of a record
 that holds a bound, ended or gone entry or a removed sequence number,
 `enroll_standby`'s included, encodes format 3 as well (`VolumeRecord::encode`).
 Each attach has a reservation
@@ -1936,7 +1938,8 @@ request (`failover::planned::request`), the planned exit machine
 `Owner::resume`), the roll (`host::duties_roll`) and the transfer job the roll
 submits and the store lane runs (`Job::Transfer`), which calls
 `Client::transfer` (U39). `Duties::new` and `Client::transfer` take a
-`StandbyGate`, which only test builds construct, so the planned handoff runs
+`StandbyGate`, which only test builds and a lab build under the lab cfg
+construct, so on this tree the planned handoff runs
 in the crate's tests. The model's restart takes the lineage arm at Report #1
 over another host's recorded pair, as the Rust restart does through
 `Fence::Lineage` (U40): after its acknowledged bump it registers, rereads the
@@ -3434,7 +3437,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
 | 1. A removed entry's unit stays held until its REMOVE's block is durable | `suffix-run-tombLost`, `suffix-mutant-release-before-durable` | suffix alone, no allocator |
 | 1. The published cut's membership is the multi-step capture's checkpoint, and the allocator frees no unit the suffix holds | `join-capture-suffix-safety` (`CutIsCapture`, `AllocatorHonorsHold`), mutants `release-ignores-hold`, `pass-published-at-completion` | new: capture with suffix |
 | 1. A recovery from the pass's cut loads every eligible member of S, with abort, refusal and host loss between the boundaries | `join-capture-suffix-safety` (`CheckpointRecovered`); reach `witnessSavedExcluded`, `witnessSavedKept`, `witnessReuseAfterDurable`, `witnessLostMidPass`, `witnessAbandonedRecovered`, `witnessRefusedInPass` | new: capture with suffix |
-| 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked |
+| 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked. `coverage-safety` and the family's other free searches run to `BOUND = 9` steps, and a FILL that tenure 2 decides beside an acknowledgment of tenure 1 takes at least ten steps: from a start with tenure 1 fenced, tenure 2 needs submission, commit and successful reply for each of its two fences, its FILL takes one step, and tenure 1's INVALIDATE needs submission, commit and successful reply. An unfenced start also requires tenure 1 to fence both pages, raising the minimum by six steps to sixteen. At `BOUND = 9` the family's free searches of the unmutated model cannot reach such a FILL. The following seven directed runs schedule one and check safety at each reached turn, with the stated outcome required if the recipe reaches its last turn: `successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`, `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill` |
 | 2. Recovery excludes an acknowledged invalidation it reads from the ghost set `acked` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation |
 | 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition or committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyRetained`; mutants `recover-before-page-fence`, `exclusion-at-submission` | new: coverage with preservation |
 | 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (catalog entry G3 of the cold fallback's specification) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
@@ -3880,7 +3883,13 @@ steps inside one record write, the content of the two captures, which a
 `bindPreflight` or `secondCapture` input accepts or refuses whole, and the
 kernel's handling of each write, which the replay's fixture stands in for.
 The ENI's network state is one bit for each of its MTU, link state, address
-and route and one for its resolved next hops.
+and route and one for its resolved next hops. A restore's route read between
+its addresses and its routes is no step of the model, and neither are its
+outcomes: a failed or unreadable read, a recorded route that is appended and
+one that already stands and gets no command. The replay's fixture lists no
+route under a recorded key, so every replayed restore writes its route with
+`route replace`, and the cases of `bind::release_same_key_tests` hold the
+other paths.
 
 ## Fill authority model
 
@@ -9193,9 +9202,12 @@ Abstractions:
 [The marklog family](../crates/kestrike-tools/src/quint_check/marklog.rs) checks `safety`, the conjunction of the
 four, and each invariant alone, with the free scheduler at `BOUND = 6`
 steps. Fourteen reachability witnesses, each checked as the inverted
-invariant `not(witness)`, reach every step choice and every outcome of the
-unmutated model: a first mark, an in-place raise that leaves a mark above version 1 and one
-that leaves two, a whole replacement, a batch that raises nothing, slots out of key
+invariant `not(witness)`, reach every step choice and the outcomes this
+sentence lists: a read that raises a mark in place and leaves
+the first slot occupied and the second free, an in-place raise
+that leaves a mark above version 1 and one that leaves at least
+two such marks, a whole replacement, a read of a batch that
+raises nothing, the first two slots occupied and out of key
 order, a crash of an in-place raise that lands nothing, part and all of it,
 one that loses a new mark, a crash of a whole replacement that leaves the
 previous file and one that leaves the new one, the other writer's write, and
@@ -9221,16 +9233,24 @@ its arguments. They are committed under
 `crates/kestrike/src/storage/marklog_replay_fixtures`, each naming the
 model's sha256 and its number of steps; the replay refuses a trace of
 another model text, or one whose state count differs from its named steps
-plus one, before any state replays.
+plus one, before any state replays. It fails a first state whose event is
+not `init`, an `init` at a later state, a state whose call names another
+action than its event's, a state after the first that holds no call, a
+`read` or a `crash` whose batch is empty, and a page that is none of the
+model's pages 1 to 3, in a batch, among a crash's landed pages or named by
+a `write`, each at its state.
 `storage::store_crash_tests::marklog_replay` replays
-them against `Client::read_all` over the simulated store and a `FileLog` on
-a file of the replay's own directory, each replay on one thread. A `read` is one
+the traces against `Client::read_all` over the simulated store and a `FileLog` on
+a file of the replay's own directory, which the replay creates and whose
+low nine mode bits it checks against the requested mode `0o700`, each
+replay on one thread. A `read` is one
 `read_all` of the batch's pages. A `crash` makes the same call and then
 writes the file a crash in its log write leaves, composed from the file's
 bytes before and after the call: the landed pages' slots new and the others
 previous for an in-place raise, and the previous or the new file for a whole
 replacement. The next client opens on that file. After every action the
-replay compares the file's slots with the model's, requires the client's
+replay compares the file's slots with the model's, requires each page slot
+to hold the replay's own shard, requires the client's
 watermark to equal the one the file loads, and requires each page's version
 in the store to equal the model's `store`; after a `read` and a `crash` it
 tells an in-place raise from a whole replacement by the file's inode. The crash images are the ones the

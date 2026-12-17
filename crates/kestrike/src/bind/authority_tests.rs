@@ -2557,15 +2557,20 @@ fn a_failed_standby_persist_refuses_and_its_retry_rewrites_the_landed_record() {
     }
 }
 
-fn mapped_as(kind: super::DeviceKind, pci: (u16, u16)) -> Setup {
-    mapped_at(kind, pci, 1)
+fn entry(kind: super::DeviceKind, pci: (u16, u16)) -> super::NvmeBinding {
+    super::NvmeBinding {
+        kind,
+        pci,
+        ..mappings_tests::sample(None).nvme.unwrap()
+    }
 }
 
-fn mapped_at(kind: super::DeviceKind, pci: (u16, u16), nsid: u32) -> Setup {
+fn mapped(nvme: super::NvmeBinding) -> Setup {
     let setup = Setup::new();
-    let mut written = mappings_tests::sample(None);
-    let nvme = written.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci, nvme.nsid) = (kind, pci, nsid);
+    let written = Mappings {
+        nvme: Some(nvme),
+        ..mappings_tests::sample(None)
+    };
     written.write(&setup.state.join("mappings")).unwrap();
     setup
 }
@@ -2586,7 +2591,7 @@ const ATTACHED: [(super::DeviceKind, (u16, u16)); 3] = [
 fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write_and_bump()
  {
     for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
-        let mut setup = mapped_as(kind, pci);
+        let mut setup = mapped(entry(kind, pci));
         let before = snapshot(&setup);
         let (result, order, steps) = setup.fresh(0);
         assert_eq!(
@@ -2599,7 +2604,7 @@ fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_befo
     }
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
-        let mut setup = mapped_as(kind, pci);
+        let mut setup = mapped(entry(kind, pci));
         let (result, order, _) = setup.fresh(0);
         assert_eq!(result, Ok(()), "{kind} on {pci:04x?}");
         assert_eq!(order, ["record", "cas"], "{kind} on {pci:04x?}");
@@ -2609,7 +2614,7 @@ fn the_fresh_record_writer_refuses_a_mapped_kind_the_driver_does_not_attach_befo
 #[test]
 fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_its_write() {
     for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let before = snapshot(&setup);
         let steps = reached(|| {
             assert_eq!(
@@ -2623,7 +2628,7 @@ fn the_standby_persist_refuses_a_mapped_kind_the_driver_does_not_attach_before_i
     }
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let mut persisted = None;
         let steps = reached(|| {
             persisted = Some((setup.lock).persist_standby(
@@ -2644,7 +2649,7 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::holder;
     for (kind, pci) in UNATTACHED.into_iter().chain(ATTACHED) {
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let before = snapshot(&setup);
         let steps = reached(|| {
             assert_eq!(
@@ -2658,7 +2663,7 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     }
     for (kind, pci) in ATTACHED {
         let _assumed = crate::storage::device::assume_supplies(kind);
-        let setup = mapped_as(kind, pci);
+        let setup = mapped(entry(kind, pci));
         let mut persisted = None;
         let steps = reached(|| {
             persisted = Some(fresh_records(&setup).persist(&holder(), 0, record().pair().key));
@@ -2670,23 +2675,20 @@ fn the_fresh_records_persist_refuses_a_mapped_kind_the_driver_does_not_attach_be
     }
 }
 
-fn mapped_with_serial(kind: super::DeviceKind, pci: (u16, u16), serial: &str) -> Setup {
-    let setup = Setup::new();
-    let mut written = mappings_tests::sample(None);
-    let nvme = written.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci, nvme.serial) = (kind, pci, serial.into());
-    written.write(&setup.state.join("mappings")).unwrap();
-    setup
-}
-
 #[test]
 fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bump() {
     const OTHER: &str = "vol0fedcba9876543210";
     const HDD: (super::DeviceKind, (u16, u16)) = (super::DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let with_serial = |kind, pci, serial: &str| {
+        mapped(super::NvmeBinding {
+            serial: serial.into(),
+            ..entry(kind, pci)
+        })
+    };
     for (kind, pci) in [EBS, HDD] {
         let _assumed =
             (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
-        let setup = mapped_with_serial(kind, pci, OTHER);
+        let setup = with_serial(kind, pci, OTHER);
         assert_eq!(
             crate::storage::device::recorded_identity(
                 setup.lock.mappings().unwrap().nvme.as_ref().unwrap()
@@ -2695,11 +2697,11 @@ fn each_writer_refuses_a_mapped_serial_of_another_volume_before_its_write_and_bu
             "{kind} on {pci:04x?}: premise: the driver refuses the recorded serial"
         );
         assert_eq!(
-            writers_that_admit(|| mapped_with_serial(kind, pci, OTHER)),
+            writers_that_admit(|| with_serial(kind, pci, OTHER)),
             Vec::<String>::new(),
             "{kind} on {pci:04x?}"
         );
-        let mut control = mapped_with_serial(kind, pci, "vol0123456789abcdef0");
+        let mut control = with_serial(kind, pci, "vol0123456789abcdef0");
         let (result, order, _) = control.fresh(0);
         assert_eq!(
             (result, order),
@@ -2758,18 +2760,24 @@ const EBS: (super::DeviceKind, (u16, u16)) = (super::DeviceKind::Ebs, (0x1d0f, 0
 #[test]
 fn each_writer_refuses_a_mapping_of_namespace_zero_or_the_all_namespaces_id_before_its_write_and_bump()
  {
+    let at = |kind, pci, nsid| {
+        mapped(super::NvmeBinding {
+            nsid,
+            ..entry(kind, pci)
+        })
+    };
     for (kind, pci) in ATTACHED.into_iter().chain([EBS]) {
         let _assumed =
             (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
         for nsid in [0, u32::MAX] {
             assert_eq!(
-                writers_that_admit(|| mapped_at(kind, pci, nsid)),
+                writers_that_admit(|| at(kind, pci, nsid)),
                 Vec::<String>::new(),
                 "{kind} on {pci:04x?} at namespace ID {nsid:#x}"
             );
         }
         for nsid in [1, u32::MAX - 1] {
-            let mut control = mapped_at(kind, pci, nsid);
+            let mut control = at(kind, pci, nsid);
             let (result, order, _) = control.fresh(0);
             assert_eq!(
                 (result, order),
@@ -2778,20 +2786,6 @@ fn each_writer_refuses_a_mapping_of_namespace_zero_or_the_all_namespaces_id_befo
             );
         }
     }
-}
-
-fn mapped_with_geometry(
-    (kind, pci): (super::DeviceKind, (u16, u16)),
-    sector_size: u32,
-    capacity: u64,
-) -> Setup {
-    let setup = Setup::new();
-    let mut written = mappings_tests::sample(None);
-    let nvme = written.nvme.as_mut().unwrap();
-    (nvme.kind, nvme.pci) = (kind, pci);
-    (nvme.sector_size, nvme.capacity) = (sector_size, capacity);
-    written.write(&setup.state.join("mappings")).unwrap();
-    setup
 }
 
 #[test]
@@ -2820,19 +2814,26 @@ fn each_writer_refuses_a_recorded_geometry_no_attach_accepts_before_its_write_an
         ),
     ];
     let written = [(512, 4096), (512, 4608), (4096, 4096), (4096, 64 << 30)];
+    let with_geometry = |(kind, pci), sector_size, capacity| {
+        mapped(super::NvmeBinding {
+            sector_size,
+            capacity,
+            ..entry(kind, pci)
+        })
+    };
     for row in [EBS, HDD] {
         let (kind, pci) = row;
         let _assumed =
             (kind != super::DeviceKind::Ebs).then(|| crate::storage::device::assume_supplies(kind));
         for (name, sector_size, capacity) in refused {
             assert_eq!(
-                writers_that_admit(|| mapped_with_geometry(row, sector_size, capacity)),
+                writers_that_admit(|| with_geometry(row, sector_size, capacity)),
                 Vec::<String>::new(),
                 "{kind} on {pci:04x?}: {name}: sector size {sector_size} with capacity {capacity}"
             );
         }
         for (sector_size, capacity) in written {
-            let mut control = mapped_with_geometry(row, sector_size, capacity);
+            let mut control = with_geometry(row, sector_size, capacity);
             let (result, order, _) = control.fresh(0);
             assert_eq!(
                 (result, order),
@@ -3431,8 +3432,7 @@ fn a_write_back_whose_exclusive_create_fails_behind_its_create_leaves_an_entry_t
 /// `ENOENT`. The probe behind the failed unlink finds no entry, so the release writes the hold back with its record
 /// and returns `DurableWrite`.
 #[test]
-fn a_release_whose_entry_another_actor_removes_ahead_of_its_unlink_writes_the_hold_back_and_fails()
-{
+fn a_release_that_fails_with_an_absent_entry_behind_its_unlink_writes_the_hold_back() {
     let setup = owner_setup();
     let own = crate::failover::fresh::tests::local_record();
     let path = hold_path(&setup, &own);
@@ -3656,6 +3656,8 @@ fn a_restart_over_the_owner_lock_refuses_unreadable_where_the_hold_s_read_cannot
     }
 }
 
+/// If `DirectoryOpen`, `Unlink` or `DirectorySync` returns `EIO` or `ENOENT` during the release, the restart stops
+/// at `Release`.
 #[test]
 fn a_restart_whose_release_fails_at_the_directory_open_the_unlink_or_the_directory_sync_ends_release_with_the_hold_standing()
  {
@@ -4502,6 +4504,165 @@ fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
     }
     fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(checked, Err(AdmissionError::StateDirectory));
+}
+
+thread_local! {
+    /// The descriptor number of the held directory and the answer [`held_reads`] gives for it.
+    static HELD_TYPE: std::cell::Cell<Option<(i32, Result<super::local_fs::Magic, i32>)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn held_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    use std::os::fd::AsRawFd;
+    match HELD_TYPE.get() {
+        Some((held, answer)) if held == file.as_raw_fd() => {
+            answer.map_err(std::io::Error::from_raw_os_error)
+        }
+        _ => super::local_fs::type_of(file),
+    }
+}
+
+/// [`held_reads`] substitutes `FUSE_SUPER_MAGIC` or `EIO` only for the lock's directory descriptor, and each
+/// path-component descriptor gets its file system type from `local_fs::type_of`. `check_authority_directory`
+/// returns `Err(AdmissionError::StateDirectory)` for either substitution.
+#[test]
+fn the_directory_check_refuses_a_held_directory_whose_own_descriptor_reads_a_served_or_unread_type()
+{
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let held = setup
+        .lock
+        .directory()
+        .anchored()
+        .file_name()
+        .and_then(|number| number.to_str()?.parse::<i32>().ok())
+        .expect("premise: the held directory's descriptor number");
+    let checked = |answer: Option<Result<super::local_fs::Magic, i32>>| {
+        HELD_TYPE.set(answer.map(|answer| (held, answer)));
+        super::binder::STAND_IN_TYPE.set(Some(held_reads));
+        let checked = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        );
+        super::binder::STAND_IN_TYPE.set(None);
+        HELD_TYPE.set(None);
+        checked
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [
+            checked(None),
+            checked(Some(Ok(libc::FUSE_SUPER_MAGIC))),
+            checked(Some(Err(libc::EIO)))
+        ],
+        [
+            (Ok(owner), Ok(owner)),
+            (Ok(owner), refused),
+            (Ok(owner), refused)
+        ],
+        "(the path's rule, the held directory's check) with the held descriptor read as its own type, as FUSE, \
+         and as a failed read"
+    );
+}
+
+/// The cleanup must remove the `authority` record of a held directory that reads as FUSE or fails its type read.
+#[test]
+fn a_retention_behind_a_held_directory_of_a_served_or_unread_type_removes_the_local_record() {
+    let setup = Setup::new();
+    let locked_record = setup.state.join("authority");
+    let stored = fs::read(&locked_record).unwrap();
+    let held = setup
+        .lock
+        .directory()
+        .anchored()
+        .file_name()
+        .and_then(|number| number.to_str()?.parse::<i32>().ok())
+        .expect("premise: the held directory's descriptor number");
+    let runs = [Ok(libc::FUSE_SUPER_MAGIC), Err(libc::EIO)].map(|answer| {
+        HELD_TYPE.set(Some((held, answer)));
+        super::binder::STAND_IN_TYPE.set(Some(held_reads));
+        let run = cleanup_run(&setup, &locked_record, Some(&stored), vec![]);
+        super::binder::STAND_IN_TYPE.set(None);
+        HELD_TYPE.set(None);
+        let left = fs::symlink_metadata(&locked_record)
+            .err()
+            .map(|error| error.kind());
+        (run, left)
+    });
+    let removed = (
+        (
+            Ok(()),
+            Err(AdmissionError::StateDirectory),
+            REMOVAL.to_vec(),
+            0,
+        ),
+        Some(io::ErrorKind::NotFound),
+    );
+    assert_eq!(
+        runs,
+        [removed.clone(), removed],
+        "((the record standing ahead of the retention, the retention, the record steps reached, the scripted \
+         outcomes left), the record's read behind it) with the held descriptor read as FUSE and as a failed read"
+    );
+}
+
+/// A stand-in reader's answer: a file system type, or the error number of a failed read.
+type TypeAnswer = Result<super::local_fs::Magic, i32>;
+
+thread_local! {
+    /// The device and inode of a directory and the answer [`directory_reads`] gives for a descriptor of it.
+    static DIRECTORY_TYPE: std::cell::Cell<Option<((u64, u64), TypeAnswer)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn directory_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    let meta = fs::File::from(file.try_clone_to_owned()?).metadata()?;
+    match DIRECTORY_TYPE.get() {
+        Some((at, answer)) if at == (meta.dev(), meta.ino()) => {
+            answer.map_err(std::io::Error::from_raw_os_error)
+        }
+        _ => super::local_fs::type_of(file),
+    }
+}
+
+/// [`directory_reads`] substitutes `FUSE_SUPER_MAGIC` or `EIO` for a descriptor of one private state directory.
+/// `OwnerLock::acquire` returns `PermissionDenied` for either substitution and leaves the directory empty, and
+/// takes the lock where the descriptor reads its real type.
+#[test]
+fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_its_lock_entry() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let state = crate::scratch::own_dir(&states(owner), "served-lock", 0o700);
+    let meta = fs::metadata(&state).unwrap();
+    let acquired = |answer: Option<TypeAnswer>| {
+        DIRECTORY_TYPE.set(answer.map(|answer| ((meta.dev(), meta.ino()), answer)));
+        super::binder::STAND_IN_TYPE.set(Some(directory_reads));
+        let acquired = OwnerLock::acquire(&state)
+            .map(drop)
+            .map_err(|error| error.kind());
+        super::binder::STAND_IN_TYPE.set(None);
+        DIRECTORY_TYPE.set(None);
+        let listed: Vec<_> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        (acquired, listed)
+    };
+    let outcomes = [
+        acquired(Some(Ok(libc::FUSE_SUPER_MAGIC))),
+        acquired(Some(Err(libc::EIO))),
+        acquired(None),
+    ];
+    fs::remove_dir_all(&state).unwrap();
+    assert_eq!(
+        outcomes,
+        [
+            (Err(std::io::ErrorKind::PermissionDenied), vec![]),
+            (Err(std::io::ErrorKind::PermissionDenied), vec![]),
+            (Ok(()), vec!["bind.lock".to_owned()])
+        ],
+        "(the acquisition, the state directory's entries) with the held directory read as FUSE, as a failed read, \
+         and as its own type"
+    );
 }
 
 #[test]
@@ -5597,8 +5758,8 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_the_hold_s_acts_in_
             .map(|error| error.kind());
         stand_in.restore();
         assert!(
-            reached.contains(&(RecordStep::DirectorySync, Some(sync_of_the_stand_in))),
-            "{row}: the premise: a sync that fails on the stand-in was reached: {reached:?}"
+            reached.contains(&(RecordStep::DirectorySync, Some(Scripted::Pass))),
+            "{row}: the premise: a directory sync consumed the stand-in's failure and synced another directory: {reached:?}"
         );
         assert_eq!(released, Ok(()), "{row}");
         assert_eq!(

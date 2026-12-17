@@ -2104,7 +2104,8 @@ impl<S: Signals> Units for Killing<'_, S> {
 /// the lifecycle lock, where a refusal is a usage error, and under that lock, where `kill_run` asks for it. Its
 /// release is the standing release's two parts, the settlement and the `RELEASE` line, with the line written
 /// into the buffer that `kill_run` prints behind its `KILL` lines, and it answers with the settlement's refusal
-/// where the device was not released.
+/// where the device was not released, beside the directory that the settlement's step admitted under the owner
+/// lock, as [`commands::released_by`] returns it.
 pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     let host = Host::system();
     let caller = (own_euid(), &host);
@@ -2133,11 +2134,13 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
             );
             let timed: Clock<'_> = (&mut clock_us, limit);
             let settled = commands::settled_on(&*binder, serial, None, timed, reads);
-            let refused = settled.1.as_ref().err().cloned();
-            match commands::released_by(settled, line) {
+            let refused = settled.0.1.as_ref().err().cloned();
+            let (freed, held) = commands::released_by(settled, line);
+            let answer = match freed {
                 true => Ok(()),
                 false => Err(refused.unwrap_or_else(|| "the RELEASE line".to_owned())),
-            }
+            };
+            (answer, held)
         })
     };
     let units = Systemd::new(base.limit_s);
@@ -2165,11 +2168,16 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
 /// another run, cycle, size or device, `kill_run` holds the lock while waiting for each unit's end ([`ended`]). Like the
 /// standing stop, `kill_run` exits 2 on this path when no unit took the signal, the wait passed and the standing
 /// custody rule ([`commands::custody_exit`]) keeps 2; every other outcome of this path is a cut.
+/// On the identified path the release answers with its result beside the device and inode of the directory that
+/// its settle step admitted under the owner lock, `None` where the step admitted none, and `kill_run` hands that
+/// pair to [`commands::stopped`], which returns an error where it is another than `held`'s: the kill is a cut
+/// then, behind a release that ran.
 ///
 /// The standing stop exits 1 behind a start that left no clean end record, as every killed start does, so
 /// `kill_run` reads its own exit: 0 where a unit took the signal, the last listing shows no live unit, the
-/// lock, the wait and the final scan each passed, the release ran and answered that the device is released, no
-/// custody mark stands and every line was written; and 1 otherwise, with each reason told.
+/// lock, the wait and the final scan each passed, the release ran and answered that the device is released, its
+/// settle step admitted no other directory than `held`'s, no custody mark stands and every line was written;
+/// and 1 otherwise, with each reason told.
 ///
 /// It writes nothing while the stop works. Behind the release it writes one `KILL` line for each unit that took
 /// the signal; then, where the release ran, the `RELEASE` line that the release left in its buffer; then, only
@@ -2194,7 +2202,7 @@ pub(crate) fn kill_run<S: Signals, R>(
     out: &mut dyn Write,
 ) -> i32
 where
-    R: FnOnce(&str, u64, &mut Vec<u8>) -> Result<(), String>,
+    R: FnOnce(&str, u64, &mut Vec<u8>) -> (Result<(), String>, Option<(u64, u64)>),
 {
     use std::os::unix::fs::MetadataExt;
     let _said = super::super::cell::said::Deferred::begin();
@@ -2224,10 +2232,10 @@ where
             match super::super::cell::exercise::identity_serial(&base.state, base) {
                 Ok(serial) => {
                     let noting = |limit: u64| {
-                        let answer = release(&serial, limit, &mut released.borrow_mut());
+                        let (answer, held) = release(&serial, limit, &mut released.borrow_mut());
                         let answered = answer.is_ok();
                         *freed.borrow_mut() = Some(answer);
-                        answered
+                        (answered, held)
                     };
                     let stopped = commands::stopped(base, state, &mut killing, clock, noting);
                     (Some(cycle), stopped.err())

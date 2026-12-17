@@ -152,6 +152,55 @@
 //! The control `wl6-next-generation-judged-restored` runs the case's steps
 //! with `judge_handed`, which supplies a restore row for key 2 to the
 //! judgment.
+//!
+//! The `wl7` histories judge a warm load that is offered a covered live
+//! entry, through the rule text "a recorded restore of a covered version"
+//! of the `ORACLE` array, under `Obligation::History`. The production code
+//! states the property in two places: CARRY-FORWARD of
+//! `storage/cache/coverage.rs`, by which a successor that fenced every
+//! page holds each INVALIDATE an earlier tenure acknowledged, and
+//! `convert` of `storage/volume/warm.rs`, which omits an entry its
+//! coverage excludes. The tenure fences its coverage pages over the
+//! family's store, publishes key 2 at version 0, publishes a capture pass
+//! whose checkpoint holds keys 1 and 2, opens its suffix and waits until
+//! the suffix is idle. It halts the device and takes INVALIDATE(key 2,
+//! `[0, 0]`), which its coverage page write acknowledges. The suffix holds
+//! the removal's record, and the write of its block waits on the halted
+//! device. A proven stop ends the tenure and drops that write, so the
+//! media keeps the suffix as it stood at the halt, and the successor's
+//! load reads key 2's captured entry whole. A tenure whose device resumes
+//! ahead of a close under the default quiesce lands the block, and the
+//! load replays the removal and drops the entry ahead of the conversion;
+//! the planted row `removal-landed` holds that ending. The successor bumps
+//! the record, fences the stored pages, loads warm under their coverage,
+//! installs the fencing and GETs
+//! each published key. Witnesses: the INVALIDATE was acknowledged; the
+//! one command the device held at the stop was a write in the suffix's
+//! blocks, and its block decoded, as the tenure's block at the LSN of its
+//! unit, to one record, the REMOVE of key 2's identity as the capture
+//! pass walked it with the cause of an invalidation; that unit read its
+//! earlier bytes after the stop; key 2's
+//! captured entry carried a deadline past the physical reading each load
+//! takes, and a probe of the same record at the same tick under a coverage
+//! that holds no entry ended `Open` and kept key 2 resident, so no expiry
+//! verdict and no replayed removal kept the entry from the load; the
+//! successor's coverage excludes key 2; the load ended `Open`, neither the
+//! probe under the successor's coverage nor the successor held key 2, and
+//! key 1 was served its exact bytes; and the GET of key 2 ended `Missing`
+//! by the client's report, its outcome and the bytes handed to the
+//! application, with no byte handed out. The judgment writes the
+//! publications, the captured
+//! entries, the INVALIDATE of key 2 the run marked acknowledged, the
+//! activation, a restore row for each key the successor holds and for key
+//! 2 where the probe under the successor's coverage held it, and each
+//! look-up, and requires the whole verdict to pass with Restart and
+//! History activated. The acknowledged INVALIDATE row accounts for the
+//! omitted entry, and a restore of key 2 or a hit of it fails the run. The
+//! control `wl7-covered-live-entry-judged-restored` runs the same steps
+//! and hands the judgment a restore row of key 2. The proven stop stands
+//! for the self preempt of a same-host restart. The obligation record
+//! `a-warm-load-omits-a-covered-live-entry` of
+//! `verification/obligations.json` states the class and the limits.
 
 use std::rc::Rc;
 
@@ -169,11 +218,13 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::owner_fixture::{last_sample, units_free};
 use crate::storage::page_coverage::{Coverage, Entry, Fencing, Interval, page_of};
+use crate::storage::portable::scripted::TEST_EARLIEST;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key as StoreKey, Read};
 use crate::storage::store_tests::{client, record_under, shard};
 use crate::storage::warm_sim::{
-    FillRefused, LoadClock, fill_beside, forget_drain, forget_join, refused_unrecorded, suffix_idle,
+    FillRefused, LoadClock, fill_beside, forget_drain, forget_join, invalidation_of,
+    refused_unrecorded, suffix_idle, whole_block_records,
 };
 use crate::storage::{
     CacheVersion, CaptureEntry, CaptureError, Crc32c, EngineBudget, FillPublishError, IO_UNIT,
@@ -183,6 +234,7 @@ use crate::storage::{
 use super::super::relaunch::{Named, loaded_over};
 use super::covered_successors::{fence_over, fenced_pages};
 use super::keyops::{close_storage, drain_closed};
+use super::power_cuts::{delta_unit, halt, seen, waiting_metadata};
 use super::*;
 
 /// The records layout `arm_warm` requires the volume to admit. `units` is the
@@ -279,6 +331,17 @@ const SAME_GENERATION: &str = "the probe's session is same-generation";
 const STALE_REFUSED: &str = "the probe's load refused StaleWrite";
 const PROBE_OPEN: &str = "the probe's load ended Open";
 const PROBE_JUDGED: &str = "the probe's rows passed the oracle";
+const KEY_2_INVALIDATED: &str = "an INVALIDATE of key 2 acknowledged";
+const REMOVAL_NAMED: &str =
+    "the waiting block held one REMOVE of key 2's captured identity with the cause Invalidate";
+const BLOCK_UNWRITTEN: &str = "the removal record's block was unwritten at the stop";
+const KEY_2_LIVE: &str = "key 2's deadline had not expired at the load";
+const UNCOVERED_OPEN: &str = "the probe under no coverage ended Open";
+const KEY_2_COVERED: &str = "the successor's coverage excludes key 2";
+const KEY_2_OMITTED: &str = "the load omitted key 2 and key 1 served its exact bytes";
+const KEY_2_MISSING: &str = "the read of key 2 ended missing with no byte";
+const UNCOVERED_KEPT: &str = "the warm load kept every uncovered captured entry";
+const COVERED_UNSERVED: &str = "no covered version was restored or served";
 
 /// The keys of the other coverage page the `wl5` burst interleaves, so the
 /// page sort moves entries. With rustc 1.99.0's `sort_unstable_by_key` in
@@ -291,11 +354,18 @@ const ALONGSIDE: usize = 20;
 const BETWEEN: CacheVersion = CacheVersion(20);
 
 const SECOND_NS: u64 = 1_000_000_000;
+
+/// The latest bound of the physical reading a load with no scripted clock
+/// takes: `ScriptedClock::trusted` reads
+/// `[TEST_EARLIEST, TEST_EARLIEST + 2 ms]`, and recovery measures an
+/// entry's remaining life from the latest bound.
+const LOAD_LATEST_NS: u64 = TEST_EARLIEST + 2_000_000;
 const SECOND_I64: i64 = 1_000_000_000;
 const ENTRIES_REFUSED: &str = "the warm load refused Entries";
 
 pub(super) const LOST: &str = "a retained entry outside every damage set was lost on host loss";
 const UNNAMED: &str = "a recorded restore from a checkpoint the store did not name";
+const COVERED_RESTORE: &str = "a recorded restore of a covered version";
 
 /// For published key `k` in `1..=4`, `UNRESTORED[k - 1]` is its loss mark.
 /// Key 4 is published only by the `wl3` control's `WIDE` tenure.
@@ -307,9 +377,11 @@ const UNRESTORED: [&str; 4] = [
 ];
 
 /// The obligation each warm-load check's mark judges.
-pub(super) const CHECKS: [(&str, Obligation); 2] = [
+pub(super) const CHECKS: [(&str, Obligation); 4] = [
     (KEPT, Obligation::Restart),
     (STALE_REFUSED, Obligation::History),
+    (UNCOVERED_KEPT, Obligation::Restart),
+    (COVERED_UNSERVED, Obligation::History),
 ];
 
 /// The state a warm-load history carries from `arm_warm` to its judgment.
@@ -350,15 +422,28 @@ pub(super) struct Warm {
     /// first header named another key, which the owner counts as a lookup
     /// false positive.
     read_foreign: Vec<u8>,
+    /// The published keys whose GET on the successor ended `Missing` with
+    /// no byte.
+    missed: Vec<u8>,
     /// The world time the look-up step began waiting to issue its next GET.
     waiting: Option<u64>,
     /// The published keys resident in the probe's storage after the probe
     /// read the successor's load.
     pub(super) probed: Option<Vec<u8>>,
+    /// The published keys resident in the probe that `relaunched_after`
+    /// last read: the probe of the successor's load under the coverage the
+    /// successor then loads under, at that load's end.
     probe_kept: Option<Vec<u8>>,
+    /// The published keys resident in the probe that `relaunch_offered` ran
+    /// under a coverage that holds no entry, at that probe's end, once it
+    /// ended `Open`.
+    uncovered_kept: Option<Vec<u8>>,
     /// Key 2's portable deadline in nanoseconds since the Unix epoch, read
     /// from the entry the capture pass staged.
     deadline_ns: Option<u64>,
+    /// Key 2's entry as the capture pass walked it, whose identity a
+    /// removal record of the key names.
+    captured_2: Option<CaptureEntry>,
     /// The `wl5` burst the tenure holds, in hold order.
     burst: Vec<Entry>,
     probe: Option<Probe>,
@@ -457,10 +542,13 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
         looking: (0, None),
         issued_false: 0,
         read_foreign: Vec::new(),
+        missed: Vec::new(),
         waiting: None,
         probed: None,
         probe_kept: None,
+        uncovered_kept: None,
         deadline_ns: None,
+        captured_2: None,
         burst: Vec::new(),
         probe: None,
         probe_sampled: None,
@@ -613,14 +701,15 @@ fn walked(storage: &Storage<TestPlatform>, counter: u32) -> Option<Vec<CaptureEn
 }
 
 /// Walks the pass, takes its proof and stages its checkpoint. The state
-/// keeps the portable deadline of key 2's walked entry, `None` when the walk
-/// holds no entry of key 2.
+/// keeps key 2's walked entry and its portable deadline, `None` when the
+/// walk holds no entry of key 2.
 fn staged(world: &mut Mixed<'_, '_, '_>, counter: u32) -> Option<StagedCheckpoint> {
     let storage = world.storage();
     let entries = walked(storage, counter)?;
     let warm = warm_state(world);
     let second = entries.iter().find(|entry| entry.key == key(2));
     warm.deadline_ns = second.map(|entry| entry.deadline_ns);
+    warm.captured_2 = second.cloned();
     let checkpoint = Checkpoint {
         shard: shard(),
         session: warm.session,
@@ -913,12 +1002,23 @@ fn resident_keys(world: &Mixed<'_, '_, '_>) -> impl Fn(&Storage<TestPlatform>) -
     }
 }
 
-/// On relaunch, `PAGES_FENCED` identifies `Warm::records` as the store of
-/// the successor's fenced pages.
 fn relaunched_under(world: &mut Mixed<'_, '_, '_>, now: u64, layout: Layout) -> u64 {
     let Some((record, session)) = bumped(world) else {
         return premised(world, false, RELAUNCHED);
     };
+    relaunched_fenced(world, now, (&record, layout, session))
+}
+
+/// Relaunches the owner warm from `record` under `session`, the session its
+/// bump activated. `PAGES_FENCED` identifies `Warm::records` as the store
+/// of the successor's fenced pages: after a tenure that fenced its pages,
+/// the successor fences the stored pages first, loads under their coverage
+/// and installs the fencing once the load ended `Open`.
+fn relaunched_fenced(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    (record, layout, session): Named<'_>,
+) -> u64 {
     let fenced = world.history.marks.contains(&PAGES_FENCED);
     let pages = fenced.then(|| warm_state(world).records.clone());
     let fencing = match pages.map(|store| fenced_pages(&store, &session)) {
@@ -926,7 +1026,7 @@ fn relaunched_under(world: &mut Mixed<'_, '_, '_>, now: u64, layout: Layout) -> 
         fenced => fenced.flatten(),
     };
     let inputs = (None, fencing.as_ref().and_then(Fencing::coverage));
-    let open = relaunched_covered(world, now, (&record, layout, session), inputs);
+    let open = relaunched_covered(world, now, (record, layout, session), inputs);
     let Some(fencing) = fencing.filter(|_| open != 0) else {
         return open;
     };
@@ -1284,10 +1384,13 @@ fn relaunch_through_past(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     premised(world, restored, RESTORED_OVER)
 }
 
-/// Issues no GET after a probe read the successor's load, since no
-/// successor lives. Otherwise GETs each key the first tenure published from
+/// Issues no GET where `Warm::probed` holds a probe's result in place of a
+/// successor's load, as after the capped tenure's probe with no relaunch or
+/// a probe whose load was refused `Unloadable`, since no successor lives; a
+/// probe that ended `Open` ahead of a relaunch leaves the GETs to the
+/// successor. Otherwise GETs each key the first tenure published from
 /// the successor through client 0, one at a time, and keeps the keys whose GET completed with their
-/// exact bytes. `misread` judges each decided GET first, and a failure it
+/// exact bytes and the keys whose GET ended `Missing` with no byte. `misread` judges each decided GET first, and a failure it
 /// reports ends the history through `misread_failed`. Each GET is issued once client 0's earlier requests have left
 /// the owner's table, since its share of two would refuse a third while two
 /// still drain. `look_ready` resumes a pending GET step when client 0 has an
@@ -1320,8 +1423,15 @@ pub(super) fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
             Some(Outcome::Complete) if bytes == payload(BODY as usize, u64::from(n)) => {
                 warm.served.push(n);
             }
-            Some(Outcome::Missing) if foreign => warm.read_foreign.push(n),
-            Some(Outcome::Complete | Outcome::Missing) => {}
+            Some(Outcome::Missing) => {
+                if foreign {
+                    warm.read_foreign.push(n);
+                }
+                if bytes.is_empty() {
+                    warm.missed.push(n);
+                }
+            }
+            Some(Outcome::Complete) => {}
             _ => return premised(world, false, LOOKED_UP),
         }
         warm.looking = (at + 1, None);
@@ -1638,20 +1748,20 @@ pub(super) fn fence_pages(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     premised(world, installed, PAGES_FENCED)
 }
 
-pub(super) fn one(version: u64) -> Interval {
+fn one(version: u64) -> Interval {
     Interval::new(CacheVersion(version), CacheVersion(version)).expect("an ordered interval")
 }
 
 /// A successful `hold` leaves the invalidation pending for the next page
 /// write.
-pub(super) fn hold(world: &mut Mixed<'_, '_, '_>, (key, interval): Entry) -> bool {
+fn hold(world: &mut Mixed<'_, '_, '_>, (key, interval): Entry) -> bool {
     let owner = &mut world.scene.owner;
     (owner.invalidate_interval(&key, interval, 4, &mut budget())).is_ok()
 }
 
 /// Writes the held pages over the family's store: the entries the writes
 /// acknowledged, `None` when the fencing withdrew.
-pub(super) fn write(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<Vec<Entry>> {
+fn write(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<Vec<Entry>> {
     let mut client = client(&warm_state(world).records.clone());
     let mut acknowledged = Vec::new();
     let owner = &mut world.scene.owner;
@@ -1666,13 +1776,24 @@ fn admits_between(world: &mut Mixed<'_, '_, '_>) -> bool {
     fencing.is_some_and(|fencing| fencing.admits(&key(2), BETWEEN))
 }
 
+/// Takes INVALIDATE(key `n`, `[version, version]`) and writes its coverage
+/// page over the family's store; whether that write acknowledged exactly
+/// the entry.
+pub(super) fn invalidate_at(
+    world: &mut Mixed<'_, '_, '_>,
+    now: u64,
+    (n, version): (u8, u64),
+) -> bool {
+    let entry = (key(n), one(version));
+    hold(world, entry) && write(world, now).is_some_and(|acked| acked == [entry])
+}
+
 /// Four INVALIDATEs of key 2, at versions 1, 5, 9 and 13, each acknowledged
 /// by its page write before the next.
 fn invalidate_acked(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let acked = [1, 5, 9, 13].into_iter().all(|version| {
-        hold(world, (key(2), one(version)))
-            && write(world, now).is_some_and(|acked| acked == [(key(2), one(version))])
-    });
+    let acked = [1, 5, 9, 13]
+        .into_iter()
+        .all(|version| invalidate_at(world, now, (2, version)));
     premised(world, acked, FOUR_ACKED)
 }
 
@@ -1753,6 +1874,220 @@ fn write_pages(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
             WRITTEN_COVERS
         },
     )
+}
+
+/// The INVALIDATE of key 2 at the version the tenure published it,
+/// acknowledged on its coverage page write. The step starts the bounded
+/// wait of `stop_proven` for the removal record's block.
+fn invalidate_2(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let acked = invalidate_at(world, now, (2, 0));
+    world.history.since = now;
+    world.history.wake = Some(now + BOUND_US + 1);
+    premised(world, acked, KEY_2_INVALIDATED)
+}
+
+/// The block of the one command the halted device holds, when that command
+/// is a write waiting in the suffix's blocks: the block and its byte
+/// offset on the device. The tenure's suffix was idle before the halt, so
+/// the write carries what the suffix recorded since; `removal_named` reads
+/// it. An overflowed device capture yields `None`.
+fn waiting_block(world: &Mixed<'_, '_, '_>) -> Option<(Vec<u8>, usize)> {
+    let control = &world.scene.control;
+    let seen = seen(control);
+    let layout = world.history.warm.as_ref()?.layout;
+    let alone = seen.0.len() == 1 && !seen.1.overflow;
+    let (token, start) = waiting_metadata(&seen, &layout).filter(|_| alone)?;
+    Some((control.submitted(token)?, usize::try_from(start).ok()?))
+}
+
+/// Whether `block`, which waits at byte `start` of the device, holds one
+/// record whole and that record is the REMOVE of key 2's identity with the
+/// cause of an invalidation. The identity is the one the capture pass
+/// walked for key 2, at version 0, the version the tenure published. The
+/// block is read as a recovery reads it: decoded as the block of the
+/// tenure's session at the LSN its unit names. The tenure's suffix holds
+/// fewer blocks than the delta region, so the unit's place in the region
+/// is the LSN.
+fn removal_named(world: &Mixed<'_, '_, '_>, block: &[u8], start: usize) -> bool {
+    let Some(warm) = world.history.warm.as_ref() else {
+        return false;
+    };
+    let first = delta_unit(&warm.layout, 0).and_then(|unit| usize::try_from(unit).ok());
+    let offset = first.and_then(|unit| start.checked_sub(unit * IO_UNIT));
+    let (Some(offset), Some(entry)) = (offset, warm.captured_2.as_ref()) else {
+        return false;
+    };
+    let records = whole_block_records(block, warm.session, (offset / IO_UNIT) as u64);
+    entry.version == 0 && records.is_some_and(|records| records == [invalidation_of(entry)])
+}
+
+/// Whether one write waits in the suffix's blocks on the halted device or
+/// the wait passed its bound.
+fn stop_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    waiting_block(world).is_some() || now > world.history.since + BOUND_US
+}
+
+/// Ends the tenure by a proven stop while the write of the removal
+/// record's block is the one command the halted device holds.
+/// `REMOVAL_NAMED` forms ahead of the stop when the waiting block decodes
+/// to the one REMOVE record of key 2's captured identity with the cause of
+/// an invalidation. `BLOCK_UNWRITTEN` forms when that write waited alone,
+/// the stop left no command on the device and the block's unit on the
+/// media reads its bytes from before the stop, which differ from the block
+/// the write carried.
+fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.wake = None;
+    let Some((block, start)) = waiting_block(world) else {
+        return premised(world, false, BLOCK_UNWRITTEN);
+    };
+    let named = removal_named(world, &block, start);
+    if premised(world, named, REMOVAL_NAMED) == 0 {
+        return 0;
+    }
+    let control = world.scene.control.clone();
+    let media = control.shared_media();
+    let span = start..start + block.len();
+    let old = media.borrow().get(span.clone()).map(<[u8]>::to_vec);
+    reset_stop(world, now);
+    let unwritten = old.is_some_and(|old| media.borrow()[span] == old[..] && old != block);
+    premised(
+        world,
+        unwritten && control.outstanding() == 0,
+        BLOCK_UNWRITTEN,
+    )
+}
+
+/// Whether key 2's captured entry carries a portable deadline more than a
+/// second past the latest bound of the physical reading each load of the
+/// run takes.
+fn deadline_ahead(world: &mut Mixed<'_, '_, '_>) -> bool {
+    let deadline = warm_state(world).deadline_ns;
+    deadline.is_some_and(|deadline| deadline > LOAD_LATEST_NS + SECOND_NS)
+}
+
+/// Relaunches the owner warm behind a probe of the same record at the same
+/// tick under a coverage that holds no entry. A probe that ends other
+/// than `Open` ends the run Unsuccessful under `UNCOVERED_OPEN`.
+/// `KEY_2_LIVE` forms when key 2's captured entry carries a portable
+/// deadline more than a second past the latest bound of the physical
+/// reading each load of the run takes, and the probe keeps key 2
+/// resident: no expiry verdict omits the entry and no replayed removal
+/// drops it, so the successor's load, which reads the same record and
+/// media under the same clock samples, is offered the entry live.
+/// `KEY_2_COVERED` is marked when the coverage the successor fenced,
+/// loaded under and installed holds for key 2 exactly the interval the
+/// tenure's page write acknowledged, `[0, 0]`, which excludes key 2 at
+/// the version the tenure published; a coverage excludes version 0 of a
+/// key while it holds any interval of the key, so the mark reads the
+/// interval and not the exclusion. The mark compares the two bounds of the
+/// one interval the coverage holds for key 2 with zero, so the expected
+/// side passes through no constructor that built the request. A successor
+/// whose coverage lacks the entry runs on to the judgment.
+fn relaunch_offered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let layout = warm_state(world).layout;
+    let Some((record, session)) = bumped(world) else {
+        return premised(world, false, RELAUNCHED);
+    };
+    let uncovered = probed_open(world, now, (&record, layout), session.get(), (None, None));
+    let Some(Ok(kept)) = uncovered else {
+        return premised(world, false, UNCOVERED_OPEN);
+    };
+    mark(world, UNCOVERED_OPEN);
+    let live = deadline_ahead(world) && kept.contains(&2);
+    warm_state(world).uncovered_kept = Some(kept);
+    if premised(world, live, KEY_2_LIVE) == 0 {
+        return 0;
+    }
+    let open = relaunched_fenced(world, now, (&record, layout, session));
+    if open == 0 {
+        return 0;
+    }
+    let fencing = world.scene.owner.coverage_mut();
+    let coverage = fencing.and_then(|fencing| fencing.coverage());
+    let held = coverage.map(|coverage| coverage.intervals_of(&key(2)));
+    let bounds = |interval: &Interval| (interval.low().0, interval.high().0);
+    if held.is_some_and(|held| held.iter().map(bounds).eq([(0, 0)])) {
+        return mark(world, KEY_2_COVERED);
+    }
+    open
+}
+
+/// The judgment of a load that was offered key 2's covered entry. Its rows
+/// hold each publication, each captured entry, the INVALIDATE of key 2
+/// where the run marked its acknowledgment, the successor's activation, a
+/// restore row for each published key the successor holds and for key
+/// `handed`, and each look-up: a hit with its complete delivery for a key
+/// served its exact bytes, a miss for every other. Key 2 also counts as
+/// restored where the probe under the successor's coverage held it at its
+/// load's end, so an entry the load restored and a later turn dropped
+/// keeps its row. The rows stand in one script, and `check` admits at
+/// most `MAX_KEYS` keys a history. The omission and the read with no byte
+/// are marked, where the run observed them, before the verdict is
+/// recorded, so a control's premise can form. The whole verdict is judged:
+/// a violation fails the run under its rule once every premise the plan
+/// declares is marked, and otherwise ends it Unsuccessful under the first
+/// unmarked premise; a verdict that names no violation and does not
+/// activate Restart and History ends it Unsuccessful under `UNJUDGED`; a
+/// pass that activated both marks the two checks.
+fn covered_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
+    let storage = world.storage();
+    let warm = world.history.warm.as_ref().expect("the warm-load state");
+    let tenure = Tenure {
+        g: warm.successor >> 32,
+        a: warm.successor & 0xFFFF_FFFF,
+    };
+    let probe = warm.probe_kept.as_ref();
+    let probe_held_2 = probe.is_some_and(|kept| kept.contains(&2));
+    let restored = |n: u8| resident_unit(storage, n).is_some() || (n == 2 && probe_held_2);
+    let omitted = !restored(2) && warm.served.contains(&1);
+    let missing = warm.missed.contains(&2);
+    let mut rows = Script::new();
+    for &(n, label, _) in &warm.published {
+        rows.publish_sized(KeyId(n), label, 0, BODY);
+    }
+    for &(n, label, unit) in &warm.published {
+        rows.captured(EVIDENCE, (KeyId(n), label), CUT, (0, unit as u32));
+    }
+    if world.history.marks.contains(&KEY_2_INVALIDATED) {
+        rows.invalidate(KeyId(2), Answer::Acknowledged);
+    }
+    rows.activate(EVIDENCE, Some(tenure), Some(CUT));
+    rows.in_tenure(Some(tenure));
+    for &(n, label, _) in &warm.published {
+        if handed == Some(n) || restored(n) {
+            rows.restore(KeyId(n), label, CUT);
+        }
+    }
+    for &(n, label, _) in &warm.published {
+        if warm.served.contains(&n) {
+            let op = rows.lookup(KeyId(n), Answer::Hit, Some(label));
+            let bytes = Recorder::content(KeyId(n), label, 0, BODY);
+            rows.deliver_sized(op, KeyId(n), label, (0, BODY), Answer::Complete, bytes);
+        } else {
+            rows.lookup(KeyId(n), Answer::Missing, None);
+        }
+    }
+    let verdict = check(&rows.finish());
+    if omitted {
+        mark(world, KEY_2_OMITTED);
+    }
+    if missing {
+        mark(world, KEY_2_MISSING);
+    }
+    if !verdict.satisfies(RESTART_HISTORY) {
+        return judged(world, Some(verdict.violated()));
+    }
+    mark(world, UNCOVERED_KEPT);
+    mark(world, COVERED_UNSERVED)
+}
+
+fn judge_covered(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    covered_judged(world, None)
+}
+
+/// A control: the judgment is handed a restore row of key 2.
+fn judge_covered_restored(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    covered_judged(world, Some(2))
 }
 
 const RELAUNCHED_STEPS: [Step; 5] = [
@@ -1954,6 +2289,30 @@ const WL6_HANDED: [Step; 14] = replaced(
     WL6_REFUSED,
     "judge-next-generation",
     step("judge-handed-restore", always, judge_handed),
+);
+
+const WL7_OMITTED: [Step; 15] = [
+    step("arm", always, arm_warm),
+    step("fence-pages", always, fence_pages),
+    step("fill-2", always, fill_2),
+    step("publish-2", fill_written, publish_2),
+    step("start-pass", always, start_pass),
+    step("publish-pass", pass_ready, publish_pass),
+    step("open-suffix", always, open_tenure_suffix),
+    step("suffix-landed", suffix_landed, mark_landed),
+    step("halt", always, halt),
+    step("invalidate-2", always, invalidate_2),
+    step("stop-proven", stop_ready, stop_proven),
+    step("relaunch-offered", relaunchable, relaunch_offered),
+    step("look-up", look_ready, look_up),
+    step("judge-covered", always, judge_covered),
+    JUDGE,
+];
+
+const WL7_RESTORED: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "judge-covered",
+    step("judge-covered-restored", always, judge_covered_restored),
 );
 
 const WL3_CAPPED: [Step; 16] = replaced(
@@ -2281,7 +2640,43 @@ const WL6_SAME_WITNESSES: &[&str] = &[
 /// outcome of the probe's load.
 const NEXT_PREMISE: &[&str] = &[NEXT_GENERATION, PROBED];
 
-const NEXT_JUDGED: &[Obligation] = &[Obligation::Restart, Obligation::History];
+const WL7_WITNESSES: &[&str] = &[
+    ADMITTED,
+    PAGES_FENCED,
+    KEY_2,
+    PASS_STARTED,
+    PASS_PUBLISHED,
+    SUFFIX_OPENED,
+    SUFFIX_LANDED,
+    KEY_2_INVALIDATED,
+    REMOVAL_NAMED,
+    BLOCK_UNWRITTEN,
+    UNCOVERED_OPEN,
+    KEY_2_LIVE,
+    SUCCESSOR_FENCED,
+    RELAUNCHED,
+    LOADED_OPEN,
+    KEY_2_COVERED,
+    LOOKED_UP,
+    KEY_2_OMITTED,
+    KEY_2_MISSING,
+    UNCOVERED_KEPT,
+    COVERED_UNSERVED,
+];
+
+/// The marks the control's run holds before its judgment's verdict.
+const RESTORED_PREMISE: &[&str] = &[
+    KEY_2_INVALIDATED,
+    REMOVAL_NAMED,
+    BLOCK_UNWRITTEN,
+    KEY_2_LIVE,
+    LOADED_OPEN,
+    KEY_2_COVERED,
+    KEY_2_OMITTED,
+    KEY_2_MISSING,
+];
+
+const RESTART_HISTORY: &[Obligation] = &[Obligation::Restart, Obligation::History];
 
 /// The marks the stepped-clock control's run holds once its relaunch step
 /// ended, before its judgment.
@@ -2332,7 +2727,7 @@ const fn warm_load(
     ))
 }
 
-pub(super) const WARM_LOADS: [History; 17] = [
+pub(super) const WARM_LOADS: [History; 19] = [
     warm_load(
         "wl1-closed-pass-lost",
         &WL1_ATTEMPTED,
@@ -2443,7 +2838,7 @@ pub(super) const WARM_LOADS: [History; 17] = [
             "wl6-next-generation-load-refused",
             &WL6_REFUSED,
             WL6_REFUSED_WITNESSES,
-            NEXT_JUDGED,
+            RESTART_HISTORY,
             Expect::Pass,
         ),
         1,
@@ -2460,12 +2855,35 @@ pub(super) const WARM_LOADS: [History; 17] = [
                 "wl6-next-generation-judged-restored",
                 &WL6_HANDED,
                 WL6_REFUSED_WITNESSES,
-                NEXT_JUDGED,
+                RESTART_HISTORY,
                 Expect::Violation(Obligation::History, UNNAMED),
             ),
             1,
         )),
         NEXT_PREMISE,
+    ),
+    warm(relaunching(
+        history(
+            "wl7-covered-live-entry-omitted",
+            &WL7_OMITTED,
+            WL7_WITNESSES,
+            RESTART_HISTORY,
+            Expect::Pass,
+        ),
+        1,
+    )),
+    control(
+        warm(relaunching(
+            history(
+                "wl7-covered-live-entry-judged-restored",
+                &WL7_RESTORED,
+                WL7_WITNESSES,
+                RESTART_HISTORY,
+                Expect::Violation(Obligation::History, COVERED_RESTORE),
+            ),
+            1,
+        )),
+        RESTORED_PREMISE,
     ),
 ];
 
@@ -2477,14 +2895,156 @@ pub(crate) mod tests {
     use super::super::super::bundle::{admit, run_settled};
     use super::super::super::replay::{Refused, Replayed, manifest_of, replay};
     use super::super::super::{LIMITS, mixed_run, sites_for, ticks};
-    use super::super::tests::{
-        ends_as_declared_at, ends_as_it_declares, first_failure, manifest, refuse_next,
-    };
+    use super::super::tests::{ends_as_it_declares, first_failure, manifest, refuse_next};
     use super::super::{Failure, History, JUDGE, Mixed, Step, always, fill_written, named, step};
     use super::{
         ADMITTED, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK, UNNAMED,
         WARM_LOADS, arm_warm, fill_2, pairs, publish_2, warm_load,
     };
+
+    thread_local! {
+        /// The control of the device [`relaunch_keeping_the_tenures_control`] kept from the tenure between two incarnations, with the count of events the device had logged by then.
+        static TENURE: std::cell::RefCell<Option<(crate::storage::owner_fixture::SimControl, u64)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Relaunches the closed owner warm behind a tenure with no owner, as
+    /// `relaunch_through_expired` does, whose body leaves a fill's write
+    /// pending at the tenure's device, free to run, keeps the device's
+    /// control in [`TENURE`] and, with `unwinds`, panics. The tenure's
+    /// device stands over the arena `loaded_over` owns, which that call
+    /// unmaps as it returns or unwinds; the unwind is caught as it leaves
+    /// `loaded_over`, so the relaunch goes on behind it.
+    fn relaunch_keeping(world: &mut Mixed<'_, '_, '_>, now: u64, unwinds: bool) -> u64 {
+        use crate::storage::device::sim::Stage;
+        use crate::storage::owner_fixture::{reserve, writes_logged_from};
+        use crate::storage::volume_fixture::receive_all;
+
+        use super::{
+            DEADLINE_READ, LOADED_OPEN, RELAUNCHED, SECOND_I64, SECOND_NS, UNRECORDED, bumped,
+            load_clock, loaded_over, premised, warm_state,
+        };
+
+        let first = load_clock(
+            world,
+            -(6 * SECOND_I64 / 10),
+            100 * SECOND_NS + SECOND_NS / 10,
+        );
+        let second = load_clock(world, -(5 * SECOND_I64 / 10), SUCCESSOR_TICK);
+        let (Some(first), Some(second)) = (first, second) else {
+            return premised(world, false, DEADLINE_READ);
+        };
+        let (Some(tenure), Some(successor)) = (bumped(world), bumped(world)) else {
+            return premised(world, false, RELAUNCHED);
+        };
+        let layout = warm_state(world).layout;
+        let named = (&successor.0, layout, successor.1);
+        let (loaded, ()) = world.relaunch_warm_after(now, (named, second), None, |media| {
+            let named = (&tenure.0, layout, tenure.1);
+            let load = || {
+                loaded_over(
+                    media,
+                    named,
+                    (Some(first), None),
+                    None,
+                    |storage, device| {
+                        let mut fill =
+                            reserve(storage, &super::key(3), 0, UNRECORDED.len()).expect("a fill");
+                        let from = device.control.logged();
+                        receive_all(
+                            &mut fill,
+                            &mut device.volume,
+                            &device.control,
+                            &UNRECORDED,
+                            4096,
+                        );
+                        let writes = writes_logged_from(&device.control, from);
+                        let ready = device.control.ready(Stage::Execute);
+                        assert!(
+                            !writes.is_empty() && writes.iter().all(|write| ready.contains(write)),
+                            "the fill's write is pending at the tenure's device and free to run"
+                        );
+                        let kept = (device.control.clone(), device.control.logged());
+                        TENURE.with(|cell| *cell.borrow_mut() = Some(kept));
+                        assert!(
+                            !unwinds,
+                            "a tenure body that unwinds with a write pending at its device"
+                        );
+                    },
+                )
+            };
+            let ran = crate::sim::unwind::caught(load);
+            assert_eq!(ran.is_err(), unwinds, "the tenure's body unwound: {ran:?}");
+        });
+        premised(
+            world,
+            loaded == crate::storage::MetadataOutcome::Open,
+            LOADED_OPEN,
+        )
+    }
+
+    fn relaunch_keeping_the_tenures_control(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_keeping(world, now, false)
+    }
+
+    fn relaunch_keeping_an_unwound_tenures_control(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+        relaunch_keeping(world, now, true)
+    }
+
+    /// The control of the device of a tenure between two incarnations,
+    /// kept past `loaded_over`, holds no pending command, whether the
+    /// tenure's body returned or unwound. `loaded_over` owns the arena the
+    /// tenure's device attaches over and unmaps it as it ends, ahead of the
+    /// next incarnation's attach: its own controls drop the device's
+    /// pending write first, running none.
+    #[test]
+    fn a_tenures_control_kept_past_its_load_holds_no_pending_command() {
+        use super::super::super::super::put_tests::dropped_unrun;
+        use super::super::tests::ended;
+        use super::{close_first, pass_ready, publish_pass, relaunchable, start_pass};
+
+        const fn keeping(relaunch: Step) -> [Step; 8] {
+            [
+                step("arm", always, arm_warm),
+                step("fill-2", always, fill_2),
+                step("publish-2", fill_written, publish_2),
+                step("start-pass", always, start_pass),
+                step("publish-pass", pass_ready, publish_pass),
+                step("close-owner", always, close_first),
+                relaunch,
+                JUDGE,
+            ]
+        }
+        const RETURNING: [Step; 8] = keeping(step(
+            "relaunch-keeping",
+            relaunchable,
+            relaunch_keeping_the_tenures_control,
+        ));
+        const UNWINDING: [Step; 8] = keeping(step(
+            "relaunch-unwound",
+            relaunchable,
+            relaunch_keeping_an_unwound_tenures_control,
+        ));
+        static RETURNS: History = warm_load(
+            "wl4-tenure-control-kept",
+            &RETURNING,
+            &[ADMITTED, KEY_2],
+            Expect::Pass,
+        );
+        static UNWINDS: History = warm_load(
+            "wl4-unwound-tenure-control-kept",
+            &UNWINDING,
+            &[ADMITTED, KEY_2],
+            Expect::Pass,
+        );
+        for history in [&RETURNS, &UNWINDS] {
+            TENURE.with(|cell| cell.borrow_mut().take());
+            let _ = ended(history, ROOTS[0]);
+            let kept = TENURE.with(|cell| cell.borrow_mut().take());
+            let kept = kept.expect("the tenure's load ended Open and its body kept the control");
+            dropped_unrun(&kept);
+        }
+    }
 
     /// The roots the seeded tests pin.
     const ROOTS: [u64; 3] = [1, 2, 4_302_617_955_180_736_441];
@@ -2831,6 +3391,13 @@ pub(crate) mod tests {
                 "wl6-next-generation-judged-restored",
                 Expect::Violation(Obligation::History, UNNAMED),
             ),
+            (
+                "wl7-covered-live-entry-judged-restored",
+                Expect::Violation(
+                    Obligation::History,
+                    "a recorded restore of a covered version",
+                ),
+            ),
         ];
         for (name, _) in controls {
             let listed = WARM_LOADS.iter().filter(|history| history.name == name);
@@ -2918,13 +3485,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// Each history of the family ends as it declares under each pinned
+    /// root, and its bundle replays equal; a history that declares a pass
+    /// also fires its bundle's required checks.
+    /// The case runs every pair before it fails and names each pair that
+    /// departed with its ending and each pair whose run panicked, so a tree
+    /// that changes the endings of two histories shows both.
     #[test]
     fn every_warm_load_history_ends_as_declared_under_pinned_roots() {
+        let mut departed = Vec::new();
         for history in &WARM_LOADS {
             for root in ROOTS {
-                ends_as_declared_at(history, root);
+                let run = format!("{} at {root}", history.name);
+                match crate::sim::unwind::caught(|| fault(history, root)) {
+                    Ok(None) => {}
+                    Ok(Some(fault)) => departed.push(format!("{run} {fault}")),
+                    Err(panic) => departed.push(format!("{run} panicked at {panic}")),
+                }
             }
         }
+        assert!(departed.is_empty(), "{}", departed.join("\n"));
     }
 
     mod planted;

@@ -59,7 +59,23 @@
 //!   interface index names, once `ena` holds
 //!   the device again, and assigns each address a forever lifetime; lease
 //!   renewal and network-manager ownership after release belong to the
-//!   deployment. The second check reads the MTU, link state, addresses and
+//!   deployment. Between the addresses and the routes, release reads the
+//!   host's IPv4 routes. A recorded route whose destination, type of
+//!   service and metric a main-table route that is not the ENI's holds, as
+//!   the prefix route of a second interface in the ENI's subnet does, is
+//!   left alone where the ENI's own listing already holds it and appended
+//!   behind the other route where it does not; every other recorded route
+//!   is replaced. Release tells the ENI's routes in the host's listing by
+//!   the name its link line gives in the same read, and writes over no
+//!   route it read as another device's; a route gained behind the read, one
+//!   the kernel's listing left out while the route table changed, and the
+//!   route of a device that took the ENI's vacated name inside the read are
+//!   not seen as such, and a route's command can still fail on one or write
+//!   over it (`HostRoutes` in `eni.rs` lists what the read does not see). A
+//!   read that fails, or that the reader cannot read, fails the `network`
+//!   step
+//!   ahead of every route command with the record kept. A failed bind's
+//!   rollback restores the same way. The second check reads the MTU, link state, addresses and
 //!   routes again under the ENI's device lock and refuses a change before
 //!   any ENI driver write. The lock serializes cooperating binders alone, so
 //!   the deployment marks the dedicated ENI unmanaged and keeps DHCP, SLAAC
@@ -121,6 +137,7 @@
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
+//!   The state directory must reside on a local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
@@ -220,6 +237,8 @@ mod fault_tests;
 pub(crate) mod fixture;
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(test)]
+mod fuse_base_tests;
 mod group;
 #[cfg(test)]
 mod group_hardware_tests;
@@ -236,6 +255,8 @@ mod identity;
 mod identity_tests;
 #[cfg(test)]
 mod identity_thread_view_tests;
+#[cfg(test)]
+mod interrupted_listing_tests;
 mod joined_threads;
 #[cfg(test)]
 mod joined_threads_tests;
@@ -244,6 +265,7 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;
@@ -280,6 +302,8 @@ mod release_record_states_tests;
 mod release_replay_tests;
 #[cfg(test)]
 mod release_retry_record_tests;
+#[cfg(test)]
+mod release_same_key_tests;
 #[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]

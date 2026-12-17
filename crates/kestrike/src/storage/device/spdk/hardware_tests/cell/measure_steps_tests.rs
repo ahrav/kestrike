@@ -5617,7 +5617,7 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
-    std::fs::create_dir(&state).unwrap();
+    super::owner_tests::private(&state);
     let inputs = inputs(&state);
     let mappings = Record::sample();
     let (recorded, _) = mappings.standing(Check::Boot).unwrap();

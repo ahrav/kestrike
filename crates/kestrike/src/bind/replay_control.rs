@@ -280,11 +280,32 @@ pub(super) fn driver_before(device: &str, file: &str, value: &str) -> Option<&'s
     Some(phase)
 }
 
+/// Whether the command line `line` is one of the listings a restore reads:
+/// the link listing ahead of its first command, and the three of its route
+/// read, the routes by a device word, the links and every IPv4 route. Every
+/// other line is a step: a command that writes, whatever word it carries,
+/// as `ip route replace 10.0.2.0/24 proto show dev if6` carries `show` as a
+/// protocol's name, and a listing a restore is not known to read, which the
+/// replay's supervisor then refuses.
+pub(super) fn lists(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    matches!(
+        words[..],
+        ["ip", "-o", "link", "show"]
+            | ["ip", "-4", "-o", "link", "show"]
+            | ["ip", "-4", "-o", "route", "show", "table", "all"]
+            | ["ip", "-4", "-o", "route", "show", "table", "all", "dev", _]
+    )
+}
+
 /// The step a release or a rollback runs the restoring command `line` as,
-/// or `None` for the link listing a restore reads before its batch, for a
-/// command of a bind and for a command of an unconnected thread.
+/// or `None` for a listing a restore reads ([`lists`]), which is no step of
+/// the binder model: the link listing before its first command and the
+/// three commands of the route read between its addresses and its routes.
+/// `None` as well
+/// for a command of a bind and for a command of an unconnected thread.
 pub(super) fn network_phase(mode: &str, line: &str) -> Option<&'static str> {
-    if !line.starts_with("ip ") || line == "ip -o link show" {
+    if !line.starts_with("ip ") || lists(line) {
         return None;
     }
     match mode {
