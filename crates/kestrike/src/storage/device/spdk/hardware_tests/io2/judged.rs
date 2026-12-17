@@ -41,9 +41,12 @@ first_hit_ms is the record's first_recovered_hit in whole milliseconds, and refi
 each null where the record states null, as it does for a run with a targets file. No figure is compared with a
 target.
 Exit 0 where the line was printed, whether ok reads true or false. Exit 1 with no RESULT line where the state
-directory holds no cell-record, where the record cannot be read or lacks a member this case reads, or where it
-is of another form, run, cycle or kind; and exit 1 where standard output refuses the line. Exit 2 with this
-text for a variable that is refused.";
+directory holds no cell-record, where the record cannot be read or lacks a member this case reads, where it is
+of another form, run, cycle or kind, or where its text is not the one the measure case writes: one JSON text
+with no space outside a string, each object's members once and in the order of their names, each number as that
+case writes it, and at most one line feed behind it. A record that states a member twice, at any depth, is
+refused by that rule. Exit 1 as well where standard output refuses the line. Exit 2 with this text for a
+variable that is refused.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("judged: {why}\n{USAGE}"));
@@ -104,10 +107,13 @@ fn restart(record: &Value) -> Result<Option<(&str, &str, &Value)>, String> {
     }
 }
 
-/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `ok` is true where the record states exit 0, no cut and both arms' lines as printed. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
+/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` must match the measure case's serialized form, with an optional trailing line feed. Comparing the parsed value's serialization with `text` detects a member stated twice at any depth, because the parser keeps only the last value of each name. `ok` is true where the record states exit 0, no cut and both arms' lines as printed. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code. The object holds the six members of the cell's `check` and is built by one `json!` expression, as that command builds its own, so both print their members in one order.
 pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
+    if record.to_string() != text.strip_suffix('\n').unwrap_or(text) {
+        return Err("the record is not the text the measure case writes".to_owned());
+    }
     let own = record["form"] == FORM
         && record["run"] == run
         && record["cycle"] == cycle

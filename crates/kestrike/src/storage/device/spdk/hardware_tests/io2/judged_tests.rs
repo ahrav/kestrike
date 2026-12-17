@@ -392,6 +392,51 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
     std::fs::remove_dir(state.join(RECORD)).unwrap();
 }
 
+/// The checker requires the published JSON spelling with an optional final line feed. `serde_json::Value` ignores formatting whitespace and keeps the last value for each duplicate key, so distinct spellings can parse to the same value.
+#[test]
+fn a_record_that_states_a_member_twice_or_in_another_spelling_is_refused() {
+    let run = Run::new(None);
+    let state = run.state.path();
+    let inputs = inputs(state, false);
+    judge(&inputs, 0);
+    let whole = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let text = std::fs::read_to_string(state.join(RECORD)).unwrap();
+    let bare = text.strip_suffix('\n').expect("the record's line feed");
+    assert!(!bare.ends_with('\n'), "one line feed");
+    let resulted = |text: &str| resulted(text, ("made-run-1", 1), "made");
+    let ok = |text: &str| resulted(text).map(|result| result["ok"].clone());
+    assert_eq!(ok(&text), Ok(json!(true)), "as published");
+    assert_eq!(ok(bare), Ok(json!(true)), "with no line feed");
+    assert_eq!(checked(state).0, 0, "the control: the record as published");
+
+    let once = |from: &str, to: &str| {
+        assert_eq!(bare.matches(from).count(), 1, "{from}");
+        bare.replacen(from, to, 1)
+    };
+    let withheld = r#""arms":{"capture":{"printed":false,"withheld":"judge"},"#;
+    let refused = [
+        ("exit twice", format!(r#"{{"exit":1,{}"#, &bare[1..])),
+        ("the capture arm twice", once(r#""arms":{"#, withheld)),
+        (
+            "printed twice in an arm",
+            once(r#""none":{"#, r#""none":{"printed":false,"#),
+        ),
+        ("two line feeds", format!("{text}\n")),
+        (
+            "a space ahead of a value",
+            once(r#""exit":0"#, r#""exit": 0"#),
+        ),
+    ];
+    for (what, other) in refused {
+        let parsed: Value = serde_json::from_str(&other).expect(what);
+        assert_eq!(parsed, whole, "{what}: the published record's value");
+        let read = resulted(&other);
+        assert!(read.is_err(), "{what}: {read:?}");
+        std::fs::write(state.join(RECORD), &other).unwrap();
+        assert_eq!(checked(state), (1, None), "{what}");
+    }
+}
+
 /// The case ends with exit 2 and no line for each variable it refuses: a run's name the cell refuses, a cycle that is no whole number, and a state path that is relative or holds a `..` component; and for each that is missing.
 #[test]
 fn a_refused_variable_ends_with_exit_2_and_no_line() {
