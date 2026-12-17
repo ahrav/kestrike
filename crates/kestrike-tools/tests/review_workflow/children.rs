@@ -1,5 +1,5 @@
 //! The `bash` runs of the review workflow cases. Each call of [`fetch`] and [`tree`] builds a new
-//! [`Scratch`] and writes each stand-in with [`executable`]; before a child starts, each stand-in it
+//! [`Tree`] and writes each stand-in with [`executable`]; before a child starts, each stand-in it
 //! needs must be the first program of its name on the child's `PATH` that this process may execute.
 //! [`bounded`] starts the child with the null device as standard input, pipes for both output streams
 //! and a process group of its own.
@@ -18,7 +18,7 @@ use crate::restart::{bounded, executable};
 use crate::scratch_support::executable_on;
 
 use super::workflow::{BASE_SHA, HEAD_SHA, REPO};
-use super::{Scratch, directory, write};
+use super::{Tree, directory, write};
 
 /// The longest run of a child, on the monotonic clock.
 const LIMIT: Duration = Duration::from_secs(120);
@@ -245,7 +245,7 @@ pub fn first(binaries: &Path, path: &OsStr, name: &str) {
 /// `GH_TOKEN` to `token`. A record that was never created reads as the error of its read, and a
 /// missing file of starts as no start.
 pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let root = scratch.path();
     let binaries = root.join("bin");
     directory(&binaries);
@@ -306,8 +306,8 @@ pub enum Claim {
 /// `tree` builds a scratch tree that holds `chaos/tools/validate_contract.py`, the file `target.md` with
 /// `target\n`, the file `staged.md` with `staged\n`, a link `chaos/READINESS.md.new` to `staged.md`,
 /// `claim` at `chaos/READINESS.md` and the `python3` stand-in under `bin/`.
-pub fn tree(claim: Claim) -> Scratch {
-    let scratch = Scratch::new();
+pub fn tree(claim: Claim) -> Tree {
+    let scratch = Tree::new();
     let root = scratch.path();
     directory(&root.join("chaos/tools"));
     write(&root.join("chaos/tools/validate_contract.py"), "");
@@ -337,7 +337,7 @@ pub fn tree(claim: Claim) -> Scratch {
 
 /// `render` runs `script` as `bash -c <script>` in `tree` with `FAIL` set to `1` or `0` and the tree's
 /// `bin/` first on `PATH`; the rest of the environment is the test process's.
-pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
+pub fn render(tree: &Tree, script: &str, fail: bool) -> Run {
     let root = tree.path();
     let binaries = root.join("bin");
     let path = on_path(&binaries);

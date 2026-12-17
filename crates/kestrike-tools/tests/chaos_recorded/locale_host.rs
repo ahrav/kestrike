@@ -26,7 +26,7 @@ use std::process::{Command, Stdio};
 use kestrike_tools::json::{self, Object, Value};
 
 use super::contract_host::{
-    BINARY, Scratch, differences, finished, installed, member, noted, planted, settled, text, unhex,
+    BINARY, Tree, differences, finished, installed, member, noted, planted, settled, text, unhex,
 };
 use super::support::{COMMIT, PYTHON, top};
 
@@ -74,7 +74,7 @@ const NAMES: [&[u8]; 16] = [
 /// `added` writes the files of this module's rows into the planted tree: the ledger under six
 /// system names, `names/` with an empty file for each of [`NAMES`], and the project file under
 /// the GB2312 bytes of `m\u{e0}.json`. The planted `m\xc3\xa0.json` holds `{}`.
-fn added(scratch: &Scratch) {
+fn added(scratch: &Tree) {
     let systems = [
         ("pair.json", "kestrike-\u{ca}\u{304}"),
         ("hangul.json", "kestrike-\u{ac02}"),
@@ -265,7 +265,7 @@ fn the_tools_read_and_write_by_python_s_codec_of_the_locale_as_the_scripts_do() 
     added(&scratch);
     let mut differing = Vec::new();
     for row in &rows {
-        let (out, err, code) = ran(row, &scratch.0);
+        let (out, err, code) = ran(row, &scratch.0.0);
         let streams: [(&str, &[u8]); 2] = [("stdout", &out), ("stderr", &err)];
         noted(&mut differing, row, differences(row, &streams, code));
     }

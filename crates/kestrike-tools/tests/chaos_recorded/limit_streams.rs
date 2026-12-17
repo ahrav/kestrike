@@ -9,11 +9,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::tools::{chaos_reach_probe, chaos_run_scenario};
 
-use super::contract_host::{BINARY, Scratch, finished, installed, member, text, unhex};
+use super::contract_host::{BINARY, Tree, finished, installed, member, text, unhex};
 use super::support::{COMMIT, PYTHON, array, object, probe_words};
+use crate::paths::tests::Scratch;
 use crate::restart::executable;
 use crate::scratch_support::scratch_root;
 
@@ -32,8 +32,8 @@ fn stream(root: &Path, kind: &str) -> Stdio {
 }
 
 fn one(row: &Object, ledger: &str) {
-    let scratch = Scratch(make_temp_dir("stream-case-", scratch_root()).unwrap());
-    let root = &scratch.0;
+    let scratch = Tree(Scratch::within(scratch_root(), "stream-case"));
+    let root = &scratch.0.0;
     let field = |key| text(member(row, key));
     let flag = |key| match member(row, key) {
         Value::Bool(value) => *value,

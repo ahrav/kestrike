@@ -12,7 +12,7 @@ use kestrike_tools::guest_binder::TEST;
 use kestrike_tools::json::{self, Value};
 
 use crate::fis_support::tree;
-use crate::genmc_declaration::{Scratch, array, member, string};
+use crate::genmc_declaration::{Stage, array, member, string};
 use crate::pre_push_checks::file_size::started;
 use crate::restart::{bounded, waitable};
 
@@ -87,7 +87,7 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     let read = unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &mut bounds) };
     assert_eq!(read, 0, "{}", io::Error::last_os_error());
     assert!(bounds.rlim_cur == libc::RLIM64_INFINITY || bounds.rlim_cur >= FILLED + (1 << 16));
-    let scratch = Scratch::new("binder-help");
+    let scratch = Stage::new("binder-help");
     let limited = scratch.path().join("limited");
     let (status, err) = help_into(
         sized(&limited),
@@ -115,7 +115,7 @@ fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
     );
 }
 
-fn run(scratch: &Scratch, qemu: &str, kernel: &Path) -> (std::process::Output, PathBuf) {
+fn run(scratch: &Stage, qemu: &str, kernel: &Path) -> (std::process::Output, PathBuf) {
     let (state, artifacts) = (
         scratch.path().join("state"),
         scratch.path().join("artifacts"),
@@ -150,7 +150,7 @@ fn run(scratch: &Scratch, qemu: &str, kernel: &Path) -> (std::process::Output, P
     (bounded(command, LIMIT), artifacts)
 }
 
-fn inputs(scratch: &Scratch) {
+fn inputs(scratch: &Stage) {
     scratch.write("bzImage", b"bzImage");
     scratch.write("initrd.img", b"initrd.img");
 }
@@ -163,7 +163,7 @@ fn inputs(scratch: &Scratch) {
 /// starts the stand-in or creates the artifacts directory.
 #[test]
 fn the_binder_runs_the_stand_in_to_a_pass_and_refuses_an_input_before_the_guest() {
-    let scratch = Scratch::new("binder-pass");
+    let scratch = Stage::new("binder-pass");
     inputs(&scratch);
     let (output, artifacts) = run(&scratch, QEMU, &scratch.path().join("bzImage"));
     let dir = artifacts.join("41-2-guest");
@@ -210,7 +210,7 @@ fn the_binder_runs_the_stand_in_to_a_pass_and_refuses_an_input_before_the_guest(
             "--qemu qemu holds no slash; name the program by its path".to_owned(),
         ),
     ] {
-        let scratch = Scratch::new("binder-refused");
+        let scratch = Stage::new("binder-refused");
         inputs(&scratch);
         let kernel = scratch.path().join(kernel);
         let (output, artifacts) = run(&scratch, qemu, &kernel);
