@@ -5672,6 +5672,29 @@ fn an_extern_crate_renamed_to_a_library_crate_fails_the_scan() {
     assert_ast_rules(ast_scan(&plain), &[]);
 }
 
+/// The scan fails on an opaque macro whose tokens write an `extern crate`
+/// item that renames a crate to `core` or `std`: expanding to that item can
+/// rebind the name for rooted paths.
+#[test]
+fn a_macro_written_extern_crate_renamed_to_a_library_crate_fails_the_scan() {
+    let custom = "#[macro_export] macro_rules! panic { () => { \"uncataloged\" }; }\npub enum Failure { Violation(u8, &'static str) }";
+    for (writer, sink, ending) in [
+        (
+            "#![no_std]\nmacro_rules! bind_std { () => { extern crate self as std; }; }\nbind_std!();",
+            "pub fn run() -> Failure { Failure::Violation(0, ::std::panic!()) }",
+            "opaque bind_std can rename a crate to std",
+        ),
+        (
+            "macro_rules! bind_core { () => { extern crate self as r#core; }; }\nbind_core!();",
+            "pub fn run() -> Failure { Failure::Violation(0, ::core::panic!()) }",
+            "opaque bind_core can rename a crate to core",
+        ),
+    ] {
+        let root = format!("{writer}\n{custom}\n{sink}");
+        assert_ast_refusal(&ast_fixture(&[("lib.rs", &root)], false).scan(), ending);
+    }
+}
+
 /// An inherent impl's item macro writes associated functions of the impl's
 /// owner, so a qualified call of a method it writes reads as one. An
 /// item-position macro whose input parses can expand a rule-named item of

@@ -3593,6 +3593,17 @@ impl Index {
                                 format!("opaque {origin} can hide an include"),
                             );
                         }
+                        // An `extern crate` alias named `std` or `core` can
+                        // redirect a rooted library macro path.
+                        if word == "extern"
+                            && matches!(tail.first(), Some(TokenTree::Ident(krate)) if krate == "crate")
+                            && let Some(alias) = extern_crate_alias(tail)
+                        {
+                            self.error(
+                                ident.span(),
+                                format!("opaque {origin} can rename a crate to {alias}"),
+                            );
+                        }
                         if owner {
                             words.insert("Failure".to_owned());
                         }
@@ -3675,6 +3686,20 @@ impl Index {
             })
         });
     }
+}
+
+fn extern_crate_alias(tail: &[TokenTree]) -> Option<String> {
+    let item: Vec<_> = tail
+        .iter()
+        .take_while(|token| !matches!(token, TokenTree::Punct(end) if end.as_char() == ';'))
+        .collect();
+    item.windows(2).find_map(|pair| match pair {
+        [TokenTree::Ident(keyword), TokenTree::Ident(alias)] if keyword == "as" => {
+            let alias = name(alias);
+            matches!(alias.as_str(), "std" | "core").then_some(alias)
+        }
+        _ => None,
+    })
 }
 
 /// The starts of the `use` items in opaque tokens, and the place of each
