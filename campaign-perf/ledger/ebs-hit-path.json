@@ -1,0 +1,23 @@
+{"schema": 1, "unit": "ebs-hit-path",
+ "rows": [
+  {"id": "ebs-hit-path-busy",
+   "perf": {
+    "bench": ["target/campaign-perf/driver", "campaign-perf/bench/ebs-hit-path/run.json"],
+    "artifact": "target/campaign-perf/measure",
+    "metric": "busy_ns_per_hit",
+    "direction": "lower",
+    "min_effect": 0.005,
+    "design_effect": 0.0075,
+    "guardrails": [
+     {"metric": "hit_throughput", "direction": "higher", "max_regression": 0.01},
+     {"metric": "fill_throughput", "direction": "higher", "max_regression": 0.01},
+     {"metric": "verified_hits", "direction": "higher", "max_regression": 0.01},
+     {"metric": "hit_p99_us", "direction": "lower", "max_regression": 0.01}
+    ],
+    "max_block_regression": 0.05,
+    "share": {"value": 0.043, "evidence": "campaign-perf/survey/profile.md"},
+    "state": "One run is one target/campaign-perf/check verify with the run file's bytes and limit and the seed seeds[CAMPAIGN_SEED mod n] of the n seeds of campaign-perf/bench/workload.json: one measure run on the cell's volume in a new state directory under CAMPAIGN_PERF_STATE_ROOT. The run writes the volume's metadata units and the workload's objects again and leaves no file in the tree. WORK is the SHA-256 of CAMPAIGN_SEED, of the kind, the seed and the workload digest of the run's samples header, of each distinct row (op, key, bytes, outcome) of the load, saturation and refill phases, and of each distinct pair (op, outcome) of the steady and restart phases.",
+    "timing": "busy_ns_per_hit is busy_ns over hits of the measure's BUSY line: the summed length of the busy turns of the saturation phase's timed loop on the owner's thread, over that phase's verified hits. The loop of the cell's harness reads CLOCK_MONOTONIC ahead of each poll of the volume, outside the surface. A turn is busy where its poll hands the loop a read event, and it holds the volume's tick, the harness's settle with the byte comparison of each chunk, and the starts of the gets that follow. The load, steady, restart and refill phases stand outside the metric. With CAMPAIGN_SLOW=f the driver spends f times busy_ns of processor time on its own thread behind the run, measured by CLOCK_PROCESS_CPUTIME_ID, and adds the spend to busy_ns before it divides."
+   }}
+ ],
+ "excluded": []}
