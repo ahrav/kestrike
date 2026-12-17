@@ -324,7 +324,7 @@ fn a_second_open_whose_format_version_is_no_u16_is_refused() {
     }
 }
 
-/// The reasons stand in one order, read from records of a whole run with one member changed: a cut with exit 0 reads `judged:cut`, beside the word `share` as well, and so does an exit other than 0 beside that word; the arm "none" withheld with exit 0 reads `judged:lines`, whatever its word, as the capture arm does; and the word `share` of the capture arm beside a withheld arm "none" reads `judged:capture-withheld`.
+/// The reasons stand in one order, read from records of a whole run with one member changed: a cut with exit 0 reads `judged:cut`, beside the word `share` as well, and so does an exit other than 0, alone with both arms printed or beside that word; the arm "none" withheld with exit 0 reads `judged:lines`, whatever its word, as the capture arm does; and the word `share` of the capture arm beside a withheld arm "none" reads `judged:capture-withheld`.
 #[test]
 fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_line() {
     let whole = whole();
@@ -338,6 +338,8 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
     assert_eq!(reason(&|_| {}), (json!(true), json!("Unloadable")));
     let cut = reason(&|record| record["cut"] = "capture-end".into());
     assert_eq!(cut, (json!(false), json!("judged:cut")));
+    let exit_alone = reason(&|record| record["exit"] = 1.into());
+    assert_eq!(exit_alone, (json!(false), json!("judged:cut")));
     let exit = reason(&|record| {
         record["exit"] = 1.into();
         record["arms"]["capture"] = withheld("share");
