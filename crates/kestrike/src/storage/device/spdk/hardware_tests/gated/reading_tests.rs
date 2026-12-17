@@ -155,7 +155,8 @@ fn the_replay_takes_each_attach_s_profile_as_stated_and_judges_nothing_by_it() {
         [fixture.clone(), facts.clone(), Value::Null]
     );
     let plain = replay(&record(&writes)).unwrap();
-    assert_eq!(plain.profiles, [fixture.clone()], "the cases' one attach");
+    let one = std::slice::from_ref(&fixture);
+    assert_eq!(plain.profiles, one, "the cases' one attach");
     assert_eq!(
         (stated.judged, stated.unjudged),
         (plain.judged, plain.unjudged),
