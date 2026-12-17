@@ -1193,3 +1193,33 @@ fn a_row_s_member_is_compared_under_its_exact_name_whatever_a_refusal_shows_of_i
     assert_eq!(unread(&lone, &escaped), Some(r"its z\ud800"));
     assert_eq!(unread(&lone, &row(r#"{"z\ud800": 1, "id": "r"}"#)), None);
 }
+
+/// A double-quoted key reads its escapes, so such a key with a backslash may spell the list's
+/// key to a YAML reader, which then reads a second `frozen_paths`, where the guard on a second
+/// key knows the key by its three written spellings alone. A top-level double-quoted key with a
+/// backslash is refused by a sentence of its own, beside the list's own key and alone. A key in
+/// single quotes reads no escape, and a key below the top level opens no list of the file, so
+/// neither is refused.
+#[test]
+fn a_top_level_double_quoted_key_with_a_backslash_is_refused_by_a_sentence_of_its_own() {
+    let part = "holds a double-quoted key with a backslash";
+    for key in [
+        r#""frozen\x5fpaths""#,
+        r#""frozen\u005fpaths""#,
+        r#""\x66rozen_paths""#,
+        r#""another\\key""#,
+    ] {
+        for text in [
+            format!("frozen_paths:\n  - a\n{key}:\n  - b\n"),
+            format!("{key}:\n  - b\nfrozen_paths:\n  - a\n"),
+            format!("{key}:\n  - b\n"),
+        ] {
+            let refused = frozen_paths(&text).unwrap_err();
+            assert!(refused.contains(part), "{text:?}: {refused}");
+        }
+    }
+    let single = "frozen_paths:\n  - a\n'frozen\\x5fpaths':\n  - b\n";
+    assert_eq!(frozen_paths(single), Ok(vec!["a".to_owned()]));
+    let nested = "tools:\n  \"frozen\\x5fpaths\": b\nfrozen_paths:\n  - a\n";
+    assert_eq!(frozen_paths(nested), Ok(vec!["a".to_owned()]));
+}

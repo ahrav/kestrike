@@ -2015,6 +2015,10 @@ const CASES: &[Case] = &[
         falsifier: "PT4: two member names that a refusal shows alike are one compared item, and the head keeps a credit over the renamed member",
         base: &[&[Set(E, "rows/1", ROW_LONE)]], head: &[&[Set(E, "rows/1", ROW_ESCAPED)]],
         refused: &[("ledger-change", ROW, r"its z\ud800 differs from the base's, where the row reads credited")], ..BASE_E },
+    Case { name: "a project file with a second list under a double-quoted key whose escape spells the list's key",
+        falsifier: "a second frozen_paths key under an escaped spelling passes the guard on a second key, and the rule compares the list one reader gives where the other reads another",
+        head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n\"frozen\\x5fpaths\":\n  - verification/e/others/\n")]],
+        refused: &[("ledger-project", E, "holds a double-quoted key with a backslash")], ..ON_E },
 ];
 
 #[test]

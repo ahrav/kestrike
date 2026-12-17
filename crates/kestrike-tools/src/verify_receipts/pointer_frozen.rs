@@ -45,7 +45,8 @@ fn spaced(c: char) -> bool {
 /// # Errors
 ///
 /// `frozen_paths` says why the list is none both readers give alike: a line opens with white
-/// space other than a space, no top-level line or several name the key, that line is not the
+/// space other than a space, a top-level line holds a double-quoted key with a backslash, no
+/// top-level line or several name the key, that line is not the
 /// key alone, the list holds a line that is no item, an item is no [`plain_item`], or the list
 /// reads empty or past the most items.
 pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
@@ -63,7 +64,16 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
         }
         let key = line.split(':').next().unwrap_or(line).trim_matches(spaced);
         let named = [KEY, "\"frozen_paths\"", "'frozen_paths'"].contains(&key);
-        if first.is_some_and(|c| c != ' ' && c != '#') && line.contains(':') && named {
+        let keyed = first.is_some_and(|c| c != ' ' && c != '#') && line.contains(':');
+        // A double-quoted key reads its escapes, so one with a backslash may spell the list's
+        // key to a YAML reader, a second list by its count, where this reader finds no key in
+        // it: whatever its escapes spell, the line is refused.
+        if keyed && key.starts_with('"') && key.contains('\\') {
+            return Err(format!(
+                "its line {line:?} holds a double-quoted key with a backslash, whose escapes may spell {KEY} to one of the list's two readers"
+            ));
+        }
+        if keyed && named {
             openers.push(line);
         }
     }
