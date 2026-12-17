@@ -1565,7 +1565,9 @@ impl<'a> Solver<'a> {
                             && (namespace
                                 .as_ref()
                                 .is_some_and(|namespace| shares_suffix(namespace, prefix))
-                                || (in_group && self.corpus.imported(file, site, &prefix[0], true)))
+                                || (in_group
+                                    && (self.corpus.imported(file, site, &prefix[0], true)
+                                        || self.corpus.imported_beside(file, site, &prefix[0]))))
                         {
                             self.error(
                                 file,

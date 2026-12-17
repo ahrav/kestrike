@@ -6588,6 +6588,65 @@ fn an_import_another_file_of_the_module_holds_fails_a_bare_read() {
 }
 
 #[test]
+fn a_qualified_helper_use_through_an_alias_of_another_file_of_the_module_fails_the_scan() {
+    let free = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";
+    let method =
+        "struct S;\nimpl S { fn send(rule: &'static str) { Failure::Violation(0, rule); } }";
+    for (root, fragment, failure) in [
+        (
+            format!("{free}\nmod inner {{ use crate as c; include!(\"frag.rs\"); }}"),
+            "pub fn run() { c::send(\"hidden\"); }",
+            "frag.rs:1:16: cannot resolve helper path c::send",
+        ),
+        (
+            format!("{free}\nmod inner {{ use crate as c; include!(\"frag.rs\"); }}"),
+            "pub fn run() { let f = c::send; }",
+            "frag.rs:1:24: cannot resolve helper path c::send",
+        ),
+        (
+            format!("{method}\nmod inner {{ use crate::S as T; include!(\"frag.rs\"); }}"),
+            "pub fn run() { T::send(\"hidden\"); }",
+            "frag.rs:1:16: cannot resolve helper path T::send",
+        ),
+        (
+            format!("{method}\nmod inner {{ type T = crate::S; include!(\"frag.rs\"); }}"),
+            "pub fn run() { T::send(\"hidden\"); }",
+            "frag.rs:1:16: cannot resolve helper path T::send",
+        ),
+        (
+            format!("{free}\nuse crate as via;\ninclude!(\"frag.rs\");"),
+            "pub fn run() { via::send(\"missing\"); }",
+            "frag.rs:1:16: cannot resolve helper path via::send",
+        ),
+        (
+            format!(
+                "mod m {{ {free} pub mod child {{ use crate::m as via; include!(\"frag.rs\"); }} }}"
+            ),
+            "pub fn run() { via::send(\"missing\"); }",
+            "frag.rs:1:16: cannot resolve helper path via::send",
+        ),
+        (
+            format!(
+                "{free}\nmod inner {{ include!(\"frag.rs\"); pub fn run() {{ c::send(\"hidden\"); }} }}"
+            ),
+            "use crate as c;",
+            "lib.rs:2:49: cannot resolve helper path c::send",
+        ),
+    ] {
+        assert_ast_refusals(
+            &ast_fixture(&[("lib.rs", &root), ("frag.rs", fragment)], false).scan(),
+            &[failure],
+        );
+    }
+    let root = format!("{free}\nmod inner {{ use crate as c; include!(\"frag.rs\"); }}");
+    let spelled = ("frag.rs", "pub fn run() { crate::send(\"kept\"); }");
+    assert_ast_rules(
+        ast_fixture(&[("lib.rs", &root), spelled], false).scan(),
+        &["kept"],
+    );
+}
+
+#[test]
 fn an_include_cycle_fails_the_scan() {
     let root = (
         "lib.rs",
