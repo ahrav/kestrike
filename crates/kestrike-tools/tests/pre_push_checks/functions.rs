@@ -905,6 +905,10 @@ fn the_scan_places_each_name_of_a_grouped_import() {
     }
 }
 
+/// Each file of another case module that a links case or a host stop case names by a `crate::` path
+/// selects that row, or stands in the row's list here: the files whose change runs the row by hand,
+/// which are the checked scratch helper's place for both rows and three more files for the host stop
+/// row.
 #[test]
 fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
     let unheld = Held {
@@ -917,12 +921,11 @@ fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
         links.contains("crates/kestrike-tools/tests/pre_push_checks/push.rs"),
         "the scan finds the files the links cases name: {links:?}"
     );
-    for path in &links {
-        assert!(
-            selected(path, unheld).contains(&Check::LinksSelfTest),
-            "{path}"
-        );
-    }
+    let unselected: Vec<&String> = links
+        .iter()
+        .filter(|path| !selected(path, unheld).contains(&Check::LinksSelfTest))
+        .collect();
+    assert_eq!(unselected, ["crates/kestrike-tools/tests/paths/mod.rs"]);
     let cases = [
         "host_stop",
         "host_stop_checks",
@@ -937,6 +940,7 @@ fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
         unselected,
         [
             "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+            "crates/kestrike-tools/tests/paths/mod.rs",
             "crates/kestrike-tools/tests/pre_push_checks/push.rs",
             "crates/kestrike-tools/tests/scratch_support.rs",
         ]

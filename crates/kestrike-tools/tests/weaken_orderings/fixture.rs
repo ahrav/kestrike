@@ -19,7 +19,7 @@ use kestrike_tools::orderings::sources::loom_site;
 use kestrike_tools::plants::{Creation, Staging, publish_staged};
 
 use super::standins::{recorded, suffixed, wrapper};
-use super::{BINARY, Scratch, top};
+use super::{BINARY, Scratch, scratch, top};
 use crate::restart::shell_word;
 
 pub const FILL_MODEL: &str = "storage::fill_model::";
@@ -405,13 +405,13 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new(label: &str) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = scratch(label);
         let base = scratch.0.canonicalize().expect("the scratch resolves");
         Self::within(scratch, base.clone(), base)
     }
 
     pub fn behind_link(label: &str) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = scratch(label);
         let real = scratch.0.join("real");
         fs::create_dir(&real).expect("made");
         let alias = scratch.0.join("alias");
@@ -422,7 +422,7 @@ impl Fixture {
 
     /// `prepared` is [`Fixture::new`] with `prepare` run on the clone before the fixture writes into it.
     pub fn prepared(label: &str, prepare: impl FnOnce(&Path)) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = scratch(label);
         let base = scratch.0.canonicalize().expect("the scratch resolves");
         Self::within_prepared(scratch, base.clone(), base, prepare)
     }

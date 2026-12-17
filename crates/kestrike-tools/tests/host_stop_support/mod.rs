@@ -9,6 +9,8 @@ pub(crate) mod step_one;
 
 pub(crate) use lock::{free_lock, lock_within};
 
+pub(crate) use crate::paths::tests::Scratch;
+
 use std::cell::Cell;
 use std::fmt;
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -19,7 +21,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use kestrike_tools::gameday::{FILE_LIMIT, FleetBounds, decode};
@@ -314,7 +315,7 @@ fn group_and_other_bits(directory: &Path) -> u32 {
 /// real change of flags sets `O_DIRECT` on the file the search opened.
 #[test]
 fn the_cases_stand_where_o_direct_is_served_or_the_self_test_ends_naming_the_directories() {
-    let scratch = Scratch::new("scratch");
+    let scratch = scratch("scratch");
     let temporary = scratch.0.join("temporary");
     let own = scratch.0.join("target/own");
     let refusing = |refused: &[&PathBuf]| {
@@ -390,8 +391,8 @@ fn the_cases_stand_where_o_direct_is_served_or_the_self_test_ends_naming_the_dir
 /// `EINVAL` for `refusing`.
 #[test]
 fn a_directory_that_takes_no_file_is_skipped_for_a_later_one_that_serves() {
-    let scratch = Scratch::new("no-file");
-    let missing = scratch.write("file", b"").join("missing");
+    let scratch = scratch("no-file");
+    let missing = write(&scratch, "file", b"").join("missing");
     let (refusing, last) = (scratch.0.join("refusing"), scratch.0.join("deep/last"));
     let tried = [missing.clone(), refusing.clone(), last.clone()];
     let found = direct_scratch(tried, failing(vec![(refusing.clone(), Some(libc::EINVAL))]));
@@ -408,14 +409,14 @@ fn a_directory_that_takes_no_file_is_skipped_for_a_later_one_that_serves() {
 /// `below`.
 #[test]
 fn the_ending_gives_each_skipped_directory_with_its_cause_and_its_errors_text() {
-    let scratch = Scratch::new("causes");
+    let scratch = scratch("causes");
     let closed = PathBuf::from("/proc");
     let unopened = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_TMPFILE)
         .open(&closed)
         .expect_err("/proc takes no unnamed file");
-    let taken = scratch.write("file", b"");
+    let taken = write(&scratch, "file", b"");
     let refusing = scratch.0.join("refusing");
     let below = taken.join("below");
     let tried = [
@@ -449,7 +450,7 @@ fn the_ending_gives_each_skipped_directory_with_its_cause_and_its_errors_text() 
 /// directory. The `EINVAL` control confirms that the same search can reach `next`.
 #[test]
 fn a_change_of_flags_that_fails_with_another_error_than_einval_ends_the_search_as_itself() {
-    let scratch = Scratch::new("flag-error");
+    let scratch = scratch("flag-error");
     for (row, fault) in [Some(libc::EPERM), Some(libc::EOPNOTSUPP), None]
         .into_iter()
         .enumerate()
@@ -529,76 +530,43 @@ pub(crate) fn linked(target: &Path, link: &Path) -> bool {
     }
 }
 
-/// A directory the case process made with mode 0700, removed on drop.
-pub(crate) struct Scratch(pub(crate) PathBuf);
-
-impl Scratch {
-    /// A fresh directory named for `label`, the process and a counter, under the directory
-    /// [`direct_scratch`] chooses once for the process: the temporary directory, or else Cargo's
-    /// directory for the tests' scratch files. The search prepares Cargo's directory only after
-    /// it skipped the temporary directory. On a name collision, `new` retries with a fresh counter
-    /// value. The path is the chosen directory's resolved path with the fresh name behind it, so a
-    /// symbolic link in `TMPDIR` or in the build tree's path is resolved away. The kernel's name
-    /// of an entry equals the entry's path below the scratch directory where that path crosses no
-    /// further link.
-    ///
-    /// # Panics
-    ///
-    /// `new` panics with the text of the [`NoScratch`] the search returned, which the process
-    /// keeps for every later call: the search skipped both directories, or a change of flags
-    /// failed with an error other than `EINVAL`. It also panics where the chosen directory does
-    /// not resolve or the fresh directory cannot be made.
-    pub(crate) fn new(label: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        static PARENT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-        let parent = PARENT.get_or_init(|| {
-            let own = || crate::scratch_support::scratch_root().to_path_buf();
-            let tried = iter::once(std::env::temp_dir()).chain(iter::once_with(own));
-            direct_scratch(tried, |_, file| takes_o_direct(file)).map_err(|ended| ended.to_string())
-        });
-        let parent = parent
-            .as_deref()
-            .unwrap_or_else(|message| panic!("{message}"));
-        let parent = parent
-            .canonicalize()
-            .expect("the scratch directory resolves");
-        loop {
-            let at = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!(
-                "kestrike-tools-host-stop-checks-{label}-{}-{at}",
-                std::process::id()
-            ));
-            match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("{}: {error}", path.display()),
-            }
-        }
-    }
-
-    /// A copy of the committed snapshot directory, named `snapshot`.
-    pub(crate) fn snapshot(&self) -> PathBuf {
-        let snapshot = self.0.join("snapshot");
-        fs::create_dir(&snapshot).expect("the snapshot directory is made");
-        for name in ["hosts.jsonl", "shards.jsonl"] {
-            fs::copy(fixtures().join("snapshot").join(name), snapshot.join(name))
-                .expect("the snapshot is copied");
-        }
-        snapshot
-    }
-
-    /// Writes `data` as the file `name` and returns its path.
-    pub(crate) fn write(&self, name: &str, data: &[u8]) -> PathBuf {
-        let path = self.0.join(name);
-        fs::write(&path, data).expect("the file is written");
-        path
-    }
+/// A fresh directory named for `label`, under the directory [`direct_scratch`] chooses once for
+/// the process: the temporary directory, with `scratch_root()` as the fallback.
+///
+/// # Panics
+///
+/// If [`direct_scratch`] returns an error, `scratch` caches its message and panics with that
+/// message on every call. It also panics as [`Scratch::within`] does for the chosen directory.
+pub(crate) fn scratch(label: &str) -> Scratch {
+    static PARENT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    let parent = PARENT.get_or_init(|| {
+        let own = || crate::scratch_support::scratch_root().to_path_buf();
+        let tried = iter::once(std::env::temp_dir()).chain(iter::once_with(own));
+        direct_scratch(tried, |_, file| takes_o_direct(file)).map_err(|ended| ended.to_string())
+    });
+    let parent = parent
+        .as_deref()
+        .unwrap_or_else(|message| panic!("{message}"));
+    Scratch::within(parent, &format!("host-stop-checks-{label}"))
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+/// `snapshot` copies the committed snapshot directory into `scratch` as `snapshot` and returns its
+/// path.
+pub(crate) fn snapshot(scratch: &Scratch) -> PathBuf {
+    let snapshot = scratch.0.join("snapshot");
+    fs::create_dir(&snapshot).expect("the snapshot directory is made");
+    for name in ["hosts.jsonl", "shards.jsonl"] {
+        fs::copy(fixtures().join("snapshot").join(name), snapshot.join(name))
+            .expect("the snapshot is copied");
     }
+    snapshot
+}
+
+/// `write` writes `data` as the file `name` in `scratch` and returns its path.
+pub(crate) fn write(scratch: &Scratch, name: &str, data: &[u8]) -> PathBuf {
+    let path = scratch.0.join(name);
+    fs::write(&path, data).expect("the file is written");
+    path
 }
 
 /// `CANDIDATE` names the environment variable that gives the child process its start directory.
@@ -609,11 +577,11 @@ const CANDIDATES: &str = "cargo_s_directory_is_prepared_only_behind_a_skipped_te
 /// The parent part of the candidate case prints this line once both children have passed.
 const BOTH: &str = "both candidate children passed";
 
-/// Each child calls `Scratch::new` with an uninitialized process-local cache, so the search uses
+/// Each child calls [`scratch`] with an uninitialized process-local cache, so the search uses
 /// that child's `TMPDIR`. In the child `serving`, `TMPDIR` names a subdirectory of the parent's
 /// scratch directory, on the file system that accepted `O_DIRECT`. In the child `skipped` it names
 /// the test executable, a regular file: that child checks that the search reaches `scratch_root()`
-/// even if `Scratch::new` panics. The start directory's name tells each child its arm, which the
+/// even if `scratch` panics. The start directory's name tells each child its arm, which the
 /// child compares with the `TMPDIR` it got.
 #[test]
 fn cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory() {
@@ -621,8 +589,7 @@ fn cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory() {
         let first = std::env::temp_dir();
         let serving = place.ends_with("serving");
         assert_eq!(first.is_dir(), serving, "TMPDIR {first:?} in {place:?}");
-        let made =
-            std::panic::catch_unwind(|| Scratch::new("candidate").0.parent().map(PathBuf::from));
+        let made = std::panic::catch_unwind(|| scratch("candidate").0.parent().map(PathBuf::from));
         if serving {
             let resolved = first.canonicalize().expect("the directory resolves");
             assert_eq!(made.ok().flatten(), Some(resolved));
@@ -638,9 +605,12 @@ fn cargo_s_directory_is_prepared_only_behind_a_skipped_temporary_directory() {
         }
         return;
     }
-    let scratch = Scratch::new("candidates");
+    let scratch = scratch("candidates");
     let serving = scratch.0.join("serving");
-    fs::create_dir(&serving).expect("the directory is made");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&serving)
+        .expect("the directory is made");
     let executable = std::env::current_exe().expect("the test executable");
     for (arm, first) in [("serving", &serving), ("skipped", &executable)] {
         let mut command = Command::new(&executable);

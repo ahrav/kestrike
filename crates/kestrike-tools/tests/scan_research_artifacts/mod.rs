@@ -15,7 +15,8 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::pre_push_checks::push::{BINARY, Run, finished, fresh, spawn_with_input};
+use crate::paths::tests::Scratch;
+use crate::pre_push_checks::push::{BINARY, Run, finished, spawn_with_input};
 use crate::scratch_support::scratch_root;
 
 pub const TOOL: &str = "scan-research-artifacts";
@@ -32,26 +33,23 @@ const ALLOWED: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[lib]\
 /// so the complete attribute line appears only in the scratch repository.
 pub const HASH: &str = "#";
 
-/// A scratch directory, removed on drop, that holds the repository `repo` and the configuration file
-/// its Git commands read; `env` is the environment each child starts in.
+/// A scratch directory of the checked helper, removed when the value drops, that holds the
+/// repository `repo` and the configuration file its Git commands read; `env` is the environment
+/// each child starts in. `temp` is the directory's path.
 pub struct Repo {
     pub temp: PathBuf,
     pub repo: PathBuf,
     pub env: Vec<(OsString, OsString)>,
     pub base: String,
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.temp);
-    }
+    _made: Scratch,
 }
 
 impl Repo {
-    /// `new` makes the scratch directory by an exclusive create of mode 0700 under a free name, and
-    /// commits a workspace manifest, a member's manifest and its library as the base.
+    /// `new` makes the scratch directory under the scratch root, with mode 0700 under a free name,
+    /// and commits a workspace manifest, a member's manifest and its library as the base.
     pub fn new(name: &str) -> Self {
-        let temp = fresh(scratch_root(), &format!("kestrike-artifacts-{name}-"));
+        let made = Scratch::within(scratch_root(), &format!("artifacts-{name}"));
+        let temp = made.0.clone();
         let repo = temp.join("repo");
         DirBuilder::new()
             .mode(0o700)
@@ -90,6 +88,7 @@ impl Repo {
             repo,
             env,
             base: String::new(),
+            _made: made,
         };
         repo.git(&["init", "-q", "-b", "main", "--template="]);
         repo.base = repo.commit(&[

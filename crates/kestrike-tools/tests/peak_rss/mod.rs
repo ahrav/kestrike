@@ -18,7 +18,7 @@ mod tool;
 
 use crate::{
     restart::{bounded, executable, shell_token, shell_word},
-    weaken_orderings::Scratch,
+    weaken_orderings::{Scratch, scratch},
 };
 use kestrike_tools::json as crate_json;
 use std::os::unix::{ffi::OsStrExt, fs::symlink};
@@ -33,7 +33,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 const PLACE: &str = "KESTRIKE_PEAK_CASE";
 
 pub(crate) fn files() -> Scratch {
-    let root = Scratch::new("peak");
+    let root = scratch("peak");
     for role in ["runner", "memory", "prober", "changer"] {
         let script = format!(
             "#!/bin/sh\n{PLACE}={}\nexport {PLACE}\n{}: > \"${{{PLACE}}}/{role}.args\" || exit 125\nfor arg do printf '%s\\0' \"$arg\" >> \"${{{PLACE}}}/{role}.args\" || exit 125; done\nexec {} --exact peak_rss::roles::{role} --nocapture 3>&1 >/dev/null\n",

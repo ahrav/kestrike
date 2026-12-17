@@ -135,7 +135,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// `top` and `case` stand side by side inside `owned`, which the case made and removes.
-struct Scratch {
+struct Bench {
     top: PathBuf,
     case: PathBuf,
     locked: Vec<(Root, Vec<OsString>)>,
@@ -267,7 +267,7 @@ fn unlinked(root: &Path, names: &[OsString]) -> bool {
     })
 }
 
-impl Scratch {
+impl Bench {
     fn new() -> Self {
         Self::within(Owned::new("envelope"))
     }
@@ -472,7 +472,7 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Bench {
     fn drop(&mut self) {
         for (root, names) in &self.locked {
             let root = self.root(*root);
@@ -520,7 +520,7 @@ enum Found {
     Fault(String),
 }
 
-fn arguments(row: &Row, scratch: &Scratch) -> Args {
+fn arguments(row: &Row, scratch: &Bench) -> Args {
     let word = |name: &str| {
         scratch.place(text(
             row.args.get(name).expect("a row holds each argument"),
@@ -573,10 +573,10 @@ fn arguments(row: &Row, scratch: &Scratch) -> Args {
 /// The writer's outcome on `row` over its own scratch directories, or `None` for a row that `locks`
 /// where the effective user is the superuser.
 fn found(row: &Row) -> Option<Found> {
-    (!(locks(row) && superuser())).then(|| found_in(row, Scratch::new()))
+    (!(locks(row) && superuser())).then(|| found_in(row, Bench::new()))
 }
 
-fn found_in(row: &Row, mut scratch: Scratch) -> Found {
+fn found_in(row: &Row, mut scratch: Bench) -> Found {
     let layout = document()
         .get("layout")
         .expect("the document holds its layout");
@@ -1091,7 +1091,7 @@ fn the_markers_stand_for_directories_whose_names_need_escapes() {
     ] {
         for owned in owners() {
             let shown = owned.0.display().to_string();
-            let found = found_in(row_named(&rows, name), Scratch::within(owned));
+            let found = found_in(row_named(&rows, name), Bench::within(owned));
             judged(row_named(&rows, name), found)
                 .unwrap_or_else(|difference| panic!("{shown}: {difference}"));
         }
@@ -1102,7 +1102,7 @@ fn the_markers_stand_for_directories_whose_names_need_escapes() {
             .find(|row| resolved_member(row, "row") == Some(name))
             .unwrap_or_else(|| panic!("the document holds the resolved row {name}"));
         for owned in owners() {
-            resolved_agrees(row, resolved_in(row, Scratch::within(owned)));
+            resolved_agrees(row, resolved_in(row, Bench::within(owned)));
         }
     }
 }
@@ -1212,7 +1212,7 @@ fn a_plant_outside_its_directories_or_of_no_single_action_is_refused() {
         let plant = parsed(plant);
         assert!(catch_unwind(|| decoded(&plant)).is_err(), "{plant:?}");
     }
-    let mut scratch = Scratch::new();
+    let mut scratch = Bench::new();
     let root = parsed(REFUSED[2]);
     let outcome = catch_unwind(AssertUnwindSafe(|| scratch.planted([&root])));
     assert!(outcome.is_err() && scratch.top.is_dir());
@@ -1239,7 +1239,7 @@ fn a_plant_through_a_planted_link_is_refused() {
     };
     let before = mode(&sentinel);
     let target = json::text(&Value::String(Text::from_os(sentinel.as_os_str())));
-    let mut scratch = Scratch::within(owned);
+    let mut scratch = Bench::within(owned);
     let link = parsed(&format!(r#"{{"path": "<case>/out", "link": {target}}}"#));
     scratch.planted([&link]);
     for plant in [
@@ -1275,7 +1275,7 @@ fn a_mode_whose_parent_a_link_replaced_is_left_as_it_stands() {
     fs::set_permissions(outside.join("f"), Permissions::from_mode(0o400)).expect("a mode is set");
     let target = json::text(&Value::String(Text::from_os(outside.as_os_str())));
     let scratch_of = |owned| {
-        let mut scratch = Scratch::within(owned);
+        let mut scratch = Bench::within(owned);
         let plants = [
             r#"{"path": "<case>/d/f", "text": "x"}"#.to_owned(),
             r#"{"path": "<case>/d/f", "mode": 256}"#.to_owned(),
@@ -1295,7 +1295,7 @@ fn a_mode_whose_parent_a_link_replaced_is_left_as_it_stands() {
 /// `planted` decodes the whole batch before the first plant acts.
 #[test]
 fn a_batch_with_a_malformed_plant_plants_nothing() {
-    let mut scratch = Scratch::new();
+    let mut scratch = Bench::new();
     let plants = [
         parsed(r#"{"path": "<case>/good", "text": "x"}"#),
         parsed(r#"{"path": "<case>/bad\ud800", "text": "x"}"#),
@@ -1312,7 +1312,7 @@ fn a_batch_with_a_malformed_plant_plants_nothing() {
 /// returns its `qemu` entry once the limit lifts.
 #[test]
 fn an_inventory_that_finds_no_room_is_unparsed() {
-    let mut scratch = Scratch::new();
+    let mut scratch = Bench::new();
     let written = format!(
         r#"{{"qemu": {{"namespace_cases": [], "member_drain_seconds": 10}}, "pad": [{}1]}}"#,
         "1,".repeat(3999)
@@ -1343,7 +1343,7 @@ fn an_inventory_that_finds_no_room_is_unparsed() {
 /// so `checkout_path` returns the path as given.
 #[test]
 fn the_top_is_compared_with_the_resolution_code_point_for_code_point() {
-    let scratch = Scratch::within(Owned::new("envelope-\u{e9}"));
+    let scratch = Bench::within(Owned::new("envelope-\u{e9}"));
     let decoded = Text::from_os(scratch.top.as_os_str());
     let escaped = Text::from_code_points(decoded.code_points().flat_map(|code| {
         if code == 0xe9 {
@@ -1869,7 +1869,7 @@ fn resolved_member(row: &'static Object, key: &str) -> Option<&'static str> {
     row.get(key).map(|value| utf8(text(value, key)))
 }
 
-fn resolved_in(row: &'static Object, mut scratch: Scratch) -> Result<String, String> {
+fn resolved_in(row: &'static Object, mut scratch: Bench) -> Result<String, String> {
     let plants = row.get("plants").expect("a resolved row holds its plants");
     scratch.planted(list(plants, "a resolved row's plants"));
     let path = text(
@@ -1918,7 +1918,7 @@ fn the_install_record_is_named_relative_to_the_top_where_it_resolves_under_it() 
     let rows = resolved();
     let faults = rows
         .iter()
-        .filter(|row| resolved_agrees(row, resolved_in(row, Scratch::new())))
+        .filter(|row| resolved_agrees(row, resolved_in(row, Bench::new())))
         .count();
     assert_eq!(faults, UNRESOLVED.len());
     assert_eq!(rows.len(), 7);
