@@ -7,6 +7,7 @@ use super::{TURN_US, Tape, client, command, content, drive, samples, tape};
 mod bytes_tests;
 mod closed_tests;
 mod command_tests;
+mod content_tests;
 mod generation_tests;
 mod planted_compare_tests;
 mod planted_loop_tests;

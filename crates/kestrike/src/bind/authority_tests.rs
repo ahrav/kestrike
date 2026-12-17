@@ -76,7 +76,7 @@ impl Drop for Setup {
     }
 }
 /// `states` prepares the parent of the test cases' scratch directories for `owner`.
-fn states(owner: u32) -> PathBuf {
+pub(crate) fn states(owner: u32) -> PathBuf {
     let states = std::env::var_os("HOME")
         .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
         .join(".tmp/kestrike-authority-tests");
@@ -4505,6 +4505,149 @@ fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
 }
 
 #[test]
+fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user_id() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let judged = |overflow: u32| {
+        let _overflow =
+            super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
+        (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        )
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [judged(u32::MAX), judged(owner)],
+        [(Ok(owner), Ok(owner)), (refused, refused)],
+        "(authority_directory, check_authority_directory) with the overflow user ID no file carries, then with \
+         the state directory's owner"
+    );
+}
+
+#[test]
+fn a_fresh_attach_refuses_an_unread_and_a_malformed_overflow_user_id_as_overflow_user() {
+    use super::fixture::StandInOverflow;
+    use crate::native::{Environment, registration_tests};
+    use crate::storage::{ReservationLimits, SpdkConfig, SpdkDisk};
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let before = fs::read(setup.state.join("authority")).unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = ReservationLimits::new(3, 2, 10, 20).unwrap();
+    let config = SpdkConfig {
+        queue_depth: 8,
+        timeout_io_us: 1,
+        timeout_admin_us: 1,
+    };
+    let mut judged = |overflow: StandInOverflow| {
+        let judged = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+            SpdkDisk::<crate::storage::device::Spdk>::attach(
+                &setup.host.host,
+                &setup.lock,
+                &Unreached,
+                &mut registration,
+                config,
+                limits,
+            )
+            .map(drop)
+            .map_err(|error| error.to_string()),
+        );
+        drop(overflow);
+        judged
+    };
+    let refusals = [
+        judged(StandInOverflow::reading(&setup.root.join("absent"))),
+        judged(StandInOverflow::holding(&setup.root, "65534")),
+    ];
+    let control = {
+        let _overflow = StandInOverflow::holding(&setup.root, &format!("{}\n", u32::MAX));
+        (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+            setup
+                .lock
+                .prepare_authority(setup.host(), &Placement)
+                .map(drop),
+        )
+    };
+    let refused = (
+        Err(AdmissionError::OverflowUser),
+        Err(AdmissionError::OverflowUser),
+        Err("SpdkAttachError::Authority error=OverflowUser".to_owned()),
+    );
+    assert_eq!(
+        (refusals, control),
+        ([refused.clone(), refused], (Ok(owner), Ok(owner), Ok(()))),
+        "(authority_directory, check_authority_directory, the attach's printed refusal) with an absent overflow \
+         user ID file and with text that lacks its line feed; then (authority_directory, \
+         check_authority_directory, prepare_authority) with an ID no file carries"
+    );
+    assert_eq!(fs::read(setup.state.join("authority")).unwrap(), before);
+}
+
+#[test]
+fn an_unread_overflow_user_id_refuses_as_overflow_user_ahead_of_the_directory_s_mode() {
+    use super::fixture::StandInOverflow;
+    let setup = Setup::new();
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o755)).unwrap();
+    let judged = |overflow: StandInOverflow| {
+        let judged = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        );
+        drop(overflow);
+        judged
+    };
+    let unread = judged(StandInOverflow::reading(&setup.root.join("absent")));
+    let read = judged(StandInOverflow::holding(
+        &setup.root,
+        &format!("{}\n", u32::MAX),
+    ));
+    let overflow = Err(AdmissionError::OverflowUser);
+    let directory = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [unread, read],
+        [(overflow, overflow), (directory, directory)],
+        "(authority_directory, check_authority_directory) of a 0755 state directory with an absent overflow user \
+         ID file, then with an ID no file carries"
+    );
+}
+
+#[test]
+fn the_directory_check_refuses_held_metadata_whose_owner_reads_as_the_overflow_user_id() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let held = fs::symlink_metadata(&setup.state).unwrap();
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        (root.uid(), root.mode() & 0o022),
+        (0, 0),
+        "the premise: / is root's and neither its group nor others can write it"
+    );
+    if owner == 0 {
+        super::fixture::not_run(
+            "under root the walk refuses / for the same overflow user ID, so the held owner's refusal decides nothing",
+        );
+        return;
+    }
+    let judged = |overflow: u32| {
+        let _overflow =
+            super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
+        super::authority::admitted_directory(Path::new("/"), &held)
+    };
+    assert_eq!(
+        [judged(u32::MAX), judged(owner)],
+        [Ok(owner), Err(AdmissionError::StateDirectory)],
+        "admitted_directory of / with the state directory's metadata, with the overflow user ID no file carries, \
+         then with the state directory's owner"
+    );
+}
+
+#[test]
 fn the_directory_check_admits_a_private_locked_directory_while_a_stand_in_of_another_mode_holds_its_path()
  {
     use std::os::unix::fs::DirBuilderExt;
@@ -5558,5 +5701,229 @@ fn the_owner_lock_reads_the_mappings_of_the_directory_it_holds_behind_a_re_point
             "{row}: the premise: the path names the stand-in's record"
         );
         assert_eq!(read.unwrap(), mappings_tests::sample(None), "{row}");
+    }
+}
+
+/// The binding is the admission's: instance metadata that names another instance refuses it, where the verified
+/// assignment alone would give the same binding. The pair is of one read: the assignment beside the binding is
+/// the verified one.
+#[test]
+fn the_public_reads_return_the_verified_assignment_and_the_admitted_binding_and_write_nothing() {
+    use crate::failover::record::Binding;
+    struct Elsewhere;
+    impl Metadata for Elsewhere {
+        fn get(&self, path: &str) -> io::Result<String> {
+            assert_eq!(path, "instance-id");
+            Ok("i-0fffffffffffffff0".into())
+        }
+    }
+    let setup = Setup::new();
+    let before = (
+        snapshot(&setup),
+        marker_files(&setup),
+        hold_files(&setup),
+        entry_names(&setup),
+    );
+    let steps = reached(|| {
+        assert_eq!(setup.lock.verified_assignment(), Ok(assignment()));
+        assert_eq!(
+            setup.lock.admitted_binding(setup.host(), &Placement),
+            Ok((assignment(), record().binding().clone()))
+        );
+        assert_eq!(
+            setup.lock.admitted_binding(setup.host(), &Elsewhere),
+            Err(AdmissionError::Instance)
+        );
+    });
+    assert!(steps.is_empty(), "{steps:?}");
+    assert_eq!(
+        (
+            snapshot(&setup),
+            marker_files(&setup),
+            hold_files(&setup),
+            entry_names(&setup)
+        ),
+        before
+    );
+    // A state directory with no authority record, where the fresh records take the binding: the binding is the
+    // signed assignment's instance, volume and attachment, and the read leaves the record absent.
+    let fresh = Setup::new();
+    fs::remove_file(fresh.state.join("authority")).unwrap();
+    let standing = entry_names(&fresh);
+    let signed = sample();
+    let named = Binding {
+        instance: signed.instance,
+        volume: signed.volume,
+        attachment: signed.attachment,
+    };
+    let steps = reached(|| {
+        assert_eq!(
+            fresh.lock.admitted_binding(fresh.host(), &Placement),
+            Ok((assignment(), named))
+        );
+    });
+    assert!(steps.is_empty(), "{steps:?}");
+    assert!(!fresh.state.join("authority").exists());
+    assert_eq!(entry_names(&fresh), standing);
+}
+
+/// The names of the state directory's entries, in name order: a file a read left behind is a new name.
+fn entry_names(setup: &Setup) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(&setup.state)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The reads take the host key and the assignment behind the directory check, as the admission does: a state
+/// directory its group and others can read is refused as `StateDirectory` and one with no host key as `HostKey`,
+/// each before the instance metadata is asked, with no write step and the directory's entries as they stood.
+#[test]
+fn the_public_reads_refuse_a_public_state_directory_and_an_absent_host_key_before_the_metadata() {
+    type Fault<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Fault<'_>, AdmissionError); 2] = [
+        (
+            "a state directory open to its group and to others",
+            &|state| fs::set_permissions(state, fs::Permissions::from_mode(0o755)).unwrap(),
+            AdmissionError::StateDirectory,
+        ),
+        (
+            "no host key",
+            &|state| fs::remove_file(state.join("host.key")).unwrap(),
+            AdmissionError::HostKey,
+        ),
+    ];
+    for (name, fault, refused) in cases {
+        let setup = Setup::new();
+        fault(&setup.state);
+        let before = (snapshot(&setup), entry_names(&setup));
+        let steps = reached(|| {
+            assert_eq!(setup.lock.verified_assignment(), Err(refused), "{name}");
+            assert_eq!(
+                setup.lock.admitted_binding(setup.host(), &Unreached),
+                Err(refused),
+                "{name}"
+            );
+        });
+        assert!(steps.is_empty(), "{name}: {steps:?}");
+        assert_eq!((snapshot(&setup), entry_names(&setup)), before, "{name}");
+    }
+}
+
+/// The pair is of one read by count: each admitted binding asks the held directory's reader for the `assignment`
+/// file once, so no second read can pair the binding with an assignment written in between. The verified
+/// assignment's own read shows that the count sees a read. Where a second signed assignment of the same instance
+/// and volume takes the file's place, the next pair is that assignment with the binding of its attachment, again
+/// from one read, so nothing of a pair is an earlier file's.
+#[test]
+fn the_public_reads_read_the_assignment_once_for_each_admitted_binding() {
+    use super::authority::ASSIGNMENT_READS;
+    use crate::failover::identity::Incarnation;
+    use crate::failover::record::Binding;
+    let setup = Setup::new();
+    for call in 1..=3 {
+        let before = ASSIGNMENT_READS.get();
+        assert_eq!(
+            setup.lock.admitted_binding(setup.host(), &Placement),
+            Ok((assignment(), record().binding().clone())),
+            "call {call}"
+        );
+        assert_eq!(ASSIGNMENT_READS.get() - before, 1, "call {call}");
+    }
+    let before = ASSIGNMENT_READS.get();
+    assert_eq!(setup.lock.verified_assignment(), Ok(assignment()));
+    assert_eq!(ASSIGNMENT_READS.get() - before, 1);
+    let fresh = Setup::new();
+    fs::remove_file(fresh.state.join("authority")).unwrap();
+    let second = Assignment {
+        attachment: "attach-2".into(),
+        incarnation: Incarnation::new(3).unwrap(),
+        ..sample()
+    };
+    assert_ne!(verified(&second), assignment());
+    for signed in [sample(), second] {
+        fs::remove_file(fresh.state.join("assignment")).unwrap();
+        private(
+            &fresh.state.join("assignment"),
+            &signed.sign(&HOST_KEY).unwrap(),
+        );
+        let named = Binding {
+            instance: signed.instance.clone(),
+            volume: signed.volume.clone(),
+            attachment: signed.attachment.clone(),
+        };
+        let before = ASSIGNMENT_READS.get();
+        assert_eq!(
+            fresh.lock.admitted_binding(fresh.host(), &Placement),
+            Ok((verified(&signed), named)),
+            "{}",
+            signed.attachment
+        );
+        assert_eq!(ASSIGNMENT_READS.get() - before, 1, "{}", signed.attachment);
+    }
+}
+
+/// A forged assignment names another volume under the tag the issuer gave the sample; an unsigned one carries a
+/// zero tag. Each refusal returns before the instance metadata is asked, and writes nothing.
+#[test]
+fn the_public_reads_refuse_a_forged_an_unsigned_and_an_absent_assignment_before_the_metadata() {
+    use crate::failover::assignment::AssignmentError;
+    let signed = sample().sign(&HOST_KEY).unwrap();
+    let tag = signed.len() - 32;
+    let unsigned = [&signed[..tag], &[0; 32]].concat();
+    let renamed = Assignment {
+        volume: "vol-0fffffffffffffff0".into(),
+        ..sample()
+    };
+    let forged = [&renamed.sign(&HOST_KEY).unwrap()[..tag], &signed[tag..]].concat();
+    let cases = [
+        ("forged", Some(forged), AssignmentError::Tag),
+        (
+            "signed under another key",
+            Some(sample().sign(&[0x24; 32]).unwrap()),
+            AssignmentError::Tag,
+        ),
+        ("unsigned", Some(unsigned), AssignmentError::Tag),
+        (
+            "cut short of its tag",
+            Some(signed[..tag].to_vec()),
+            AssignmentError::Length,
+        ),
+        ("absent", None, AssignmentError::Length),
+    ];
+    for (name, bytes, error) in cases {
+        let setup = Setup::new();
+        fs::remove_file(setup.state.join("assignment")).unwrap();
+        if let Some(bytes) = bytes {
+            private(&setup.state.join("assignment"), &bytes);
+        }
+        let refused = AdmissionError::Assignment(error);
+        let before = (
+            snapshot(&setup),
+            marker_files(&setup),
+            hold_files(&setup),
+            entry_names(&setup),
+        );
+        let steps = reached(|| {
+            assert_eq!(setup.lock.verified_assignment(), Err(refused), "{name}");
+            assert_eq!(
+                setup.lock.admitted_binding(setup.host(), &Unreached),
+                Err(refused),
+                "{name}"
+            );
+        });
+        assert!(steps.is_empty(), "{name}: {steps:?}");
+        assert_eq!(
+            (
+                snapshot(&setup),
+                marker_files(&setup),
+                hold_files(&setup),
+                entry_names(&setup)
+            ),
+            before,
+            "{name}"
+        );
     }
 }

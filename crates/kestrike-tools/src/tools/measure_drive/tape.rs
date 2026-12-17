@@ -16,12 +16,27 @@ const KIND_MAX_BYTES: usize = 32;
 
 /// One request of the tape with the sizes the plan holds for its class. `offset_us` is the open
 /// section's offset of a steady request and 0 in the other sections.
+///
+/// The two sizes are private: a sibling file reads each and sets neither. So a request that
+/// reaches a phase, a copy of one as well, holds the two sizes the tape's reader gave it: those
+/// the plan holds for one class, whose sum, rounded up to a word of eight bytes, stays inside
+/// the bound the plan holds a class to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Request {
     pub(super) offset_us: u64,
     pub(super) key: u64,
-    pub(super) metadata: usize,
-    pub(super) body: usize,
+    metadata: usize,
+    body: usize,
+}
+
+impl Request {
+    pub(super) fn metadata(&self) -> usize {
+        self.metadata
+    }
+
+    pub(super) fn body(&self) -> usize {
+        self.body
+    }
 }
 
 /// A tape read with a plan. `load` holds one fill for each key from 0 in the keys' order and at

@@ -4,8 +4,8 @@
 //! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow and to the build documented in
 //! `crates/spdk-sys/src/lib.rs`; the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
-//! inventory. A test checks that the guides and the install script state one trust model for a
-//! controlled build.
+//! inventory; and the packages the step `doctests` names to the sources of each package under `crates/`.
+//! A test checks that the guides and the install script state one trust model for a controlled build.
 //!
 //! The patterns read text by the character classes of Python 3.9's `str` patterns, whose tables are those
 //! of Unicode 13.0: [`DIGIT`], [`WORD`] and [`NAME`] hold the code points of that version, and [`SPACE`]
@@ -687,7 +687,7 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
         spellings,
         BTreeMap::from([
             ("+%s", 2),
-            ("NIGHTLY", 8),
+            ("NIGHTLY", 9),
             ("STABLE_CARGO", 24),
             ("cargo", 1)
         ]),
@@ -741,13 +741,20 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
     }
 }
 
-fn sources(directory: &Path) -> Vec<PathBuf> {
+/// The regular files under `directory`, links followed, whose names end in one of `suffixes`, in the order
+/// of their paths. A directory, a FIFO or a dangling link of such a name is no source and is left unopened.
+fn sources(directory: &Path, suffixes: &[&str]) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = genmc::walk(directory)
         .unwrap_or_else(|error| panic!("{} lists: {error}", directory.display()))
         .into_iter()
         .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| name.as_encoded_bytes().ends_with(b".rs"))
+            path.file_name().is_some_and(|name| {
+                let name = name.as_encoded_bytes();
+                suffixes
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix.as_bytes()))
+            }) && genmc::is_file(path)
+                .unwrap_or_else(|error| panic!("{} is looked up: {error}", path.display()))
         })
         .collect();
     found.sort_by_cached_key(|path| {
@@ -767,6 +774,52 @@ fn file_name(path: &Path) -> OsString {
     path.file_name()
         .unwrap_or_else(|| panic!("{} has a file name", path.display()))
         .to_owned()
+}
+
+/// The pinned nightly's rustdoc is the one check of the error code a `compile_fail` block states,
+/// and the step `doctests` of the fuzz lanes runs the doctests of the packages it names. A package
+/// whose documentation holds such a block and that the step leaves out states its codes unchecked,
+/// so the step's `-p` words are exactly the packages under `crates/` with a fence that names
+/// `compile_fail` in a Rust or Markdown file under `src/`, the files rustdoc takes doc text from.
+///
+/// The case reads text and asks rustdoc nothing: a block that a `#[doc = include_str!(..)]` or a
+/// `#[path]` brings in from outside `src/` is outside it, and a fence in a string, a comment or a
+/// file no library target documents counts as a block.
+#[test]
+fn the_doctest_step_names_exactly_the_packages_whose_sources_hold_a_compile_fail_block() {
+    let script = read(LANE_SCRIPT);
+    let step = matched(
+        r#"(?m)^  step doctests deadline \d+m cargo "\+\$NIGHTLY" test --locked --doc((?: -p [a-z0-9_-]+)+)$"#,
+        function(&script, "fuzz"),
+    );
+    let named: BTreeSet<String> = step[1].split(" -p ").skip(1).map(str::to_owned).collect();
+    let fence = compiled(r"(?:```|~~~)[^\n]*compile_fail");
+    let fenced = |path: &PathBuf| {
+        let text = read_source(path);
+        text.contains("compile_fail") && fence.is_match(&text)
+    };
+    let crates = top().join("crates");
+    let mut holding = BTreeSet::new();
+    for entry in std::fs::read_dir(&crates)
+        .unwrap_or_else(|error| panic!("{} lists: {error}", crates.display()))
+    {
+        let package = entry
+            .unwrap_or_else(|error| panic!("{} lists: {error}", crates.display()))
+            .path();
+        if sources(&package.join("src"), &[".rs", ".md"])
+            .iter()
+            .any(fenced)
+        {
+            let manifest = read_source(&package.join("Cargo.toml"));
+            let table = manifest
+                .strip_prefix("[package]\n")
+                .or_else(|| manifest.split_once("\n[package]\n").map(|(_, rest)| rest))
+                .unwrap_or_else(|| panic!("{} holds no [package] table", package.display()));
+            let table = table.split_once("\n[").map_or(table, |(table, _)| table);
+            holding.insert(matched(r#"(?m)^name = "([^"]+)"$"#, table)[1].to_owned());
+        }
+    }
+    assert_eq!(named, holding);
 }
 
 /// The deepest nesting of `all`, `any` and `not` that [`holds`] judges; a deeper predicate fails the case
@@ -896,7 +949,7 @@ fn the_cfg_predicate_reader_judges_its_forms_and_refuses_the_rest() {
 #[test]
 fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
     let source = top().join("crates/kestrike/src");
-    let paths = sources(&source);
+    let paths = sources(&source, &[".rs"]);
     let relative = |path: &Path| {
         path.strip_prefix(&source)
             .expect("a source lies under the crate's src")
@@ -1180,6 +1233,8 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build",
             "census",
             "contract",
+            "lab-clippy",
+            "lab-test",
         ]
     );
     let recorded = |name| {
@@ -1312,6 +1367,61 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
     assert!(
         margin >= 5 * 60,
         "workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
+    );
+}
+
+/// The lab step is the lane's last and sets the lab cfg in the flags of its two commands alone. Each command
+/// stands behind `env` with `CARGO_ENCODED_RUSTFLAGS` unset, the step's `RUSTFLAGS` and the step's own
+/// directory as Cargo's target directory and as its build directory, and names the owner binary's package with
+/// `-p`; the flags deny warnings and carry `lse` on
+/// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's flags
+/// ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]` functions of
+/// the binary's lab cases in their file's order. The script's text holds the cfg's name once, in the flags of
+/// that step; the case reads the script's text and no value the shell could assemble.
+#[test]
+fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let (_, lab) = lane
+        .split_once("  lab_flags=")
+        .expect("workspace runs the lab step");
+    let step = concat!(
+        "\"--cfg kestrike_lab -D warnings\"\n",
+        "  [ \"$(uname -m)\" != aarch64 ] || lab_flags+=\" -C target-feature=+lse\"\n",
+        "  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR-lab\"\n",
+        "    CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\" \"${STABLE_CARGO[@]}\")\n",
+        "  echo \"lab: RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab\"\n",
+        "  step lab-clippy deadline Nm \"${lab[@]}\" clippy --locked -p kestrike-aws --all-targets\n",
+        "  step lab-test deadline Nm \"${lab[@]}\" test --locked -p kestrike-aws --bins\n",
+        "  for lab_case in \"${LAB_CASES[@]}\"; do\n",
+        "    grep -qxF \"test $lab_case ... ok\" \"$EVIDENCE/lab-test.txt\" \\\n",
+        "      || fail \"the lab case $lab_case did not run and pass; see lab-test.txt in the evidence\"\n",
+        "  done\n",
+        "  unheld_kept",
+    );
+    assert_eq!(
+        compiled(r"deadline \d+m").replace_all(lab, "deadline Nm"),
+        step
+    );
+    assert_eq!(script.matches("kestrike_lab").count(), 1);
+    let listed = matched(r"(?m)^LAB_CASES=\(([^()]+)\)$", &script);
+    let listed: Vec<&str> = listed
+        .get(1)
+        .expect("group 1 matched")
+        .as_str()
+        .split_whitespace()
+        .collect();
+    let cases = read("crates/kestrike-aws/src/bin/kestrike-owner/lab_tests.rs");
+    let declared: Vec<String> = find_all(&format!(r"(?m)^#\[test\]\nfn ({WORD}+)\("), &cases)
+        .into_iter()
+        .map(|case| format!("lab_tests::{case}"))
+        .collect();
+    assert!(!declared.is_empty(), "{cases}");
+    assert_eq!(listed, declared);
+    let main = read("crates/kestrike-aws/src/bin/kestrike-owner/main.rs");
+    assert!(
+        main.contains("#[cfg(all(test, kestrike_lab))]\nmod lab_tests;\n"),
+        "{main}"
     );
 }
 

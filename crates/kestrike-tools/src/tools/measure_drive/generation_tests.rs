@@ -68,6 +68,28 @@ fn new(key: u64) -> bool {
     key >= LOADED
 }
 
+/// The place in `trace` of the generation of the fill of the new key `key`, the key's first
+/// content of the run, and the capacity of the buffer the generator was handed for it.
+fn handed(trace: &[Event], key: u64) -> (usize, usize) {
+    let fills = trace
+        .iter()
+        .enumerate()
+        .filter_map(|(at, event)| match event {
+            Event::Generated(named, capacity) if *named == key => Some((at, *capacity)),
+            _ => None,
+        });
+    fills.min().expect("the key's fill")
+}
+
+/// The bytes the generator writes for the content of the new key `key`: the key's metadata and
+/// body, rounded up to a word of eight bytes.
+fn words(key: u64) -> usize {
+    let tape = span_tests::tape();
+    let named = tape.steady().iter().find(|request| request.key == key);
+    let request = named.expect("the steady phase reads the key");
+    (request.metadata() + request.body()).next_multiple_of(8)
+}
+
 /// The stand-in behind a client that holds fills back and makes one turn long.
 #[derive(Default)]
 struct Shut {
@@ -207,6 +229,34 @@ fn each_fill_generates_its_content_at_its_own_first_offer() {
 }
 
 #[test]
+fn a_fill_generated_into_a_shorter_spare_buffer_stands_in_exactly_its_content_s_words() {
+    // The tape's first new keys miss at 0.53, 0.57, 0.73 and 0.87 seconds. The client takes no
+    // fill of a new key until 0.65 seconds and each one at once from then on. The fills of the
+    // first two wait together, the first with the load's buffer and the second with one of its
+    // own, and are admitted in that order, so the second's buffer is the run's spare one as the
+    // third fill is generated.
+    let [first, second, third, fourth] = [LOADED, LOADED + 1, LOADED + 2, LOADED + 3];
+    let (_, trace) = runs(Shut {
+        open_us: 650_000,
+        ..Shut::default()
+    });
+    let admitted = |key: u64| trace.iter().rposition(|event| *event == Event::Put(key));
+    let admitted = |key: u64| admitted(key).expect("the fill's PUT");
+    assert!(admitted(first) < admitted(second), "{trace:?}");
+    assert!(admitted(second) < handed(&trace, third).0, "{trace:?}");
+    // The generator is handed that buffer for the third fill, and it holds between half and all
+    // of the words of the third fill's content.
+    let (spare, need) = (words(second), words(third));
+    assert!(spare < need && need < 2 * spare, "{spare} and {need}");
+    assert_eq!(handed(&trace, third).1, spare, "the spare buffer");
+    // The third fill's buffer holds exactly its content's words, where a vector's own growth
+    // takes the spare one to twice its capacity. The client admits the third fill at once, so
+    // the fourth, whose content is no longer, is generated into that buffer as it stands.
+    assert!(words(fourth) <= need);
+    assert_eq!(handed(&trace, fourth).1, need, "the third fill's buffer");
+}
+
+#[test]
 fn the_run_keeps_one_spare_buffer_and_no_buffer_of_an_earlier_backlog() {
     // The tape's first new keys miss at 0.53, 0.57, 0.73 and 0.87 seconds. The client takes no
     // fill of a new key until 0.65 seconds, so the fills of the first two wait together and are
@@ -220,18 +270,7 @@ fn the_run_keeps_one_spare_buffer_and_no_buffer_of_an_earlier_backlog() {
         ..Shut::default()
     });
     assert!(client.busy > 4, "{} offers answered busy", client.busy);
-    // The place in the driver's order of the generation of the fill of `key`, the key's first
-    // content of the run, and the capacity of the buffer the generator was handed for it.
-    let handed = |key: u64| {
-        let fills = trace
-            .iter()
-            .enumerate()
-            .filter_map(|(at, event)| match event {
-                Event::Generated(named, capacity) if *named == key => Some((at, *capacity)),
-                _ => None,
-            });
-        fills.min().expect("the key's fill")
-    };
+    let handed = |key: u64| handed(&trace, key);
     // Both fills of the first backlog were admitted ahead of the next two fills' generation.
     let offered = |key: u64| trace.iter().rposition(|event| *event == Event::Put(key));
     let last = first.map(|key| offered(key).expect("the fill's PUT"));
