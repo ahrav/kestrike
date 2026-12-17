@@ -12,15 +12,18 @@
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
-//!   reads the reuse record of every recovery of the cycle and, where the listing of those records reads and
-//!   none of them names a hit with other bytes, passes the standing check's lines through and reads no standing
-//!   report; a listing that fails is a refusal of the judgment there as it is behind an interruption. A cycle is
+//!   reads the reuse record of every start of the cycle up to it and, where the listing of those records reads
+//!   and none of them names a hit with other bytes, passes the standing check's lines through and reads no
+//!   standing report; a listing that fails is a refusal of the judgment there as it is behind an interruption.
+//!   A reuse record names such a hit only where it is its start's own: behind an interrupted start as that
+//!   start's records admit it, and behind none, in the pattern's own tenure and behind a clean stop, as the
+//!   record that `reuse` writes there, which names no earlier start and no range. A cycle is
 //!   no result, whatever the
 //!   standing verdict reads, where the start that the standing check judged is unknown, where the cycle's last
 //!   start is another one, and, wherever `check` judges, where the standing report is not the judged start's
 //!   own. Behind that attribution two standing failures stand
 //!   ahead of every rule and every refusal that withholds a result: where the standing verdict reads `check:1`
-//!   or `check:2`, or the admitted reuse record of a recovery of the cycle names a hit with other bytes, `check`
+//!   or `check:2`, or a reuse record of the cycle that is its start's own names a hit with other bytes, `check`
 //!   prints `RESULT` with that failure (`check:1` beside such a hit) whatever the judged start's instant, an
 //!   owner's record, the reuse record's ownership, the ledger's rows against a record and the two counts of
 //!   missed fills read. With
@@ -939,7 +942,9 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// record as it stands, sends nothing, appends no row and exits 0: the observation is made, and a second pass
 /// would replace the record that `check` fails the cycle on. It exits 2 where that record does not read as a
 /// reuse record of the last start. A record that reads and that [`admitted`] refuses is taken as absent: the
-/// pass runs, and its tally is published over that record.
+/// pass runs, and its tally is published over that record. A record of a last start that stands behind no
+/// interrupted start is taken so whatever it names, a hit with other bytes that `check` fails the cycle on
+/// among them: there the one run behind one start alone keeps the record.
 ///
 /// It asks the owner for the covered ranges only where the interrupted start's record names a range and that
 /// start was armed with a held instant; else it tries each key once. It exits 2 for a state directory it cannot
@@ -1507,11 +1512,15 @@ fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
     ))
 }
 
-/// `changed` reads whether the reuse record of a recovery of the cycle names a hit with other bytes: of a start up
-/// to `last` whose reuse record stands and is that start's own, as [`admitted`] reads it against the start that
-/// [`Interrupted::read`] finds behind it. A reuse record that is refused, one of a start that stands behind no
-/// interrupted start, and one whose interrupted start's records are refused name no hit: none of them is
-/// admitted.
+/// `changed` reads whether the reuse record of a start of the cycle names a hit with other bytes: of a start up to
+/// `last` whose reuse record stands and is that start's own. Behind an interrupted start the record is the
+/// start's own as [`admitted`] reads it against the start that [`Interrupted::read`] finds behind it. Where the
+/// start stands behind no interrupted start, in the pattern's own tenure and behind a clean stop, the record is
+/// its own where it is the one that [`reusing`] writes there: it names no earlier start and no range, and its
+/// counts are those [`written`] holds. A hit with other bytes in a record of either kind stands for the `check`
+/// of its start and of every later start of the cycle. A reuse record that is refused, one of a start behind no
+/// interrupted start that names an earlier start or a range, and one whose interrupted start's records are
+/// refused name no hit: none of them is admitted.
 ///
 /// # Errors
 ///
@@ -1522,7 +1531,12 @@ fn changed(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
     recoveries.retain(|recovery| *recovery <= last);
     let met = |recovery: &u64| -> Option<bool> {
         let reused: Reused = recorded(dir, "reuse", *recovery, base).ok()??;
-        let interrupted = Interrupted::read(dir, base, *recovery).ok()??;
+        let Some(interrupted) = Interrupted::read(dir, base, *recovery).ok()? else {
+            // Behind no interrupted start `reusing` writes no earlier start and no range, with a pass's counts.
+            let ranged = reused.ranges > 0 || reused.covered > 0;
+            let own = reused.earlier.is_none() && !ranged && written(&reused).is_ok();
+            return Some(own && !reused.other.is_empty());
+        };
         let reused = admitted(&interrupted, Some(&reused)).ok()??;
         Some(!reused.other.is_empty())
     };

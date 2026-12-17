@@ -3052,6 +3052,299 @@ fn a_listing_of_the_reuse_records_that_fails_is_no_result_for_a_start_behind_a_c
     );
 }
 
+/// `reuse_meeting` runs `reuse` over a connection that answers the read of `other`, where one is named, with
+/// other bytes than the owner's, and returns its exit.
+fn reuse_meeting(exercise: &Exercise, other: Option<u64>) -> i32 {
+    let changing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(Changing {
+            call,
+            miss: None,
+            other,
+            sent: None,
+        })
+    };
+    reusing(exercise, own_euid(), changing, &mut clock_us)
+}
+
+/// The first filled key of the cycle's ledger, in ledger order: the key a `reuse` reads first.
+fn first_filled(exercise: &Exercise) -> u64 {
+    let held = Book::open(&exercise.base.state, &exercise.header()).unwrap();
+    filled(&held.expect("the cycle's ledger").0)[0].0
+}
+
+/// A `reuse` at a start that stands behind a clean stop names no earlier start in its record, and `check` takes
+/// that record as the start's own: a hit with other bytes in it fails the cycle with `check:1` at that start's
+/// `check`, where the standing check itself reads the pattern's bytes at every key.
+#[test]
+fn a_reuse_behind_a_clean_stop_that_meets_other_bytes_fails_the_check_of_its_start() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(
+        (first.open, &first.stopped, sent),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "the fill of a start that stops cleanly: {first:?}"
+    );
+    cycle.ended(1);
+    let key = first_filled(exercise);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (met, checked, plain), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+            let met = reuse_meeting(exercise, Some(key));
+            let checked = check_with(exercise, None, 2);
+            (met, checked, standing_check(exercise))
+        });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        (met, tally.earlier, &tally.other, tally.ranges),
+        (0, None, &vec![key], 0),
+        "the reuse of start 2, behind the clean stop of start 1, met other bytes at one key and names no \
+         earlier start and no range: {tally:?}"
+    );
+    let (exit, result, report) = checked;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:1")),
+        "the reuse record of start 2 is that start's own and names a hit with other bytes: {report}"
+    );
+    assert_eq!(
+        (result_of(&report), report.get("interrupted")),
+        (&result, None),
+        "the report holds the printed result and no member of the crash's rules: {report}"
+    );
+    let refused = report["refused"].as_str().unwrap_or_default();
+    assert!(
+        refused.contains("start 2 stands behind no interrupted start"),
+        "{report}"
+    );
+    let standing = tagged(&plain.1, "RESULT").expect("the standing RESULT");
+    assert_eq!(
+        (plain.0, standing["ok"].as_bool()),
+        (0, Some(true)),
+        "the standing check reads the pattern's bytes at every key: the record alone states the hit"
+    );
+}
+
+/// The order of the crash exercise's sibling: `reuse` runs in the pattern's own tenure, behind no stop and no
+/// second start. A hit with other bytes in its record fails the cycle with `check:1`.
+#[test]
+fn a_reuse_in_the_pattern_s_own_tenure_that_meets_other_bytes_fails_the_check() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (sent, key, met, checked), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            let sent = fill(exercise, &given);
+            let key = first_filled(exercise);
+            let met = reuse_meeting(exercise, Some(key));
+            (sent, key, met, check_with(exercise, None, 1))
+        });
+    assert_eq!(
+        (first.open, &first.stopped, sent),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "{first:?}"
+    );
+    let tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
+    assert_eq!(
+        (met, tally.earlier, &tally.other, tally.ranges),
+        (0, None, &vec![key], 0),
+        "the reuse of the pattern's own tenure met other bytes at one key: {tally:?}"
+    );
+    let (exit, result, report) = checked;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:1")),
+        "the reuse record of start 1 is that start's own and names a hit with other bytes: {report}"
+    );
+    let refused = report["refused"].as_str().unwrap_or_default();
+    assert!(
+        refused.contains("start 1 stands behind no interrupted start"),
+        "{report}"
+    );
+    assert_eq!(*result_of(&report), result, "{report}");
+}
+
+/// The other side of the two cases above: a `reuse` behind no interrupted start that meets the pattern's bytes
+/// at every key leaves a record that names no key, and `check` passes the standing check's lines through, in
+/// the pattern's own tenure and behind a clean stop alike.
+#[test]
+fn a_reuse_behind_no_interrupted_start_that_meets_exact_bytes_leaves_the_standing_lines_as_they_are()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let both = || (standing_check(exercise), check(exercise));
+    let (first, (sent, met, (plain, tapped)), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            let sent = fill(exercise, &given);
+            (sent, reuse_meeting(exercise, None), both())
+        });
+    assert_eq!(
+        (first.open, &first.stopped, sent),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "{first:?}"
+    );
+    let tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
+    assert_eq!(
+        (met, tally.earlier, tally.other.is_empty(), tally.exact > 0),
+        (0, None, true, true),
+        "the reuse of the pattern's own tenure met the pattern's bytes at every key it read: {tally:?}"
+    );
+    let standing = tagged(&plain.1, "RESULT").expect("the standing RESULT");
+    assert_eq!(
+        (plain.0, standing["ok"].as_bool()),
+        (0, Some(true)),
+        "{}",
+        plain.1
+    );
+    assert_eq!(
+        tapped, plain,
+        "the pattern's own tenure under a reuse record that names no key: the standing check's exit and \
+         its lines, byte for byte"
+    );
+    cycle.ended(1);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (met, (plain, tapped)), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+            (reuse_meeting(exercise, None), both())
+        });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        (met, tally.earlier, tally.other.is_empty(), tally.exact > 0),
+        (0, None, true, true),
+        "the reuse behind the clean stop met the pattern's bytes at every key it read: {tally:?}"
+    );
+    let standing = tagged(&plain.1, "RESULT").expect("the standing RESULT");
+    assert_eq!(
+        (plain.0, standing["ok"].as_bool()),
+        (0, Some(true)),
+        "{}",
+        plain.1
+    );
+    assert_eq!(
+        tapped, plain,
+        "a start behind a clean stop under two reuse records that name no key: the standing lines again"
+    );
+    let report = cycle.report(2);
+    assert_eq!(
+        (
+            report.get("interrupted"),
+            report.get("no_result"),
+            report.get("refused")
+        ),
+        (None, None, None),
+        "the report of the start that passed through holds no member of the crash: {report}"
+    );
+}
+
+/// The hit that the record of a start behind no interrupted start names stands for every later start of the
+/// cycle: behind the clean stop of the start whose `reuse` met other bytes, the `check` of the next start fails
+/// the cycle with `check:1`. A record of that start that names an earlier start or a range is none that a
+/// `reuse` writes behind no interrupted start: it is refused and names no hit.
+#[test]
+fn a_hit_in_the_reuse_record_of_a_start_behind_no_interrupted_start_fails_the_check_of_a_later_start()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(
+        (first.open, &first.stopped, sent),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "{first:?}"
+    );
+    cycle.ended(1);
+    let key = first_filled(exercise);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, met, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        reuse_meeting(exercise, Some(key))
+    });
+    assert_eq!(
+        (second.open, &second.stopped, met),
+        (Opened::Warm, &Stopped::Clean, 0),
+        "the reuse of start 2 met other bytes at one key: {second:?}"
+    );
+    let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        (tally.earlier, &tally.other),
+        (None, &vec![key]),
+        "{tally:?}"
+    );
+    cycle.ended(2);
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let name = record_name("reuse", 2);
+    let (mut earlier, mut ranged) = (tally.clone(), tally.clone());
+    (earlier.earlier, ranged.ranges) = (Some(1), 1);
+    let (third, (failed, others), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+            let failed = check_with(exercise, None, 3);
+            let others = [&earlier, &ranged].map(|other| {
+                state::publish(dir, &name, line(other).as_bytes()).unwrap();
+                (standing_check(exercise), check(exercise))
+            });
+            (failed, others)
+        });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    let (exit, result, report) = failed;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:1")),
+        "start 3 stands behind the clean stop of start 2, whose own reuse record names a hit with other \
+         bytes: {report}"
+    );
+    let refused = report["refused"].as_str().unwrap_or_default();
+    assert!(
+        refused.contains("start 3 stands behind no interrupted start"),
+        "{report}"
+    );
+    for ((plain, tapped), row) in others.into_iter().zip(["an earlier start", "a range"]) {
+        let standing = tagged(&plain.1, "RESULT").expect("the standing RESULT");
+        assert_eq!(
+            (plain.0, standing["ok"].as_bool()),
+            (0, Some(true)),
+            "{}",
+            plain.1
+        );
+        assert_eq!(
+            tapped, plain,
+            "a record of start 2 that names {row} is none that a reuse writes behind no interrupted start: \
+             it names no hit, and the standing check's lines pass through"
+        );
+    }
+}
+
 /// A start is interrupted where the start it stands behind left no clean stop, and an end record of status 0
 /// alone reads as one. An end record of a failure, which an owner's command writes behind a tenure that ended
 /// in error, and no end record, which a killed command leaves, both leave the start behind them interrupted:
