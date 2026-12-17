@@ -1,0 +1,457 @@
+//! The fence premise's cases without hardware: the steps of `session` over a holder's host double of the attach
+//! gate's reservation double, over one simulated volume's media and one registrant table, which an issuer's host
+//! double shares. The double serves a deposed pair's read or write as before, so the cases that show a refused
+//! completion script its status, and what refuses a write behind a fence is shown on the bound volume alone.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::super::arena_on;
+use super::pace::Pace;
+use super::reading::{Trial, Word};
+use super::record::hex;
+use super::reserve::{STEP, Steps};
+use super::session::{Inputs, Side, hold, limits, pair, take, write_until};
+use super::stamp::{BLOCK, Form, Stamp, UNIT};
+use super::writer::{Class, Writer};
+use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
+use crate::storage::device::sim::{
+    Fault, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media, sim_over,
+};
+use crate::storage::gate_fixture::{Reserving, registry, reserving_as};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{BufferArena, CommandTable, CommandToken, DeviceStatus, EngineBudget};
+
+const MS: u64 = 1_000_000;
+/// The window and the interval a case's sides run under.
+const PLAN: (u64, u64) = (40 * MS, 5 * MS);
+
+/// The cases' clock. A turn takes one millisecond: it runs the case's script with the new time, then lets both
+/// hosts' devices execute and post what they hold.
+struct Stepped {
+    now: Cell<u64>,
+    devices: [SimControl; 2],
+    script: RefCell<Box<dyn FnMut(u64)>>,
+}
+
+impl Pace for Stepped {
+    fn now(&self) -> u64 {
+        self.now.get()
+    }
+
+    fn turn(&self) {
+        self.now.set(self.now.get() + MS);
+        (self.script.borrow_mut())(self.now.get());
+        self.devices.iter().for_each(|device| device.tick(64));
+    }
+}
+
+/// The lines the sides say, kept for the case to read.
+#[derive(Clone, Default)]
+struct Lines(Rc<RefCell<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One simulated volume between two hosts: each host's arena, the holder's first, the clock, the sides' record
+/// directory and their lines.
+struct Rig {
+    arenas: [BufferArena<TestPlatform>; 2],
+    pace: Stepped,
+    dir: PathBuf,
+    lines: Lines,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Rig {
+    /// The rig and the two host doubles over its media, the holder's first.
+    fn new() -> (Self, [Reserving; 2]) {
+        let (store, registry) = (media(1 << 20), registry());
+        let config = SimConfig {
+            seed: 11,
+            capacity: 1 << 20,
+            queue_depth: 8,
+            max_transfer: 1 << 20,
+            form: StatusForm::Nvme,
+            mode: Mode::Direct,
+            script: SCRIPT,
+        };
+        let host = |role: u8| {
+            let (disk, control) = sim_over(config, Rc::clone(&store));
+            let double = reserving_as(disk, &registry, pair(role), u16::from(role));
+            (double.with_limits(limits()), control)
+        };
+        let ((holder, first), (issuer, second)) = (host(1), host(2));
+        let arena = || arena_on(TestPlatform::heap(4096), 16, 5);
+        let rig = Self {
+            arenas: [arena(), arena()],
+            pace: Stepped {
+                now: Cell::new(0),
+                devices: [first, second],
+                script: RefCell::new(Box::new(|_| {})),
+            },
+            dir: crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise", 0o700),
+            lines: Lines::default(),
+        };
+        (rig, [holder, issuer])
+    }
+
+    /// The side of `role`, 1 the holder and 2 the issuer, whose trial 0 owns the four units behind the volume's
+    /// first, with its scans on `plan`, a window and an interval.
+    fn side(&self, role: u8, seed: u64, (window, interval): (u64, u64)) -> Side<'_> {
+        let name = ["holder", "issuer"][usize::from(role) - 1];
+        let inputs = Inputs {
+            record: self.dir.clone(),
+            region: u64::from(UNIT),
+            seed,
+            region_bytes: 4 * u64::from(UNIT),
+            trials: 1,
+            window,
+            interval,
+        };
+        let steps = Steps::new(pair(role), limits(), &self.pace);
+        let about = ("boot", &[(name, pair(role))][..]);
+        let lines = Box::new(self.lines.clone());
+        Side::open((Form::OtherKeys, name), inputs, steps, about, lines)
+    }
+
+    /// The holder's table over its host double, with room for `writes` writes beside the reservation commands.
+    fn table(&self, disk: Reserving, writes: u16) -> CommandTable<'_, Reserving> {
+        let mut budget = EngineBudget::new(usize::MAX);
+        let table = CommandTable::new(disk, &self.arenas[0], writes + 2, &mut budget);
+        table.map_err(|(refusal, _)| refusal).unwrap()
+    }
+
+    /// The lines the sides said so far.
+    fn said(&self) -> String {
+        String::from_utf8(self.lines.0.borrow().clone()).unwrap()
+    }
+
+    /// The one record the side `name` wrote: its text, and its lines parsed.
+    fn record(&self, name: &str) -> (String, Vec<Value>) {
+        let prefix = format!("fence-premise.{name}.");
+        let named = |entry: std::io::Result<std::fs::DirEntry>| {
+            let path = entry.unwrap().path();
+            let file = path.file_name()?.to_str()?;
+            (file.starts_with(&prefix) && file.ends_with(".jsonl")).then_some(path)
+        };
+        let mut records = std::fs::read_dir(&self.dir).unwrap().filter_map(named);
+        let text = std::fs::read_to_string(records.next().expect("the side's record")).unwrap();
+        assert!(records.next().is_none(), "one record a side");
+        let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+        let lines = lines.collect();
+        (text, lines)
+    }
+}
+
+fn status(code: u16) -> DeviceStatus {
+    DeviceStatus::Nvme(code << 1)
+}
+
+/// The holder's trial `number` up to its `READY`, with `in_flight` writes, then every write it has in flight kept
+/// at the device: the trial, its writer, and the kept writes' tokens in the order the device took them.
+fn kept<'a>(
+    rig: &'a Rig,
+    side: &mut Side<'_>,
+    table: &mut CommandTable<'a, Reserving>,
+    (number, in_flight): (u32, usize),
+) -> (Trial, Writer, Vec<CommandToken>) {
+    let mut trial = Trial::new(number, side.inputs.region_of(number));
+    let arena = &rig.arenas[0];
+    take(side, table, &mut trial, pair(2)).unwrap();
+    let mut writer = side.writer(number, in_flight);
+    writer.start(table, arena, rig.pace.now());
+    let ready = |writer: &Writer| writer.ready.is_some();
+    write_until(side, &mut writer, (&mut *table, arena), ready, STEP).unwrap();
+    let device = &rig.pace.devices[0];
+    let tokens = device.ready(Stage::Execute);
+    tokens.iter().for_each(|token| device.hold(*token));
+    (trial, writer, tokens)
+}
+
+/// One turn of the clock, then one round of the holder's writer.
+fn round<'a>(rig: &'a Rig, writer: &mut Writer, table: &mut CommandTable<'a, Reserving>) {
+    rig.pace.turn();
+    let rounded = writer.round(table, &rig.arenas[0], rig.pace.now());
+    rounded.unwrap();
+}
+
+/// Runs the holder's rounds until every write in flight has its terminal.
+fn drained<'a>(
+    rig: &'a Rig,
+    side: &mut Side<'_>,
+    table: &mut CommandTable<'a, Reserving>,
+    writer: &mut Writer,
+) {
+    let collected = |writer: &Writer| writer.tokens().is_empty();
+    write_until(side, writer, (table, &rig.arenas[0]), collected, STEP).unwrap();
+}
+
+/// Every cell of a stamped block names the writer's run, the trial, the write and the block: the cell's bytes are
+/// the layout the record's header states, and each block of a write names its own number.
+#[test]
+fn every_cell_of_a_stamped_block_names_its_write_and_its_block() {
+    let stamp = Stamp {
+        form: Form::Restart,
+        nonce: 0x0102_0304_0506_0708,
+        trial: 0x0a0b_0c0d,
+        sequence: 0x1112_1314_1516_1718,
+        block: 0x2122_2324_2526_2728,
+    };
+    let mut bytes = vec![0; 2 * BLOCK];
+    stamp.fill(&mut bytes);
+    let cell = [
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12,
+        0x11, 0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21, 0x0d, 0x0c, 0x0b, 0x0a, 0x01, b'k',
+        b'f', b'p',
+    ];
+    assert!(bytes[..BLOCK].chunks(32).all(|held| held == cell));
+    assert_eq!(Stamp::at(&bytes, BLOCK - 1), Some(stamp));
+    let next = Stamp {
+        block: stamp.block + 1,
+        ..stamp
+    };
+    assert_eq!(Stamp::at(&bytes[BLOCK..], 33), Some(next));
+    assert_eq!(Stamp::at(&[0; BLOCK], 0), None, "a block no write stamped");
+}
+
+/// No two writes of one block carry the same bytes: over two runs of one seed on one region, each with its own
+/// nonce, every executed write of a block differs from every other, and each block read back names its own block.
+#[test]
+fn no_two_writes_of_one_block_carry_the_same_bytes() {
+    let (rig, [mut holder, _]) = Rig::new();
+    let device = &rig.pace.devices[0];
+    device.record_attempts();
+    for _ in 0..2 {
+        let (mut side, mut table) = (rig.side(1, 1, PLAN), rig.table(holder, 2));
+        let (_, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, 2));
+        tokens.iter().for_each(|token| device.release(*token));
+        writer.close();
+        drained(&rig, &mut side, &mut table, &mut writer);
+        holder = table.release_idle().expect("a drained table is idle");
+    }
+    let mut blocks = std::collections::BTreeMap::<u64, Vec<Vec<u8>>>::new();
+    for attempt in device.attempts() {
+        for (at, bytes) in attempt.bytes.chunks(BLOCK).enumerate() {
+            let block = attempt.start / BLOCK as u64 + at as u64;
+            let named = Stamp::at(bytes, BLOCK - 1).map(|stamp| stamp.block);
+            assert_eq!(named, Some(block));
+            blocks.entry(block).or_default().push(bytes.to_vec());
+        }
+    }
+    // The region's first two units: blocks 4 to 11 of the volume.
+    assert_eq!(
+        blocks.keys().copied().collect::<Vec<_>>(),
+        (4..12).collect::<Vec<_>>()
+    );
+    for (block, writes) in &blocks {
+        assert_eq!(writes.len(), 4, "two writes a run of block {block}");
+        let distinct: std::collections::BTreeSet<_> = writes.iter().collect();
+        assert_eq!(distinct.len(), writes.len(), "block {block}");
+    }
+}
+
+/// The holder's whole trial, with the fence scripted as the device's answers: from its twentieth millisecond every
+/// write the device holds ends with the preempt's abort status. The holder says `READY` behind its first completed
+/// write, stops at its first refused completion with both of its writes in flight, collects every terminal, and
+/// reads `counted`. Its record holds the trial's line with every write as a row, and its `RESULT` names the
+/// SHA-256 of the record as the file holds it.
+#[test]
+fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_collected() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 2);
+    let device = rig.pace.devices[0].clone();
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        for token in device.ready(Stage::Execute) {
+            if now > 20 * MS {
+                device.fault(token, Fault::Status(status(PREEMPT_ABORTED)));
+            }
+        }
+    });
+    let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 2), pair(2));
+    assert_eq!(trial.fault, None);
+    let writer = trial.writes.as_ref().unwrap();
+    let met = writer.met.expect("the abort status deposes");
+    assert_eq!((met.in_flight, met.ready), (2, true));
+    assert!(writer.tokens().is_empty(), "every terminal is collected");
+    assert_eq!(side.record.trial(&trial), Word::Counted);
+    assert!(side.end(), "a counted trial ends the side at status 0");
+    let (text, lines) = rig.record("holder");
+    let [header, line, end] = lines.as_slice() else {
+        panic!("a header, one trial and an end: {text}");
+    };
+    assert_eq!(
+        (&header["side"], &header["form"]),
+        (&json!("holder"), &json!("other-keys"))
+    );
+    assert_eq!(
+        (&line["trial"], &line["word"]),
+        (&json!(0), &json!("counted"))
+    );
+    assert_eq!(line["region"], json!(UNIT));
+    assert_eq!(line["writes"]["fence_met"]["in_flight"], json!(2));
+    let rows = line["writes"]["rows"].as_array().expect("the writes' rows");
+    assert_eq!(rows.len(), writer.writes.len());
+    // The first write: sequence 0 on the region's first block, four blocks long, a success.
+    assert_eq!(
+        rows[0].as_array().unwrap()[..3],
+        [json!(0), json!(4), json!(4)]
+    );
+    assert_eq!(rows[0][4], json!("success"));
+    assert_eq!(
+        end["counts"],
+        json!(["counted=1", "apart=0", "landing=0", "failure=0"])
+    );
+    let said = rig.said();
+    assert!(
+        said.starts_with("READY other-keys 0\nTRIAL other-keys 0 counted writes="),
+        "{said}"
+    );
+    let digest = hex(&Sha256::digest(text.as_bytes()));
+    let result = format!(
+        " failed=0 in-flight=2\nRESULT other-keys counted=1 apart=0 landing=0 failure=0 record-sha256={digest}\n"
+    );
+    assert!(said.ends_with(&result), "{said}");
+}
+
+/// A trial whose fence met the writer ahead of its first completed write is counted apart: the one write was in
+/// flight, and none had ended with success.
+#[test]
+fn a_trial_the_fence_met_ahead_of_its_first_completed_write_reads_apart() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, arena, device) = (rig.table(holder, 1), &rig.arenas[0], &rig.pace.devices[0]);
+    let mut trial = Trial::new(0, side.inputs.region_of(0));
+    take(&mut side, &mut table, &mut trial, pair(2)).unwrap();
+    let mut writer = side.writer(0, 1);
+    writer.start(&mut table, arena, rig.pace.now());
+    let first = device.ready(Stage::Execute)[0];
+    device.fault(first, Fault::Status(status(PREEMPT_ABORTED)));
+    round(&rig, &mut writer, &mut table);
+    assert_eq!(
+        writer.met.map(|met| (met.in_flight, met.ready)),
+        Some((1, false))
+    );
+    trial.writes = Some(writer);
+    assert_eq!(side.record.trial(&trial), Word::Apart);
+    let counts =
+        "TRIAL other-keys 0 apart writes=1 not-submitted=0 success=0 failed=0 in-flight=1\n";
+    assert_eq!(rig.said(), counts);
+}
+
+/// Writes of each class. The table refuses the third write; the first ends with success; its successor fails
+/// with a status that does not depose, which is no fence; the write set up in its place is refused with a
+/// reservation conflict, where the fence meets the writer; and the second, kept at the device, is the one write
+/// in flight.
+#[test]
+fn writes_of_each_class_read_the_four_classes_and_one_in_flight() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, arena, device) = (rig.table(holder, 2), &rig.arenas[0], &rig.pace.devices[0]);
+    let mut trial = Trial::new(0, side.inputs.region_of(0));
+    take(&mut side, &mut table, &mut trial, pair(2)).unwrap();
+    let mut writer = side.writer(0, 3);
+    writer.start(&mut table, arena, rig.pace.now());
+    device.hold(device.ready(Stage::Execute)[1]);
+    round(&rig, &mut writer, &mut table);
+    // An LBA out of range: the device failed the write, and no fence did.
+    let successor = device.ready(Stage::Execute)[0];
+    device.fault(successor, Fault::Status(status(0x80)));
+    round(&rig, &mut writer, &mut table);
+    assert_eq!(
+        writer.met, None,
+        "a status that does not depose is no fence"
+    );
+    writer.start(&mut table, arena, rig.pace.now());
+    let successor = device.ready(Stage::Execute)[0];
+    device.fault(successor, Fault::Status(status(RESERVATION_CONFLICT)));
+    round(&rig, &mut writer, &mut table);
+    let classes: Vec<Class> = writer.writes.iter().map(|write| write.class()).collect();
+    let expected = [
+        Class::Success,
+        Class::InFlight,
+        Class::Unsubmitted,
+        Class::Failed,
+        Class::Failed,
+        Class::Unsubmitted,
+    ];
+    assert_eq!(classes, expected);
+    assert_eq!(
+        writer.met.map(|met| (met.in_flight, met.ready)),
+        Some((1, true))
+    );
+    trial.writes = Some(writer);
+    assert_eq!(side.record.trial(&trial), Word::Counted);
+    let counts =
+        "TRIAL other-keys 0 counted writes=6 not-submitted=2 success=1 failed=2 in-flight=1\n";
+    assert!(rig.said().ends_with(counts), "{}", rig.said());
+}
+
+/// The round that meets the fence finishes: behind its refused completion it holds a success, whose unit it
+/// sets up once more. The double serves that write, set up behind the first refused completion, and the trial
+/// reads `landing`.
+#[test]
+fn a_write_served_behind_the_first_refused_completion_reads_landing() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, arena, device) = (rig.table(holder, 2), &rig.arenas[0], &rig.pace.devices[0]);
+    let mut trial = Trial::new(0, side.inputs.region_of(0));
+    take(&mut side, &mut table, &mut trial, pair(2)).unwrap();
+    let mut writer = side.writer(0, 2);
+    writer.start(&mut table, arena, rig.pace.now());
+    let tokens = device.ready(Stage::Execute);
+    device.fault(tokens[0], Fault::Status(status(PREEMPT_ABORTED)));
+    tokens.iter().for_each(|token| device.post(*token));
+    writer.round(&mut table, arena, rig.pace.now()).unwrap();
+    assert_eq!(
+        writer.met.map(|met| (met.in_flight, met.ready)),
+        Some((2, false))
+    );
+    assert_eq!(
+        writer.served_behind(),
+        None,
+        "the write behind the refusal has yet to end"
+    );
+    drained(&rig, &mut side, &mut table, &mut writer);
+    // The region's second unit is the volume's third: blocks 8 to 11.
+    let served = writer.served_behind();
+    assert_eq!(
+        served.map(|write| (write.sequence, write.unit)),
+        Some((2, 2))
+    );
+    let landed = Stamp::at(&device.device(2 * UNIT as usize, BLOCK), 0);
+    assert_eq!(
+        landed.map(|stamp| (stamp.sequence, stamp.block)),
+        Some((2, 8)),
+        "the device took the write"
+    );
+    trial.writes = Some(writer);
+    assert_eq!(side.record.trial(&trial), Word::Landing);
+    assert!(
+        !side.end(),
+        "a landing ends the side at a status other than 0"
+    );
+    let said = rig.said();
+    let line =
+        "\nLANDING other-keys 0 block=8 sequence=2 served behind the first refused completion\n";
+    assert!(said.contains(line), "{said}");
+    assert!(said.contains("\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 "));
+}

@@ -1,0 +1,109 @@
+//! The reading of one side's trial: one function of the plain values the side recorded, the same with and without
+//! hardware. It cites no status the owner publishes.
+
+use serde_json::{Value, json};
+
+use super::reserve::Table;
+use super::writer::Writer;
+
+/// What a trial reads as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Word {
+    /// Neither a pass nor a landing: a step did not end as the trial needs it.
+    Failure,
+    /// The device served a write set up behind the writer's first refused completion.
+    Landing,
+    /// No landing, and no write in flight when the fence met the writer, or no write that ended with success ahead
+    /// of it: the trial is counted apart.
+    Apart,
+    Counted,
+}
+
+impl Word {
+    pub(super) const ALL: [Self; 4] = [Self::Counted, Self::Apart, Self::Landing, Self::Failure];
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Failure => "failure",
+            Self::Landing => "landing",
+            Self::Apart => "apart",
+            Self::Counted => "counted",
+        }
+    }
+
+    /// Whether a side that read this word starts no further trial and ends at a status other than 0.
+    pub(super) fn stops(self) -> bool {
+        matches!(self, Self::Landing | Self::Failure)
+    }
+}
+
+/// One trial as one side recorded it. A side that wrote holds `writes`.
+#[derive(Debug)]
+pub(super) struct Trial {
+    pub(super) number: u32,
+    /// The first byte of the trial's region.
+    pub(super) region: u64,
+    /// Each Report the side took, whole, with the step that took it and the time of its return.
+    pub(super) reports: Vec<(&'static str, u64, Table)>,
+    /// What else the side noted of its steps, each with its time.
+    pub(super) notes: Vec<(u64, String)>,
+    pub(super) writes: Option<Writer>,
+    /// The step that failed, or met another table or its deadline, in words.
+    pub(super) fault: Option<String>,
+}
+
+impl Trial {
+    pub(super) fn new(number: u32, region: u64) -> Self {
+        Self {
+            number,
+            region,
+            reports: Vec::new(),
+            notes: Vec::new(),
+            writes: None,
+            fault: None,
+        }
+    }
+
+    /// The trial's word. A landing stands whatever failed behind it, and a failure is a faulted step.
+    pub(super) fn word(&self) -> Word {
+        let writes = self.writes.as_ref();
+        let landed = writes.is_some_and(|writes| writes.served_behind().is_some());
+        let failed = self.fault.is_some();
+        let apart = writes
+            .and_then(|writes| writes.met)
+            .is_some_and(|met| met.in_flight == 0 || !met.ready);
+        match (landed, failed, apart) {
+            (true, ..) => Word::Landing,
+            (false, true, _) => Word::Failure,
+            (false, false, true) => Word::Apart,
+            (false, false, false) => Word::Counted,
+        }
+    }
+
+    /// The trial's line of the record, with its word.
+    pub(super) fn json(&self) -> Value {
+        let note = |(at, note): &(u64, String)| json!([at, note]);
+        let report = |(step, at, table): &(&'static str, u64, Table)| table.json(step, *at);
+        json!({
+            "trial": self.number,
+            "word": self.word().name(),
+            "region": self.region,
+            "fault": self.fault,
+            "notes": self.notes.iter().map(note).collect::<Vec<_>>(),
+            "reports": self.reports.iter().map(report).collect::<Vec<_>>(),
+            "writes": self.writes.as_ref().map(Writer::json),
+        })
+    }
+
+    /// The side's counts of the trial's `TRIAL` line.
+    pub(super) fn counts(&self) -> String {
+        let writes = self.writes.as_ref().map(Writer::counts);
+        writes.into_iter().collect()
+    }
+
+    /// What each `LANDING` line of the trial says behind its form and its number.
+    pub(super) fn landings(&self) -> Vec<String> {
+        let served = self.writes.as_ref().and_then(Writer::landing);
+        served.into_iter().collect()
+    }
+}
