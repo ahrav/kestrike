@@ -1,8 +1,8 @@
 //! The fill write path's in-flight right and its write-set array over the simulated device: a set's first command of an interval with nothing outstanding installs the set's one right from a zero count on its `Filling` slot before the driver call, in the set's first interval and again in a second one, and panics before that call when the slot's word refuses the install; and when the array is full while an ended fill's write is still at the device, a new fill's first receive leaves two sets in the array, where it leaves one when that write completed first, and once the held write and the new fill's tail write have reached their terminals the ended fill's slot counts no right and the new fill's progress holds its tail's units as completed.
 //!
 //! The held-write scenario ([`held_write`]) follows that right from an ended fill to the reuse of its extent. Each run installs one of two fixed pairs of hash keys ([`Layout`]) ahead of its first publication, so the index routes and the slots' placement are the same in every run under a pair; the property tests run under both pairs and each control under the first. Fill A's record is three write commands: one payload command ends in a failed status and the command that carries the header is held at the device. The payload commands reach their terminals before the owner aborts the fill or, held until then, behind that abort, ahead of the first service pass or behind it, where a failed and a written terminal, delivered one at a time with the failed one first or together in one poll of the volume, find the write set of an ended fill. The owner aborts the fill, the held command reaches its late terminal, written or failed, and fill B of A's size takes the freed extent under another key or under A's key again. The two stale-attempt tests and two controls, the one whose read expects the stale identity and the one that withholds the keyed read, run the written arm and ask for the landing: in their runs the attempt the device recorded for the held command is then landed on the media again, a completed write the device applies twice, which is a fault outside the device's contract; no other run lands it. Each failed status is one the test injects on the simulated device, under which the device moves no byte of the command. One control scripts a misdirection for the held command instead, under which the device lands the command's bytes off the range the command submitted and reports the write complete. The scenario asserts its premises, judges in place the fill service's report, fill B's read-back, the bindings and the membership behind the refill and the keyed read of the refill's key, and returns its other readings; each test judges the readings of its property:
-//! - until the held command's terminal the slot counts one right, service holds the slot and no reservation receives a unit of the extent, whether its siblings' terminals precede the fill's end or follow it, and behind each sibling's terminal that follows it the slot counts that right and the volume keeps the write set; the terminal, of either status, releases the right, and the extent is granted again;
-//! - no terminal behind the fill's end changes what a recovery reads: the metadata region's bytes, the index's sequence word, count of visible keys and bindings, the membership with its entries and the neighbour's bytes are equal across each of those terminals, from the snapshot ahead of it to the snapshot behind it, which for the late terminal is the one behind the service after it; a written terminal's recorded attempt lies on the range its command submitted and changes the bytes of that range alone, and a terminal of the injected failed status moves no byte;
+//! - until the held command's terminal the slot counts one right, service holds the slot and no reservation receives a unit of the extent, whether its siblings' terminals precede the fill's end or follow it, and behind each delivery of siblings' terminals that follows it, one terminal or both in one poll, the slot counts that right and the volume keeps the write set; the terminal, of either status, releases the right, and the extent is granted again;
+//! - no delivery behind the fill's end changes what a recovery reads: the metadata region's bytes, the index's sequence word, count of visible keys and bindings, the membership with its entries and the neighbour's bytes are equal across each delivery, one terminal or the siblings' two that one poll applies, from the snapshot ahead of it to the snapshot behind it, which for the late terminal is the one behind the service after it; a written terminal's recorded attempt lies on the range its command submitted and the media differs across its delivery by that attempt alone, and across a delivery of one terminal of the injected failed status no byte differs;
 //! - after the landing one held slot names the extent, fill B's read, through its lease and by its key, ends in the header's identity refusal with no byte delivered, and the neighbour reads its own bytes.
 
 use std::ops::Range;
@@ -610,7 +610,8 @@ enum Sibling {
     AfterEnd,
     /// Behind the abort and the first service pass: the payload commands are held as under [`Sibling::AfterEnd`]
     /// until service has passed over the ended fill's slot once, so their terminals reach the set of a fill whose
-    /// slot a service pass has held. A second service pass runs behind them.
+    /// slot a service pass has held. A second service pass runs behind them. Where that first pass did not hold
+    /// the slot, the payload commands stay held and no second pass runs.
     AfterService,
     /// Behind the abort, as under [`Sibling::AfterEnd`], with both payload commands released together: one step of
     /// the device posts both terminals, in an order the scenario neither sets nor reads, and one poll of the volume
@@ -687,7 +688,8 @@ const FREED: (Pass, SlotState) = (RETURNED, SlotState::Free);
 struct Hold {
     /// The slot's count ahead of the abort, with the held command outstanding, and again after the abort, the
     /// service and the reservations. The siblings' terminals precede the first reading under
-    /// [`Sibling::BeforeEnd`] and lie between the two under every other case.
+    /// [`Sibling::BeforeEnd`] and lie between the two under every other case, except where a first service pass
+    /// broke the hold: the siblings then stay held through the second reading.
     count: [usize; 2],
     /// The volume's write sets after the abort, the service and the reservations.
     sets: u32,
@@ -752,14 +754,15 @@ struct Snapshot {
 /// One delivery behind the fill's end: one terminal or, under the one-poll cases, the siblings' two terminals that
 /// one poll of the volume applied, of which the written one's command and attempt stand here.
 struct Terminal {
-    /// The byte range on the media that the terminal's command submitted, read from the device's capture of the
-    /// commands it accepted, with the command's token.
+    /// The byte range on the media that the delivery's command submitted, the written sibling's where one poll
+    /// applied both siblings' terminals, read from the device's capture of the commands it accepted, with the
+    /// command's token.
     submitted: Range<usize>,
-    /// The write attempt the device recorded for the command, of a written terminal. A terminal of the injected
-    /// failed status has none.
+    /// The write attempt the device recorded for that command, of a delivery with a written terminal. A delivery
+    /// of one terminal of the injected failed status has none.
     attempt: Option<Attempt>,
-    /// What a recovery reads behind the terminal: behind the step of the device that delivered a sibling's
-    /// terminal, and for the late terminal behind the service after it.
+    /// What a recovery reads behind the delivery: behind the step of the device that delivered the siblings' one
+    /// terminal or two, and for the late terminal behind the service after it.
     recovery: Snapshot,
 }
 
@@ -793,30 +796,35 @@ struct Ended {
 }
 
 impl Ended {
-    /// The terminals behind the fill's end in the order they reached the volume: the siblings', then the late one.
+    /// The deliveries behind the fill's end in the order they reached the volume: the siblings' terminals, one at
+    /// a time or both as one delivery, then the late terminal.
     fn terminals(&self) -> impl Iterator<Item = &Terminal> {
         self.siblings.iter().chain([&self.late])
     }
 
     /// The snapshots of what a recovery reads in the order the scenario took them: the one ahead of the first
-    /// terminal, then the one behind each terminal.
+    /// delivery, then the one behind each delivery.
     fn snapshots(&self) -> impl Iterator<Item = &Snapshot> {
         [&self.before]
             .into_iter()
             .chain(self.terminals().map(|terminal| &terminal.recovery))
     }
 
-    /// Whether the terminal of each window the judges walk recorded a write attempt, in the windows' order. The
-    /// list is read from [`windows`](Self::windows), the judges' own walk, so a test's premise on it states the
-    /// windows its judgments read: a window that walk leaves out is missing from the list.
-    fn written(&self) -> Vec<bool> {
+    /// Each window the judges walk, in the walk's order: the phases of the snapshots it runs from and to, and
+    /// whether its delivery recorded a write attempt. The list is read from [`windows`](Self::windows), the judges'
+    /// own walk, so a test's premise on it states the windows its judgments read: a window that the walk leaves
+    /// out, repeats or pairs with another snapshot changes the list.
+    fn judged(&self) -> Vec<(&'static str, &'static str, bool)> {
         (self.windows())
-            .map(|(_, _, terminal)| terminal.attempt.is_some())
+            .map(|(_, before, terminal)| {
+                let attempted = terminal.attempt.is_some();
+                (before.phase, terminal.recovery.phase, attempted)
+            })
             .collect()
     }
 
-    /// Each terminal with the snapshot ahead of it and the name of its window, which runs from that snapshot to
-    /// the terminal's own.
+    /// Each delivery with the snapshot ahead of it and the name of its window, which runs from that snapshot to
+    /// the delivery's own.
     fn windows(&self) -> impl Iterator<Item = (String, &Snapshot, &Terminal)> {
         (self.terminals().zip(self.snapshots())).map(|(terminal, before)| {
             let (from, to) = (before.phase, terminal.recovery.phase);
@@ -855,7 +863,8 @@ struct Run {
     hold: Hold,
     /// The readings from the late terminal on, of a run whose hold kept.
     ended: Option<Ended>,
-    /// The readings behind the stale landing, of a written arm whose terminal released the extent.
+    /// The readings behind the stale landing, of a written arm whose terminal released the right and whose slot
+    /// the service behind it returned with its extent.
     landing: Option<Landing>,
 }
 
@@ -877,11 +886,15 @@ struct Run {
 ///    and the payload commands are released: one at a time, the faulted one first, with one step of the device
 ///    behind each release, which delivers that command's terminal alone to the set of an ended fill; or, under the
 ///    one-poll cases, together, with one step of the device, whose one poll of the volume applies both terminals.
-///    Behind each such step the scenario reads the slot's count, the volume's write sets and a snapshot. The held
-///    command is then alone outstanding: ahead of the service under [`Sibling::AfterEnd`] and
-///    [`Sibling::OnePollAfterEnd`], and under [`Sibling::AfterService`] and [`Sibling::OnePollAfterService`]
-///    behind a first service pass and ahead of a second. Service runs, and reservations are taken until the
-///    storage refuses one; the reservations are then cancelled, which returns their extents.
+///    Each such step is one controller round, and its terminals reach the volume in it because the round runs the
+///    disk tick ahead of the volume poll, the order [`deliver`] states; under a round that polls first they reach
+///    the volume a step later and the step's premise fails. Behind each such step the scenario reads the slot's
+///    count, the volume's write sets and a snapshot. The held command is then alone outstanding: ahead of the
+///    service under [`Sibling::AfterEnd`] and [`Sibling::OnePollAfterEnd`], and under [`Sibling::AfterService`]
+///    and [`Sibling::OnePollAfterService`] behind a first service pass and ahead of a second, where that first
+///    pass returned nothing and held the slot; a first pass that reports anything else leaves the payload
+///    commands held and is the one pass ahead of the reservations. Service runs, and reservations are taken until
+///    the storage refuses one; the reservations are then cancelled, which returns their extents.
 /// 4. Under [`Sibling::BeforeEnd`], a snapshot of what a recovery reads.
 /// 5. The late terminal: the hold ends and the command executes, or it is first given a failed status and moves no
 ///    byte, or under [`Late::OffRange`] it is first given a misdirection and lands off its range.
@@ -892,9 +905,9 @@ struct Run {
 ///    where the snapshot returns.
 /// 7. The fill service runs over a fill table whose two departed records are the neighbour's and fill A's, and
 ///    releases both. Fill B of A's size takes A's extent under fill A's cache version, [`FILL_VERSION`], is published
-///    and reads back its own bytes through the lease its publication returned. The snapshot behind the refill
-///    reads two visible keys, the bindings of the three probed keys (the refill's key bound to fill B, the
-///    neighbour's key to the neighbour, and the remaining probed key to no object) and the membership: the
+///    and reads back its own bytes through a duplicate of the lease its publication returned. The snapshot behind
+///    the refill reads two visible keys, the bindings of the three probed keys (the refill's key bound to fill B,
+///    the neighbour's key to the neighbour, and the remaining probed key to no object) and the membership: the
 ///    neighbour's member as it stood, fill B's member entry, fill B's step word and the counts. A keyed read of
 ///    the refill's key then delivers fill B's own bytes. The scenario judges these in place.
 /// 8. In the written arm, under [`Mode::Landing`] and [`Mode::StaleIdentity`], the attempt the device recorded for
@@ -904,7 +917,9 @@ struct Run {
 fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
     use super::super::volume_fixture::BUFFER;
     /// The failed status of the sibling's terminal and of the late terminal's failed arm.
-    const FAILED: Fault = Fault::Status(DeviceStatus::Kernel(-libc::EIO));
+    const EIO: DeviceStatus = DeviceStatus::Kernel(-libc::EIO);
+    /// The fault that gives a command that status.
+    const FAILED: Fault = Fault::Status(EIO);
 
     let mut storage = wide_over(4, 8, UNITS);
     // The index holds no key yet, so the fixed pair places every key of the run.
@@ -1049,7 +1064,15 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     );
     dev.control.fault(faulted, FAILED);
     dev.control.hold(header);
-    let behind = sibling != Sibling::BeforeEnd;
+    // Where the case puts the payload commands' terminals: behind the fill's end or ahead of it, behind a first
+    // service pass or ahead of the one pass, and both in one poll of the volume or one at a time.
+    let (behind, through_service, one_poll) = match sibling {
+        Sibling::BeforeEnd => (false, false, false),
+        Sibling::AfterEnd => (true, false, false),
+        Sibling::AfterService => (true, true, false),
+        Sibling::OnePollAfterEnd => (true, false, true),
+        Sibling::OnePollAfterService => (true, true, true),
+    };
     if behind {
         dev.control.hold(faulted);
         dev.control.hold(plain);
@@ -1057,9 +1080,16 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     // The commands at the device when the owner aborts: the held one, and beside it the two payload commands where
     // their terminals are to follow the fill's end.
     let at_abort = if behind { 3 } else { 1 };
-    // The volume's report and the count of the device's recorded attempts with the fault and the holds scripted,
-    // ahead of the first step behind them.
+    // The volume's report, the count of the device's recorded attempts and the length of its capture with the fault
+    // and the holds scripted, ahead of the first step behind them.
     let (scripted_at, recorded_at_script) = (dev.volume.report(), dev.control.attempts().len());
+    let captured_at_script = dev.control.capture().events.len();
+    // The payload commands' two completions as the device delivers them: the injected failed status under the
+    // faulted command's token and the whole write under the unfaulted command's.
+    let sibling_statuses = [
+        (faulted, EIO),
+        (plain, DeviceStatus::Kernel(plain_range.len() as i32)),
+    ];
     let mut out = Vec::with_capacity(16);
     for _ in 0..64 {
         if a.progress(&dev.volume).outstanding_commands == at_abort {
@@ -1094,6 +1124,16 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
          payload commands and the device recorded one attempt, or with both commands held no terminal and no \
          attempt"
     );
+    assert_eq!(
+        delivered_since(&dev, captured_at_script, faulted),
+        if behind {
+            &[][..]
+        } else {
+            &sibling_statuses[..]
+        },
+        "premise: ahead of the abort the device delivered the failed status under the faulted command's token and \
+         the whole write under the unfaulted command's, or with both commands held no completion"
+    );
     let held_count = pool.refs(slot);
     counts_published(&[near_slot], "ahead of the abort");
     if mode == Mode::ZeroCount {
@@ -1104,17 +1144,42 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     a.abort();
     let (ended_at, recorded_at_end) = (dev.volume.report(), dev.control.attempts().len());
     let ahead = behind.then(|| snapshot(&dev, AHEAD));
-    // Delivers the siblings' terminals behind the fill's end one at a time, the faulted one first, and reads behind
-    // each the slot's count, the volume's write sets and what a recovery reads.
-    let deliver_siblings = |dev: &mut Device<'_, '_>,
-                            siblings: &mut Vec<Terminal>,
-                            order: &mut Vec<Reading>| {
-        let in_turn = [
-            (faulted, faulted_range, false, FAILED_SIBLING),
-            (plain, plain_range, true, WRITTEN_SIBLING),
-        ];
-        for (command, range, written, phase) in in_turn {
-            let attempt = deliver(dev, command, written);
+    // The siblings' terminals behind the fill's end as the case delivers them: one at a time, the faulted one
+    // first, or both in one step of the device, whose one poll of the volume applies a failed and a written
+    // terminal in the order the device picks. Each delivery names the completions it releases, the range that its
+    // written command submitted, or that its one failed command did, and the phase of the snapshot behind it.
+    type Delivery<'r> = (
+        &'r [(CommandToken, DeviceStatus)],
+        &'r Range<usize>,
+        &'static str,
+    );
+    let deliveries: Vec<Delivery<'_>> = if one_poll {
+        vec![(&sibling_statuses[..], plain_range, ONE_POLL)]
+    } else {
+        vec![
+            (&sibling_statuses[..1], faulted_range, FAILED_SIBLING),
+            (&sibling_statuses[1..], plain_range, WRITTEN_SIBLING),
+        ]
+    };
+    // Delivers those terminals and reads behind each delivery the slot's count, the volume's write sets and what a
+    // recovery reads.
+    let deliver_held = |dev: &mut Device<'_, '_>,
+                        siblings: &mut Vec<Terminal>,
+                        order: &mut Vec<Reading>| {
+        for &(completions, range, phase) in &deliveries {
+            let commands: Vec<_> = completions.iter().map(|&(token, _)| token).collect();
+            let written = (completions.iter())
+                .filter(|&&(_, status)| status != EIO)
+                .count();
+            let captured = dev.control.capture().events.len();
+            let attempt = deliver(dev, &commands, written);
+            assert_eq!(
+                delivered_since(dev, captured, faulted),
+                completions,
+                "premise: in that step the device delivered each released sibling's completion under its own \
+                 token, the failed status for the faulted one and the whole write for the unfaulted one, so a \
+                 recorded attempt is the unfaulted sibling's"
+            );
             assert!(
                 attempt.as_ref().is_none_or(|attempt| {
                     let landed = landed_range(attempt);
@@ -1144,66 +1209,6 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             held: pass.held,
         }
     };
-    // Releases both siblings and steps the device once: one tick posts both terminals, in the order the device
-    // picks, and that step's one poll of the volume applies a failed and a written terminal. Reads behind that
-    // poll the slot's count, the volume's write sets and what a recovery reads.
-    let deliver_in_one_poll = |dev: &mut Device<'_, '_>,
-                               siblings: &mut Vec<Terminal>,
-                               order: &mut Vec<Reading>| {
-        let (report, recorded) = (dev.volume.report(), dev.control.attempts().len());
-        dev.control.release(faulted);
-        dev.control.release(plain);
-        step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
-        let applied = dev.volume.report();
-        let mut attempts = dev.control.attempts().split_off(recorded);
-        assert_eq!(
-            (
-                applied.writes_done - report.writes_done,
-                applied.writes_failed - report.writes_failed,
-                dev.control.outstanding(),
-                attempts.len()
-            ),
-            (1, 1, 1, 1),
-            "premise: one step of the device delivers both siblings' terminals behind the fill's end, one written \
-             and one failed, in one poll of the volume, keeps the held command alone and records one attempt"
-        );
-        let attempt = attempts.pop();
-        assert!(
-            attempt.as_ref().is_some_and(|attempt| {
-                let start = attempt.start as usize;
-                extent.start < start && start + attempt.bytes.len() <= extent.end
-            }),
-            "premise: the unfaulted sibling's recorded attempt lies inside fill A's extent past its first byte"
-        );
-        order.push(Reading::Delivered {
-            count: pool.refs(slot),
-            sets: dev.volume.write_sets(),
-        });
-        counts_published(&[near_slot], ONE_POLL);
-        siblings.push(Terminal {
-            submitted: plain_range.clone(),
-            attempt,
-            recovery: snapshot(dev, ONE_POLL),
-        });
-    };
-    // The siblings' terminals behind the fill's end as the case delivers them, and whether a first service pass
-    // runs ahead of them.
-    let one_poll = matches!(
-        sibling,
-        Sibling::OnePollAfterEnd | Sibling::OnePollAfterService
-    );
-    let deliver_held =
-        |dev: &mut Device<'_, '_>, siblings: &mut Vec<Terminal>, order: &mut Vec<Reading>| {
-            if one_poll {
-                deliver_in_one_poll(dev, siblings, order);
-            } else {
-                deliver_siblings(dev, siblings, order);
-            }
-        };
-    let through_service = matches!(
-        sibling,
-        Sibling::AfterService | Sibling::OnePollAfterService
-    );
     let (mut siblings, mut order) = (Vec::new(), Vec::new());
     if behind && !through_service {
         deliver_held(&mut dev, &mut siblings, &mut order);
@@ -1278,7 +1283,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             Some(header_range.end)
         }
     };
-    let attempt = deliver(&mut dev, header, scripted.is_some());
+    let attempt = deliver(&mut dev, &[header], usize::from(scripted.is_some()));
     assert!(
         attempt.as_ref().is_none_or(|attempt| {
             let landed = landed_range(attempt);
@@ -1546,22 +1551,53 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     }
 }
 
-/// The byte range on the media that the device recorded `attempt` on: where it landed the command's bytes.
+/// The byte range on the media that the device recorded `attempt` on: from the attempt's start, the length of the
+/// bytes the device recorded for it.
 fn landed_range(attempt: &Attempt) -> Range<usize> {
     let start = attempt.start as usize;
     start..start + attempt.bytes.len()
 }
 
-/// Releases `command` and steps the device once, which delivers that command's terminal alone: every other command
-/// at the device stays held. One step is one controller round of a disk tick and a volume poll, and the terminal
-/// reaches the volume in that step because the round runs the tick ahead of the poll: the fixture lists them in
-/// that order and the thread's default schedule keeps it. Under a schedule that runs the poll first the terminal
-/// reaches the volume a step later, and the premise on the step's counts fails. `written` says which status the
-/// run scripts for the terminal. Returns the attempt the device recorded for a written command.
-fn deliver(dev: &mut Device<'_, '_>, command: CommandToken, written: bool) -> Option<Attempt> {
+/// The completions the device delivered since its capture held `from` events, each as its token and status, with
+/// the completion of `first` ahead of every other: the list does not keep the order the device delivered them in.
+fn delivered_since(
+    dev: &Device<'_, '_>,
+    from: usize,
+    first: CommandToken,
+) -> Vec<(CommandToken, DeviceStatus)> {
+    let capture = dev.control.capture();
+    assert!(
+        !capture.overflow,
+        "premise: the device's capture holds every event of the run"
+    );
+    let mut delivered: Vec<_> = (capture.events[from..].iter())
+        .filter_map(|event| match *event {
+            Captured::Delivered { token, status } => Some((token, status)),
+            _ => None,
+        })
+        .collect();
+    delivered.sort_by_key(|&(token, _)| token != first);
+    delivered
+}
+
+/// Releases `commands` and steps the device once, which delivers their terminals alone: every other command at the
+/// device stays held. One step is one controller round of a disk tick and a volume poll, and the terminals reach
+/// the volume in that step because the round runs the tick ahead of the poll: the fixture lists them in that order
+/// and the thread's default schedule keeps it. Under a schedule that runs the poll first the terminals reach the
+/// volume a step later, and the premise on the step's counts fails. Where two commands are released, the one tick
+/// posts both terminals, in the order the device picks, and the step's one poll of the volume applies both.
+/// `written` is the count of `commands` whose terminal the run scripts as written; the others end in the injected
+/// failed status. Returns the attempt the device recorded for the written command.
+fn deliver(dev: &mut Device<'_, '_>, commands: &[CommandToken], written: usize) -> Option<Attempt> {
+    assert!(
+        written <= 1,
+        "premise: a delivery holds one written terminal at most"
+    );
     let report = dev.volume.report();
     let (recorded, outstanding) = (dev.control.attempts().len(), dev.control.outstanding());
-    dev.control.release(command);
+    for &command in commands {
+        dev.control.release(command);
+    }
     step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
     let applied = dev.volume.report();
     assert_eq!(
@@ -1570,14 +1606,18 @@ fn deliver(dev: &mut Device<'_, '_>, command: CommandToken, written: bool) -> Op
             applied.writes_failed - report.writes_failed,
             dev.control.outstanding()
         ),
-        (u64::from(written), u64::from(!written), outstanding - 1),
-        "premise: one step of the device delivers the released command's one terminal, with the status the run \
-         scripts for it, and keeps every other command at the device"
+        (
+            written as u64,
+            (commands.len() - written) as u64,
+            outstanding - commands.len()
+        ),
+        "premise: one step of the device delivers the released commands' terminals and no other, each with the \
+         status the run scripts for it, in one poll of the volume, and keeps every other command at the device"
     );
     let mut attempts = dev.control.attempts().split_off(recorded);
     assert_eq!(
         attempts.len(),
-        usize::from(written),
+        written,
         "premise: a written command moves its bytes once and a command of the injected failed status moves none"
     );
     attempts.pop()
@@ -1614,12 +1654,12 @@ fn no_reservation_overlaps(hold: &Hold) {
 
 /// Judges the hold and its release in the case `sibling` names. While the held command is outstanding the slot
 /// counts one right, the write set outlives its fill, each service pass holds the slot, and the storage refuses a
-/// reservation for want of units with the fill's nine units held. Behind each sibling's terminal behind the fill's
-/// end the slot counts that right and the volume keeps the write set, and the service passes and those terminals
-/// stand in the case's order. The command's terminal releases the right and frees the write set, service then
-/// returns the slot and leaves it free, and the pool ledger's partitions equal their reading before the fill.
-/// Returns the readings from the terminal on; behind these judgments the scenario ran step 7, the refill of the
-/// freed extent.
+/// reservation for want of units with the fill's nine units held. Behind each delivery of siblings' terminals
+/// behind the fill's end, one terminal or both in one poll, the slot counts that right and the volume keeps the
+/// write set, and the service passes and those deliveries stand in the case's order. The command's terminal
+/// releases the right and frees the write set, service then returns the slot and leaves it free, and the pool
+/// ledger's partitions equal their reading before the fill. Returns the readings from the terminal on; behind
+/// these judgments the scenario ran step 7, the refill of the freed extent.
 fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
     let hold = &run.hold;
     assert_eq!(
@@ -1640,8 +1680,8 @@ fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
     assert_eq!(
         hold.order, order,
         "between the abort and the reservations each service pass returns nothing and holds the slot whose write \
-         is at the device, and behind each sibling's terminal behind the fill's end the slot counts one right and \
-         the volume keeps the write set, in the case's order of passes and terminals"
+         is at the device, and behind each delivery of siblings' terminals behind the fill's end the slot counts \
+         one right and the volume keeps the write set, in the case's order of passes and deliveries"
     );
     no_reservation_overlaps(hold);
     assert_eq!(
@@ -1668,14 +1708,14 @@ fn held_until_its_terminal(run: &Run, sibling: Sibling) -> &Ended {
     ended
 }
 
-/// Judges that no terminal behind the fill's end changed what a recovery reads: the metadata region's bytes, the
+/// Judges that no delivery behind the fill's end changed what a recovery reads: the metadata region's bytes, the
 /// neighbour's bytes, the index's sequence word, count of visible keys and bindings, and the membership with its
-/// entries are equal across each window, from the snapshot ahead of a terminal to the snapshot behind it, which
-/// for the late terminal is the one behind the service after it. Each failure of those comparisons names its
-/// window by the phases of those two snapshots, and each premise names the snapshot it read by that snapshot's
-/// phase. A snapshot copies each slot of a nonzero step word, and a capture copies the members whose step lies in
-/// 1 to the insert step it is cut at; the premise holds each reading's step words to the insert step that reading
-/// read, so the two sets are one.
+/// entries are equal across each window, from the snapshot ahead of a delivery, one terminal or the siblings' two
+/// that one poll applied, to the snapshot behind it, which for the late terminal is the one behind the service
+/// after it. Each failure of those comparisons names its window by the phases of those two snapshots, and each
+/// premise names the snapshot it read by that snapshot's phase. A snapshot copies each slot of a nonzero step
+/// word, and a capture copies the members whose step lies in 1 to the insert step it is cut at; the premise holds
+/// each reading's step words to the insert step that reading read, so the two sets are one.
 fn recovery_reads_the_same(ended: &Ended) {
     let first = &ended.before;
     for snapshot in ended.snapshots() {
@@ -1738,10 +1778,13 @@ fn recovery_reads_the_same(ended: &Ended) {
     }
 }
 
-/// Judges that the terminals behind the fill's end moved the bytes of their own commands alone, one window at a
-/// time. A written terminal's recorded attempt lies on the range its command submitted, and the media behind the
-/// terminal differs from its reading ahead of the terminal by that attempt alone. A terminal of the injected
-/// failed status recorded no attempt, and across its window every byte of the media is equal.
+/// Judges, one window at a time, that each delivery behind the fill's end changed the media on the range of its
+/// written command alone. The recorded attempt of a window's written terminal lies on the range its command
+/// submitted, and the media behind the delivery equals its reading ahead of the delivery with that attempt's bytes
+/// laid on that range. The bytes are the ones the device recorded for the attempt: the judgment does not compare
+/// them with the payload the command submitted. A delivery of one terminal of the injected failed status recorded
+/// no attempt, and across its window every byte of the media is equal; a one-poll window holds the failed
+/// sibling's terminal beside the written sibling's and is judged by the written sibling's attempt.
 fn terminals_move_their_own_bytes_alone(ended: &Ended) {
     for (window, before, terminal) in ended.windows() {
         let mut expected = before.media.clone();
@@ -1754,7 +1797,7 @@ fn terminals_move_their_own_bytes_alone(ended: &Ended) {
             let range = &mut expected[terminal.submitted.clone()];
             assert!(
                 *range != attempt.bytes[..],
-                "premise: a written command's bytes differ from the bytes its range held"
+                "premise: {window}, the recorded attempt's bytes differ from the bytes its command's range held"
             );
             range.copy_from_slice(&attempt.bytes);
         }
@@ -1766,10 +1809,13 @@ fn terminals_move_their_own_bytes_alone(ended: &Ended) {
     }
 }
 
-/// The readings behind the landing, of a run whose hold kept and whose written terminal released the extent.
+/// The readings behind the landing, of a run whose hold kept, whose held write ended written and released its
+/// right, and whose slot the service behind that terminal returned with its extent.
 fn landed(run: &Run) -> &Landing {
-    (run.landing.as_ref())
-        .expect("premise: the held write ended written and released its extent, so its attempt landed again")
+    (run.landing.as_ref()).expect(
+        "premise: the held write ended written and the service behind it returned the extent, so its attempt \
+         landed again",
+    )
 }
 
 /// Judges one read of the reused extent behind the landing: it delivered no byte and ended in `refusal`, the
@@ -1839,9 +1885,10 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
         let ended = held_until_its_terminal(&run, Sibling::BeforeEnd);
         recovery_reads_the_same(ended);
         assert_eq!(
-            ended.written(),
-            [true],
-            "premise: the late terminal is the one terminal behind the fill's end, and it records an attempt"
+            ended.judged(),
+            [(AHEAD, SERVED, true)],
+            "premise: the late terminal is the one terminal behind the fill's end, so the judges read one window, \
+             and it records an attempt"
         );
         terminals_move_their_own_bytes_alone(ended);
     });
@@ -1863,9 +1910,10 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_
         let ended = held_until_its_terminal(&run, Sibling::BeforeEnd);
         recovery_reads_the_same(ended);
         assert_eq!(
-            ended.written(),
-            [false],
-            "premise: the late terminal is the one terminal behind the fill's end, and it records no attempt"
+            ended.judged(),
+            [(AHEAD, SERVED, false)],
+            "premise: the late terminal is the one terminal behind the fill's end, so the judges read one window, \
+             and it records no attempt"
         );
         terminals_move_their_own_bytes_alone(ended);
     });
@@ -1887,10 +1935,15 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_late_sibling_
         let ended = held_until_its_terminal(&run, Sibling::AfterEnd);
         recovery_reads_the_same(ended);
         assert_eq!(
-            ended.written(),
-            [false, true, false],
-            "premise: behind the fill's end the written sibling's terminal alone records an attempt, between \
-             the failed sibling's and the held command's failed one"
+            ended.judged(),
+            [
+                (AHEAD, FAILED_SIBLING, false),
+                (FAILED_SIBLING, WRITTEN_SIBLING, true),
+                (WRITTEN_SIBLING, SERVED, false)
+            ],
+            "premise: the judges read one window behind each of the three terminals behind the fill's end, each \
+             from the snapshot ahead of its terminal, and the written sibling's terminal alone records an \
+             attempt, between the failed sibling's and the held command's failed one"
         );
         terminals_move_their_own_bytes_alone(ended);
     });
@@ -1921,10 +1974,15 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_terminals_beh
         let ended = held_until_its_terminal(&run, Sibling::AfterService);
         recovery_reads_the_same(ended);
         assert_eq!(
-            ended.written(),
-            [false, true, true],
-            "premise: behind the fill's end the failed sibling's terminal records no attempt, and the written \
-             sibling's and the held command's each record one"
+            ended.judged(),
+            [
+                (AHEAD, FAILED_SIBLING, false),
+                (FAILED_SIBLING, WRITTEN_SIBLING, true),
+                (WRITTEN_SIBLING, SERVED, true)
+            ],
+            "premise: the judges read one window behind each of the three terminals behind the fill's end, each \
+             from the snapshot ahead of its terminal; the failed sibling's terminal records no attempt, and the \
+             written sibling's and the held command's each record one"
         );
         terminals_move_their_own_bytes_alone(ended);
     });
@@ -1933,12 +1991,13 @@ fn a_reservation_for_the_units_of_an_ended_fill_is_refused_through_terminals_beh
 /// The siblings' terminals behind the fill's end in one poll of the volume. Both payload commands are held beside
 /// the header's and released together once the owner has aborted the fill: one step of the device posts both
 /// terminals, in an order the test neither sets nor reads, and one poll applies a failed and a written terminal to
-/// the write set of an ended fill while the header's command is still at the device. Across that poll the slot
-/// counts one right and the volume keeps the write set, service then holds the slot, and the reservations lie
-/// outside the fill's extent. The held write ends in the injected failed status, which releases the right, and a
-/// fill of the same size under another key takes the extent. Neither the poll's two terminals nor the late one
-/// change what a recovery reads. The written sibling's recorded attempt lies on the range its command submitted,
-/// the media differs across the poll by that attempt alone, and no byte differs across the failed late terminal.
+/// the write set of an ended fill while the header's command is still at the device. Behind that poll the slot
+/// counts one right and the volume keeps the write set, read once behind both terminals, service then holds the
+/// slot, and the reservations lie outside the fill's extent. The held write ends in the injected failed status,
+/// which releases the right, and a fill of the same size under another key takes the extent. What a recovery
+/// reads is equal from before that poll to behind it, with no reading between its two terminals, and across the
+/// late terminal. The written sibling's recorded attempt lies on the range its command submitted, the media
+/// differs across the poll by that attempt alone, and no byte differs across the failed late terminal.
 #[test]
 fn a_reservation_is_refused_through_late_sibling_terminals_that_one_poll_applies() {
     under_each_layout(|layout| {
@@ -1947,10 +2006,11 @@ fn a_reservation_is_refused_through_late_sibling_terminals_that_one_poll_applies
         let ended = held_until_its_terminal(&run, sibling);
         recovery_reads_the_same(ended);
         assert_eq!(
-            ended.written(),
-            [true, false],
-            "premise: behind the fill's end one poll delivers the siblings' terminals, of which the written one \
-             records an attempt, and the held command's failed terminal records none"
+            ended.judged(),
+            [(AHEAD, ONE_POLL, true), (ONE_POLL, SERVED, false)],
+            "premise: the judges read two windows, the poll's from the snapshot ahead of the siblings' terminals \
+             and the late terminal's from the snapshot behind that poll; the poll's written terminal records an \
+             attempt, and the held command's failed terminal records none"
         );
         terminals_move_their_own_bytes_alone(ended);
     });
@@ -1959,11 +2019,13 @@ fn a_reservation_is_refused_through_late_sibling_terminals_that_one_poll_applies
 /// The siblings' terminals behind the first service pass in one poll of the volume. Both payload commands are held
 /// beside the header's through the abort and one service pass, which returns nothing and holds the slot, and are
 /// then released together, so one poll applies a failed and a written terminal, in an order the test neither sets
-/// nor reads, to the write set of an ended fill whose slot service has passed over. Across that poll the slot
-/// counts one right and the volume keeps the write set, the service pass behind it holds the slot again, and the
-/// reservations lie outside the fill's extent. The held write then ends written, which releases the right, and a
-/// fill of the same size under the ended fill's key takes the extent. Neither the poll's two terminals nor the
-/// late one change what a recovery reads. The recorded attempts of the written sibling and of the held command
+/// nor reads, to the write set of an ended fill whose slot service has passed over. Behind that poll the slot
+/// counts one right and the volume keeps the write set, read once behind both terminals, the service pass behind
+/// it holds the slot again, and the reservations lie outside the fill's extent. The held write then ends written,
+/// which releases the right, and a fill of the same size under the ended fill's key takes the extent. What a
+/// recovery reads is equal from before that poll to behind it, with no reading between its two terminals, and
+/// across the late terminal; the poll's window runs from the snapshot behind the abort, across the first service
+/// pass, to the snapshot behind the poll. The recorded attempts of the written sibling and of the held command
 /// each lie on the range their command submitted, and the media differs across the poll and across the late
 /// terminal by the attempt of each alone.
 #[test]
@@ -1974,10 +2036,11 @@ fn a_reservation_is_refused_through_terminals_that_one_poll_applies_behind_a_ser
         let ended = held_until_its_terminal(&run, sibling);
         recovery_reads_the_same(ended);
         assert_eq!(
-            ended.written(),
-            [true, true],
-            "premise: behind the fill's end one poll delivers the siblings' terminals, of which the written one \
-             records an attempt, and the held command's written terminal records one"
+            ended.judged(),
+            [(AHEAD, ONE_POLL, true), (ONE_POLL, SERVED, true)],
+            "premise: the judges read two windows, the poll's from the snapshot ahead of the siblings' terminals \
+             and the late terminal's from the snapshot behind that poll; the poll's written terminal records an \
+             attempt, and the held command's written terminal records one"
         );
         terminals_move_their_own_bytes_alone(ended);
     });
@@ -2043,7 +2106,8 @@ fn count_planted_to_zero(sibling: Sibling) {
         (run.hold.count[0], run.hold.order.last()),
         (1, Some(&Reading::Pass(RETURNED))),
         "premise: the slot counted its right until the plant, and the service pass ahead of the reservations then \
-         returned it under the write"
+         returned it under the write: between the abort and the reservations the scenario read {:?}",
+        run.hold.order
     );
     no_reservation_overlaps(&run.hold);
 }
@@ -2129,8 +2193,8 @@ fn negative_control_a_member_s_tail_changed_behind_the_terminal_fails_the_recove
     );
     let ended = held_until_its_terminal(&run, Sibling::BeforeEnd);
     assert_eq!(
-        ended.written(),
-        [false],
+        ended.judged(),
+        [(AHEAD, SERVED, false)],
         "premise: the failed late terminal is the one terminal behind the fill's end, so the run has one window"
     );
     let (before, after) = (&ended.before, &ended.late.recovery);
@@ -2176,8 +2240,8 @@ fn negative_control_a_landing_scripted_off_its_command_s_range_fails_the_media_j
     let ended = held_until_its_terminal(&run, Sibling::BeforeEnd);
     recovery_reads_the_same(ended);
     assert_eq!(
-        ended.written(),
-        [true],
+        ended.judged(),
+        [(AHEAD, SERVED, true)],
         "premise: the late terminal is the one terminal behind the fill's end, so the run has one window, and \
          the misdirected command records an attempt"
     );
