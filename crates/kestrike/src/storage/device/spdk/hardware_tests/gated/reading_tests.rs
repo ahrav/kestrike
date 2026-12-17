@@ -2671,6 +2671,55 @@ fn a_short_read_under_a_longer_image_reads_check_completed_write_through_a_road(
     assert_eq!((ok, reason.as_str()), (true, "Warm"), "{whole:?}");
 }
 
+/// A report that counts a piece read as neither image is one the check's replay agrees with. A write of
+/// three pieces that the profile does not qualify stands with no recorded terminal over a completed write,
+/// and the medium holds a third image at one piece: the reading counts the piece as read as neither image and
+/// among the unjudged, and the check passes the report. A report that counts more such pieces than the
+/// pieces it read hold under a write the profile does not qualify is no report of that record.
+#[test]
+fn a_report_with_a_piece_read_as_neither_image_agrees_with_the_check_s_replay() {
+    let (stood, flying) = (pieces_of(0x10, 3), pieces_of(0x20, 3));
+    let lines = [
+        write(0, 0, &stood),
+        completed(0, true),
+        write(1, 0, &flying),
+    ];
+    assert_eq!(
+        lines[2]["qualified"],
+        json!(false),
+        "no unit of the profile"
+    );
+    let scratch = Scratch::new();
+    tenured(scratch.path(), 1);
+    started(scratch.path(), 2);
+    std::fs::write(scratch.path().join(WRITES), record(&lines)).unwrap();
+    let mut third = stood.clone();
+    third[PIECE] ^= 1;
+    let (report, (ok, reason)) = read_back(scratch.path(), (0, &third), None);
+    let counts = (
+        report.observed.read,
+        report.observed.neither,
+        report.unjudged,
+    );
+    assert_eq!(counts, (3, 1, 1), "{report:?}");
+    assert_eq!((ok, reason.as_str()), (true, "Warm"), "a consistent report");
+    let more = Report {
+        unjudged: 4,
+        observed: Observed {
+            neither: 4,
+            ..report.observed.clone()
+        },
+        ..report
+    };
+    state::publish(scratch.path(), READING, more.line().as_bytes()).unwrap();
+    let (result, _) = checked(scratch.path(), None, &passing_cell());
+    assert_eq!(
+        verdict(&result),
+        (false, UNREAD),
+        "more than the pieces read hold"
+    );
+}
+
 /// One row of a write with no recorded terminal over a completed write of the same range: what it shows, the
 /// range's start, the completed write's bytes, the later write's and the image the medium holds, the first
 /// piece that fails, by its write and its place, or none, and the count of the pieces that read as neither
