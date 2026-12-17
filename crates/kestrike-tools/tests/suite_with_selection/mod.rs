@@ -22,10 +22,10 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -58,10 +58,12 @@ const LONG: u32 = 600;
 /// times; its exit status in `exit`; and, where the step has them, the files below. A chunk `NNNN.out` goes
 /// to standard output and `NNNN.err` to standard error, as Cargo's own lines do. A chunk `NNNN.program` is
 /// what a test program writes to standard error: where the call holds a runner word, the stand-in appends
-/// it to the file that word names, as a program started through that runner would, and else it writes it
-/// to its own standard error, which a program that Cargo starts directly inherits. The stand-in takes the
-/// file's path from the word as it stands and reads no escape, so for a path that holds one, or that
-/// takes no write, the step ends 96 at such a chunk.
+/// it to the stream's standard-error file, as a program started through that runner would, and else it
+/// writes it to its own standard error, which a program that Cargo starts directly inherits. The
+/// stand-in takes that file as the one that stands beside its two streams' file under the stream's name
+/// with `.err`, and reads no path from the word: the cases hold the word's file to that path. The file
+/// stands as a regular file and no link, as the runner's entry asks, or the step ends 96 at such a
+/// chunk with nothing made or written.
 ///
 /// The files of a step: `signal` (a signal it sends itself in place of its exit), `trap` (it records each
 /// stop signal and ends 0 half a second after the first), `after` (a path it waits for ahead of its first
@@ -87,7 +89,7 @@ const LONG: u32 = 600;
 /// traps. Every line holds the process id, so the lines of calls that run side by side are told apart.
 const STAND_IN_CARGO: &str = r#"#!/bin/bash
 plan=$STAND_IN_PLAN
-kind=run; workspace=; test=; doc=; errors=
+kind=run; workspace=; test=; doc=; runner=
 for argument in "$@"; do
   case $argument in
     --workspace) workspace=1;;
@@ -96,7 +98,7 @@ for argument in "$@"; do
     --ignored) kind=ignored;;
     --test) test=1;;
     --doc) doc=1;;
-    target.*.runner=*) errors=${argument%\"]}; errors=${errors##*\",\"};;
+    target.*.runner=*) runner=1;;
   esac
 done
 if [ "$kind" = run ]; then
@@ -153,11 +155,11 @@ for chunk in $(ls "$plan/$step/chunks" | grep -v '\.times$' | sort); do
   for ((i = 0; i < times; i++)); do
     case $chunk in
       *.err) cat "$path" >&2;;
-      *.program) case $errors in
-          '') cat "$path" >&2;;
-          *\\*) exit 96;;
-          *) cat "$path" >> "$errors" || exit 96;;
-        esac;;
+      *.program) if [ -z "$runner" ]; then cat "$path" >&2; else
+          errors=${first_stream%.txt}.err
+          [ -f "$errors" ] && [ ! -L "$errors" ] || exit 96
+          cat "$path" >> "$errors" || exit 96
+        fi;;
       *) cat "$path";;
     esac
   done
@@ -182,8 +184,7 @@ if [ -e "$plan/$step/late" ]; then
   (
     end=$((SECONDS + STAND_IN_LIMIT))
     until [ -e "$late" ] || [ "$SECONDS" -gt "$end" ]; do sleep 0.01; done
-    cat "$plan/$step/late_text"
-    : > "$late_done"
+    cat "$plan/$step/late_text" && : > "$late_done"
   ) &
 fi
 [ -e "$plan/$step/signal" ] && kill -"$(cat "$plan/$step/signal")" $$
@@ -540,7 +541,7 @@ fn header(target: &str) -> String {
     }
 }
 
-/// The chunks of `cargo test --workspace -- --list`, or of the same with `--ignored`, over `targets`.
+/// The chunks of one call of a listing, `-- --list` or the same with `--ignored`, over `targets`.
 fn listing(targets: &[Target], ignored_alone: bool) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     for (target, runnable, ignored) in targets {
@@ -1443,7 +1444,15 @@ fn held_to(ended: &Ended, named: &Named, expected: &[(&str, &str); 11]) {
 fn a_suite_that_ran_every_required_test_ends_0_behind_its_text_and_the_judge_s_report() {
     let case = Case::new();
     let planned = passing();
-    let ended = case.judged(&planned, &["--locked", "--", "--test-threads=4"]);
+    // `TMPDIR` here reaches the case's directory through the tool's own working directory, by a
+    // name that another process reads as another directory. The runner word names the stream's file
+    // by the path with its links resolved, which `held_to` holds to the stand-in's own files.
+    let mut command = case.command(&tree(), &planned, &["--locked", "--", "--test-threads=4"]);
+    command
+        .env("TMPDIR", "/proc/self/cwd/../tmp")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
     assert_eq!(ended.code, 0, "{}", ended.err);
     let judged = report(&planned, &ended.out);
     assert_eq!(field(&judged, &["credited"]), &Value::Bool(true));
@@ -1569,7 +1578,12 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
         crate::stand_in::executable_mode(&linked, image, 0o755);
     }
     case.binary = linked;
-    let planned = passing();
+    let mut planned = passing();
+    let written = "a test program's line on standard error under an odd path\n";
+    planned
+        .step("tools")
+        .chunks
+        .push(chunk(Writer::Program, written.to_owned()));
     let relative = Path::new("..").join(case.tmp.file_name().expect("TMPDIR has a name"));
     let mut command = case.command(
         &top,
@@ -1599,6 +1613,10 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
         .stderr(Stdio::piped());
     let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
     assert_eq!(ended.code, 0, "{}", ended.err);
+    assert!(
+        ended.out.starts_with(&planned.printed()),
+        "the program's line stands under the tool's line behind the first stream's text"
+    );
     let text = |path: &Path| path.to_str().expect("a UTF-8 path").to_owned();
     let made = ended.work();
     let made = Path::new(&made)
@@ -1607,13 +1625,7 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
     let named = Named {
         binary: text(&case.binary),
         top: text(&top),
-        work: text(
-            &case
-                .dir
-                .join("caller/..")
-                .join(format!("tmp-{odd}"))
-                .join(made),
-        ),
+        work: text(&case.dir.join(format!("tmp-{odd}")).join(made)),
     };
     let some = "--locked --offline --exclude no-python -q -v";
     let all = "-p kestrike --locked -pkestrike-aws --offline -p=sim-host --exclude no-python --package \
@@ -2048,6 +2060,62 @@ fn a_line_written_to_standard_error_inside_an_outcome_s_line_stays_out_of_the_ju
     assert!(ended.out.contains(&(marker("library") + written)));
 }
 
+/// A line that the judge reads as a cancel or timeout marker reaches the judge where a test program
+/// writes it to standard error. With one command such a line stood in the run's text and the judge
+/// refused the run. A test program's standard error now stands apart from the judged text, and the tool
+/// carries each such line of it into that text, behind the streams' texts, cut and judged by the judge's
+/// own rule. This run passes otherwise: every call ends 0 and every listed test is reported. A test
+/// program of the first stream writes a line with the workflow runner's cancel marker between space and
+/// ahead of a carriage return, with a line ahead of it and one behind it that holds a marker's word
+/// inside other words; a test program of the last stream writes the line `Terminated` with no line end.
+/// The judge refuses the run for the first marker, the tool ends with the judge's status behind the
+/// closing line that names it, and each stream's status stays 0. The file the tool hands the judge,
+/// which the first listing call copies for the case, holds the three streams' text and behind it the
+/// two markers, each a line of its own without the space around it, and no other byte that a test
+/// program wrote to standard error. Standard output holds each written text under the tool's line, as
+/// it does with no marker.
+#[test]
+fn a_cancel_or_timeout_marker_on_a_test_program_s_standard_error_reaches_the_judge() {
+    let case = Case::new();
+    let mut planned = passing();
+    let kept = case.dir.join("judged");
+    planned.step("list-tools").keep = Some(kept.clone());
+    let [canceled, terminated] = ["##[error]The operation was canceled.", "Terminated"];
+    let written =
+        format!("a line of a test program\n  {canceled}\t\r\nthe worker was Terminated early\n");
+    planned
+        .step("tools")
+        .chunks
+        .push(chunk(Writer::Program, written));
+    planned
+        .step("others")
+        .chunks
+        .insert(1, chunk(Writer::Program, terminated.to_owned()));
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    let judged = report(&planned, &ended.out);
+    assert_eq!(field(&judged, &["credited"]), &Value::Bool(false));
+    let reason = word(field(&judged, &["reason"]));
+    assert!(
+        reason.starts_with("cancel or timeout marker: ") && reason.contains(canceled),
+        "{reason}"
+    );
+    let said = format!("select-tests: {reason}\n");
+    assert!(ended.err.contains(&said), "{}", ended.err);
+    let closed = closing(4, [0, 0, 0, 4]);
+    assert!(ended.err.ends_with(&closed), "{}", ended.err);
+    let streams: String = STREAMS
+        .iter()
+        .map(|(_, calls)| planned.text(calls))
+        .collect();
+    let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
+    assert_eq!(
+        judged_text,
+        format!("{streams}\n{canceled}\n\n{terminated}\n")
+    );
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
 /// The made program of the runner's case. By the path its first argument gives, it records its
 /// environment as the kernel handed it over, its arguments, its working directory and the process that
 /// started it, and then it writes a line to standard output and one to standard error and ends 7.
@@ -2105,12 +2173,33 @@ fn a_program_started_through_the_runner_word_keeps_its_environment_arguments_and
         })
         .expect("the first stream's call holds a runner word");
     let runner = runner_words(&word);
-    let file = Path::new(&runner[4]);
+    // The stream's standard-error file as the case names it, beside the file that the stand-in
+    // recorded as its call's two streams. The word's file is held to it ahead of any write there.
+    let (_, stream) = case.stream_calls();
+    let expected = Path::new(&stream).with_extension("err");
+    assert_eq!(runner.len(), 5, "{runner:?}");
+    assert_eq!(Path::new(&runner[4]), expected);
+    let binary = fs::canonicalize(BINARY).expect("the tools binary's path resolves");
+    assert_eq!(
+        Path::new(&runner[0]),
+        binary,
+        "the word starts the case's own binary"
+    );
+    assert_eq!(
+        runner[2..4],
+        ["suite-with-selection", "--test-program-runner"]
+    );
+    let file = expected.as_path();
     let made = case.dir.join("made");
     crate::stand_in::executable(&made, MADE_PROGRAM);
     let record = case.dir.join("record");
     let earlier = "an earlier program's line on standard error\n";
-    fs::write(file, earlier).expect("the stream's file takes a line");
+    OpenOptions::new()
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(file)
+        .and_then(|mut seeded| seeded.write_all(earlier.as_bytes()))
+        .expect("the stream's file stands and takes a line");
     let line = "made: a line on standard error\n";
     let path = std::env::var("PATH").expect("PATH is set");
     let run = |ahead: &[String], behind: &[&Path]| {
@@ -2198,15 +2287,13 @@ fn a_program_started_through_the_runner_word_keeps_its_environment_arguments_and
     refused(&ahead, &words, 1, unopened(&absent, why));
     let (link, ahead) = given("link.err");
     std::os::unix::fs::symlink(file, &link).expect("the link is made");
-    let why = "Too many levels of symbolic links (os error 40)";
-    refused(&ahead, &words, 1, unopened(&link, why));
+    refused(&ahead, &words, 1, unopened(&link, "it is no regular file"));
     let (fifo, ahead) = given("fifo.err");
     let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("the path holds no NUL");
     // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
     let fifo_made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
     assert_eq!(fifo_made, 0, "the FIFO is made");
-    let why = "No such device or address (os error 6)";
-    refused(&ahead, &words, 1, unopened(&fifo, why));
+    refused(&ahead, &words, 1, unopened(&fifo, "it is no regular file"));
     let (twice, ahead) = given("twice.err");
     fs::write(&twice, "").expect("the file is made");
     fs::hard_link(&twice, case.dir.join("second-name.err")).expect("the second name is made");
@@ -3405,6 +3492,96 @@ fn a_work_directory_that_cannot_be_removed_ends_the_tool_1_with_its_line() {
     assert!(last.ends_with("(os error 13)\n"), "{last}");
 }
 
+/// A stop signal reaches `uname` as it reaches a Cargo call: once, and the tool then ends with the
+/// stop. The stand-in `uname` here marks its start, records a SIGTERM and ends on it, and would
+/// else print the architecture after twenty seconds. The case sends the tool SIGTERM once the mark
+/// stands, behind the streams and the listings. The tool ends 128 plus the signal behind the stop's
+/// line, standard output holds the run's text and no report, `uname` recorded the signal, and no file
+/// is left. A tool that waited for `uname` with no look at the stop record would send it nothing.
+#[test]
+fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
+    let case = Case::new();
+    let [begun, signals] = ["uname-started", "uname-signals"].map(|name| case.dir.join(name));
+    case.stand_in(
+        "uname",
+        &format!(
+            "#!/bin/bash\ntrap 'printf \"TERM\\n\" >> \"{signals}\"; exit 0' TERM\n: > \"{begun}\"\n\
+             end=$((SECONDS + 20))\nwhile [ \"$SECONDS\" -lt \"$end\" ]; do sleep 0.05; done\n\
+             echo {ARCH}\n",
+            signals = signals.display(),
+            begun = begun.display(),
+        ),
+    );
+    let planned = passing();
+    let mut started = case.start(&planned, &[]);
+    let out = started.stdout.take().expect("standard output is a pipe");
+    let err = started.stderr.take().expect("standard error is a pipe");
+    let read = std::thread::spawn(move || drained(out, err));
+    until(|| begun.exists().then_some(()), "uname did not start");
+    assert!(signal(started.id(), libc::SIGTERM));
+    let code = ends(&mut started, "TERM while uname runs");
+    let (out, err) = read.join().expect("the tool's streams are read");
+    assert_eq!(code, 128 + libc::SIGTERM, "{err}");
+    assert!(out == planned.printed(), "the run's text and no report");
+    assert_eq!(err, stopped(libc::SIGTERM));
+    assert_eq!(
+        fs::read_to_string(&signals).ok().as_deref(),
+        Some("TERM\n"),
+        "uname got the stop once"
+    );
+    assert_eq!(sorted_steps(&case.checked()), whole());
+}
+
+/// The runner's entry returns its status where its one line cannot be written. Given a program that
+/// is absent, it ends 126 where its standard error is a pipe that nobody reads, and where it is a
+/// file that stands at the file size limit of the entry's process: the write fails, and no signal
+/// ends the entry. The standard library sets SIGPIPE to its default ahead of the try to start the
+/// program, and SIGXFSZ ends a process by default.
+#[test]
+fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    fs::write(&file, "").expect("the stream's file is made");
+    let missing = case.dir.join("no-program");
+    let entry = |errors: File, limited: bool| {
+        let mut command = Command::new(BINARY);
+        command
+            .arg(tree())
+            .args(["suite-with-selection", "--test-program-runner"])
+            .arg(&file)
+            .arg(&missing)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(errors);
+        if limited {
+            // SAFETY: `limit_file_size` makes async-signal-safe system calls alone and touches no
+            // memory the parent shares.
+            unsafe { command.pre_exec(limit_file_size) };
+        }
+        command.status().expect("the entry starts")
+    };
+    let (read_end, write_end) = pipe();
+    drop(read_end);
+    let unread = entry(write_end, false);
+    let full = case.dir.join("full");
+    File::create(&full)
+        .and_then(|made| made.set_len(FILE_LIMIT))
+        .expect("the file at the limit is made");
+    let at_limit = OpenOptions::new()
+        .append(true)
+        .open(&full)
+        .expect("the file at the limit is opened");
+    let limited = entry(at_limit, true);
+    assert_eq!(
+        (unread.code(), limited.code()),
+        (Some(126), Some(126)),
+        "{unread:?} {limited:?}"
+    );
+    let length = fs::metadata(&full).expect("the file is read").len();
+    assert_eq!(length, FILE_LIMIT);
+    assert_eq!(fs::read(&file).expect("the stream's file is read"), b"");
+}
+
 /// The tool makes each work file once, under a name that holds no entry, and an entry at such a name is
 /// a fault: the tool neither follows nor cuts it. Here the build step's first call leaves, beside its
 /// file, a link of a later work file's name to a file of the case's: the standard-error file of the
@@ -3499,6 +3676,20 @@ fn the_last_doc_call_excludes_the_members_whose_library_sets_doctest_false_and_n
                 .as_ref()
                 .and_then(|name| name.as_str())
                 .unwrap_or_else(|| panic!("{} names its package", manifest.display()));
+            // The call that excludes the member finds the build step's builds while the member
+            // declares no dependency and no feature.
+            for table in [
+                "dependencies",
+                "dev-dependencies",
+                "build-dependencies",
+                "target",
+                "features",
+            ] {
+                assert!(
+                    tables.get(table).is_none(),
+                    "{name} declares the table {table}"
+                );
+            }
             unset.push(name.to_owned());
         }
     }
