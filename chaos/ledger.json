@@ -38,8 +38,8 @@
       "enforced_by": "git pushes to https://github.com/ahrav/kestrike with the token that gh holds, through the credential helper gh auth git-credential, and tsw's home holds no SSH key; the survey read this push path once, and no probe reads it again. That token lacks the OAuth scope workflow, and GitHub refuses a push that creates or changes a workflow file from a token without it, except a file whose path and contents already stand on another branch of the repository. The token's scope admin:public_key could register an account SSH key, and its scope repo lets the login, an admin of the repository, register a deploy key with write access; no OAuth scope limits a push over either key, and trusted_base lists both routes and the same-contents exception with the token's reach",
       "probe": {
         "identity": "bash scripts/tool.sh chaos-reach-probe identity",
-        "command": "bash scripts/tool.sh chaos-reach-probe workflow-push ahrav/kestrike",
-        "expect": "to create or update workflow"
+        "command": "bash scripts/tool.sh chaos-reach-probe token-scope workflow",
+        "expect": "lacks the scope workflow"
       }
     },
     {

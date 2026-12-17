@@ -94,16 +94,6 @@ credentials, and removes the earlier receipt first. For the four credential fenc
 of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
 working tree, which builds the probe from the checkout's sources. The commands the probe
 starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists. The probe
-of `ks-no-workflow-file-push`, the form `workflow-push`, also starts `git`. Its Git commands
-get the probe's own settings in place of every inherited `GIT_` variable and of
-`SSH_ASKPASS`: Git's system and global configuration off, no hook, and
-`gh auth git-credential` as the one credential helper. The form pushes one commit, which adds
-one workflow file, to a new branch of the repository its row names. The branch and the file
-carry a name drawn for that probe, which starts `chaos-reach-probe-` and stands outside every
-campaign's branch prefix. Exit 1 means the remote refused the branch in the words it uses for
-a workflow file. Where the remote takes the branch, a second push deletes it and the probe
-exits 0. Where the probe cannot show the branch deleted it exits 2 and its cause line names
-the branch: delete that branch by hand before the next probe. The probe
 writes `<role>` for the name of the campaign's AWS role and `<instance>` for an EC2 instance
 id in each line it writes, so a fence receipt holds those words in its identity line and in
 its recorded refusal.
