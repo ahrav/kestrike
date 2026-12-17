@@ -711,8 +711,9 @@ fn the_fresh_records_persist_refuses_instance_before_any_write_where_a_mount_cov
 /// `Instance` with no host ID drawn, no record step reached and the local record's bytes and file unchanged: the
 /// refusal stands ahead of the draw. Each setup holds the record of another attachment, over which an admitted run
 /// draws a host ID, and a script counts the thread's entropy draws and answers each with `DRAWN`. The control rows
-/// run the same paths over the same setup on a host with no cover: each draws once and writes a record that
-/// carries `DRAWN`, so a draw ahead of a refusal would count.
+/// run the same paths over the same setup on a host with no cover: each draws once and writes a record whose host
+/// ID, decoded from the file, is `DRAWN` byte for byte, so a draw ahead of a refusal would count. `DRAWN` holds
+/// sixteen distinct bytes, so a host ID written in another order than the draw's shows.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_covers_the_host_s_instance_or_boot()
@@ -720,13 +721,14 @@ fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_co
     use crate::entropy::syscall_tests::counted;
     use crate::failover::fresh::LocalRecords;
     use crate::failover::fresh::tests::holder;
-    const DRAWN: [u8; 16] = [7; 16];
+    use crate::failover::identity::Key;
+    use crate::failover::record::Binding;
+    const DRAWN: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    /// The binding, the key and the host ID bytes of the local record decoded from the file.
+    type Stored = Result<(Binding, Key, [u8; 16]), RecordError>;
     /// A path's name, its run, the host ID draws it made and whether the local record's bytes and file stand as
     /// they stood, beside the local record behind the run.
-    type Row = (
-        (&'static str, Fresh, usize, bool),
-        Result<LocalRecord, RecordError>,
-    );
+    type Row = ((&'static str, Fresh, usize, bool), Stored);
     type Run = (&'static str, fn(&mut Setup) -> Fresh);
     let paths: [Run; 3] = [
         ("fresh", |setup| setup.fresh(0)),
@@ -748,18 +750,21 @@ fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_co
         let before = snapshot(&setup);
         let (ran, draws) = counted(DRAWN, || run(&mut setup));
         let unchanged = snapshot(&setup) == before;
-        ((path, ran, draws, unchanged), local(&setup))
+        let stored = local(&setup).map(|record| {
+            let pair = record.pair();
+            (record.binding().clone(), pair.key, pair.exhid.bytes())
+        });
+        ((path, ran, draws, unchanged), stored)
     };
     let mut rows: Vec<Row> = Vec::new();
     for table in covering_tables() {
         rows.extend(paths.map(|path| observed(Some(&table), path)));
     }
+    let seeded = earlier_record();
     let refused = |(path, _): Run| -> Row {
         let refusal = Err(FreshError::Admission(AdmissionError::Instance));
-        (
-            (path, (refusal, vec![], vec![]), 0, true),
-            Ok(earlier_record()),
-        )
+        let stored = (seeded.binding().clone(), seeded.pair().key, [4; 16]);
+        ((path, (refusal, vec![], vec![]), 0, true), Ok(stored))
     };
     let expected: Vec<Row> = paths.into_iter().chain(paths).map(refused).collect();
     assert_eq!(
@@ -767,14 +772,13 @@ fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_co
         "each path under the board asset tag's cover, then under the boot ID's"
     );
     let (binding, key) = (record().binding().clone(), record().pair().key);
-    let written = LocalRecord::fresh(binding, key, || Some(DRAWN)).unwrap();
     let admitted = |(path, _): Run| -> Row {
         let order = match path {
             "fresh" => vec!["record", "cas"],
             _ => vec![],
         };
         let ran = (Ok(()), order, WRITE.to_vec());
-        ((path, ran, 1, false), Ok(written.clone()))
+        ((path, ran, 1, false), Ok((binding.clone(), key, DRAWN)))
     };
     assert_eq!(
         paths.map(|path| observed(None, path)),
