@@ -569,7 +569,7 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let state = setup.state.clone();
-    let scratch = Scratch::new();
+    let scratch = super::super::commands_tests::state_scratch();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
     let time = Time::default();
@@ -912,7 +912,7 @@ fn served_under_a_fill(fail: bool) -> Served {
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let state = setup.state.clone();
-    let scratch = Scratch::new();
+    let scratch = super::super::commands_tests::state_scratch();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = single_reach(&mut setup, &arena, scratch.path(), false);
     let device = Device::default();
@@ -1230,7 +1230,7 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop()
     let _gated = crate::storage::gated();
     let mut setup = crate::bind::authority_tests::Setup::new();
     let shard = setup.state.join(crate::soak::STORE_DIR).join("shard-1");
-    let scratch = Scratch::new();
+    let scratch = super::super::commands_tests::state_scratch();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut sim = single_reach(&mut setup, &arena, scratch.path(), false);
     let storages = Storages::default();

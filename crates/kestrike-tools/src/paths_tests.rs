@@ -10,9 +10,8 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::ownership::{SHARED, real_uid, shared_directories_for};
+use crate::ownership::{SHARED, real_uid};
 use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
     resolve_naming, resolve_spelled, resolve_spelled_text, single, within,
@@ -41,9 +40,55 @@ pub(crate) fn on_stack(bytes: usize, body: impl FnOnce() + Send + 'static) {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
-/// `Scratch` is a directory the test process created itself, with mode 0700, and removes on drop. A name
-/// that already exists is left as it is and the next name is tried.
-pub(crate) struct Scratch(pub(crate) PathBuf);
+/// The checked scratch helper is the text of `tests/paths/scratch.rs`, which the `tools` test
+/// executable compiles too, from a module that holds no case. The text takes `SHARED` from this
+/// module by `super::`, and the re-export keeps `crate::paths::tests::Scratch` and `private_dir` as
+/// the names the library's test files import.
+#[path = "../tests/paths/scratch.rs"]
+mod scratch;
+
+pub(crate) use scratch::{Scratch, private_dir};
+use scratch::{
+    exposed, exposes, foreign, kernel_owner, made_private, on_procfs, one_user, root_id,
+};
+
+impl Scratch {
+    /// `made` makes the directory in `parent` as `new` and `within` do behind their checks, and
+    /// checks nothing of `parent` but that its path is absolute. It is for a caller that has
+    /// established its parent itself: only this user and root rename an entry of the path, from the
+    /// root down to `parent`, until the scratch has dropped. The drop removes by the absolute
+    /// spelling that was passed in and holds nothing of the parent: a parent reached through a link
+    /// that follows the working directory, such as `/proc/self/cwd`, follows it at the drop too. A
+    /// directory inside another scratch is such a parent only while the containing value stays
+    /// alive until this one has dropped, and a directory whose lineage the caller has checked
+    /// itself is one while that check holds. A caller that has not established its parent uses
+    /// [`Scratch::within`]. `made` returns an error of the making, so a caller with more than one
+    /// parent can try the next. The `tools` test executable has no such entry.
+    ///
+    /// # Errors
+    ///
+    /// `made` returns the error `unchecked` of the helper's text makes for a `mkdir` or a mode step
+    /// that fails for another reason than a taken name, which it passes over for the next: an
+    /// error of the system's kind that reads as the path, a colon and the system's text, and holds
+    /// no system error code.
+    ///
+    /// # Panics
+    ///
+    /// `made` panics as `unchecked` of the helper's text does: before any `mkdir`, for a relative
+    /// `parent` and for a label that holds `/`.
+    pub(crate) fn made(parent: &Path, label: &str) -> io::Result<Self> {
+        Self::unchecked(parent, label)
+    }
+
+    /// `under` is [`Scratch::made`] for a caller that takes no error.
+    ///
+    /// # Panics
+    ///
+    /// `under` panics as [`Scratch::made`] does, and with the text of an error it returns.
+    pub(crate) fn under(parent: &Path, label: &str) -> Self {
+        Self::made(parent, label).unwrap_or_else(|error| panic!("{error}"))
+    }
+}
 
 /// `held_beneath` counts this process's descriptors whose target lies at or under `root`, skipping a
 /// descriptor that closes between the listing and its lookup and one whose `read_link` fails with
@@ -65,93 +110,6 @@ pub(crate) fn held_beneath(root: &Path) -> usize {
         .count()
 }
 
-/// `root_id` returns the id under which this process reads the initial user namespace's root: the
-/// owner of the kernel's overflow file, which that root owns, or 0 where the file gives no status.
-/// In a user namespace that maps this user alone, the directories of root read as the overflow id,
-/// and directories owned by other unmapped accounts report the same ID. `exposed` trusts that owner
-/// ID but still flags group- or other-writable members that lack the sticky bit.
-fn root_id() -> u32 {
-    fs::metadata("/proc/sys/kernel/overflowuid").map_or(0, |status| status.uid())
-}
-
-/// `exposed` returns the first member of `parent`'s lineage that [`shared_directories_for`] returns
-/// for `uid` and that an account other than `uid`, `root` and 0 owns, or that group or others can
-/// write with no sticky bit. Both functions trust UID 0. In a sticky directory of a trusted owner,
-/// group and others rename their own entries alone.
-fn exposed(parent: &Path, uid: u32, root: u32) -> Option<PathBuf> {
-    let shared =
-        shared_directories_for(parent, uid).expect("the lineage of the temporary directory reads");
-    shared.into_iter().find(|member| {
-        let status = fs::metadata(member).expect("a member of the lineage reads");
-        let open = status.mode() & SHARED != 0 && status.mode() & 0o1000 == 0;
-        ![uid, root, 0].contains(&status.uid()) || open
-    })
-}
-
-impl Scratch {
-    /// `new` makes the directory in the canonical temporary directory.
-    ///
-    /// # Panics
-    ///
-    /// `new` panics where [`exposed`] returns a member of the temporary directory's lineage: an
-    /// account that renames the scratch directory's entry, or one above it, chooses what a case then
-    /// writes and reads by name. `new` panics if the canonical temporary directory path contains `:`,
-    /// which splits a `PATH` entry.
-    pub(crate) fn new(label: &str) -> Self {
-        let parent = std::env::temp_dir()
-            .canonicalize()
-            .expect("the temporary directory resolves");
-        if let Some(member) = exposed(&parent, real_uid(), root_id()) {
-            panic!(
-                "the temporary directory {} lies in {}, which another account owns or which group or \
-                 others can write without the sticky bit; set TMPDIR to a private directory, one \
-                 that you own and only you can write",
-                parent.display(),
-                member.display()
-            );
-        }
-        if std::env::join_paths([&parent]).is_err() {
-            panic!(
-                "the temporary directory {} holds ':', which splits a PATH value into two entries; \
-                 set TMPDIR to a directory whose path holds no ':'",
-                parent.display()
-            );
-        }
-        Self::under(&parent, label)
-    }
-
-    /// `under` makes the directory in `parent` by [`private_dir`] and trusts `parent`: the caller
-    /// passes a directory in which only this user and root rename entries.
-    pub(crate) fn under(parent: &Path, label: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let at = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!(
-                "kestrike-tools-{label}-{}-{at}",
-                std::process::id()
-            ));
-            match private_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("{}: {error}", path.display()),
-            }
-        }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// `private_dir` creates the directory `path` and then sets its mode to 0700 by `fchmodat` with
-/// `AT_SYMLINK_NOFOLLOW`, so `fchmodat` rejects a symlink at `path`. The second step restores owner
-/// bits that the umask cleared from the mode `mkdir` took.
-pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
-    made_private(path, owner_only)
-}
-
 /// A directory's default ACL filters each new entry's requested mode in place of the umask.
 /// With the list removed from `path`, the umask filters the mode of each entry made there.
 ///
@@ -169,47 +127,70 @@ pub(crate) fn clear_default_list(path: &Path) {
     assert!(removed == 0 || absent, "{}: {error}", path.display());
 }
 
-/// If `restrict` fails, `made_private` attempts cleanup with `fs::remove_dir`,
-/// which removes an empty directory only.
-fn made_private(path: &Path, restrict: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
-    DirBuilder::new().mode(0o700).create(path)?;
-    restrict(path).inspect_err(|_| {
-        let _ = fs::remove_dir(path);
-    })
+#[track_caller]
+pub(crate) fn names_in(directory: &Path) -> Vec<String> {
+    let listing = match fs::read_dir(directory) {
+        Ok(listing) => listing,
+        Err(error) => panic!("{}: {error}", directory.display()),
+    };
+    let mut names = Vec::new();
+    for entry in listing {
+        match entry {
+            Ok(entry) => names.push(entry.file_name().to_string_lossy().into_owned()),
+            Err(error) => panic!("{}: {error}", directory.display()),
+        }
+    }
+    names.sort();
+    names
 }
 
-fn owner_only(path: &Path) -> io::Result<()> {
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    // SAFETY: `name` keeps the NUL-terminated pathname valid until `fchmodat` returns.
-    let changed = unsafe {
-        libc::fchmodat(
-            libc::AT_FDCWD,
-            name.as_ptr(),
-            0o700,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if changed == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+/// `aged` sets the modification time of the directory `path` to the epoch. An entry made or removed
+/// in a directory moves that time, so where [`unentered`] holds afterwards no entry was made in the
+/// directory, also none that was removed again.
+#[track_caller]
+fn aged(path: &Path) {
+    let set =
+        fs::File::open(path).and_then(|directory| directory.set_modified(std::time::UNIX_EPOCH));
+    if let Err(error) = set {
+        panic!("{}: {error}", path.display());
     }
 }
 
-pub(crate) fn names_in(directory: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(directory)
-        .expect("lists")
-        .map(|entry| {
-            entry
-                .expect("lists")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    names.sort();
-    names
+/// `unentered` holds where the directory `path` still has the modification time [`aged`] gave it.
+#[track_caller]
+fn unentered(path: &Path) -> bool {
+    match fs::metadata(path).and_then(|status| status.modified()) {
+        Ok(time) => time == std::time::UNIX_EPOCH,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
+/// `private` makes the private directory `path` for a case and names it where the making fails.
+#[track_caller]
+fn private(path: &Path) {
+    if let Err(error) = private_dir(path) {
+        panic!("{}: {error}", path.display());
+    }
+}
+
+/// `stranger` is the id of a simulated other user for a case: neither this user's, nor the one
+/// [`root_id`] returns, nor 0.
+fn stranger() -> u32 {
+    let known = [real_uid(), root_id(), 0];
+    (1..).find(|id| !known.contains(id)).expect("an id")
+}
+
+/// `refusal` returns the text of the panic that `call` ends in for `path`. It panics, naming
+/// `path`, where `call` returns and where its panic carries no formatted text.
+#[track_caller]
+fn refusal<T>(path: &Path, call: impl FnOnce() -> T + std::panic::UnwindSafe) -> String {
+    let Err(panic) = std::panic::catch_unwind(call) else {
+        panic!("{} is not refused", path.display());
+    };
+    match panic.downcast::<String>() {
+        Ok(said) => *said,
+        Err(_) => panic!("{}: the refusal is no formatted text", path.display()),
+    }
 }
 
 fn tree() -> Scratch {
@@ -1044,9 +1025,11 @@ const ROLE_FILTER: &str = "paths::tests::role_that_makes_a_scratch";
 
 /// Each row starts the role with `TMPDIR` on a directory of the row's mode inside a scratch
 /// directory. For a refused mode, the role panics before `mkdir` and advises setting `TMPDIR` to a
-/// private directory, so the directory stays empty. For an unprivileged owner at mode 0502, `mkdir`
-/// fails, so a `mkdir` ahead of the check would panic with another text. For an admitted mode, the
-/// role leaves the file `made`, which names the scratch it made there.
+/// private directory, so the directory stays empty and keeps the modification time the row gave
+/// it, which an entry made and removed there would move for a user of any privilege. For an
+/// unprivileged owner at mode 0502, `mkdir` fails, so a `mkdir` ahead of the check would panic
+/// with another text. For an admitted mode, the role leaves the file `made`, which names the
+/// scratch it made there.
 #[test]
 fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_sticky() {
     for (mode, refused) in [
@@ -1064,6 +1047,7 @@ fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_
             .create(&parent)
             .expect("the directory is made");
         fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        aged(&parent);
         let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
             .args(["--exact", ROLE_FILTER, "--test-threads=1"])
             .env(ROLE, &parent)
@@ -1087,6 +1071,10 @@ fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_
             assert!(!output.status.success(), "{mode:o}: {printed}");
             assert!(printed.contains(&sentence), "{mode:o}: {printed}");
             assert_eq!(names_in(&parent), Vec::<String>::new(), "{mode:o}");
+            assert!(
+                unentered(&parent),
+                "{mode:o}: an entry was made and removed"
+            );
         } else {
             assert!(output.status.success(), "{mode:o}: {printed}");
             assert_eq!(names_in(&parent), ["made"], "{mode:o}");
@@ -1104,9 +1092,10 @@ fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_m
     let scratch = Scratch::new("paths-separator");
     let parent = scratch.0.join("prefix:suffix");
     DirBuilder::new()
-        .mode(0o700)
+        .mode(0o500)
         .create(&parent)
         .expect("the directory is made");
+    aged(&parent);
     let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
         .args(["--exact", ROLE_FILTER, "--test-threads=1"])
         .env(ROLE, &parent)
@@ -1127,6 +1116,358 @@ fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_m
     assert!(!output.status.success(), "{printed}");
     assert!(printed.contains(&sentence), "{printed}");
     assert_eq!(names_in(&parent), Vec::<String>::new());
+    assert!(unentered(&parent), "an entry was made and removed");
+}
+
+/// A parent the caller names gets the check of the temporary directory. In a private parent
+/// reached through a link, `within` makes a directory of mode 0700 with the helper's name in the
+/// directory the link resolves to, and the drop removes it with its entry. A parent is judged by
+/// the lineage it resolves to: one that a link reaches below a directory that group and others can
+/// write with no sticky bit is refused by the sentence that names both, and one whose path holds
+/// `:` by the sentence on `PATH`. Neither refused parent has its owner's write bit, so for an
+/// unprivileged user a `mkdir` ahead of a check would panic with another text, and each keeps the
+/// modification time the case gave it, which an entry made and removed there would move for a user
+/// of any privilege. A parent that is a file resolves and is refused as no directory, by a sentence
+/// that claims no change of the lineage.
+#[test]
+fn a_parent_the_caller_names_is_checked_as_the_temporary_directory_is() {
+    let scratch = Scratch::new("paths-named");
+    let private = scratch.0.join("private");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&private)
+        .expect("the directory is made");
+    symlink("private", scratch.0.join("link")).expect("the link is made");
+    let made = Scratch::within(&scratch.0.join("link"), "paths-within");
+    assert_eq!(made.0.parent(), Some(private.as_path()));
+    let name = made.0.file_name().expect("a scratch has a name");
+    let name = name.to_str().expect("the name is UTF-8");
+    assert!(name.starts_with("kestrike-tools-paths-within-"), "{name}");
+    let mode = fs::metadata(&made.0).expect("the directory reads").mode();
+    assert_eq!(mode & 0o7777, 0o700);
+    fs::File::create_new(made.0.join("entry")).expect("an entry is made");
+    drop(made);
+    assert_eq!(names_in(&private), Vec::<String>::new());
+
+    let refused = |parent: &Path| refusal(parent, || Scratch::within(parent, "paths-within"));
+    let (open, split) = (scratch.0.join("open"), scratch.0.join("left:right"));
+    let inner = open.join("inner");
+    for (path, mode) in [(&open, 0o700), (&inner, 0o500), (&split, 0o500)] {
+        DirBuilder::new()
+            .mode(mode)
+            .create(path)
+            .expect("the directory is made");
+    }
+    symlink("open/inner", scratch.0.join("via")).expect("the link is made");
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    aged(&inner);
+    aged(&split);
+    let said = refused(&scratch.0.join("via"));
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    let sentence = format!(
+        "the scratch parent {} lies in {}, which another account owns or which group or others \
+         can write without the sticky bit; use a private directory, one that you own and only you \
+         can write",
+        inner.display(),
+        open.display()
+    );
+    assert_eq!(said, sentence);
+    assert_eq!(names_in(&inner), Vec::<String>::new());
+    assert!(unentered(&inner), "an entry was made and removed");
+    let sentence = format!(
+        "the scratch parent {} holds ':', which splits a PATH value into two entries; use a \
+         directory whose path holds no ':'",
+        split.display()
+    );
+    assert_eq!(refused(&split), sentence);
+    assert_eq!(names_in(&split), Vec::<String>::new());
+    assert!(unentered(&split), "an entry was made and removed");
+    let file = scratch.0.join("file");
+    fs::File::create_new(&file).expect("the file is made");
+    let sentence = format!("{} is no directory", file.display());
+    assert_eq!(refused(&file), sentence);
+}
+
+/// A label is one fragment of the directory's name. With a label that holds `/`, the directory
+/// would lie below `kestrike-tools-first`, a directory no entry checks, so each entry refuses the
+/// label before any `mkdir`: the directory of that name, made here ahead of the calls, stays empty
+/// and keeps its modification time.
+#[test]
+fn a_label_that_holds_a_slash_is_refused_before_mkdir() {
+    let scratch = Scratch::new("paths-label");
+    let below = scratch.0.join("kestrike-tools-first");
+    private(&below);
+    aged(&below);
+    let entries: [fn(&Path, &str) -> Scratch; 2] = [Scratch::within, Scratch::under];
+    for (at, entry) in entries.into_iter().enumerate() {
+        let said = refusal(&scratch.0, || entry(&scratch.0, "first/rest"));
+        let sentence = format!(
+            "the scratch label \"first/rest\" holds '/', so its directory would not lie in {} \
+             itself; pass one fragment of a file's name",
+            scratch.0.display()
+        );
+        assert_eq!(said, sentence, "entry {at}");
+        assert_eq!(names_in(&below), Vec::<String>::new(), "entry {at}");
+        assert!(
+            unentered(&below),
+            "entry {at}: an entry was made and removed"
+        );
+    }
+}
+
+/// The library's entries that check no lineage take an absolute parent, since the drop removes by
+/// the spelling of the path the scratch holds. A relative parent is refused by the sentence that
+/// names it, where a `mkdir` below the working directory would fail with another text.
+#[test]
+fn a_relative_parent_is_refused_by_the_entries_that_check_no_lineage() {
+    let parent = Path::new("absent/parent");
+    let said = refusal(parent, || Scratch::under(parent, "paths"));
+    let sentence = "the scratch parent absent/parent is relative; pass an absolute path: the drop \
+                    removes the directory by the spelling it was made at";
+    assert_eq!(said, sentence);
+    let said = refusal(parent, || Scratch::unchecked(parent, "paths"));
+    assert_eq!(said, sentence, "the entry that holds the refusal");
+}
+
+/// The lineage check reads each member as it stands, from the root down, follows no link and
+/// passes over no member. `exposed` takes a resolved path, so a link or an absent directory stands
+/// above its last member only where the lineage changes behind the resolution. For a path through
+/// a link to a private directory and for a path below an absent directory, `exposed` panics and
+/// names that member, the first one from the root: a walk from the parent up names the path below
+/// the absent directory. It reads nothing below a member it returns: for a path below an absent
+/// directory inside one that group and others can write, it returns the open directory, where a
+/// walk from the parent up panics.
+#[test]
+fn a_lineage_member_that_is_a_link_or_absent_is_refused() {
+    let scratch = Scratch::new("paths-member");
+    let (uid, root) = (real_uid(), root_id());
+    let inner = scratch.0.join("private/inner");
+    private(&scratch.0.join("private"));
+    private(&inner);
+    symlink("private", scratch.0.join("link")).expect("the link is made");
+    assert_eq!(exposed(&inner, uid, root), None);
+    let refused = |path: &Path| refusal(path, || exposed(path, uid, root));
+    let link = scratch.0.join("link");
+    let sentence = format!(
+        "{} is no directory: the lineage changed behind its resolution",
+        link.display()
+    );
+    assert_eq!(refused(&link.join("inner")), sentence);
+    let absent = scratch.0.join("absent");
+    let said = refused(&absent.join("inner"));
+    assert!(
+        said.starts_with(&format!("{}: ", absent.display())),
+        "{said}"
+    );
+    let open = scratch.0.join("open");
+    private(&open);
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    let first = std::panic::catch_unwind(|| exposed(&open.join("absent/inner"), uid, root));
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    assert_eq!(first.ok(), Some(Some(open)));
+}
+
+/// The walk reads a lineage from the root down, so it refuses a relative parent before any read,
+/// by a sentence that names it. Built from the path's components, the walk would otherwise read
+/// such a path's members below the working directory, and return `None` for an empty path.
+#[test]
+fn a_relative_parent_is_refused_by_the_walk_before_any_read() {
+    for relative in ["", "relative/parent"] {
+        let parent = Path::new(relative);
+        let said = refusal(parent, || exposed(parent, real_uid(), root_id()));
+        let sentence = "is relative; the lineage is read from the root down";
+        assert_eq!(said, format!("the scratch parent {relative} {sentence}"));
+    }
+}
+
+/// The walk judges the member that a path names, however the path's end is spelled: it builds its
+/// members from the path's components, so a trailing `/` or `/.` names no member through which a
+/// lookup follows the last one. A link to a private directory is refused as no directory, by
+/// name, under the bare spelling, with a trailing `/` and with a trailing `/.`; a lookup of either
+/// longer spelling reads the private directory behind the link, which the rule passes.
+#[test]
+fn a_last_member_that_is_a_link_is_refused_however_the_end_of_the_path_is_spelled() {
+    let scratch = Scratch::new("paths-spelled");
+    let (uid, root) = (real_uid(), root_id());
+    let link = scratch.0.join("link");
+    private(&scratch.0.join("private"));
+    symlink("private", &link).expect("the link is made");
+    let sentence = format!("{} is no directory", link.display());
+    for end in ["", "/", "/."] {
+        let mut spelled = link.clone().into_os_string();
+        spelled.push(end);
+        let spelled = PathBuf::from(spelled);
+        let followed = fs::symlink_metadata(&spelled).expect("the spelling reads");
+        assert_eq!(followed.is_dir(), !end.is_empty(), "{end:?}");
+        let said = refusal(&spelled, || exposed(&spelled, uid, root));
+        assert_eq!(said, sentence, "{end:?}");
+    }
+}
+
+/// On drop a scratch that no entry consumed removes the directory that was made for it, whatever
+/// its first field then names: a directory whose path a holder wrote into the field stands behind
+/// the drop.
+#[test]
+fn a_scratch_removes_on_drop_the_directory_it_made_whatever_its_field_names() {
+    let outer = Scratch::new("paths-drop");
+    let mut made = Scratch::under(&outer.0, "made");
+    let other = outer.0.join("other");
+    private(&other);
+    made.0.clone_from(&other);
+    drop(made);
+    assert_eq!(names_in(&outer.0), ["other"]);
+}
+
+/// A case that removes its scratch ahead of its end hands the value to `removed`, the entry for a
+/// holder whose own tree still stands at the made path; a holder that renamed or replaced its
+/// directory hands the value to `released`. The entry
+/// removes the tree and returns the removal's result, and it consumes the value: a directory
+/// made with a file at the name it gave up stands behind the end of the scope that held the
+/// value. Where the directory has left its name, the entry returns the error that the drop
+/// ignores, of the kind `NotFound`. The entry takes the made path and not the first field: the
+/// case writes another directory's path into that field ahead of the call, and that directory
+/// stands behind it.
+#[test]
+fn a_scratch_handed_to_removed_returns_the_removal_s_error_and_gives_its_name_up() {
+    let outer = Scratch::new("paths-removed");
+    let old = {
+        let mut made = Scratch::under(&outer.0, "made");
+        let old = made.0.clone();
+        fs::File::create_new(old.join("own")).expect("a file is made");
+        let other = outer.0.join("other");
+        private(&other);
+        made.0.clone_from(&other);
+        made.removed().expect("the tree is removed");
+        assert_eq!(names_in(&outer.0), ["other"]);
+        private(&old);
+        fs::File::create_new(old.join("kept")).expect("a file is made");
+        old
+    };
+    assert_eq!(names_in(&old), ["kept"]);
+    let gone = Scratch::under(&outer.0, "gone");
+    fs::rename(&gone.0, outer.0.join("moved")).expect("the scratch moves");
+    let left = gone.removed().map_err(|error| error.kind());
+    assert_eq!(left, Err(io::ErrorKind::NotFound));
+    assert_eq!(names_in(&outer.0).len(), 3, "another tree is removed");
+}
+
+/// A case that takes its directory from its name by hand gives the value to `released`, which
+/// returns the path the directory was made at and removes nothing. The first value's directory is
+/// renamed away and the second one's is removed under its live value; at each old name the case
+/// then makes another directory with a file in it. Behind the end of the scope that held the
+/// values, each of those directories stands with its file, and so does the renamed tree. The
+/// entry returns the made path and not the first field, into which the case writes another path
+/// ahead of each call.
+#[test]
+fn a_scratch_handed_to_released_removes_nothing_at_the_name_its_directory_left() {
+    let outer = Scratch::new("paths-released");
+    let moved = outer.0.join("moved");
+    let names = {
+        let mut renamed = Scratch::under(&outer.0, "renamed");
+        let mut removed = Scratch::under(&outer.0, "removed");
+        let names = [renamed.0.clone(), removed.0.clone()];
+        fs::File::create_new(names[0].join("own")).expect("a file is made");
+        fs::rename(&names[0], &moved).expect("the scratch moves");
+        fs::remove_dir(&names[1]).expect("the scratch is removed by hand");
+        for name in &names {
+            private(name);
+            fs::File::create_new(name.join("kept")).expect("a file is made");
+        }
+        renamed.0.clone_from(&moved);
+        removed.0.clone_from(&moved);
+        assert_eq!(renamed.released(), names[0]);
+        assert_eq!(removed.released(), names[1]);
+        names
+    };
+    for name in &names {
+        assert_eq!(names_in(name), ["kept"], "{}", name.display());
+    }
+    assert_eq!(names_in(&moved), ["own"]);
+}
+
+/// A value given up through `disowned` stays in place to read and removes nothing, also where a
+/// panic unwinds past it. Its first field names the made path behind the call, and a second call
+/// has no path to give. The case then takes the directory from its name by hand, plants another
+/// with a file there and panics with the value alive: behind the unwinding, which the case
+/// catches, the planted directory stands with its file.
+#[test]
+fn a_scratch_given_up_through_disowned_removes_nothing_where_a_panic_unwinds_past_it() {
+    let outer = Scratch::new("paths-disowned");
+    let mut made = Scratch::under(&outer.0, "made");
+    let path = made.0.clone();
+    assert_eq!(made.disowned(), Some(path.clone()));
+    assert_eq!(made.disowned(), None);
+    assert_eq!(made.0, path);
+    let unwound = std::panic::catch_unwind(move || {
+        fs::remove_dir(&made.0).expect("the scratch is removed by hand");
+        private(&made.0);
+        fs::File::create_new(made.0.join("kept")).expect("a file is planted");
+        panic!("the case fails with its value alive");
+    });
+    assert!(unwound.is_err(), "the panic is caught");
+    assert_eq!(names_in(&path), ["kept"]);
+}
+
+/// The constructor passes over a taken name and leaves it. The case reads the counter at the end
+/// of a first scratch's name and plants a directory with a file at each of the next `HELD` names.
+/// Other cases of the process draw counters between the two calls here, far fewer than `HELD`, so
+/// the second call meets a planted name. Its scratch lies past every planted name, its directory
+/// is gone behind its drop, and every planted file stands.
+#[test]
+fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
+    const HELD: usize = 512;
+    let counter = |path: &Path| -> (String, usize) {
+        let name = path.file_name().and_then(OsStr::to_str);
+        let (stem, at) = name
+            .and_then(|name| name.rsplit_once('-'))
+            .expect("a counter");
+        (stem.to_owned(), at.parse().expect("a counter"))
+    };
+    let scratch = Scratch::new("paths-taken");
+    let first = Scratch::under(&scratch.0, "taken");
+    let (stem, at) = counter(&first.0);
+    let planted = |next: usize| scratch.0.join(format!("{stem}-{next}"));
+    for next in at + 1..=at + HELD {
+        private(&planted(next));
+        fs::File::create_new(planted(next).join("kept")).expect("a file is planted");
+    }
+    let second = Scratch::under(&scratch.0, "taken");
+    let made = second.0.clone();
+    assert!(counter(&made).1 > at + HELD, "{}", made.display());
+    drop(second);
+    let left = fs::symlink_metadata(&made).map_err(|error| error.kind());
+    assert_eq!(
+        left.err(),
+        Some(io::ErrorKind::NotFound),
+        "{}",
+        made.display()
+    );
+    for next in at + 1..=at + HELD {
+        assert!(planted(next).join("kept").is_file(), "{next}");
+    }
+}
+
+/// Where the making fails for another reason than a taken name, `made` returns the error with the
+/// system's kind and a text that is the path it tried, a colon and the system's text: here the
+/// parent is a file. The path is the whole one the constructor tried: the parent, the helper's
+/// name with the label and this process's id, and a counter, which the case reads as a number.
+#[test]
+fn a_making_that_fails_gives_made_the_error_with_its_kind_and_the_path() {
+    let scratch = Scratch::new("paths-error");
+    let file = scratch.0.join("file");
+    fs::File::create_new(&file).expect("the file is made");
+    let error = Scratch::made(&file, "paths")
+        .err()
+        .expect("the making fails");
+    assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+    let said = error.to_string();
+    let stem = format!("kestrike-tools-paths-{}-", std::process::id());
+    let system = io::Error::from_raw_os_error(libc::ENOTDIR);
+    let counter = said
+        .strip_prefix(&format!("{}/{stem}", file.display()))
+        .and_then(|rest| rest.strip_suffix(&format!(": {system}")));
+    let counted = counter.is_some_and(|at| at.parse::<usize>().is_ok());
+    assert!(counted, "{said}");
 }
 
 #[test]
@@ -1154,6 +1495,21 @@ fn a_private_directory_whose_mode_step_fails_is_removed_and_a_taken_name_is_left
     assert_eq!(names_in(&path), ["kept"]);
 }
 
+/// The helper reads the owner of the directory it made. A made directory that belongs to another
+/// id than the real user id, for which a lineage is checked, is refused by a sentence that names
+/// both ids, and the making removes it; this user's own passes.
+#[test]
+fn a_made_directory_that_belongs_to_another_user_id_is_refused_and_removed() {
+    let scratch = Scratch::new("paths-foreign");
+    let path = scratch.0.join("made");
+    let refused = made_private(&path, |_| foreign(8, 7)).expect_err("another owner is refused");
+    let sentence = "the directory that was made belongs to the user id 8 and not to this \
+                    process's real user id 7, the one a lineage is checked for";
+    assert_eq!(refused.to_string(), sentence);
+    assert_eq!(names_in(&scratch.0), Vec::<String>::new());
+    assert!(foreign(7, 7).is_ok());
+}
+
 #[test]
 fn role_that_makes_a_scratch() {
     let started: Vec<String> = std::env::args().skip(1).collect();
@@ -1171,23 +1527,173 @@ fn role_that_makes_a_scratch() {
         .expect("the note is written");
 }
 
-/// The directory is this user's. Where this user is not 0, the directory is exposed for another
-/// user at mode 1777 and at mode 0700, unless the root id reads as its owner's, as the directories
-/// of root read as the overflow id in a user namespace that maps one user alone.
+/// The checking entries check a lineage for one user, the real one, and `mkdir` makes the scratch
+/// for the effective one. With the two ids apart the helper refuses, by the sentence that names
+/// both; with the two equal it reads that id.
+#[test]
+fn a_process_whose_real_and_effective_user_ids_differ_is_refused() {
+    let said = refusal(Path::new("the ids 7 and 8"), || one_user(7, 8));
+    let sentence = "the real user id 7 and the effective user id 8 differ, so the lineage would be \
+                    checked for one account and the scratch made for the other; run the tests \
+                    with the real and effective user ids equal";
+    assert_eq!(said, sentence);
+    assert_eq!(one_user(7, 7), 7);
+}
+
+/// The walk refuses a member for its owner. For a simulated user that is not 0 and owns no member
+/// of the scratch's lineage, with that user's id in the root's place too, `exposed` names a member
+/// of the lineage that neither that user nor 0 owns. For this process's own ids the same lineage
+/// has no exposed member, so no member's mode is refused, and the simulated user's member is named
+/// for its owner. On a usual host that member is the first directory from the root that the id 0
+/// does not own: the scratch itself in a temporary directory of the root's, a directory of this
+/// user's above it where the temporary directory lies in one, or the first directory that reads as
+/// the overflow id in a user namespace that leaves the root unmapped. Which of them it is depends
+/// on the host's temporary directory and on its id map, so the case names the member by its place
+/// in the lineage and by its owner, and not by a path. Where this user is 0 the lineage can be the
+/// root's own throughout, and the case asserts nothing of the walk for another user.
+#[test]
+fn the_walk_names_a_member_that_another_account_owns() {
+    let scratch = Scratch::new("paths-walk-owner");
+    let (uid, root) = (real_uid(), root_id());
+    assert_eq!(exposed(&scratch.0, uid, root), None);
+    if uid == 0 {
+        return;
+    }
+    let other = stranger();
+    let member = exposed(&scratch.0, other, other);
+    let member = member.expect("the walk names a member for a user that owns none");
+    assert!(scratch.0.starts_with(&member), "{}", member.display());
+    let owner = fs::symlink_metadata(&member).map(|status| status.uid());
+    let owner = owner.expect("the member reads");
+    assert!(![other, 0].contains(&owner), "{}", member.display());
+}
+
+/// The further root id comes from a file that the kernel serves and from no other. An ordinary
+/// file of mode 0600, in a scratch, stands in for the sysctl, with the scratch as the root: the
+/// root lies on no procfs, so no name is opened beneath it, the stand-in's owner is not read and
+/// the id is 0, which adds no id to the ones the rule trusts. With that id in the root's place, a
+/// simulated other user still finds this user's directory exposed. Where the test runs as the id
+/// 0, the case gives the stand-in to that other user, so a reading that took the stand-in's owner
+/// would differ from 0 there as well. A user namespace that maps no second id refuses that change
+/// as an invalid argument: the stand-in then stays this user's, the two readings of the id do not
+/// differ, and the assertion on `on_procfs` alone shows that the stand-in is not read. An absent
+/// name gives 0. The case then reads the kernel's own file by itself: where `/proc` is the root of
+/// a procfs and the file opens on it, `root_id` is that file's owner, and in every other case
+/// `root_id` is 0.
+#[test]
+fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
+    let scratch = Scratch::new("paths-root-id");
+    let stand_in = scratch.0.join("overflowuid");
+    fs::write(&stand_in, "65534\n").expect("the stand-in is written");
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o600)).expect("set to 0600");
+    let (uid, other) = (real_uid(), stranger());
+    if uid == 0 {
+        match std::os::unix::fs::chown(&stand_in, Some(other), None) {
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {}
+            given => given.expect("the owner is set"),
+        }
+    }
+    let opened = fs::File::open(&stand_in).expect("the stand-in opens");
+    assert!(!on_procfs(&opened), "an ordinary file lies on no procfs");
+    let read = kernel_owner(&scratch.0, &["overflowuid"]);
+    assert_eq!(read, 0, "an ordinary file's owner is taken as the root");
+    let status = fs::symlink_metadata(&scratch.0).expect("the directory reads");
+    assert_eq!(
+        exposes(&status, other, read),
+        uid != 0,
+        "the stand-in's owner gains the trust of the root"
+    );
+    assert_eq!(kernel_owner(&scratch.0, &["absent"]), 0);
+    let top = |root: &fs::File| root.metadata().is_ok_and(|status| status.ino() == 1);
+    let root = fs::File::open("/proc").ok();
+    let root = root.filter(|root| on_procfs(root) && top(root));
+    let kernel = root.and_then(|_| fs::File::open("/proc/sys/kernel/overflowuid").ok());
+    let owner = kernel
+        .filter(|kernel| on_procfs(kernel))
+        .map_or(0, |kernel| {
+            let status = kernel.metadata().expect("the kernel's file reads");
+            status.uid()
+        });
+    assert_eq!(root_id(), owner);
+}
+
+/// A FIFO with no writer gives no id and holds no caller, at the root's place and at the last
+/// name beneath an ordinary root: each call returns 0. The calls run on a thread whose answer
+/// the case awaits for five seconds, so an open that waits fails the case where it would
+/// otherwise hang it.
+#[test]
+fn a_fifo_at_the_kernel_s_path_gives_no_root_id_and_holds_no_caller() {
+    let scratch = Scratch::new("paths-fifo");
+    let fifo = scratch.0.join("overflowuid");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (answer, read) = std::sync::mpsc::channel();
+    let root = scratch.0.clone();
+    std::thread::spawn(move || {
+        let beneath = kernel_owner(&root, &["overflowuid"]);
+        answer.send((kernel_owner(&fifo, &[]), beneath))
+    });
+    let owners = read.recv_timeout(std::time::Duration::from_secs(5));
+    assert_eq!(owners, Ok((0, 0)), "an open waits for a writer");
+}
+
+/// A link gives no id, at the root's place and at a name beneath the root, and neither does a
+/// directory of a procfs below its root. Each path here leads to the `status` file of this
+/// process, which this user owns: through a link to `/proc` as the root, through `/proc/self` as
+/// the root, through the name `self` beneath `/proc`, and through this process's directory as the
+/// root. A reading that followed a link, or took a directory below the root for the root, would
+/// give this user's id as the root's. Where the test runs as the id 0, or where `/proc` is no
+/// procfs, each reading is 0 for another cause and the case shows nothing.
+#[test]
+fn a_link_or_a_directory_below_the_root_of_a_procfs_gives_no_root_id() {
+    let scratch = Scratch::new("paths-link");
+    let link = scratch.0.join("proc");
+    symlink("/proc", &link).expect("the link is made");
+    let id = std::process::id().to_string();
+    let own = PathBuf::from(format!("/proc/{id}"));
+    assert_eq!(
+        kernel_owner(&link, &[id.as_str(), "status"]),
+        0,
+        "a link as the root"
+    );
+    let linked = kernel_owner(Path::new("/proc/self"), &["status"]);
+    assert_eq!(linked, 0, "the kernel's link as the root");
+    let beneath = kernel_owner(Path::new("/proc"), &["self", "status"]);
+    assert_eq!(beneath, 0, "a link beneath the root");
+    assert_eq!(
+        kernel_owner(&own, &["status"]),
+        0,
+        "a directory below the root"
+    );
+}
+
+/// The directory is this user's, a child of the case's private scratch, so no mode the case sets
+/// opens the scratch itself. Where this user is not 0, the rule of the lineage check holds
+/// for it for another user at mode 1777 and at mode 0700, unless the root id reads as its owner's,
+/// as the directories of root read as the overflow id in a user namespace that maps one user alone.
+/// The rule is read on the directory's own status: the walk names the first member from the root
+/// that the rule holds for, and for another user that can be a directory of this user's above the
+/// scratch.
 #[test]
 fn a_sticky_directory_of_another_account_is_refused() {
     let scratch = Scratch::new("paths-owner");
-    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
+    let subject = scratch.0.join("subject");
+    private(&subject);
+    fs::set_permissions(&subject, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
     let (uid, root) = (real_uid(), root_id());
-    let other = uid + 1;
-    let first = |uid: u32, root: u32| exposed(&scratch.0, uid, root) == Some(scratch.0.clone());
-    assert_eq!(exposed(&scratch.0, uid, root), None);
+    let other = stranger();
+    let first = |uid: u32, root: u32| {
+        let status = fs::symlink_metadata(&subject).expect("the directory reads");
+        exposes(&status, uid, root)
+    };
+    assert_eq!(exposed(&subject, uid, root), None);
     assert_eq!(first(other, other), uid != 0);
     assert!(!first(other, uid));
-    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    fs::set_permissions(&subject, fs::Permissions::from_mode(0o777)).expect("the mode is set");
     assert!(first(other, uid));
-    fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).expect("set to 0700");
-    assert_eq!(exposed(&scratch.0, uid, root), None);
+    fs::set_permissions(&subject, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    assert_eq!(exposed(&subject, uid, root), None);
     assert_eq!(first(other, other), uid != 0);
     assert!(!first(other, uid));
 }

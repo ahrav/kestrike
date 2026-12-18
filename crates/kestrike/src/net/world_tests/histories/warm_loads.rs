@@ -237,10 +237,11 @@ use super::keyops::{close_storage, drain_closed};
 use super::power_cuts::{delta_unit, halt, seen, waiting_metadata};
 use super::*;
 
-/// The records layout `arm_warm` requires the volume to admit. `units` is the
-/// warm fixture storage's metadata prefix, which `admits_layout` compares
-/// exactly; `slots` is `MIN_SLOTS`; each slot spans `slot_units(UNIT_ENTRIES)`
-/// units and holds `UNIT_ENTRIES` entries, one checkpoint data unit's worth.
+/// The records layout `arm_warm` binds and requires the volume to admit.
+/// `units` is the warm fixture storage's metadata prefix, which
+/// `admits_layout` compares exactly; `slots` is `MIN_SLOTS`; each slot spans
+/// `slot_units(UNIT_ENTRIES)` units and holds `UNIT_ENTRIES` entries, one
+/// checkpoint data unit's worth.
 const LAYOUT: Layout = Layout {
     units: crate::storage::owner_fixture::PREFIX_UNITS,
     slots: 3,
@@ -504,9 +505,15 @@ fn arm_wide(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 /// Seeds the tenure's shard record and volume record under `layout` and
-/// starts the warm-load state with key 1, the scene's resident object.
+/// starts the warm-load state with key 1, the scene's resident object. The
+/// scene's first tenure attached under the fixture authority, which carries
+/// no volume record's layout, so the step records `layout` in the storage's
+/// shared words as the layout that attach bound, and the premise forms when
+/// the volume then admits it: when `layout` spans the storage's metadata
+/// units.
 fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
-    if !world.scene.owner.admits_layout(&layout) {
+    let bound = world.storage().set_attached_layout(layout).is_ok();
+    if !bound || !world.scene.owner.admits_layout(&layout) {
         return premised(world, false, ADMITTED);
     }
     let Some(unit) = resident_unit(world.storage(), 1) else {
