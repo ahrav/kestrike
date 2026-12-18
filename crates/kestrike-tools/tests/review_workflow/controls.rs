@@ -955,6 +955,16 @@ fn a_required_command_in_a_comment_outside_the_body_is_refused() {
     );
 }
 
+/// A comment indented no deeper than the key of a block scalar ends the scalar. A ten-space line
+/// behind the comment block above the next step therefore stands in no body, where no search of a
+/// body reads it. The frame holds that line, whatever its text.
+#[test]
+fn a_line_behind_the_comment_that_ends_a_body_is_refused() {
+    let next = "      - name: Existing review comments\n";
+    let behind = format!("          echo behind the comment\n{next}");
+    refuses(generated_diff, &[(&[(next, &behind)], FRAMED)]);
+}
+
 /// The shell skips a body line whose first character after its indentation is `#`.
 #[test]
 fn a_required_command_in_a_shell_comment_of_the_body_is_refused() {

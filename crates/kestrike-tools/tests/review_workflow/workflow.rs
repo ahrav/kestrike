@@ -323,22 +323,25 @@ impl Workflow {
     /// [`Self::job_mapping`] reads the mapping entries.
     ///
     /// From `jobs:` on, a line of the frame that ends `: |` or `: >-` opens a block scalar, which
-    /// holds the lines indented deeper than it. A line indented ten spaces or more enters the frame
-    /// unless it stands in such a scalar: an entry of a step's `env` or `with`, or a line that YAML
-    /// joins to the plain value of the key above it.
+    /// holds the lines indented deeper than it. A blank line stays in the scalar, and a comment
+    /// indented no deeper than the scalar's key ends it as any other such line does, so a deeper line
+    /// behind that comment stands outside the scalar. A line indented ten spaces or more enters the
+    /// frame unless it stands in such a scalar: an entry of a step's `env` or `with`, or a line that
+    /// YAML joins to the plain value of the key above it.
     pub fn frame(&self) -> Vec<&str> {
         let jobs = only(&self.lines, "jobs:");
         let mut job_key = "";
         let mut scalar = None;
         let mut frame = Vec::new();
         for (at, line) in self.lines.iter().enumerate() {
+            let depth = indent(line);
+            if !lstrip(line).is_empty() && scalar.is_some_and(|key| depth <= key) {
+                scalar = None;
+            }
             if passed_over(line) {
                 continue;
             }
-            let (depth, line) = (indent(line), rstrip(line));
-            if scalar.is_some_and(|key| depth <= key) {
-                scalar = None;
-            }
+            let line = rstrip(line);
             let read = ["    if: >-", "    permissions:", "    env:"].contains(&job_key);
             let framed = match depth {
                 0 => true,
