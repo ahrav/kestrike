@@ -457,9 +457,7 @@ impl Displacement {
     /// `entries` or `looked_up`, and `None` otherwise.
     pub fn bound(&self, listed: &str) -> Option<DisplacedInstance<'_>> {
         let instance = InstanceId::new(listed)?;
-        let binds = |entry: &BoundEntry| entry.2 == Some(instance);
-        let looked_up = |entry: &(Host, u32, InstanceId)| entry.2 == instance;
-        let bound = self.entries.iter().any(binds) || self.looked_up.iter().any(looked_up);
+        let bound = self.instances().any(|held| held == instance);
         bound.then_some(DisplacedInstance {
             witness: self,
             instance,
