@@ -433,21 +433,39 @@ fn scratch_cleanup_preserves_a_replacement_directory() {
 #[test]
 fn scratch_cleanup_preserves_a_directory_made_again_at_the_name() {
     let scratch = Kept::new();
+    let (held, original) = (
+        scratch.1.metadata().unwrap(),
+        scratch.0.symlink_metadata().unwrap(),
+    );
+    assert_eq!(
+        (original.dev(), original.ino()),
+        (held.dev(), held.ino()),
+        "the handle holds the directory that was made"
+    );
     fs::remove_dir(&scratch.0).unwrap();
     let (again, sentinel) = replaced(&scratch.0);
-    let (held, named) = (
-        scratch.1.metadata().unwrap(),
-        again.symlink_metadata().unwrap(),
-    );
+    let named = again.symlink_metadata().unwrap();
     assert_ne!((named.dev(), named.ino()), (held.dev(), held.ino()));
     drop(scratch);
     assert_eq!(fs::read(sentinel).unwrap(), b"kept");
     fs::remove_dir_all(again).unwrap();
 }
 
-/// `replaced` makes a directory at the free name `path` by the helper's `private_dir`, which
-/// leaves it open to this user alone, and creates a file in it that must not stand yet. It
-/// returns the directory's path and the file's.
+/// A directory that still stands at its name when `Kept` drops is the one its handle holds, and
+/// the drop removes it with what it holds.
+#[test]
+fn scratch_cleanup_removes_the_directory_it_made_where_it_still_stands() {
+    let scratch = Kept::new();
+    let made = scratch.0.clone();
+    fs::write(made.join("left"), b"left").unwrap();
+    drop(scratch);
+    let after = made.symlink_metadata().map_err(|error| error.kind());
+    assert_eq!(after.err(), Some(std::io::ErrorKind::NotFound));
+}
+
+/// `replaced` makes a directory at the free name `path` by the helper's `private_dir`, whose
+/// reading of the made entry refuses any mode but 0700, and creates a file in it by an exclusive
+/// creation, which fails where the name stands. It returns the directory's path and the file's.
 fn replaced(path: &Path) -> (PathBuf, PathBuf) {
     private_dir(path).unwrap();
     let sentinel = path.join("sentinel");
