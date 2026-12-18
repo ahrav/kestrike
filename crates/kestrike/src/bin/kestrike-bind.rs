@@ -25,14 +25,22 @@ const TOKEN_TTL: u32 = 3600;
 /// The usage and requirements `--help` prints.
 const HELP: &str = include_str!("../../help/kestrike-bind.md");
 
-/// A closed output pipe can cause either the write or the flush to fail.
+/// `help` uses `File` to surface stdout write errors, `EBADF` included, and
+/// returns exit status 1 on a stdout error regardless of the stderr write
+/// result.
 fn help() -> ExitCode {
     use std::io::Write;
-    let mut out = std::io::stdout().lock();
-    match out.write_all(HELP.as_bytes()).and_then(|()| out.flush()) {
+    use std::os::fd::AsFd;
+    let written = (std::io::stdout().as_fd().try_clone_to_owned())
+        .map(std::fs::File::from)
+        .and_then(|mut out| out.write_all(HELP.as_bytes()));
+    match written {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("kestrike-bind: the help text: {error}");
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "kestrike-bind: the help text: {error}"
+            );
             ExitCode::FAILURE
         }
     }
