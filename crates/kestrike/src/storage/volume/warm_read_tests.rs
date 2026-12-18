@@ -83,7 +83,8 @@ fn checkpointed(
     let store = media(super::super::super::volume_fixture::MEDIA);
     let storage = storage_with(|volume| volume.metadata_commands = 2);
     let buffers = arena_maintaining(2, super::super::super::volume_fixture::maintenance_len());
-    let mut dev = Device::over(&storage, &buffers, Rc::clone(&store));
+    let authority = crate::storage::ServingAuthority::fixture().laid_out(layout(2));
+    let mut dev = Device::attached(&storage, &buffers, Rc::clone(&store), authority);
     for n in 1..=count {
         drop(
             super::super::super::publication_tests::publish(&storage, &mut dev, &key(n), &[n; 40])
