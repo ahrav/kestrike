@@ -239,9 +239,9 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SFail",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Some(Stage::Ready(fill)) if put.consumed == put.fingerprint.manifest().count() =>", "digest": "f486c7977aa0bb36ca1cec36ccf799fa1967e75a865c13663c2407d2f766ab9f"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "edd67a6503e00512129621cc757fa613f4ce94b34fa8d55db341f00298e0d59d"}
       ],
-      "note": "The successor is a PUT like any other: `apply_write` marks its write set failed at a failed terminal, and the progress pass's arm for a fully submitted fill fails it `DeviceError`."
+      "note": "The successor is a PUT like any other: `apply_write` marks its write set failed at a failed terminal, and for a joined command `apply_run` ends each member on its own set through the same path, so every member's set is marked failed; the progress pass's arm for a fully submitted fill fails it `DeviceError`."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "SPublish",
@@ -266,18 +266,18 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "DTerminal",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "5332cde2d297b7636e0c7a4c1341625f1a68c0e79bae972c1e251b3bf7d3158e"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "509271cc399bda0ccaeddc4ec1a9c9796c11cc12017d3a298066aa85a3b7b291"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "edd67a6503e00512129621cc757fa613f4ce94b34fa8d55db341f00298e0d59d"}
       ],
-      "note": "`apply` takes the token-map entry whose full command token equals the terminal's and routes the terminal to the owner the entry bound at submit: for a write, a write-set slot and a unit count. `apply_write` applies it to that set by slot, counting a written terminal under fill authority that no longer admits as failed, and failing the set on a failed write. A write set keeps its slot while any of its commands is outstanding, so a late terminal reaches no reused slot. The model's key, serial and range is one accepted command, whose serial is the code's write set; the code counts units, not ranges."
+      "note": "`apply` takes the token-map entry whose full command token equals the terminal's and routes the terminal to the owner the entry bound at submit: for a write, a write-set slot and a unit count. `apply_write` applies it to that set by slot, counting a written terminal under fill authority that no longer admits as failed, and failing the set on a failed write; for a joined command the entry binds a run, and `apply_run` applies the terminal to each member's own set, named by slot, generation and allocation incarnation, by the same rule, skipping and counting stale a member whose set is gone or regenerated. A write set keeps its slot while any of its commands is outstanding, so a late terminal reaches no reused slot. The model's key, serial and range is one accepted command, whose serial is the code's write set; the code counts units, not ranges."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "DStop",
       "anchors": [
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn quiesce(&mut self, out: &mut Vec<Terminal<'a>>) -> QuiesceProgress", "digest": "1b602b60347445cb3deaab61ef5d7ab5899d6cac2556986251574db306bef02c"},
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn close(&mut self) -> QuiesceProgress", "digest": "672bb67bdbe68b11e6f5d1c77a77a04ecc6ae39e871d0192aaa8dadb33f7f744"}
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn close(&mut self) -> QuiesceProgress", "digest": "6365263c807440cdfe4773f3987609da17841d248e83b0f7ab606d3b6905442a"}
       ],
-      "note": "`Volume::close` drives `CommandTable::quiesce`, which the caller repeats until it reports `Quiesced`. Once the driver's quiesce reports `Stopped`, `quiesce` delivers one terminal for each outstanding command: `Abandoned` for a cancelled data command, whose quarantined buffer the table frees, `Reservation` with no status for a reservation command and `Quiesced` with its buffer for every other command. It delivers them in batches bounded by the output's spare room, reporting `Delivering` until none remain, and later `poll_storage` ticks apply them, failing each write set and ending each read; the model's proven stop folds the proof, the delivery and the application into one step. A driver quiesce that reports `Failed` returns `Unproven` and keeps every buffer owned, and a later `close` may still prove the stop; the model's unproven stop stands for a stop that stays unproven."
+      "note": "`Volume::close` first fails every open run of joined segments, so no run enters the closing table, then drives `CommandTable::quiesce`, which the caller repeats until it reports `Quiesced`. Once the driver's quiesce reports `Stopped`, `quiesce` delivers one terminal for each outstanding command: `Abandoned` for a cancelled data command, whose quarantined buffer the table frees, `Reservation` with no status for a reservation command and `Quiesced` with its buffer for every other command. It delivers them in batches bounded by the output's spare room, reporting `Delivering` until none remain, and later `poll_storage` ticks apply them, failing each write set and ending each read; the model's proven stop folds the proof, the delivery and the application into one step. A driver quiesce that reports `Failed` returns `Unproven` and keeps every buffer owned, and a later `close` may still prove the stop; the model's unproven stop stands for a stop that stays unproven."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RAdmit",
@@ -561,9 +561,9 @@
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "pub fn begin_fill(", "digest": "0092ecfbef3b3f3a9772fcd530c74db5394990efea40d0191794ffe0d5d21aeb"},
         {"path": "crates/kestrike/src/storage/attempt.rs", "quote": "fn grant<'v, P: Platform>(", "digest": "7b5c5b0261bb1eec9d66ff8a15cd2648773213cf8011dbf58da08f9ed11e9506"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "4b2d6012510685f75137b4cad300b99cb3a986f29fcc3b831272f0cef4e893c2"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn write_at(", "digest": "d39a7993820d4259644f905d753c9ccf96d644c8692e7b9cdd09210ca231b7ec"}
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(crate) fn write_at(", "digest": "0525c7b65f3624c19edfb402583fb033586edbe6ec9e98e88892926a78ef5f29"}
       ],
-      "note": "Abstraction: the issuer's durable write is atomic with issue. `Storage::begin_fill` grants the attempt its serial under the gate (`grant`, which refuses past the last serial and advances the next one), `WritableFill::receive_piece`, which `receive` and `receive_verified` enter, submits the record's segments and `Volume::write_at` submits each write under the tenure's session, the model's queued write of a new generation. The code's serial is volatile and restarts with each storage; uniqueness across a death comes from the session, persisted once per tenure by the restart, so a record's identity is its allocation, session and version, which the model's persisted last generation stands for."
+      "note": "Abstraction: the issuer's durable write is atomic with issue. `Storage::begin_fill` grants the attempt its serial under the gate (`grant`, which refuses past the last serial and advances the next one), `WritableFill::receive_piece`, which `receive` and `receive_verified` enter, submits the record's segments and `Volume::write_at` submits each write under the tenure's session, or at a nonzero write_join takes it into a run that the flush at the start of `poll_terminals` or `tick` submits as one command after admitting the run's token again; each member's durable write is atomic with that command's issue, the model's queued write of a new generation. The code's serial is volatile and restarts with each storage; uniqueness across a death comes from the session, persisted once per tenure by the restart, so a record's identity is its allocation, session and version, which the model's persisted last generation stands for."
     },
     {
       "model": "tla/Recovery.tla", "kind": "action", "name": "Exhaust",
@@ -577,10 +577,10 @@
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Completion => \"completion-posting-and-delivery\","},
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "ffd45daa5bc1f36eba428a915d877fdcce40a9737f3e734426fd733880cdf88e"},
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "0505bfcf61cdf1b6ff944d57977c5d7b9ec32e7bfadad2ba3f75c5c0fc99f68e"},
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "5332cde2d297b7636e0c7a4c1341625f1a68c0e79bae972c1e251b3bf7d3158e"},
-        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "509271cc399bda0ccaeddc4ec1a9c9796c11cc12017d3a298066aa85a3b7b291"},
+        {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "edd67a6503e00512129621cc757fa613f4ce94b34fa8d55db341f00298e0d59d"}
       ],
-      "note": "`CommandTable::submit_write` hands the write through `submit_command` to the device, which performs the media effect, and `Volume::apply` routes its terminal to `apply_write`, which posts the completed units to the write set. The model lands a record as one whole unit with no failure; the code writes a record as several commands, counts units, fails a set on a failed terminal and counts a write only while its serving token admits fills."
+      "note": "`CommandTable::submit_write` hands the write through `submit_command` to the device, which performs the media effect, and `Volume::apply` routes its terminal to `apply_write`, which posts the completed units to the write set, or for a joined command to `apply_run`, which posts each member's completed units to its own write set. The model lands a record as one whole unit with no failure; the code writes a record as several commands, counts units, fails a set on a failed terminal and counts a write only while its serving token admits fills."
     },
     {
       "model": "tla/Recovery.tla", "kind": "action", "name": "PersistFence",
