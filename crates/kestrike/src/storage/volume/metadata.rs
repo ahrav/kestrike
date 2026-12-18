@@ -867,26 +867,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let warm = self.warm_rooting();
         let cold = !warm || self.metadata.cold_reads;
         let held = warm && self.authority.label != Labeled::Shared;
-        // The volume rechecks checkpoint-unit admission at completion.
-        let checkpoint_unit = (self.metadata.commands.get(cell as usize))
-            .and_then(Option::as_ref)
-            .is_some_and(|command| {
-                matches!(
-                    command.target,
-                    Target::UnitWrite { .. } | Target::UnitRead { .. }
-                )
-            });
-        let success = matches!(terminal, Terminal::Read { .. } | Terminal::Written { .. });
-        let admits = checkpoint_unit
-            && success
-            && !self.observe_driver_loss()
-            && !self.closed
-            && !self.readiness().stops_metadata()
-            && self.metadata.is_open()
-            && self.metadata_admitted(
-                crate::failover::serving::MetadataKind::CheckpointUnit,
-                self.authority.now,
-            );
+        if let Some(command) = (self.metadata.commands.get_mut(cell as usize))
+            .and_then(|cell| cell.take_if(|command| unit_failed(command.target).is_some()))
+        {
+            self.apply_unit(command.target, terminal);
+            return;
+        }
         let metadata = &mut self.metadata;
         let cell = cell as usize;
         let Some(command) = metadata.commands[cell].as_mut() else {
@@ -894,18 +880,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let (target, recorded) = (command.target, command.recorded);
         match (terminal, target) {
-            (Terminal::Written { .. }, Target::UnitWrite { slot, unit, count }) if admits => {
-                metadata.commands[cell] = None;
-                metadata.unit = Some(super::checkpoint::UnitDone::Written { slot, unit, count });
-            }
-            (Terminal::Read { done, .. }, Target::UnitRead { slot, unit }) if admits => {
-                metadata
-                    .copies
-                    .unit_bytes
-                    .copy_from_slice(&done.bytes()[..super::super::recovery::checkpoint::UNIT_LEN]);
-                metadata.commands[cell] = None;
-                metadata.unit = Some(super::checkpoint::UnitDone::Read { slot, unit });
-            }
             (ended, Target::Delta(lsn)) => {
                 // Under the persistence profile a `Written` terminal of the qualified range is the block's
                 // persistence; every other ending leaves the block queued for another attempt.
@@ -913,11 +887,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 metadata.commands[cell] = None;
                 drop(ended);
                 metadata.delta = Some((lsn, written));
-            }
-            (ended, Target::UnitWrite { .. } | Target::UnitRead { .. }) => {
-                metadata.commands[cell] = None;
-                drop(ended);
-                metadata.unit = unit_failed(target);
             }
             (Terminal::Read { done, .. }, Target::Probe { .. }) if metadata.confirming => {
                 metadata.commands[cell] = None;
@@ -1007,6 +976,35 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.stop();
                 }
             }
+        }
+    }
+
+    /// `apply_metadata` removes the checkpoint-unit command from its cell before calling `apply_unit`.
+    /// `apply_unit` records `Failed` before calling `observe_driver_loss`, so the result remains `Failed` if the call unwinds.
+    fn apply_unit(&mut self, target: Target, terminal: Terminal<'a>) {
+        use super::checkpoint::UnitDone;
+        self.metadata.unit = unit_failed(target);
+        let admits = matches!(terminal, Terminal::Read { .. } | Terminal::Written { .. })
+            && !self.observe_driver_loss()
+            && !self.closed
+            && !self.readiness().stops_metadata()
+            && self.metadata.is_open()
+            && self.metadata_admitted(
+                crate::failover::serving::MetadataKind::CheckpointUnit,
+                self.authority.now,
+            );
+        match (terminal, target) {
+            (Terminal::Written { .. }, Target::UnitWrite { slot, unit, count }) if admits => {
+                self.metadata.unit = Some(UnitDone::Written { slot, unit, count });
+            }
+            (Terminal::Read { done, .. }, Target::UnitRead { slot, unit }) if admits => {
+                self.metadata
+                    .copies
+                    .unit_bytes
+                    .copy_from_slice(&done.bytes()[..super::super::recovery::checkpoint::UNIT_LEN]);
+                self.metadata.unit = Some(UnitDone::Read { slot, unit });
+            }
+            (ended, _) => drop(ended),
         }
     }
 
