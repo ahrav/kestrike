@@ -296,19 +296,19 @@ pub(super) fn ends_line(tail: &[u8]) -> bool {
 /// The write runs with SIGXFSZ blocked in the calling thread, and `line_ended` changes no
 /// disposition. The kernel sends the signal of a write past the soft file size limit to the
 /// thread that writes, where it then stands pending: the write fails with `EFBIG` and no signal
-/// ends the entry, whatever action the signal has. Ahead of the write `line_ended` reads whether
-/// an instance of the signal stands pending. Where the write fails and none stood pending ahead
-/// of it, `line_ended` takes the instance that stands pending then, without waiting for one:
-/// the one that the write raised, or one that another sender raised in that moment, since the
-/// two fall into one. It takes none where none stands, and none where one stood pending ahead
-/// of the write, which stays pending. Behind the write, failed or not, `line_ended` sets the
-/// thread's mask back to what it was. A program that starts so gets the signal's disposition,
-/// the mask and a pending instance of the signal as the entry got them.
+/// ends the entry, whatever action the signal has. Where the write fails, `line_ended` takes
+/// one pending instance of the signal, or none where none stands, without waiting for one, and
+/// the entry then starts no program. The thread's own pending signals come first, so where the
+/// write raised the signal it takes that instance, or the one it fell into; the instance it
+/// takes can be one that stood pending at the call. Behind the write, failed or not,
+/// `line_ended` sets the thread's mask back to what it was. It takes none behind a write that
+/// succeeds, so a program that starts gets the signal's disposition, the mask and a pending
+/// instance of the signal as the entry got them.
 ///
 /// # Errors
 ///
 /// The file's status, the open for reading, the read or the write fails, or `pthread_sigmask`
-/// or `sigpending` fails.
+/// fails.
 fn line_ended(mut errors: &File) -> io::Result<()> {
     let entry = errors.metadata()?;
     let length = entry.len();
@@ -337,29 +337,17 @@ fn line_ended(mut errors: &File) -> io::Result<()> {
     if blocked != 0 {
         return Err(io::Error::from_raw_os_error(blocked));
     }
-    // No step from here to the mask's restore returns: each hands its result on.
-    // SAFETY: the zeroed bytes are a valid `sigset_t`; `sigpending` writes the pending signals
-    // of the thread and of the process through the pointer, and `sigismember` reads that set.
-    let ahead = unsafe {
-        let mut pending: libc::sigset_t = std::mem::zeroed();
-        match libc::sigpending(&raw mut pending) {
-            0 => Ok(libc::sigismember(&raw const pending, libc::SIGXFSZ) == 1),
-            _ => Err(io::Error::last_os_error()),
+    // No step from here to the mask's restore returns: the write's result is handed on.
+    let written = errors.write_all(b"\n");
+    if written.is_err() {
+        // SAFETY: the zeroed bytes are a valid `timespec`, a time of zero. `sigtimedwait` reads
+        // the set of the one signal and that time, so it returns at once, with the instance it
+        // took or with none; a null pointer takes no description of the signal.
+        unsafe {
+            let no_time: libc::timespec = std::mem::zeroed();
+            libc::sigtimedwait(&raw const only, std::ptr::null_mut(), &raw const no_time);
         }
-    };
-    let written = ahead.and_then(|ahead| {
-        let written = errors.write_all(b"\n");
-        if written.is_err() && !ahead {
-            // SAFETY: the zeroed bytes are a valid `timespec`, a time of zero. `sigtimedwait`
-            // reads the set of the one signal and that time, so it returns at once, with the
-            // instance it took or with none; a null pointer takes no description of the signal.
-            unsafe {
-                let no_time: libc::timespec = std::mem::zeroed();
-                libc::sigtimedwait(&raw const only, std::ptr::null_mut(), &raw const no_time);
-            }
-        }
-        written
-    });
+    }
     // SAFETY: `pthread_sigmask` reads `earlier`, the mask that the call above wrote for this
     // thread, and takes a null pointer for the mask it replaces.
     let restored = unsafe {
