@@ -448,7 +448,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.metadata_admitted(crate::failover::serving::MetadataKind::CheckpointRoot, now)
     }
 
-    #[cfg(test)]
+    /// The Report window's start, its end and its last close, read with no clock sample.
     pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
         let machine = &self.authority.machine;
         (
@@ -456,6 +456,18 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             machine.window_end(),
             machine.expired_at(),
         )
+    }
+
+    /// The refusal the authority recorded, which its report states in the place of its read gate's denial. Read
+    /// with no clock sample.
+    pub(crate) fn authority_refusal(&self) -> Option<super::authority::AuthorityRefusal> {
+        self.authority.refusal
+    }
+
+    /// The inputs of the availability withhold, which the authority's report judges at its clock reading. Read
+    /// with no clock sample.
+    pub(crate) fn withhold_inputs(&self) -> crate::failover::withhold::Withhold {
+        *self.authority.machine.withhold()
     }
 
     /// Whether the serving machine withdrew, closed or reached its window's end while the gate runs. A gated machine

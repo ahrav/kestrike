@@ -36,6 +36,9 @@ use super::fetch::FetchReport;
 mod config;
 mod operation;
 mod policy;
+pub mod table;
+#[cfg(test)]
+mod table_tests;
 
 #[cfg(test)]
 use super::client::Invalidated;

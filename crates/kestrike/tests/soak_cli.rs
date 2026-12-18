@@ -18,6 +18,13 @@ use std::process::{Command, Output};
 )]
 mod scratch;
 
+#[path = "../src/bind/local_fs.rs"]
+#[allow(
+    dead_code,
+    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
+)]
+mod local_fs;
+
 /// A fresh 0700 state directory under a unique name in a private parent, created exclusively so the test owns
 /// everything under it; the run's state-directory rule admits it, and dropping the guard removes it.
 fn scratch(name: &str) -> Scratch {
@@ -909,7 +916,7 @@ mod chaos {
     /// bundle tests.
     const REVERSED_CONTROL_MARK: &str = "kram eliforp lortnoc ekirtsek";
 
-    /// Cargo builds the crate's three binaries without `cfg(test)`, so none
+    /// Cargo builds the crate's four binaries without `cfg(test)`, so none
     /// compiles the chaos points' catalog, decisions or armed state, or the
     /// simulated worlds whose scenario lookup every control run passes, and
     /// none holds the bytes of the catalog's mark or the worlds' control mark.
@@ -929,6 +936,7 @@ mod chaos {
         );
         let scanned = [
             env!("CARGO_BIN_EXE_kestrike-bind"),
+            env!("CARGO_BIN_EXE_kestrike-client"),
             env!("CARGO_BIN_EXE_kestrike-inspect"),
             env!("CARGO_BIN_EXE_kestrike-soak"),
         ];

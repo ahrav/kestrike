@@ -1348,8 +1348,7 @@ fn an_unread_tick_after_a_halt_publishes_the_halt_and_raises_no_hold_alarm() {
 }
 
 #[test]
-fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_keeps_and_a_reopen_clears()
-{
+fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_and_a_reopen_keep() {
     let mut zone = Zone::new();
     zone.open(100);
     zone.rebuild(Vec::new());
@@ -1370,9 +1369,17 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_keeps_a
     assert_eq!(failed, Some(Err(conflict)));
     let rebuilding = (State::Held, Some(Reason::Rebuilding));
     for tick in 0..3 {
-        let survey = zone.step();
+        let cached = zone.fixture.zone.deployed().cloned();
+        zone.publish();
+        let survey = zone.survey();
         let published = if tick == 0 { halted } else { rebuilding };
         assert_eq!(survey.status().gate, Some(published), "tick {tick}");
+        assert_eq!(
+            zone.fixture.zone.deployed().cloned(),
+            cached,
+            "tick {tick}: a whole survey keeps the cached outcome"
+        );
+        zone.actuated(survey);
         let outcome = zone.fixture.zone.deployed().unwrap();
         assert_eq!((outcome.state, outcome.reason), rebuilding, "tick {tick}");
         let gate = zone.fixture.zone.gate().unwrap();
@@ -1401,12 +1408,55 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_keeps_a
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!((outcome.state, outcome.reason), rebuilding);
     zone.open(101);
-    assert_eq!(zone.fixture.zone.gate().unwrap().halt(), None);
+    assert_eq!(zone.fixture.zone.gate().unwrap().halt(), halted.1);
+    assert_eq!(zone.fixture.zone.deployed(), None);
     zone.rebuild(Vec::new());
+    let unknown = ExitOperation::new([9; 16]).unwrap();
+    zone.fixture
+        .zone
+        .command(Command::Abandon { id: unknown })
+        .unwrap();
     let survey = zone.step();
     assert_eq!(survey.status().gate, Some(rebuilding));
     let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(outcome.decisions, [Decision::Refused(Reason::Unknown)]);
+    assert_eq!((outcome.state, outcome.reason), halted);
+}
+
+#[test]
+fn a_reopen_over_a_latched_halt_keeps_the_halt_on_the_new_gate_until_a_resume() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!((outcome.state, outcome.reason), halted);
+    let sent = zone.requests().len();
+    zone.open(200);
+    assert_eq!(zone.fixture.zone.gate().unwrap().halt(), halted.1);
+    zone.fixture.zone.command(zone.handoff(8)).unwrap();
+    zone.step();
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    let rebuilding = (State::Held, Some(Reason::Rebuilding));
+    assert_eq!((outcome.state, outcome.reason), rebuilding);
+    assert_eq!(outcome.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(8)).unwrap();
+    zone.step();
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!((outcome.state, outcome.reason), halted);
+    assert_eq!(outcome.decisions, [Decision::Refused(Reason::Halted)]);
+    assert_eq!((zone.unreleased(), zone.requests().len()), (0, sent));
+    zone.fixture.zone.command(Command::Resume).unwrap();
+    zone.step();
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(outcome.decisions, [Decision::Accepted]);
     assert_ne!(outcome.state, State::Halted);
+    assert_eq!(zone.fixture.zone.gate().unwrap().halt(), None);
 }
 
 #[test]
