@@ -4469,10 +4469,8 @@ fn a_removed_record_whose_amended_record_is_not_installed_says_why() {
 /// The test runs in a child process because lowering the process-wide `RLIMIT_NOFILE` soft limit to 0 would affect other tests in the same process.
 #[test]
 fn a_regular_record_whose_open_fails_stays_and_the_command_says_so() {
-    use std::time::{Duration, Instant};
-
     use super::super::cell::record::RECORD;
-    use crate::exact_child::{self, ExactChild};
+    use crate::exact_child;
     /// `PutBack` restores the soft descriptor limit on drop, including during a panic's unwind.
     struct PutBack(libc::rlimit);
     impl Drop for PutBack {
@@ -4498,9 +4496,7 @@ fn a_regular_record_whose_open_fails_stays_and_the_command_says_so() {
     };
     if !exact_child::is_child(id) {
         let before = limit().rlim_cur;
-        let child = ExactChild::spawn(id, &[]).expect("the case's own child");
-        let (ended, said) = child.finish_observed(Instant::now() + Duration::from_secs(60));
-        assert!(exact_child::credited(id, &ended), "{ended:?}");
+        let said = said_by_a_child(id);
         let kind = std::io::Error::from_raw_os_error(libc::EMFILE).kind();
         let line = format!(
             "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, {kind:?}: a record of exit 0 can stand at that name"
