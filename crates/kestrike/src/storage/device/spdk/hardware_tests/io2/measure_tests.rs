@@ -3288,21 +3288,20 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
         reads.set(reads.get() + 1);
         Err(IDENTITY_ELSEWHERE.to_owned())
     };
-    let Admission { device, lock, left } = match admitted_held_by(
-        &base,
-        user,
-        |_| Ok(reused),
-        failed,
-    ) {
-        Ok(admission) => admission,
-        Err(refusal) => {
-            assert_eq!(
-                refusal, IDENTITY_ELSEWHERE,
-                "a cell that reads no claim mark leaves nothing unsynced, and the case ends here"
-            );
-            return;
-        }
-    };
+    let marks = include_str!("../cell/measure.rs")
+        .matches("const CLAIM_MARK: &str = ")
+        .count();
+    let admission = admitted_held_by(&base, user, |_| Ok(reused), failed);
+    if marks == 0 {
+        assert_eq!(
+            admission.err(),
+            Some(IDENTITY_ELSEWHERE.to_owned()),
+            "a cell that reads no claim mark leaves nothing unsynced, and the case ends here"
+        );
+        return;
+    }
+    let Admission { device, lock, left } =
+        admission.expect("a cell that reads the claim mark returns the admission");
     let reason = format!("cell-identity.tmp is no regular file; {IDENTITY_ELSEWHERE}");
     assert_eq!(left, Unsynced::Elsewhere(reason.clone()));
     assert_eq!(reads.get(), 1, "one read of the record at the admission");
