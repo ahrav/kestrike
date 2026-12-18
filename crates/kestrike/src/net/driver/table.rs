@@ -760,3 +760,39 @@ impl Table {
         self.free.push(&mut self.entries, at);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A report that brings a buffer back is held to the length its entry recorded at the start, beside the address. With the address as recorded and the recorded length one byte short, the start does not go back and its terminal is not published; with the length as recorded again, the same terminal is published.
+    #[test]
+    fn a_buffer_that_comes_back_is_held_to_the_recorded_length_at_one_address() {
+        let limits = Limits {
+            metadata_cap: 4,
+            body_cap: 12,
+        };
+        let mut table = Table::new(1, limits);
+        let _ticket = (table.submit([7; 32], Request::Get, 1, 100, 10)).unwrap();
+        let Some(Work::Start { started, submit }) = table.next(11) else {
+            panic!("the queued get starts");
+        };
+        let at = started.entry as usize;
+        let recorded = table.entries[at].out;
+        assert_eq!(
+            recorded,
+            (submit.buffer.as_ptr().addr(), 16),
+            "the premise: the entry recorded the buffer's address and its length"
+        );
+
+        table.entries[at].out.1 = 15;
+        let submit = (table.unstarted(started, submit))
+            .expect_err("a start whose buffer has another length than the recorded one");
+        let terminal = Terminal::of(submit, Outcome::Complete, 12);
+        let terminal = (table.publish(started, terminal, 12))
+            .expect_err("a terminal whose buffer has another length than the recorded one");
+
+        table.entries[at].out = recorded;
+        assert_eq!(table.publish(started, terminal, 13), Ok(true));
+    }
+}
