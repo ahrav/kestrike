@@ -993,6 +993,9 @@ unsafe impl Disk for Preparing<'_> {
     }
 }
 
+/// The waits behind a fence that a case names, each by its ordinal and its nanoseconds.
+type Waits<'w> = &'w [(u32, u64)];
+
 /// The issuer's trial 0 on the window and interval `plan`, over a table in which the holder holds, on a clock
 /// whose waits behind the fence slip as `slips` says and whose scans take the time to prepare that `prepares`
 /// says; where `change` is given, [`PLANTED`] lands that many nanoseconds behind the fence's end. The trial's
@@ -1000,7 +1003,7 @@ unsafe impl Disk for Preparing<'_> {
 /// closing scan and the end, and the clock's reading at the return of each wait behind the fence.
 fn watched(
     plan: (u64, u64),
-    (slips, prepares): (&[(u32, u64)], &[(u32, u64)]),
+    (slips, prepares): (Waits<'_>, Waits<'_>),
     change: Option<u64>,
 ) -> (Vec<Value>, Vec<u64>) {
     let (rig, [holder, issuer]) = Rig::new();
