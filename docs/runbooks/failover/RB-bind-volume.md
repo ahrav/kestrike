@@ -259,10 +259,10 @@ statements, and what does not:
   `manifest: malformed:` line; for an absent manifest and a FIFO at its path, its `manifest:` line, with no
   open of the FIFO; for a manifest in a directory its group can write, that directory's `namei` line with a
   `w` in the group's place and its `manifest: a name on the way is not root's alone` line, with no read;
-  and for a manifest the user cannot read, its `manifest: unread: status 1` line and no module line. In a user namespace that maps the user to root, where `/` reads as the overflow user, the block printed that
+  for a manifest the user cannot read, its `manifest: unread: status 1` line and no module line; and for a
+  relative manifest path, its `manifest: no absolute path` line and no read. In a user namespace that maps the user to root, where `/` reads as the overflow user, the block printed that
   line for every manifest, and so it did where `namei` was not found and printed no line of a name. The type read printed `58465342` for `/` and each name of a checkout on XFS, and, for paths through a relative link, a chain of two links, an absolute link and a link whose target ends in a
-  newline, each name up to the link and each name of its target, that newline kept; `links: more than 40` behind the error lines of a loop of two links; `path: not absolute` for a
-  relative path; `1021994` for a tree on tmpfs; `9fa0`, procfs's type, for a path
+  newline, each name up to the link and each name of its target, that newline kept; `links: more than 40` behind the error lines of a loop of two links; `path: not absolute` for a relative path; `link: unread:` and no further line where `readlink` failed on a link; `1021994` for a tree on tmpfs; `9fa0`, procfs's type, for a path
   under `/proc`; and for a path that holds no checkout, an error line for each missing name. The `git` read printed two equal blob IDs for a checkout at its `HEAD`
   and for a script as `HEAD` holds it; two different IDs for a script edited in the working tree, also where
   its index entry was marked unchanged, for which `git diff --quiet` exits 0, and where a clean filter was
@@ -389,7 +389,10 @@ statements, and what does not:
   others' place, on any name but a link, which the block marks with its line
   `manifest: a name on the way is not root's alone` and reads no manifest behind: another user can replace
   the manifest between this read and step 3's open; make no bind, and escalate to `{escalation_owner}` with the
-  lines. A `manifest: unread:` line: the one read of the file failed or passed 10 seconds, and the block took
+  lines. A `manifest: no absolute path` line: `{wc_manifest}` names a path relative to the shell's working directory,
+  which `namei` does not judge; check it against the operator file and run the block again, and where the line
+  stays, escalate to `{escalation_owner}` with it. A `manifest: unread:` line: the one read of the file failed or
+  passed 10 seconds, and the block took
   no module line from it; run the block again, and where the line stays, escalate to `{escalation_owner}`
   with the block's output.
   A `manifest:` line: `{wc_manifest}` names no regular file root owns and alone can write, and step 3 would
@@ -454,7 +457,9 @@ fi
 printf '/sys/class/iommu: %s\n' "$(LC_ALL=C ls -A /sys/class/iommu 2>&1 | sed 's/^ls: .*: //' | paste -s -d ' ')"
 say /sys/module/vfio/parameters/enable_unsafe_noiommu_mode
 [ -d /sys/bus/pci/drivers/vfio-pci ] && echo "vfio-pci driver: listed" || echo "vfio-pci driver: not listed"
-if ! LC_ALL=C namei -l "$manifest" | awk '{ print } NR > 1 && $1 ~ /^[-dbcps][-r]/ && ($2 != "root" || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w") { bad = 1 } END { exit bad || NR < 2 }'; then
+if case $manifest in /*) false ;; *) true ;; esac; then
+  echo "manifest: no absolute path"
+elif ! LC_ALL=C namei -l "$manifest" | awk '{ print } NR > 1 && $1 ~ /^[-dbcps][-r]/ && ($2 != "root" || substr($1, 6, 1) == "w" || substr($1, 9, 1) == "w") { bad = 1 } END { exit bad || NR < 2 }'; then
   echo "manifest: a name on the way is not root's alone"
 elif [ -z "$(find "$manifest" -maxdepth 0 -type f -user 0 ! -perm /022 2>/dev/null)" ]; then
   echo "manifest: no regular file root owns and alone can write"
@@ -483,7 +488,7 @@ done
 - **Action:** as root, in the host's PID namespace, from any directory, first read the owners of the script and of each directory on the way to it,
   `LC_ALL=C namei -l {bind_checkout}/scripts/bind-holders.sh`; then the type of the file system of `/` and of each name the kernel passes on the way to
   the script, one name at a time as the kernel resolves the path, the names of each link's target among them:
-  `rest={bind_checkout}/scripts/bind-holders.sh; cur=; n=0; case $rest in /*) LC_ALL=C stat -f -c '%t %n' -- / ;; *) echo "path: not absolute"; rest= ;; esac; while [ -n "$rest" ]; do c=${rest%%/*}; if [ "$c" = "$rest" ]; then rest=; else rest=${rest#*/}; fi; case $c in ''|.) continue ;; esac; q=$cur/$c; LC_ALL=C stat -f -c '%t %n' -- "$q" 2>&1; if [ -L "$q" ]; then n=$((n + 1)); if [ "$n" -gt 40 ]; then echo "links: more than 40"; break; fi; t=$(readlink -- "$q"; echo .); t=${t%.}; t=${t%?}; case $t in /*) cur= ;; esac; rest=$t${rest:+/$rest}; else cur=$q; fi; done`;
+  `rest={bind_checkout}/scripts/bind-holders.sh; cur=; n=0; case $rest in /*) LC_ALL=C stat -f -c '%t %n' -- / ;; *) echo "path: not absolute"; rest= ;; esac; while [ -n "$rest" ]; do c=${rest%%/*}; if [ "$c" = "$rest" ]; then rest=; else rest=${rest#*/}; fi; case $c in ''|.) continue ;; esac; q=$cur/$c; LC_ALL=C stat -f -c '%t %n' -- "$q" 2>&1; if [ -L "$q" ]; then n=$((n + 1)); if [ "$n" -gt 40 ]; then echo "links: more than 40"; break; fi; t=$(readlink -- "$q" && echo .); case $t in *.) ;; *) echo "link: unread: $q"; break ;; esac; t=${t%.}; t=${t%?}; case $t in /*) cur= ;; esac; rest=$t${rest:+/$rest}; else cur=$q; fi; done`;
   then, only where those two reads hold what the Expected invariant states of them, whether the
   script's bytes equal the blob of the checkout's `HEAD`, by the blob's ID and the ID of the file's bytes as
   they stand, which no filter, attribute or index entry of the checkout changes, and that second ID only
@@ -533,7 +538,7 @@ done
 - **Expected invariant:** `namei` prints the script's path and one line for each name on the way to it, each
   line but a link's, whose mode begins with `l`, with the owner `root` and no `w` in the group's and the
   others' places of its mode. The type read prints one line for `/` and one for each name on the way, the names of each
-  link's target among them, and no `path:` or `links:` line, and each opens with a type of `LOCAL` in `bind/local_fs.rs`, the types the tool trusts for its own paths, in the
+  link's target among them, and no `path:`, `links:` or `link:` line, and each opens with a type of `LOCAL` in `bind/local_fs.rs`, the types the tool trusts for its own paths, in the
   hexadecimal `stat` prints: `1021994` (tmpfs), `ef53` (ext2, ext3 and ext4), `58465342` (XFS), `9123683e`
   (Btrfs), `f2f52010` (F2FS), `ca451a4e` (bcachefs) or `794c7630` (overlayfs). The `git` read prints two lines that hold the same blob ID. The script prints no line behind the two headings: 0 processes hold the
   namespace open. The script exits 0.
@@ -561,14 +566,13 @@ done
   name but a link: another user can change the script that runs as root, and its output shows nothing. Run
   no script, and escalate to `{escalation_owner}` with the lines.
   A line of the type read that opens with another type, as a FUSE file system (`65735546`) and the network
-  file systems (NFS `6969`, SMB `517b`) do, that holds an error, but for the missing script's below, or that
-  says `path: not absolute` or `links: more than 40`: the
+  file systems (NFS `6969`, SMB `517b`) do, that holds an error, but for the missing script's below, or that says `path: not absolute`, `links: more than 40` or `link: unread:`: the
   owner and mode that `namei` printed for that name can be what a daemon or a server reports, and its output
   shows nothing. Run no script, and escalate to `{escalation_owner}` with the lines. Two `git` lines that differ: the script in the working tree differs from the blob
   of `HEAD`; one line: the script is no regular file, a link or a FIFO among them, or its hash passed
   10 seconds; an error line: `HEAD`
-  holds no such blob, or the read could not compare them. Run no script, and escalate to `{escalation_owner}` with the line and the
-  output of `git -C {bind_checkout} status --short -- scripts/bind-holders.sh`. A line that says the script
+  holds no such blob, or the read could not compare them. Run no script, and escalate to `{escalation_owner}` with the lines and the output of `ls -lnd -- {bind_checkout}/scripts/bind-holders.sh`, which runs
+  no program of the checkout's configuration. A line that says the script
   `{bind_checkout}/scripts/bind-holders.sh` does not exist, as `namei` prints it with
   `No such file or directory` and bash prints it for `sh` with exit 127
   (`sh: <path>: No such file or directory`): the script did not run, and `{bind_checkout}` names no
