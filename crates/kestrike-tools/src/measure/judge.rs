@@ -115,7 +115,7 @@ impl Verdict {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    Digest,
+    Digest { named: String, handed: String },
     Kind,
     TargetsKind,
     Seed,
@@ -126,7 +126,11 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Refusal::Digest => write!(f, "the samples file names another workload file's digest"),
+            Refusal::Digest { named, handed } => write!(
+                f,
+                "the samples file names the workload file of SHA-256 {named}; the workload file \
+                 handed has SHA-256 {handed}"
+            ),
             Refusal::Kind => write!(f, "the samples file names another kind"),
             Refusal::TargetsKind => write!(f, "the targets file names another kind"),
             Refusal::Seed => write!(f, "the samples file's seed is none of the workload's seeds"),
@@ -150,7 +154,10 @@ pub fn judge(workload: &Workload, samples: &Samples) -> Result<Verdict, Refusal>
 fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verdict, Refusal> {
     let header = samples.header();
     if header.workload_sha256() != workload.sha256() {
-        return Err(Refusal::Digest);
+        return Err(Refusal::Digest {
+            named: header.workload_sha256().to_owned(),
+            handed: workload.sha256().to_owned(),
+        });
     }
     if header.kind() != workload.kind() {
         return Err(Refusal::Kind);

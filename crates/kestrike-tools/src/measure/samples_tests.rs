@@ -389,9 +389,12 @@ fn a_phase_opened_twice_is_refused_with_its_number() {
 #[test]
 fn a_phase_left_open_at_the_end_of_the_file_is_refused_at_its_opening_line() {
     let load = joined(&lines()[..closes()[0] - 1]);
-    assert_eq!(refused(&load), (opens()[0], Problem::LeftOpen));
+    let left = |phase, last| Problem::LeftOpen { phase, last };
+    let cut = closes()[0] - 1;
+    assert_eq!(refused(&load), (opens()[0], left(PhaseName::Load, cut)));
     let refill = joined(&lines()[..closes()[4] - 1]);
-    assert_eq!(refused(&refill), (opens()[4], Problem::LeftOpen));
+    let cut = closes()[4] - 1;
+    assert_eq!(refused(&refill), (opens()[4], left(PhaseName::Refill, cut)));
 }
 
 #[test]
@@ -644,7 +647,13 @@ fn every_cut_at_a_line_reads_behind_a_closed_phase_and_is_refused_inside_an_open
         } else {
             assert_eq!(
                 refused(&text),
-                (opens[closed], Problem::LeftOpen),
+                (
+                    opens[closed],
+                    Problem::LeftOpen {
+                        phase: ORDER[closed],
+                        last: cut
+                    }
+                ),
                 "cut {cut}"
             );
         }
@@ -671,8 +680,11 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
         (Problem::PhaseOrder, "line 7: opens a phase out of order"),
         (Problem::OpenedTwice, "line 7: opens a phase a second time"),
         (
-            Problem::LeftOpen,
-            "line 7: opens a phase the file leaves open",
+            Problem::LeftOpen {
+                phase: PhaseName::Restart,
+                last: 9,
+            },
+            "line 7: opens the phase restart, which the file leaves open at its last line, 9",
         ),
         (Problem::NotOpen, "line 7: closes a phase that is not open"),
         (Problem::RowOutside, "line 7: holds a row outside a phase"),

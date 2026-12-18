@@ -394,8 +394,19 @@ fn a_header_of_another_digest_kind_or_seed_and_an_absent_phase_are_refused() {
         if digest.starts_with('0') { "1" } else { "0" },
         1,
     );
+    let differs = Refusal::Digest {
+        named: other.clone(),
+        handed: digest.clone(),
+    };
+    assert_eq!(
+        differs.to_string(),
+        format!(
+            "the samples file names the workload file of SHA-256 {other}; the workload file \
+             handed has SHA-256 {digest}"
+        )
+    );
     let cases = [
-        (digest.as_str(), other.as_str(), Refusal::Digest),
+        (digest.as_str(), other.as_str(), differs),
         ("\"kind\":\"made\"", "\"kind\":\"ebs\"", Refusal::Kind),
         ("\"seed\":6", "\"seed\":7", Refusal::Seed),
     ];

@@ -112,7 +112,7 @@ pub enum Problem {
     Header,
     PhaseOrder,
     OpenedTwice,
-    LeftOpen,
+    LeftOpen { phase: PhaseName, last: usize },
     NotOpen,
     RowOutside,
     Shape,
@@ -161,7 +161,11 @@ impl fmt::Display for Refusal {
             Problem::Header => write!(f, "is not a samples header of form {FORM}"),
             Problem::PhaseOrder => write!(f, "opens a phase out of order"),
             Problem::OpenedTwice => write!(f, "opens a phase a second time"),
-            Problem::LeftOpen => write!(f, "opens a phase the file leaves open"),
+            Problem::LeftOpen { phase, last } => write!(
+                f,
+                "opens the phase {}, which the file leaves open at its last line, {last}",
+                phase.word()
+            ),
             Problem::NotOpen => write!(f, "closes a phase that is not open"),
             Problem::RowOutside => write!(f, "holds a row outside a phase"),
             Problem::Shape => write!(f, "is not a row or a phase line of the samples form"),
@@ -280,8 +284,10 @@ impl Samples {
         let header = header_line(&value(first, 1)?).ok_or(Problem::Header.at(1))?;
         let mut phases: Vec<Phase> = Vec::new();
         let mut open: Option<Open> = None;
+        let mut last = 1;
         for (at, line) in lines.enumerate() {
             let number = at + 2;
+            last = number;
             let refuse = |problem: Problem| problem.at(number);
             match value(line, number)? {
                 Value::Array(items) => {
@@ -368,7 +374,8 @@ impl Samples {
             }
         }
         if let Some(current) = open {
-            return Err(Problem::LeftOpen.at(current.line));
+            let phase = current.phase.name;
+            return Err(Problem::LeftOpen { phase, last }.at(current.line));
         }
         Ok(Samples { header, phases })
     }
