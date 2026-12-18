@@ -6380,3 +6380,13 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     let kept = (rig.media.borrow()[..prefix].iter()).all(|&byte| byte == 0xA5);
     assert!(kept, "no write reached the prefix");
 }
+
+#[test]
+fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
+    use super::super::super::subcommands::{Started, Subcommand, lane};
+    assert_eq!(Subcommand::KindsOwner.case_name(), super::OWNER_CASE);
+    assert_eq!(
+        lane(super::OWNER_CASE, Started::Binary),
+        ["kinds-owner".to_owned()]
+    );
+}

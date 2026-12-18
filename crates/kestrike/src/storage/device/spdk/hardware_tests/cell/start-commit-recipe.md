@@ -25,8 +25,8 @@ both files beside the kind's directory, and every later run holds the two files 
 kind's receipt" states.
 
 Two files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
-binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the one line `mod kinds;` of
-`cell/binding.rs` names. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
+binding file's head form, and `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of
+`cell/binding.rs` declares and the line `pub(crate) use kinds::kinds_subcommand;` beside it re-exports from. `cell/binding.rs` names the owner lock, the host's roots, the mappings record, the
 controller, the bind request, the manifest and the binder. `cell/binding_start.rs` holds the same items against the
 bind module of the start commit and holds no `mod kinds;` line. No `mod` line names it, so the tree of this commit
 compiles `cell/binding.rs` with the other kinds' file and leaves `cell/binding_start.rs` as text, and the start tree,
@@ -42,6 +42,8 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `authority_pair` | the pair of the token an authority's machine holds, read through the gate fixture | the fixture pair, which the token of the start form's one authority holds |
 | `Records` | the soak's store handle | a type with no value, so no start-form rig holds a handle |
 | `Reach` | the shard record's reach | a type with no value |
+| `kinds_subcommand` | the dispatch of the binary's `kinds-*` subcommands to the other kinds' commands | a stub that prints the subcommand list and exits 2; the start tree builds no binary, so no start-form run calls it |
+| `planned_record`, `session_at` | the shard record literal the cell plans with, and the session its bump activates over the simulated store | the start commit's `store_tests::record` and `recovery::session_at` |
 | `read_step` | the soak's read step, run where the rig holds a handle, with the rig's count of consecutive closed reads: it fails at the soak's bound of them | never called, since no handle exists |
 | `format` | the soak's format: the volume's format, under a pending label on single reach | the volume's `format` |
 | `begin_replay` | the soak's replay transition behind the record window | the volume's `begin_replay` from `Loaded` |
@@ -456,7 +458,7 @@ overlaid() {
     git -C "$tree" status --porcelain --untracked-files=all "$@" >&2; return 1; }
   sha256sum --quiet -c <<EOF
 445e6b370a85d3290f23592fa9e0ca93971ed896c4db568779408a60398423d2  $tree/$parent
-8e93ede982c233a3a443f93123b1c7d4f2e027e7df3c4e123ca6f872e9db1ea6  $tree/$volume/warm_cycle_tests.rs
+0a1480c551dc05a947804ee15e26cee97081ac7f5f7d9df826cbfadc8c0669da  $tree/$volume/warm_cycle_tests.rs
 bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e  $tree/$volume/warm.rs
 EOF
 }

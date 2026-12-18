@@ -1631,3 +1631,9 @@ impl HeldLog {
 
     pub(crate) fn aside() {}
 }
+
+pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
+    crate::storage::store_tests::record()
+}
+
+pub(crate) use crate::storage::recovery::session_at;

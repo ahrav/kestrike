@@ -66,14 +66,14 @@ loom = "=0.7.2"
 [target.'cfg(protocol_contract)'.dev-dependencies]
 campaign-supervisor = { path = "../campaign-supervisor" }
 
-# The simulation worker: the crate's module tree under `cfg(test)` without the
-# test harness, so it runs on one thread and speaks libtest itself.
 [[bin]]
 name = "kestrike-measure"
 path = "src/bin/kestrike-measure.rs"
 required-features = ["measure"]
 test = false
 
+# The simulation worker: the crate's module tree under `cfg(test)` without the
+# test harness, so it runs on one thread and speaks libtest itself.
 [[test]]
 name = "sim_worker"
 path = "src/worker.rs"

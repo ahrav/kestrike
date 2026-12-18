@@ -3,7 +3,6 @@
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -15,11 +14,9 @@ use super::shape::{Dry, Planner, Record, Values, planned};
 use super::state;
 use super::tools::sha256_of;
 use crate::failover::records::{
-    Ancestry, Host, Layout, MAX_ROOT_UNIT, MIN_SLOTS, Reach, ShardRecord, VolumeId, prefix_floor,
-    slot_units,
+    Ancestry, Layout, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, prefix_floor, slot_units,
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
-use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
@@ -1133,59 +1130,9 @@ pub(super) fn sourced(
         checkpoint: Some(file.captured.named),
         cut: 0,
         ancestry: Ancestry::default(),
-        ..planned_record()
+        ..super::binding::planned_record()
     };
     WarmSource::new(&record, layout, authority.session(), &fenced(&[])).ok_or("Unnamed")
-}
-
-fn planned_record() -> ShardRecord {
-    ShardRecord {
-        shard: Shard::new(7).expect("nonzero shard"),
-        generation: ShardGeneration::new(3).expect("a generation above zero"),
-        active: VolumeId::new("vol-0a").expect("a volume ID"),
-        owner: Host::new(PLANNED_OWNER).expect("nonzero host"),
-        attempts: 0,
-        spare: Some((
-            VolumeId::new("vol-0b").expect("a volume ID"),
-            Host::new(PLANNED_OWNER + 1).expect("nonzero host"),
-        )),
-        checkpoint: None,
-        cut: 0,
-        pages: NonZeroU16::new(2).expect("nonzero pages"),
-        page_cap: NonZeroU32::new(4096).expect("a nonzero page cap"),
-        namespace: crate::storage::store::sim::NAMESPACE,
-        ancestry: Ancestry::default(),
-        standby: None,
-        reach: Reach::Shared,
-        label: None,
-        binding: None,
-    }
-}
-
-const PLANNED_OWNER: u64 = 11;
-
-/// The acknowledged bump activates a session at `generation` with attempt number `attempts + 1`.
-pub(super) fn session_at(generation: u64, attempts: u32) -> Session {
-    use crate::storage::store::sim::{MemLog, Shared};
-    use crate::storage::store::{Client, Key};
-    let store = Shared::new();
-    let record = ShardRecord {
-        generation: ShardGeneration::new(generation).expect("a generation above zero"),
-        attempts,
-        ..planned_record()
-    };
-    let shard = record.shard;
-    let created = Client::open(store.clone(), MemLog::default())
-        .map(|mut client| client.create_shard(record));
-    assert!(
-        matches!(created, Ok(Ok(_))),
-        "the simulated store takes the record"
-    );
-    let mut client =
-        Client::open(store, MemLog::default()).expect("a client over the simulated store");
-    let read = (client.read::<ShardRecord>(Key::Shard(shard))).expect("the record reads");
-    let bumped = client.bump(&read).expect("the bump is acknowledged");
-    Session::activate(bumped).expect("the bump activates a session")
 }
 
 fn standing<'a, R: CellRig<'a>>(
@@ -1461,11 +1408,11 @@ fn later(session: u64) -> Option<Session> {
     let (generation, attempt) = (session >> 32, (session as u32) / 2);
     let last = u64::from(u32::MAX) - 1;
     if (1..=last).contains(&generation) && attempt < crate::failover::records::ATTEMPTS_MAX {
-        return Some(session_at(generation, attempt));
+        return Some(super::binding::session_at(generation, attempt));
     }
     (1..last)
         .contains(&generation)
-        .then(|| session_at(generation + 1, 0))
+        .then(|| super::binding::session_at(generation + 1, 0))
 }
 
 pub(super) fn enveloped<'a, R: CellRig<'a>>(

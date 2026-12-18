@@ -49,9 +49,13 @@ fn each_word_names_its_subcommand_and_that_subcommand_names_the_case_of_its_comm
 #[test]
 fn no_word_another_word_or_a_second_word_gives_the_list_with_the_usage_status() {
     let listed = list();
-    for word in WORDS {
-        assert!(listed.contains(word), "{listed}");
-    }
+    assert_eq!(
+        listed,
+        format!(
+            "kestrike-measure: give one subcommand of {}",
+            WORDS.join(", ")
+        )
+    );
     let refused: [&[&str]; 7] = [
         &[],
         &["measures"],

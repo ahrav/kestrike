@@ -4,7 +4,6 @@
 //! for the owner case.
 
 use std::ffi::OsString;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{binding, commands, measure, merge, units};
 
@@ -128,18 +127,17 @@ pub(crate) fn chosen(words: &[OsString]) -> Result<Subcommand, String> {
     named.ok_or_else(list)
 }
 
-static BINARY: AtomicBool = AtomicBool::new(false);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Started {
     Binary,
     Case,
 }
 
-pub(crate) fn started() -> Started {
-    match BINARY.load(Ordering::Acquire) {
-        true => Started::Binary,
-        false => Started::Case,
+pub(crate) const fn started() -> Started {
+    if cfg!(test) {
+        Started::Case
+    } else {
+        Started::Binary
     }
 }
 
@@ -157,11 +155,11 @@ pub(crate) fn lane(case: &str, started: Started) -> Vec<String> {
 
 #[cfg(not(test))]
 pub fn main() -> ! {
-    BINARY.store(true, Ordering::Release);
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
     match chosen(&words) {
         Ok(sub) => sub.run(),
         Err(list) => {
+            let _ignored = super::tools::limits_as_errors();
             super::said::entered();
             super::said::written(&list);
             std::process::exit(LISTED)

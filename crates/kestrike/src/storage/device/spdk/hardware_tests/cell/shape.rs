@@ -8,9 +8,10 @@ use serde_json::{Value, json};
 
 use super::super::super::limits::{Limits, NamespaceFacts};
 use super::super::TICK;
+use super::binding::session_at;
 use super::device::{limits, requested};
 use super::json::{self, Field};
-use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, session_at, sourced, variant};
+use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
 use super::tools::sha256_of;
 use crate::failover::records::{Layout, NamedCheckpoint};
 use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};

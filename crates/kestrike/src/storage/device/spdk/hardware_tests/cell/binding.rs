@@ -1651,3 +1651,60 @@ pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
 
 mod held_log;
 pub(crate) use held_log::HeldLog;
+
+pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
+    use std::num::{NonZeroU16, NonZeroU32};
+
+    use crate::failover::records::{Ancestry, Host, Reach, ShardRecord, VolumeId};
+    use crate::net::ownership::{Shard, ShardGeneration};
+    ShardRecord {
+        shard: Shard::new(7).expect("nonzero shard"),
+        generation: ShardGeneration::new(3).expect("a generation above zero"),
+        active: VolumeId::new("vol-0a").expect("a volume ID"),
+        owner: Host::new(PLANNED_OWNER).expect("nonzero host"),
+        attempts: 0,
+        spare: Some((
+            VolumeId::new("vol-0b").expect("a volume ID"),
+            Host::new(PLANNED_OWNER + 1).expect("nonzero host"),
+        )),
+        checkpoint: None,
+        cut: 0,
+        pages: NonZeroU16::new(2).expect("nonzero pages"),
+        page_cap: NonZeroU32::new(4096).expect("a nonzero page cap"),
+        namespace: crate::storage::store::sim::NAMESPACE,
+        ancestry: Ancestry::default(),
+        standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    }
+}
+
+const PLANNED_OWNER: u64 = 11;
+
+/// The acknowledged bump activates a session at `generation` with attempt number `attempts + 1`.
+pub(crate) fn session_at(generation: u64, attempts: u32) -> crate::storage::recovery::Session {
+    use crate::failover::records::ShardRecord;
+    use crate::net::ownership::ShardGeneration;
+    use crate::storage::recovery::Session;
+    use crate::storage::store::sim::{MemLog, Shared};
+    use crate::storage::store::{Client, Key};
+    let store = Shared::new();
+    let record = ShardRecord {
+        generation: ShardGeneration::new(generation).expect("a generation above zero"),
+        attempts,
+        ..planned_record()
+    };
+    let shard = record.shard;
+    let created = Client::open(store.clone(), MemLog::default())
+        .map(|mut client| client.create_shard(record));
+    assert!(
+        matches!(created, Ok(Ok(_))),
+        "the simulated store takes the record"
+    );
+    let mut client =
+        Client::open(store, MemLog::default()).expect("a client over the simulated store");
+    let read = (client.read::<ShardRecord>(Key::Shard(shard))).expect("the record reads");
+    let bumped = client.bump(&read).expect("the bump is acknowledged");
+    Session::activate(bumped).expect("the bump activates a session")
+}
