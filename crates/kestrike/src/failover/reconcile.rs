@@ -300,7 +300,8 @@ use crate::host::gate::LabQualification;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::Session;
 use crate::storage::store::{
-    Alarm, Client, Flipped, Key, Read, Refusal, Store, StoreError, Tally, Tracked, WatermarkLog,
+    Alarm, Client, Flipped, Key, Read, Refusal, Store, StoreError, Tally, Tracked, Version,
+    WatermarkLog,
 };
 
 const FLIP_ROUNDS: usize = 4;
@@ -432,6 +433,7 @@ pub struct Displacement {
     spare: (VolumeId, Host),
     entries: Vec<BoundEntry>,
     looked_up: Vec<(Host, u32, InstanceId)>,
+    versions: (Version, Version),
 }
 
 impl Displacement {
@@ -461,6 +463,10 @@ impl Displacement {
 
     pub fn entries(&self) -> &[BoundEntry] {
         &self.entries
+    }
+
+    pub fn versions(&self) -> (Version, Version) {
+        self.versions
     }
 
     /// `bound` returns a [`DisplacedInstance`] when `listed` parses as an `InstanceId` that matches an instance in
@@ -497,6 +503,7 @@ impl Displacement {
             spare,
             entries,
             looked_up: Vec::new(),
+            versions: (Version::FIRST, Version::FIRST),
         }
     }
 
@@ -811,7 +818,8 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
         .read::<VolumeRecord>(Key::Volume(holder.volume))
         .map_err(StandbyRefusal::Records)?;
     let held = read.value();
-    standby_serving(client, shard, held, holder.host)
+    let tenure = (client.read::<ShardRecord>(Key::Shard(shard))).map_err(StandbyRefusal::Records)?;
+    standing(client, tenure.value(), held, holder.host)
         .map_err(StandbyRefusal::Records)?
         .standby()?;
     let live = held
@@ -845,7 +853,11 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
         .map_err(StandbyRefusal::Enrollment)?
     {
         let written = client.replace(&read, next).map_err(StandbyRefusal::Write)?;
-        let standing = standby_serving(client, shard, written.value(), holder.host)
+        let after = (client.replace(&tenure, *tenure.value())).map_err(|error| match error {
+            StoreError::Refused(Refusal::Condition) => StandbyRefusal::Tenure,
+            error => StandbyRefusal::Write(error),
+        })?;
+        let standing = standing(client, after.value(), written.value(), holder.host)
             .map_err(StandbyRefusal::Records)?;
         if standing != Standing::Serving {
             return Err(StandbyRefusal::Tenure);
@@ -1229,7 +1241,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ) -> Result<StandbyRecorded, ReconcileError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
-        standby_serving(&mut self.client, shard, held, host)?.reconciled()?;
+        let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        standing(&mut self.client, tenure.value(), held, host)?.reconciled()?;
         if let Some((_, latest)) = held
             .latest(host)
             .filter(|(_, event)| event.kind == EventKind::Attach)
@@ -1252,7 +1265,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             || standby_successor(held, host, era, binding).is_none_or(|next| !bindings_hold(&next));
         let written = (self.client.replace(&read, next))
             .map_err(|refused| binding_refusal(refused, twice_bound))?;
-        if standby_serving(&mut self.client, shard, written.value(), host)? != Standing::Serving {
+        let after = (self.client.replace(&tenure, *tenure.value())).map_err(written_back)?;
+        if standing(&mut self.client, after.value(), written.value(), host)? != Standing::Serving {
             return Err(ReconcileError::Conflict);
         }
         Ok(StandbyRecorded { volume, host })
@@ -1435,7 +1449,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             EventKind::Ended => {}
             _ => return Err(ReconcileError::Conflict),
         }
-        let after = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        let after = (self.client.replace(&record, *record.value())).map_err(written_back)?;
         let named = match fenced {
             Some(witness) => !deposes(after.value(), witness),
             None => names(after.value(), host),
@@ -1515,7 +1529,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         spare: (VolumeId, Host),
         peers: &[Peer],
     ) -> Result<Displacement, ReconcileError> {
-        let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
+        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        let (record, shard_version) = (*read.value(), read.version());
         shared(&record)?;
         if Target::of(&record) != target {
             return Err(ReconcileError::Stale);
@@ -1524,6 +1539,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let receipt = self.receipt(shard)?.ok_or(ReconcileError::Conflict)?;
+        let receipt_version = receipt.version();
         let receipt = receipt.value();
         let created = receipt.phase == Phase::Created(spare.0);
         if created && receipt.held {
@@ -1566,6 +1582,38 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             spare,
             entries: bound_entries(held),
             looked_up,
+            versions: (shard_version, receipt_version),
+        })
+    }
+
+    /// SHARD-BARRIER: an `Ok` return advances the shard record past the version `witness` holds, so every shard
+    /// write conditioned on that version fails its condition.
+    ///
+    /// # Errors
+    ///
+    /// [`ReconcileError::Conflict`] where the shard record or the receipt moved since `witness`, or the receipt is
+    /// absent, and the store client's errors.
+    pub fn bar(
+        &mut self,
+        _gate: &StandbyGate,
+        witness: &Displacement,
+    ) -> Result<Displacement, ReconcileError> {
+        let (shard_version, receipt_version) = witness.versions;
+        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
+        shared(read.value())?;
+        if read.version() != shard_version {
+            return Err(ReconcileError::Conflict);
+        }
+        let written = self.client.replace(&read, *read.value())?;
+        let receipt = self.unheld(witness.shard, witness.spare.0)?;
+        let receipt = receipt.ok_or(ReconcileError::Conflict)?;
+        if receipt.version() != receipt_version {
+            return Err(ReconcileError::Conflict);
+        }
+        let held = self.client.replace(&receipt, receipt.value().clone())?;
+        Ok(Displacement {
+            versions: (written.version(), held.version()),
+            ..witness.clone()
         })
     }
 
@@ -2488,7 +2536,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         shared(record)?;
+        if read.version() != witness.versions.0 {
+            return Err(ReconcileError::Conflict);
+        }
         let receipt = self.receipt(witness.shard)?;
+        if receipt.as_ref().map(Read::version) != Some(witness.versions.1) {
+            return Err(ReconcileError::Conflict);
+        }
         let attempt = receipt.map(|held| {
             let current = held.value();
             (current.request, current.attempt, current.phase)
@@ -2684,7 +2738,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         activated.shard = shard;
         self.client.replace(&spare, activated)?;
         if let Some(witness) = witness {
-            let mut displaced = active.value().clone();
+            let mut displaced = marked(active.value(), witness).ok_or(ReconcileError::Conflict)?;
             displaced.state = displaced.state.max(VolumeState::Active);
             displaced.shard = shard;
             // The exact-version replace rejects the flip if a binding changes `active` between the read and the
@@ -3341,11 +3395,19 @@ fn standby_serving<S: Store, L: WatermarkLog>(
     host: Host,
 ) -> Result<Standing, StoreError> {
     let tenure = client.read::<ShardRecord>(Key::Shard(shard))?;
-    if tenure.value().reach != Reach::Shared {
+    standing(client, tenure.value(), held, host)
+}
+
+fn standing<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    tenure: &ShardRecord,
+    held: &VolumeRecord,
+    host: Host,
+) -> Result<Standing, StoreError> {
+    if tenure.reach != Reach::Shared {
         return Ok(Standing::SingleReach);
     }
-    let serves =
-        standby_tenure(tenure.value(), held.volume, host) && serving(client, held, tenure.value())?;
+    let serves = standby_tenure(tenure, held.volume, host) && serving(client, held, tenure)?;
     Ok(if serves {
         Standing::Serving
     } else {
@@ -3437,6 +3499,13 @@ pub(super) fn nameable(held: &VolumeRecord, shard: Shard) -> Result<(), Reconcil
     }
 }
 
+fn written_back(error: StoreError) -> ReconcileError {
+    match error {
+        StoreError::Refused(Refusal::Condition) => ReconcileError::Conflict,
+        error => ReconcileError::Store(error),
+    }
+}
+
 fn named(record: &ShardRecord, volume: VolumeId) -> bool {
     record.active == volume || record.spare.is_some_and(|(spare, _)| spare == volume)
 }
@@ -3511,6 +3580,36 @@ fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Opt
     let mut next = moved(held, seq, EventKind::Ended)?;
     let entry = next.events.iter_mut().find(|entry| entry.seq == seq)?;
     entry.instance = Some(entry.instance.or(lookup)?);
+    Some(next)
+}
+
+fn marked(held: &VolumeRecord, witness: &Displacement) -> Option<VolumeRecord> {
+    let mut next = held.clone();
+    let looked_up = |host: Host, seq: u32| {
+        let entry = (witness.looked_up.iter()).find(|entry| (entry.0, entry.1) == (host, seq));
+        entry.map(|entry| entry.2)
+    };
+    let mut ended = Vec::new();
+    for entry in &mut next.events {
+        if !matches!(entry.kind, EventKind::Attach | EventKind::Ended) {
+            continue;
+        }
+        let Some(instance) = entry.instance.or_else(|| looked_up(entry.host, entry.seq)) else {
+            continue;
+        };
+        (entry.kind, entry.instance) = (EventKind::Ended, Some(instance));
+        ended.push((entry.host, entry.seq, entry.era));
+    }
+    for (host, seq, era) in ended {
+        if next.latest(host).is_none_or(|(latest, _)| latest != seq) {
+            continue;
+        }
+        if next.events.len() >= MAX_EVENTS {
+            let shed = next.removable_gone(host).next()?;
+            next.events.remove(shed);
+        }
+        next.push(EventKind::Detach, host, era)?;
+    }
     Some(next)
 }
 

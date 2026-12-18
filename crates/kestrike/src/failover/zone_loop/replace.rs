@@ -188,7 +188,8 @@ use crate::failover::loss::{
     decide,
 };
 use crate::failover::reconcile::{
-    DisplacedListing, Fence, Flip, Listing, ReconcileError, Retired, StandbyGate, unused,
+    DisplacedListing, Displacement, Fence, Flip, Listing, ReconcileError, Retired, StandbyGate,
+    unused,
 };
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -1010,11 +1011,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 instance: entry.instance,
             })
             .collect();
-        let witness = match (self.reconciler).displacement(gate, shard, target, spare, &peers) {
+        let mut witness = match (self.reconciler).displacement(gate, shard, target, spare, &peers) {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
         };
+        if let Some(overdue) = self.fence_owes(tick, shard) {
+            witness = match self.bar(gate, &witness, overdue, budget) {
+                Ok(barred) => barred,
+                Err(verdict) => return (verdict, None),
+            };
+        }
         let (first, second, timing) = match self.fence(tick, &witness, effects) {
             Fenced::Stop(verdict) => return (verdict, None),
             Fenced::Settled {
@@ -1023,6 +1030,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 timing,
             } => (first, second, timing),
             Fenced::Listed { due, overdue } => {
+                if due.iter().any(|instance| witness.bound(instance.as_str()).is_some()) {
+                    witness = match self.bar(gate, &witness, overdue, budget) {
+                        Ok(barred) => barred,
+                        Err(verdict) => {
+                            self.fence_waited(tick, shard);
+                            return (verdict, None);
+                        }
+                    };
+                }
                 let (mut replied, mut spent) = (None, false);
                 for instance in due {
                     let Some(bound) = witness.bound(instance.as_str()) else {
@@ -1083,6 +1099,29 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (Verdict::Advance, Some(Replaced::Flipped))
             }
             Err(error) => (self.failed(error), Some(Replaced::Flipped)),
+        }
+    }
+
+    fn bar(
+        &mut self,
+        gate: &StandbyGate,
+        witness: &Displacement,
+        overdue: bool,
+        budget: &mut Budget,
+    ) -> Result<Displacement, Verdict> {
+        let stopped = |verdict| match overdue {
+            true => Verdict::Alarm(Reason::Fence),
+            false => verdict,
+        };
+        if !budget.spend_write() {
+            return Err(stopped(Verdict::Wait(Reason::Budget)));
+        }
+        match self.reconciler.bar(gate, witness) {
+            Ok(barred) => {
+                self.fence_barred(&barred);
+                Ok(barred)
+            }
+            Err(error) => Err(stopped(self.failed(error))),
         }
     }
 
