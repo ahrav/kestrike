@@ -66,6 +66,89 @@ thread_local! {
     static REUSE: RefCell<Reuse> = RefCell::new(Reuse::default());
     /// `READS` holds `(rate, recency reading, miniature readings)` for each pair of the last run on this thread.
     static READS: RefCell<Vec<Pair>> = const { RefCell::new(Vec::new()) };
+    /// `MEMORY` sets the memory tier's capacity in units. At 0, the replay classifies every hit as a device hit.
+    static MEMORY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// `COMPOSED` selects the record source for `replay_shape`: `true` selects `record: None`; `false` selects the record parsed from `ST1`.
+    static COMPOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `SERVED` holds the `Served` counts of the last replay on this thread.
+    static SERVED: std::cell::Cell<Served> = const { std::cell::Cell::new(Served::new()) };
+}
+
+/// `Served` classifies a replay hit by whether the memory tier holds the requested key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Served {
+    memory_hits: u64,
+    device_hits: u64,
+    read_commands: u64,
+    read_bytes: u64,
+    spared_commands: u64,
+}
+
+impl Served {
+    const fn new() -> Self {
+        Self {
+            memory_hits: 0,
+            device_hits: 0,
+            read_commands: 0,
+            read_bytes: 0,
+            spared_commands: 0,
+        }
+    }
+}
+
+/// A set of keys bounded in units. `order` maps each held key's stamp to the key, so its first entry is the key asked for longest ago.
+struct Memory {
+    limit: u64,
+    used: u64,
+    stamp: u64,
+    held: HashMap<u64, (u64, u64)>,
+    order: std::collections::BTreeMap<u64, u64>,
+}
+
+impl Memory {
+    fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            used: 0,
+            stamp: 0,
+            held: HashMap::new(),
+            order: std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn asked(&mut self, key: u64) -> bool {
+        let Some(entry) = self.held.get_mut(&key) else {
+            return false;
+        };
+        self.order.remove(&entry.1);
+        self.stamp += 1;
+        entry.1 = self.stamp;
+        self.order.insert(self.stamp, key);
+        true
+    }
+
+    fn enter(&mut self, key: u64, units: u64) {
+        if units > self.limit {
+            return;
+        }
+        self.forget(key);
+        self.stamp += 1;
+        self.held.insert(key, (units, self.stamp));
+        self.order.insert(self.stamp, key);
+        self.used += units;
+        while self.used > self.limit {
+            let (_, oldest) = self.order.pop_first().expect("a held key");
+            let (units, _) = self.held.remove(&oldest).expect("the oldest key's entry");
+            self.used -= units;
+        }
+    }
+
+    fn forget(&mut self, key: u64) {
+        if let Some((units, stamp)) = self.held.remove(&key) {
+            self.order.remove(&stamp);
+            self.used -= units;
+        }
+    }
 }
 
 fn offer(sketches: &mut [Fed], batch: &mut Vec<(u64, u64)>) {
@@ -2106,7 +2189,8 @@ fn replay_shape(bytes: u64, cap: u64) -> (Vec<Class>, Shape) {
         keys: bytes / unit / 2 + 256,
         classes: set.clone(),
         concurrency: 8,
-        record: Some(Record::parse(ST1.as_bytes()).expect("a shape record")),
+        record: (!COMPOSED.with(std::cell::Cell::get))
+            .then(|| Record::parse(ST1.as_bytes()).expect("a shape record")),
         cpus: None,
     };
     (set, shape)
@@ -2244,12 +2328,18 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     let mut second = (replay.admit.1 > 0.0 && replay.late)
         .then(|| Listed::new((fit as f64 * replay.admit.1) as usize));
     let mut log = (replay.log.0 > 0).then(|| DeviceLog::new(replay.log.0, replay.log.1));
+    let mut memory = Some(MEMORY.with(std::cell::Cell::get))
+        .filter(|&limit| limit > 0)
+        .map(Memory::new);
+    let mut served = Served::default();
     println!(
-        "RS {name} pool payload_bytes={payload} slots={} prefix_units={} fit_keys={fit} queue_bytes={} list_keys={}",
+        "RS {name} pool payload_bytes={payload} slots={} prefix_units={} fit_keys={fit} queue_bytes={} list_keys={} memory_units={} composed={}",
         shape.keys + 1,
         { layout.units },
         payload / 1000 * replay.admit.0,
         (fit as f64 * replay.admit.1) as usize,
+        MEMORY.with(std::cell::Cell::get),
+        COMPOSED.with(std::cell::Cell::get),
     );
     let classes: HashMap<u64, u16> = requests.iter().copied().collect();
     let mut versions = HashMap::new();
@@ -2306,6 +2396,22 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                 Outcome::Hit => {
                     tally.hits += 1;
                     tally.hit_units += units;
+                    let commands = run.reads.len() as u64;
+                    if memory.as_mut().is_some_and(|memory| memory.asked(key)) {
+                        served.memory_hits += 1;
+                        served.spared_commands += commands;
+                    } else {
+                        served.device_hits += 1;
+                        served.read_commands += commands;
+                        served.read_bytes += run
+                            .reads
+                            .iter()
+                            .map(|&(start, end)| end - start)
+                            .sum::<u64>();
+                        if let Some(memory) = memory.as_mut() {
+                            memory.enter(key, units);
+                        }
+                    }
                     if let Some(log) = log.as_mut() {
                         log.hit(key);
                     }
@@ -2422,6 +2528,9 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                     tally.fills += 1;
                     tally.fill_units += units;
                     tally.large.0 += u64::from(units > 32);
+                    if let Some(memory) = memory.as_mut() {
+                        memory.enter(key, units);
+                    }
                     if let Some(log) = log.as_mut() {
                         log.wrote(key);
                     }
@@ -2508,8 +2617,31 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                 free_units(storage),
                 u8::from(open),
             );
+            println!(
+                "RS {name} served at={} memory_hits={} device_hits={} read_commands={} read_bytes={} spared_commands={} memory_keys={} memory_units={} payload_writes={}",
+                at + 1,
+                served.memory_hits,
+                served.device_hits,
+                served.read_commands,
+                served.read_bytes,
+                served.spared_commands,
+                memory.as_ref().map_or(0, |memory| memory.held.len()),
+                memory.as_ref().map_or(0, |memory| memory.used),
+                run.window.payload_writes,
+            );
         }
     }
+    println!(
+        "RS {name} served at=end memory_hits={} device_hits={} read_commands={} read_bytes={} spared_commands={} memory_keys={} memory_units={}",
+        served.memory_hits,
+        served.device_hits,
+        served.read_commands,
+        served.read_bytes,
+        served.spared_commands,
+        memory.as_ref().map_or(0, |memory| memory.held.len()),
+        memory.as_ref().map_or(0, |memory| memory.used),
+    );
+    SERVED.with(|last| last.set(served));
     tallies[1].written = run.published - base;
     tallies[1].writes = run.window.written();
     tallies[1].evicted = run.print(name, payload).left.1;
@@ -2567,6 +2699,9 @@ fn outside_probe_replays_a_recorded_stream() {
         return;
     }
     let rates = setting("OUTSIDE_RS_REUSE", String::new());
+    let tier: u64 = setting("OUTSIDE_RS_TIER", 0);
+    MEMORY.with(|memory| memory.set((tier << 20) / IO_UNIT as u64));
+    COMPOSED.with(|composed| composed.set(setting("OUTSIDE_RS_CELL", false)));
     replayed(&Replay {
         path: path.into(),
         skip: setting("OUTSIDE_RS_SKIP", 0),
@@ -3152,5 +3287,122 @@ fn outside_probe_a_list_that_hears_the_open_pools_misses_fills_a_returning_key_a
         heard_later.hits + heard_later.fills + heard_later.unfilled,
         half,
         "{heard_later:?}"
+    );
+}
+
+fn plain(mib: u64) -> Replay {
+    Replay {
+        path: std::path::PathBuf::new(),
+        skip: 0,
+        requests: 0,
+        mib,
+        order: (0, 20),
+        admit: (0, 0.0),
+        rates: Vec::new(),
+        salts: 1,
+        waits: 8,
+        cap: 1,
+        fit: (0, false, 0),
+        trace: 0,
+        late: false,
+        log: (0, 0),
+        from: 0,
+        open: false,
+        heard: false,
+        every: 0,
+    }
+}
+
+/// Runs `requests` on a pool of `mib` MiB with a memory tier of `memory` units, under the cell's composition when `composed` is set, and returns the halves' tallies with the `Served` counts.
+fn served(mib: u64, memory: u64, composed: bool, requests: &[(u64, u16)]) -> ([Tally; 2], Served) {
+    let mut first: HashMap<u64, u64> = HashMap::new();
+    for &(key, class) in requests {
+        first.entry(key).or_insert(u64::from(class) + 1);
+    }
+    let law = Law {
+        keys: first.len() as u64,
+        key_units: first.values().sum(),
+        ..Law::default()
+    };
+    MEMORY.with(|limit| limit.set(memory));
+    COMPOSED.with(|setting| setting.set(composed));
+    let tallies = stored("served", &plain(mib), requests, &law);
+    MEMORY.with(|limit| limit.set(0));
+    COMPOSED.with(|setting| setting.set(false));
+    (tallies, SERVED.with(std::cell::Cell::get))
+}
+
+/// For each class of one extent, on an empty pool, a fill writes and a hit reads one command for each buffer its units span: 16,384-byte buffers under the cell's composition and 262,144-byte buffers under the shape record. The bytes a hit reads end inside the last unit its class charges.
+#[test]
+fn outside_probe_a_hit_reads_and_a_fill_writes_a_command_for_each_buffer_its_units_span() {
+    let unit = IO_UNIT as u64;
+    for (composed, buffer) in [(true, 16_384u64), (false, 262_144)] {
+        for units in 1..=extent_units(EXTENT_PAYLOAD) {
+            let class = u16::try_from(units - 1).expect("a class index");
+            let ([first, later], served) = served(64, 0, composed, &[(units, class); 2]);
+            let commands = (units * unit).div_ceil(buffer);
+            println!(
+                "RC composed={composed} units={units} write_commands={} read_commands={} read_bytes={}",
+                first.writes.0 + later.writes.0,
+                served.read_commands,
+                served.read_bytes,
+            );
+            assert_eq!((first.fills, later.hits), (1, 1), "{first:?} {later:?}");
+            assert_eq!(first.writes.0 + later.writes.0, commands, "{units} units");
+            assert_eq!(
+                (served.device_hits, served.read_commands, served.memory_hits),
+                (1, commands, 0),
+                "{units} units: {served:?}"
+            );
+            assert!(
+                served.read_bytes > (units - 1) * unit && served.read_bytes <= units * unit,
+                "{units} units: {served:?}"
+            );
+        }
+    }
+}
+
+/// Three keys of one unit asked for in the order 1, 2, 1, 3, 2, 1 on a pool that holds them all: three fills and three hits with and without a memory tier. A tier of two units holds key 1 at its second request, has dropped key 2 for key 3 at key 2's second request and key 1 at its third, so one hit is a memory hit and two are device hits of one read command each. With no tier the three hits are device hits.
+#[test]
+fn outside_probe_a_memory_tier_takes_the_hits_of_the_keys_asked_for_last_and_leaves_the_storage_as_it_was()
+ {
+    let requests = [(1, 0), (2, 0), (1, 0), (3, 0), (2, 0), (1, 0)];
+    let (bare, none) = served(64, 0, false, &requests);
+    let (tiered, some) = served(64, 2, false, &requests);
+    assert_eq!(bare, tiered);
+    assert_eq!(bare[0].fills + bare[1].fills, 3, "{bare:?}");
+    assert_eq!(bare[0].hits + bare[1].hits, 3, "{bare:?}");
+    assert_eq!(
+        none,
+        Served {
+            device_hits: 3,
+            read_commands: 3,
+            read_bytes: 3 * IO_UNIT as u64,
+            ..Served::default()
+        }
+    );
+    assert_eq!(
+        some,
+        Served {
+            memory_hits: 1,
+            device_hits: 2,
+            read_commands: 2,
+            read_bytes: 2 * IO_UNIT as u64,
+            spared_commands: 1,
+        }
+    );
+}
+
+/// Fills populate the memory tier, so an immediate repeat hits memory.
+#[test]
+fn outside_probe_a_fill_enters_the_memory_tier() {
+    let (_, filled) = served(64, 2, false, &[(1, 0), (1, 0)]);
+    assert_eq!(
+        filled,
+        Served {
+            memory_hits: 1,
+            spared_commands: 1,
+            ..Served::default()
+        }
     );
 }
