@@ -405,8 +405,8 @@ mod linux {
     /// returns the kernel's answer: an error where the kernel took no signal for the child.
     pub(super) fn send(child: &Child, signal: i32) -> io::Result<()> {
         let pid = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
-        // SAFETY: `pid` is the id of a child that this process started and has not waited for, so the id names
-        // that child until the wait; `kill` reads its two arguments by value.
+        // SAFETY: `pid` is the id of a child that this process started and whose end no wait has
+        // read, so the id names that child at the call; `kill` reads its two arguments by value.
         match unsafe { libc::kill(pid, signal) } {
             0 => Ok(()),
             _ => Err(io::Error::last_os_error()),

@@ -219,7 +219,8 @@ pub(super) fn appended_within(
         | libc::O_CLOEXEC
         | libc::O_LARGEFILE;
     // SAFETY: `directory` keeps its descriptor open for the call, `number` is a NUL-terminated
-    // string that outlives it, and `openat` reads both by value.
+    // string that outlives it, and `openat` reads both by value; the flags hold neither `O_CREAT`
+    // nor `O_TMPFILE`, so the call takes no mode.
     let opened = unsafe { libc::openat(directory.as_raw_fd(), number.as_ptr(), flags) };
     if opened < 0 {
         return Err(io::Error::last_os_error());
