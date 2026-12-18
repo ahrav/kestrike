@@ -1966,9 +1966,59 @@ fn a_capture_arm_withheld_as_share_beside_a_pass_ended_that_is_not_null_is_refus
     assert_eq!(shared(&|_| {}), share_withheld(), "the published record");
 }
 
-/// When a capture span ends in a cut, `capture.cut_span` records its phase and sampled row counts.
+/// When a capture span ends in a cut, `capture.cut_span` records its phase, its sampled row counts and the count of its hits that reported from the draining state.
 fn cut_span() -> Value {
-    json!({"completed": 2, "failed": 0, "hits": 1, "phase": "steady", "refused": 1})
+    json!({"completed": 2, "failed": 0, "hits": 1, "hits_from_draining": 0, "phase": "steady", "refused": 1})
+}
+
+/// At every exit, a `capture.cut_span` that is not null states `hits_from_draining` as an unsigned whole number, or the record is refused with no `RESULT` line. A record whose capture arm is withheld with the word `cut` beside such a span reads `judged:lines` at exit 0 and `judged:cut` at exit 1 where the span states the count, 0 or more, and is refused at both exits where the span lacks the member or states it as a text, a negative number or a fraction.
+#[test]
+fn a_cut_span_that_states_no_count_of_its_hits_from_draining_is_refused_at_every_exit() {
+    let dir = holding();
+    let state = dir.path();
+    let read = |exit: u64, span: Value| {
+        changed(state, &|record| {
+            record["exit"] = exit.into();
+            let relayed = record["arms"]["none"]["targets"].as_array().unwrap().len();
+            record["measures"] = relayed.into();
+            record["arms"]["capture"] = arm_stated(Some("cut"), &[], Some(&OWED_CAPTURE));
+            record["capture"]["cut"] = "clock".into();
+            record["capture"]["cut_span"] = span.clone();
+        })
+    };
+    let with = |count: Value| {
+        let mut span = cut_span();
+        span["hits_from_draining"] = count;
+        span
+    };
+    let mut lacking = cut_span();
+    lacking
+        .as_object_mut()
+        .unwrap()
+        .remove("hits_from_draining");
+    for (exit, reason) in [(0, "judged:lines"), (1, "judged:cut")] {
+        let stands = (0, Some((json!(false), json!(reason))));
+        assert_eq!(
+            read(exit, cut_span()),
+            stands,
+            "a count of 0 at exit {exit}"
+        );
+        assert_eq!(read(exit, with(json!(3))), stands, "a count at exit {exit}");
+        assert_eq!(
+            read(exit, Value::Null),
+            stands,
+            "no cut span at exit {exit}"
+        );
+        for (span, row) in [
+            (lacking.clone(), "no member"),
+            (with(json!("1")), "a text"),
+            (with(json!(-1)), "a negative number"),
+            (with(json!(1.5)), "a fraction"),
+            (with(Value::Null), "null"),
+        ] {
+            assert_eq!(read(exit, span), (1, None), "{row} at exit {exit}");
+        }
+    }
 }
 
 /// For an exit-0 record with `arms.capture.printed` set to `true`, the checker requires an explicit `null` in `capture.cut_span` to report `ok`.

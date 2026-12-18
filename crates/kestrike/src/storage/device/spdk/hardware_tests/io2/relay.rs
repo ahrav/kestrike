@@ -296,7 +296,7 @@ impl Phased {
 
 /// The capture arm's member of `RECORD`: the digest of its samples file, its open, each span's length with the microseconds the pass stood in flight and released, the rows the span sampled as `completed` with the gets among them answered with a hit, refused and failed as `hits`, `refused` and `failed`, and `cpu_us`, the serving thread's processor microseconds between the two reads that bracket the span's timed loop (the doc of the span's `cpu_us` names them), the pass's units and pace and the microseconds of the poll that encoded its cut, the working values, and what kept its lines back: the tenure's or the pass's cut, or the judge's refusal. `rate` is the workload's open-loop rate.
 ///
-/// `cut_span` records an interrupted capture span's phase and sampled row count at the cut.
+/// `cut_span` states the capture span that did not close ([`CutSpan`](super::tenure::CutSpan)): its phase, the four counts of the rows it sampled up to there, and `hits_from_draining`, the count of its hits that reported from the draining state, read behind the span's timed loop whatever ended it. It is null where each capture span that opened also closed.
 ///
 /// `pass.ended` records the pass's clipped early-end cause independently of `cut`. Proof completion or an owner cut alone leaves `pass.ended` null.
 pub(crate) fn record(
@@ -317,9 +317,12 @@ pub(crate) fn record(
             counted(stated, span.rows)
         })
         .collect();
-    let cut_span = captured.cut_span.map(|(phase, rows)| {
-        let stated = json!({ "phase": phase });
-        counted(stated, rows)
+    let cut_span = captured.cut_span.map(|span| {
+        let stated = json!({
+            "phase": span.phase,
+            "hits_from_draining": span.drained_hits,
+        });
+        counted(stated, span.rows)
     });
     json!({
         "samples_sha256": samples_sha256,

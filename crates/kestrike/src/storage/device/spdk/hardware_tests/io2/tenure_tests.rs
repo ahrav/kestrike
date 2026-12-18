@@ -20,8 +20,9 @@ use super::super::cell::tape::Tape;
 use super::cell_form;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
-    Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, UNHELD,
-    admitted_pinned_by, captured, held_form, held_form_with, held_path, identity, thread_cpu_us,
+    Arm, Captured, Counted, CutSpan, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH,
+    UNHELD, admitted_pinned_by, captured, held_form, held_form_with, held_path, identity, looped,
+    thread_cpu_us,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::register::INTERPOSE_BEFORE_CUTOFF;
@@ -1030,7 +1031,11 @@ fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_t
         (steady.word.as_str(), steady.begin_us),
         ("steady", opened_us)
     );
-    let no_row = Some(("steady", Counted::default()));
+    let no_row = Some(CutSpan {
+        phase: "steady",
+        rows: Counted::default(),
+        drained_hits: 0,
+    });
     assert_eq!(
         ran.cut_span, no_row,
         "the span that opened and did not close"
@@ -2459,7 +2464,12 @@ fn a_cut_capture_span_keeps_its_phase_and_its_refused_get_beside_the_closed_span
         refused: 1,
         ..Counted::default()
     };
-    assert_eq!(ran.cut_span, Some(("steady", counted)));
+    let cut_span = CutSpan {
+        phase: "steady",
+        rows: counted,
+        drained_hits: 0,
+    };
+    assert_eq!(ran.cut_span, Some(cut_span), "no hit from draining");
     assert!(ran.spans.is_empty() && !ran.stands() && !ran.samples.whole());
     let text = ran.samples.text();
     let cut_steady = &phases(text)[1];
@@ -2489,13 +2499,57 @@ fn a_capture_span_whose_closing_line_the_samples_refuse_keeps_its_count() {
     assert_eq!(cut, Some(passed.as_str()));
     let rows = whole.spans[0].rows;
     assert!(rows.completed > 0, "premise: a steady of some rows");
-    assert_eq!(ran.cut_span, Some(("steady", rows)));
+    let cut_span = CutSpan {
+        phase: "steady",
+        rows,
+        drained_hits: 0,
+    };
+    assert_eq!(ran.cut_span, Some(cut_span));
     assert!(ran.spans.is_empty() && !ran.samples.whole());
     assert_eq!(
         ran.samples.text(),
         &text[..rows_end],
         "the rows are written"
     );
+}
+
+/// What a span's timed loop left states the span's hits that reported from the draining state whatever ended the loop. The count is read once on each road: a loop that another cause cut, the clock here, keeps that cut and states the count beside the rows it sampled; a loop that ran to its end with such a hit is cut with the count's own words and states it; and a loop with no such hit states 0 on both roads and returns the span's end with its rows. No simulated rig of this module's cases delivers a hit from the draining state, so the case holds the count at the function that reads it behind the loop.
+#[test]
+fn a_span_s_hits_from_the_draining_state_are_stated_whatever_ended_its_timed_loop() {
+    let rows = Counted {
+        completed: 3,
+        hits: 2,
+        refused: 1,
+        ..Counted::default()
+    };
+    let open = |drained_hits| CutSpan {
+        phase: "saturation",
+        rows,
+        drained_hits,
+    };
+    let reads = Cell::new(0);
+    let drained = |hits: u64| {
+        let reads = &reads;
+        move || {
+            reads.set(reads.get() + 1);
+            hits
+        }
+    };
+    let clock = || Err(Cut::new("clock"));
+    let what = |ended: Result<(u64, Counted), Cut>| ended.map_err(|cut| cut.what);
+
+    let (span, ended) = looped("saturation", clock(), rows, drained(2));
+    assert_eq!(span, open(2), "a hit from draining ahead of another cut");
+    assert_eq!(what(ended), Err("clock".to_owned()), "the first cause");
+    let (span, ended) = looped("saturation", clock(), rows, drained(0));
+    assert_eq!((span, what(ended)), (open(0), Err("clock".to_owned())));
+
+    let (span, ended) = looped("saturation", Ok(77), rows, drained(1));
+    let reported = "saturation: 1 of its hits reported from the draining state";
+    assert_eq!((span, what(ended)), (open(1), Err(reported.to_owned())));
+    let (span, ended) = looped("saturation", Ok(77), rows, drained(0));
+    assert_eq!((span, what(ended)), (open(0), Ok((77, rows))));
+    assert_eq!(reads.get(), 4, "one read of the count on each road");
 }
 
 /// A span whose reader the storage refuses is cut as `reader`: a capture span leaves its phase in `cut_span` with a count of zero rows, beside the spans that closed before it, and the load leaves `cut_span` as `None`. The storage's seam closes admission inside the thread's next registration, so each row refuses one span's reader.
@@ -2508,7 +2562,13 @@ fn a_capture_span_that_cannot_make_its_reader_keeps_its_phase_with_no_row_and_th
         let close: fn(&AtomicBool) = |closed| closed.store(true, Ordering::SeqCst);
         INTERPOSE_BEFORE_CUTOFF.set(Some(close));
     };
-    let no_row = |phase| Some((phase, Counted::default()));
+    let no_row = |phase| {
+        Some(CutSpan {
+            phase,
+            rows: Counted::default(),
+            drained_hits: 0,
+        })
+    };
     let rows = [
         (0, "load", None, &[][..]),
         (plain[0].begin_us, "steady", no_row("steady"), &[][..]),

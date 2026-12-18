@@ -15,7 +15,7 @@ use super::relay::{
     amended, capture_withheld, copies, copy_of, line_value, none_withheld, owed_of, record,
     renamed,
 };
-use super::tenure::{Captured, Counted, SHARE_PERCENT, Spanned};
+use super::tenure::{Captured, Counted, CutSpan, SHARE_PERCENT, Spanned};
 
 const TARGETS: &str = r#"{
  "kind": "io2",
@@ -993,7 +993,7 @@ fn a_refill_line_whose_figure_lies_past_64_bits_reads_as_unknown_under_seen() {
     );
 }
 
-/// `capture.spans` contains closed spans. When a cut interrupts a span, `capture.cut_span` records its phase and its `completed`, `hits`, `refused` and `failed` counts through the cut, and the capture arm withholds its lines with the word `cut`. When both spans close, `capture.cut_span` is null.
+/// `capture.spans` contains closed spans. When a cut interrupts a span, `capture.cut_span` records its phase, its `completed`, `hits`, `refused` and `failed` counts through the cut and, as `hits_from_draining`, the count of its hits that reported from the draining state, and the capture arm withholds its lines with the word `cut`: a span that the clock cut states the count of such a hit, and one with no such hit states 0. When both spans close, `capture.cut_span` is null.
 #[test]
 fn a_cut_capture_span_stands_in_the_record_with_its_phase_and_its_counts() {
     let run = |tenure: &Captured| {
@@ -1016,12 +1016,28 @@ fn a_cut_capture_span_stands_in_the_record_with_its_phase_and_its_counts() {
         failed: 1,
         ..Counted::default()
     };
-    cut.cut_span = Some(("saturation", rows));
+    cut.cut_span = Some(CutSpan {
+        phase: "saturation",
+        rows,
+        drained_hits: 2,
+    });
     let record = run(&cut);
     let capture = &record["capture"];
     assert_eq!(
         capture["cut_span"],
-        json!({"phase": "saturation", "completed": 9, "hits": 5, "refused": 3, "failed": 1})
+        json!({"phase": "saturation", "completed": 9, "hits": 5, "refused": 3, "failed": 1, "hits_from_draining": 2})
+    );
+    let undrained = Captured {
+        cut_span: cut.cut_span.map(|span| CutSpan {
+            drained_hits: 0,
+            ..span
+        }),
+        ..spanned(Some("clock"), 0)
+    };
+    assert_eq!(
+        run(&undrained)["capture"]["cut_span"]["hits_from_draining"],
+        0,
+        "a cut span with no hit from draining"
     );
     let closed: Vec<&Value> = (capture["spans"].as_array().unwrap().iter())
         .map(|span| &span["phase"])
