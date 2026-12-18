@@ -153,8 +153,11 @@ const KEPT: [&str; 2] = ["PATH", "HOME"];
 const WITHIN: Duration = Duration::from_secs(1800);
 
 /// `STARTS` caps the starts one case runs at one time, where the host has that many processors.
-/// The five replays of a word and the control that alters a verdict each run in a process of their
-/// own, so the cases of this module together run at most six times as many.
+/// Nine cases of this module run in a process of their own ([`apart`]): the five replays of a word and
+/// the replay of the departed rows start up to `STARTS` rows at one time, and the three cases of one
+/// row start one. The case of the shards' listings starts the judge in the test's own process, one
+/// start at a time. The cases of this module together therefore run at most six times `STARTS` and
+/// four more starts of the judge at one time, 46.
 const STARTS: usize = 7;
 
 /// `APART` marks a process that [`apart`] started to run one case of this module.
