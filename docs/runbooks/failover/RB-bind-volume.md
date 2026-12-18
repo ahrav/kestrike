@@ -601,7 +601,7 @@ What the read does not see:
   check and the read; it lists the directory's and the entry's own lines otherwise, and for a `dir` that is no
   absolute path. A read of the file that fails or passes 10 seconds prints its `record: unread:` line, keeps
   no text and shows no device's state:
-  `dir={bind_state_dir}; rec=$dir/mappings; r=; ok=y; d=$dir; case $d in /*) ;; *) ok=; d= ;; esac; while [ -n "$d" ]; do [ -n "$(find "$d" -maxdepth 0 -type d -user 0 ! -perm /022 2>/dev/null)" ] || ok=; [ "$d" = / ] && d= || { d=${d%/*}; d=${d:-/}; }; done; if [ -n "$ok" ] && [ -n "$(find "$rec" -maxdepth 0 -type f -user 0 ! -perm /022 -size -3276767c 2>/dev/null)" ]; then if r=$(LC_ALL=C timeout 10 head -c 3276766 "$rec" 2>&1); then printf '%s\n' "$r"; else printf 'record: unread: %s\n' "$r"; r=; fi; else r=; LC_ALL=C ls -lnd "$dir" "$rec" 2>&1; fi`.
+  `dir={bind_state_dir}; rec=$dir/mappings; r=; ok=y; d=$dir; case $d in /*) ;; *) ok=; d= ;; esac; while [ -n "$d" ]; do [ -n "$(find "$d" -maxdepth 0 -type d -user 0 ! -perm /022 2>/dev/null)" ] || ok=; [ "$d" = / ] && d= || { d=${d%/*}; d=${d:-/}; }; done; if [ -n "$ok" ] && [ -n "$(find "$rec" -maxdepth 0 -type f -user 0 ! -perm /022 -size -3276767c 2>/dev/null)" ]; then if r=$(LC_ALL=C timeout 10 head -c 3276766 -- "$rec"); then printf '%s\n' "$r"; else printf 'record: unread: status %s\n' "$?"; r=; fi; else r=; LC_ALL=C ls -lnd -- "$dir" "$rec" 2>&1; fi`.
   Where `ls` prints `No such file or directory` for the record, the path held no record at that read, and the
   read shows no device's state: a bind refused behind its count removes its record, and a block size it set
   can stand behind such a refusal (What the code does). Where `ls` prints the entry's line, the entry, its
