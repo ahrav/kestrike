@@ -40,18 +40,22 @@
 //! entries: the lost entry is resident again on the payload unit its checkpoint row names, which holds the fill's
 //! record. The GET of its key ends with no byte handed out, and the entry keeps its unit: ahead of the GET and
 //! behind it the entry's slot names the unit and D's allocator holds it, absent from the allocator's free set. The
-//! client's outcome is `Missing` or `Failed(IntegrityError)`: the owner answers a first header that names another
-//! key `Missing`, as a lookup's fingerprint false positive, and any other failing header check `IntegrityError`,
-//! and the client reads the wire statuses `Missing` and `Expired` of a GET that handed out no byte as the one
-//! outcome `Missing`. Every object of this harness has one size, so the fill's header passes the checks ahead of
-//! its key. In the control the same GET returns the entry's exact bytes.
+//! arms differ at D in what its load reports of C's suffix. In `Unwritten`, as in the control, the suffix's first
+//! block is a hole that ends its unflushed tail, which the report counts, and the load raises no certified end. In
+//! `Removed` the report counts no tail and the load raises one certified end, C's suffix through the block of the
+//! removal: the blocks below a certified end are those the load read whole and replayed. The client's outcome is
+//! `Missing` or `Failed(IntegrityError)`: the owner answers a first header that names another key `Missing`, as a
+//! lookup's fingerprint false positive, and any other failing header check `IntegrityError`, and the client reads
+//! the wire statuses `Missing` and `Expired` of a GET that handed out no byte as the one outcome `Missing`. Every
+//! object of this harness has one size, so the fill's header passes the checks ahead of its key. In the control the
+//! same GET returns the entry's exact bytes.
 //!
-//! The case's assertions are each load's own report, the two resident sets, D's allocator's hold of the lost
-//! entry's payload unit, the record on that unit and the blocks of C's suffix on the media, and the client's
-//! outcome; the history oracle's verdict on the history lies outside them. The fault is the history's own, armed
-//! by [`attached_under_a_corrupt_read`] outside the world's list of lies ([`World::lies`]), which holds a lie for a
-//! history's last successor alone, and the history holds no damage row for it: here a second successor follows the
-//! one whose read is faulted.
+//! The case's assertions are each load's own report, the certified ends D's load raises, the two resident sets,
+//! D's allocator's hold of the lost entry's payload unit, the record on that unit and the blocks of C's suffix on
+//! the media, and the client's outcome; the history oracle's verdict on the history lies outside them. The fault is
+//! the history's own, armed by [`attached_under_a_corrupt_read`] outside the world's list of lies
+//! ([`World::lies`]), which holds a lie for a history's last successor alone, and the history holds no damage row
+//! for it: here a second successor follows the one whose read is faulted.
 
 use super::*;
 use crate::storage::checkpoint::UnitDamage;
@@ -242,9 +246,11 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 /// the unit; when the media behind C's end hold other whole blocks of C's suffix than the arm's, none or, in
 /// `Removed`, the fill's insert on that unit and the filled entry's removal for an invalidation, each in a block
 /// of its own; when D's load ends other than open with no failed and no unread unit, no damage named and 50
-/// entries installed; and when D holds the asked object elsewhere than on the payload unit its checkpoint row
-/// names, or D's allocator lists that unit free, ahead of the GET or behind it. Every object of this harness holds
-/// one payload unit, so the unit is the entry's whole extent.
+/// entries installed; when D's report of C's suffix holds other counts than the arm's, one unflushed tail in every
+/// arm but `Removed` and nothing else, or D's load raises other certified ends than the arm's, in `Removed` C's
+/// suffix through the block of the removal and in the other arms none; and when D holds the asked object elsewhere
+/// than on the payload unit its checkpoint row names, or D's allocator lists that unit free, ahead of the GET or
+/// behind it. Every object of this harness holds one payload unit, so the unit is the entry's whole extent.
 fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     let mut world = World::new(50, false);
     let asked = first_successor(&mut world, arm);
@@ -270,12 +276,15 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
         unit.windows(payload.len()).any(|bytes| bytes == payload),
         "{arm:?}: unit {held}, object {asked}'s payload unit, holds object {written}'s bytes"
     );
-    let whole: Vec<Vec<SuffixRecord>> = (suffix.start..suffix.end)
-        .filter_map(|lsn| whole_block_records(&world.unit(block_unit(lsn)), suffix.session, lsn))
+    let whole: Vec<(u64, Vec<SuffixRecord>)> = (suffix.start..suffix.end)
+        .filter_map(|lsn| {
+            let block = world.unit(block_unit(lsn));
+            Some((lsn, whole_block_records(&block, suffix.session, lsn)?))
+        })
         .collect();
     let blocks = match (arm, &whole[..]) {
         (Arm::Unwritten | Arm::NoFill(_), []) => true,
-        (Arm::Removed, [insert, removal]) => matches!(
+        (Arm::Removed, [(_, insert), (_, removal)]) => matches!(
             &insert[..],
             [SuffixRecord::Insert(entry)] if entry.key == object_key(FILLED)
                 && payload_unit(entry) == held
@@ -286,8 +295,13 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     assert!(
         blocks,
         "{arm:?}: the whole blocks of C's suffix on the media are the arm's, none or in `Removed` the fill's \
-         insert on unit {held} and its removal: {whole:?}"
+         insert on unit {held} and its removal, each with its LSN: {whole:?}"
     );
+    // A load certifies a suffix through the blocks it read whole and replayed: here to the LSN past the removal.
+    let certified: Vec<(u64, u64)> = match (arm, whole.last()) {
+        (Arm::Removed, Some(&(removal, _))) => vec![(suffix.session, removal + 1)],
+        _ => Vec::new(),
+    };
     world.designate_fresh();
     let (outcome, bytes) = serve_taken(&mut world, d_host(), |_, serving, load| {
         let report = serving.owner.recovery_report().warm;
@@ -300,6 +314,26 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
             load == MetadataOutcome::Open && loss == (0, 0, None) && report.installed == 50,
             "{arm:?}: D's load opens, reports no failed and no unread unit, names no damage and installs the 50 \
              entries: {load:?}, {report:?}"
+        );
+        let replay = (
+            (report.suffix_damage, report.suffix_tails),
+            (report.suffix_dropped, report.suffix_unread),
+            (report.suffix_missed, report.suffix_overlong),
+            report.slot_superseded,
+        );
+        let tails = u32::from(arm != Arm::Removed);
+        assert_eq!(
+            replay,
+            ((0, tails), (0, 0), (0, 0), 0),
+            "{arm:?}: D's report of C's suffix counts one unflushed tail in every arm but `Removed`, and no \
+             damage, no dropped insert, no unread or missed block, no overlong suffix and no superseded entry: \
+             {report:?}"
+        );
+        assert_eq!(
+            serving.owner.certified().unwrap_or_default(),
+            certified,
+            "{arm:?}: D's load raises the arm's certified ends, in `Removed` C's suffix through the block of the \
+             removal and in the other arms none"
         );
         let resident = Some(u64::from(held));
         // The allocator counts units from the pool's first, behind the volume's metadata prefix.
