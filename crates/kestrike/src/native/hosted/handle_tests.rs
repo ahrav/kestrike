@@ -101,6 +101,7 @@ fn a_handle_is_shared_between_threads_and_its_loans_and_completions_move_between
     moved::<Lent>();
     moved::<Completion>();
     moved::<Taken>();
+    assert_eq!(format!("{:?}", shell(1).handle()), "Handle { .. }");
 }
 
 #[test]
@@ -341,7 +342,9 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         counters.late_results, 3,
         "the driver's two and the table's one"
     );
-    assert_eq!(counters.entries_in_use, 0);
+    // The entries in use are a count, published at the width the contract gives every count.
+    let in_use: u64 = counters.entries_in_use;
+    assert_eq!(in_use, 0);
 }
 
 /// The table's own late result: the result of a get published behind its cancel, which is dropped and counted.
