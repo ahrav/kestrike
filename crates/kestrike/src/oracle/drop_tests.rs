@@ -263,6 +263,111 @@ fn a_cold_start_behind_the_activating_tenures_drop_passes_with_an_empty_retained
     assert!(account.excused.is_empty());
 }
 
+/// What `T1` does behind its activation of `CUT` in [`captured_by_the_cut`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// `T1` drops the cut for the cause, a cold start follows and every lookup misses.
+    Dropped(LoadCause),
+    /// `T1` restores and serves each captured entry.
+    Served,
+    /// `T1` restores and serves each captured entry, and a drop row of its cut follows those uses.
+    ServedThenDropped,
+}
+
+/// A history in which `CUT` captures the first `captured` of the entries `(K, A)` and `(J, C)` behind its cut
+/// record, and `T1` activates the cut and then does what `then` says. Returns the fields of `T1`'s account that
+/// the dropped count stands beside: its tenure, members, served members and dropped entries.
+///
+/// # Panics
+///
+/// When the history fails the checker or the preservation judgment, when it holds another number of accounts
+/// than one, or when the account excuses a member.
+fn captured_by_the_cut(captured: usize, then: Use) -> (Tenure, u32, u32, u32) {
+    let entries = &[(K, A), (J, C)][..captured];
+    let mut s = Script::new();
+    for &(key, label) in entries {
+        s.publish(key, label, BODY);
+    }
+    s.cut_recorded(RECOVERED, CUT);
+    for (unit, &entry) in (1..).zip(entries) {
+        s.captured(RECOVERED, entry, CUT, (0, unit));
+    }
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    match then {
+        Use::Dropped(cause) => {
+            s.dropped(RECOVERED, (T1, CUT), cause);
+            s.activate(RECOVERED, Some(T1_SECOND), None);
+            s.lookup(K, MISSING, None);
+            s.lookup(J, MISSING, None);
+        }
+        Use::Served | Use::ServedThenDropped => {
+            for &(key, label) in entries {
+                s.restore(key, label, CUT);
+                let op = s.lookup(key, HIT, Some(label));
+                let payload = bytes(key, label, BODY);
+                s.deliver(op, key, label, BODY, Outcome::Complete, payload);
+            }
+            if then == Use::ServedThenDropped {
+                s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+            }
+        }
+    }
+    let history = s.finish();
+    let accounts = preserved(&history).unwrap_or_else(|verdict| panic!("{then:?}: {verdict:?}"));
+    let [account] = accounts.as_slice() else {
+        panic!("{then:?}: {accounts:?}");
+    };
+    assert!(account.excused.is_empty(), "{then:?}: {account:?}");
+    (
+        account.tenure,
+        account.members,
+        account.served,
+        account.dropped,
+    )
+}
+
+/// The account of an activation whose own tenure dropped its cut counts the labelled entries the cut captured
+/// ahead of the activation: a dropped cut of n captured entries reads 0 members and n dropped, for either cause
+/// the oracle counts a drop for.
+#[test]
+fn a_dropped_cut_counts_the_entries_it_captured() {
+    for cause in [LoadCause::Saved, LoadCause::Limit] {
+        for captured in [1, 2] {
+            assert_eq!(
+                captured_by_the_cut(captured, Use::Dropped(cause)),
+                (T1, 0, 0, captured as u32),
+                "{cause:?}, {captured} captured"
+            );
+        }
+    }
+}
+
+/// A cut that captured no entry reads 0 members and 0 dropped, dropped or not: the dropped count tells the
+/// dropped cut of the case above from an empty one.
+#[test]
+fn an_empty_cut_counts_no_dropped_entry() {
+    for then in [Use::Dropped(LoadCause::Saved), Use::Served] {
+        assert_eq!(captured_by_the_cut(0, then), (T1, 0, 0, 0), "{then:?}");
+    }
+}
+
+/// The control of the dropped count: a cut its tenure did not drop reads 0 dropped beside its n members, each
+/// restored and served, and so does a cut whose drop row follows the tenure's uses, which the oracle does not
+/// count as a drop. A count taken for every activation reads n here and fails the case's assertion.
+#[test]
+fn control_a_cut_that_was_not_dropped_counts_no_dropped_entry() {
+    for then in [Use::Served, Use::ServedThenDropped] {
+        for captured in [1, 2] {
+            let members = captured as u32;
+            assert_eq!(
+                captured_by_the_cut(captured, then),
+                (T1, members, members, 0),
+                "a cut that was not dropped counts a dropped entry: {then:?}, {captured} captured"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_drop_row_of_another_tenure_cut_or_span_keeps_the_retained_set() {
     for refused in [

@@ -55,6 +55,7 @@
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure records a use: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
 //! The retained set of an activation whose drop [`dropped_by`] counts is empty ([`retained_set`]): the drop releases that activation's tenure from restoring the dropped cut's entries.
+//! [`dropped_count`] gives the number of labelled entries that cut captured before the activation, which the drop gave up, and 0 for an activation whose tenure did not drop its cut.
 //! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
 //! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
 //! [`judge_retention`] fails an activation with "host loss activated a cut no capture recorded" when the activation names a cut that [`dropped_by`] counts as dropped for an earlier activation.
@@ -1714,6 +1715,20 @@ pub(super) fn retained_set<'r>(
         return Vec::new();
     }
     required_set(rows, log, activation, cut)
+}
+
+/// The number of labelled entries `activation`'s cut captured before it, where the activation's own tenure dropped that cut ([`dropped_by`]): the entries the drop gave up, which [`retained_set`] leaves out whole. 0 for an activation that names no cut and for one whose tenure did not drop its cut.
+/// The count is of the captured entries, whether or not an effect below the activated tenure had removed one from the set the tenure would have had to restore.
+pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> u32 {
+    let Some(cut) = activation.cut else {
+        return 0;
+    };
+    if dropped_by(rows, log, activation).is_none() {
+        return 0;
+    }
+    let captured = captured_in(rows, activation, cut);
+    let labelled = captured.iter().filter(|entry| entry.label.is_some());
+    labelled.count() as u32
 }
 
 fn required_set<'r>(

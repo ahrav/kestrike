@@ -1440,6 +1440,7 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
     sum.served += account.served;
     sum.served_bytes += account.served_bytes;
     sum.excused.extend(account.excused);
+    sum.dropped += account.dropped;
 }
 
 /// `checked_unit` returns the payload offset and the CRC32C of chunk 0 that the header records, using a one-unit chunk
@@ -3613,6 +3614,8 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
     unused.events.push(dropped);
     let accounts = unused.judged_history().expect("a counted drop");
     assert_eq!(accounts.iter().map(|a| a.members).sum::<u32>(), 0);
+    let dropped: Vec<u32> = accounts.iter().map(|a| a.dropped).collect();
+    assert_eq!(dropped, [4], "the cut's four entries over both key groups");
     let restore = Event::Restore {
         n: 1,
         label: first(1),
