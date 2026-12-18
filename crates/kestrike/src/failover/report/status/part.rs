@@ -153,6 +153,9 @@ labels! {
 /// The highest generation a replacement can activate, the limit of the generation budget.
 pub const GENERATION_MAX: u64 = u32::MAX as u64 - 1;
 
+/// The highest end a shard record can hold, one past the last LSN a journal can issue, the limit of the LSN budget.
+pub const LSN_END_MAX: u64 = crate::storage::LSN_LIMIT + 1;
+
 /// The survey blockers, one count slot each.
 pub const BLOCKERS: usize = Blocker::COUNT;
 /// The needs, one count slot each.
@@ -274,16 +277,13 @@ pub struct Budgets {
     /// The highest generation, of `2^32 - 2`, the last generation a replacement can activate. The codec refuses a
     /// value above the limit, so a producer reports a record past that generation as the limit.
     pub generation: Members,
-    /// The highest next LSN, with the limit [`LSN_BUDGET`]. A shard record's next LSN is
+    /// The highest next LSN, with the limit [`LSN_END_MAX`]. A shard record's next LSN is
     /// [`suffix_start`](crate::storage::checkpoint::suffix_start): the end of its last suffix, or its cut when it
     /// holds no suffix. A record that holds neither a checkpoint nor a suffix reads 0, and a chain that ends at
     /// `LSN_LIMIT + 1` reads the limit. The shard record codec holds every recorded end and cut at or below
-    /// `LSN_LIMIT + 1` (BOUNDED-MANIFEST), so every record's next LSN lies within [`LSN_BUDGET`].
+    /// `LSN_LIMIT + 1` (BOUNDED-MANIFEST), so every record's next LSN lies within [`LSN_END_MAX`].
     pub lsn: Members,
 }
-
-/// The highest end a shard record can hold, one past the last LSN a journal can issue.
-pub const LSN_BUDGET: u64 = crate::storage::LSN_LIMIT + 1;
 
 /// The reconciler store client's alarm and the outcome counts since the zone loop took the client. The counts
 /// saturate at `u32::MAX` and appear in this order: unknown, unavailable, refused, log.

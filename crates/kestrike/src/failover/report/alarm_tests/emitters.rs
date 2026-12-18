@@ -1218,10 +1218,10 @@ fn the_status_builder_gives_the_status_rows() {
 }
 
 /// `budget-lsn` fires when the zone's maximum shard chain end reaches `ceil(9 * (LSN_LIMIT + 1) / 10)`, and stays
-/// silent one LSN below.
+/// silent one LSN below. Each shard's cut and certified end lie below its reserved end, which the row reads.
 #[test]
 fn the_records_next_lsn_gives_the_lsn_budget_row() {
-    use crate::failover::records::Record;
+    use crate::failover::records::{NamedCheckpoint, Record};
     use crate::failover::zone_loop::evidence::HostEvidence;
     use crate::failover::zone_loop::status::ShardState;
     let edge = ((crate::storage::LSN_LIMIT + 1) * 9).div_ceil(10);
@@ -1229,8 +1229,16 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         let records = survey::records(|r| {
             r.record.shard = crate::net::ownership::Shard::new(number).unwrap();
             let generation = u32::try_from(r.record.generation.get()).unwrap();
+            let session = crate::net::ownership::session_of(generation, 2);
+            r.record.checkpoint = Some(NamedCheckpoint {
+                slot: 0,
+                session,
+                capture: 1,
+                units: 1,
+            });
+            r.record.cut = end - 2;
             r.record.ancestry = Ancestry::new(&[Suffix {
-                session: crate::net::ownership::session_of(generation, 2),
+                session,
                 start: end - 2,
                 certified: end - 1,
                 end,

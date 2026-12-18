@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use super::MAX_ROWS;
 use super::events::{at, count_one};
 use super::part::{
-    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, LSN_BUDGET, RECEIPTS,
+    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, LSN_END_MAX, RECEIPTS,
     ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at,
     verdict_at,
 };
@@ -157,9 +157,8 @@ pub struct Builder<'a> {
     /// shard, as [`Memory`] keeps it.
     enrolling: Vec<(Shard, u64)>,
     rows: Vec<ExceptionRow>,
-    attempts: Option<u64>,
-    generation: Option<u64>,
-    lsn: Option<u64>,
+    /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
+    maxima: Option<(u64, u64, u64)>,
     /// Recorded pairs and the pair caps summed over the active volumes.
     pairs_used: u64,
     pairs_limit: u64,
@@ -296,9 +295,7 @@ impl<'a> Builder<'a> {
             unread_stale: BTreeMap::new(),
             enrolling,
             rows: Vec::new(),
-            attempts: None,
-            generation: None,
-            lsn: None,
+            maxima: None,
             pairs_used: 0,
             pairs_limit: 0,
         };
@@ -422,9 +419,18 @@ impl<'a> Builder<'a> {
         {
             count_one(&mut self.part.attaches.closed[closed_at(closed)]);
         }
-        self.attempts = self.attempts.max(Some(u64::from(record.attempts)));
-        self.generation = self.generation.max(Some(record.generation.get()));
-        self.lsn = self.lsn.max(Some(suffix_start(record)));
+        let read = (
+            u64::from(record.attempts),
+            record.generation.get(),
+            suffix_start(record),
+        );
+        self.maxima = Some(self.maxima.map_or(read, |(attempts, generation, lsn)| {
+            (
+                attempts.max(read.0),
+                generation.max(read.1),
+                lsn.max(read.2),
+            )
+        }));
         self.stale(record);
     }
 
@@ -588,9 +594,7 @@ impl<'a> Builder<'a> {
                 limit: self.pairs_limit,
             };
         }
-        if let (Some(attempts), Some(generation), Some(lsn)) =
-            (self.attempts, self.generation, self.lsn)
-        {
+        if let Some((attempts, generation, lsn)) = self.maxima {
             part.budgets = Budgets {
                 attempts: Members::Known {
                     used: attempts,
@@ -602,7 +606,7 @@ impl<'a> Builder<'a> {
                 },
                 lsn: Members::Known {
                     used: lsn,
-                    limit: LSN_BUDGET,
+                    limit: LSN_END_MAX,
                 },
             };
         }

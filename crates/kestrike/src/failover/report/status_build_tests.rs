@@ -1807,15 +1807,17 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
         budgets(std::slice::from_ref(&unread)).lsn,
         Members::Unavailable
     );
-    let (empty, cut, chain) = (
+    let (empty, cut, chain, bare) = (
         shard_at(1, 0, &[]),
         shard_at(2, 40, &[]),
         shard_at(4, 40, &[70, 90]),
+        shard_at(6, 0, &[60]),
     );
     for (shard, next, why) in [
         (&empty, 0, "neither a checkpoint nor a suffix"),
         (&cut, 40, "a cut and no suffix"),
         (&chain, 90, "the last suffix's end, above its certified end"),
+        (&bare, 60, "a suffix and no checkpoint"),
     ] {
         assert_eq!(
             budgets(std::slice::from_ref(shard)).lsn,

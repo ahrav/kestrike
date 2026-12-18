@@ -411,7 +411,9 @@ fn status_fields_and_fixtures() {
 }
 
 /// `StatusReader::accept` returns `Schema { found: 2 }` for the contract's sealed schema-2 status before key lookup,
-/// and the reader keeps the state it had.
+/// and preserves its state. The reader rejects a schema-2 copy that carries the boot's next sequence and seal time
+/// with the same error: the reader preserves the boot's high-water marks and accepts the schema-3 status at that
+/// sequence.
 #[test]
 fn a_sealed_schema_2_status_refuses_by_schema() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
@@ -421,25 +423,31 @@ fn a_sealed_schema_2_status_refuses_by_schema() {
         (&bytes[..6], bytes.len()),
         (&b"RSTS\0\x02"[..], 48 + 2 * 570 + 35 * ROW_LEN + 32)
     );
-    let (body, tag) = bytes.split_at(bytes.len() - 32);
-    let label: &[u8] = b"ebs-recon-status";
-    assert_eq!(
-        crate::failover::assignment::hmac(&status_key().0, &[label, body]),
-        tag
-    );
+    assert_eq!(retagged(bytes.clone()), bytes, "the fixture's tag");
+    let mut writer = writer();
+    let first = writer.seal(&[sample(1, 3)], SEALED, 0).unwrap();
+    let next = (writer.seal(&[sample(1, 3)], SEALED + 1, PERIOD.get())).unwrap();
+    let mut later = bytes.clone();
+    later[30..46].copy_from_slice(&next[30..46]);
+    let later = retagged(later);
     let mut reader = StatusReader::default();
-    reader.accept(&sealed(&[sample(1, 3)]), key_of).unwrap();
+    reader.accept(&first, key_of).unwrap();
     let kept = format!("{reader:?}");
-    let calls = std::cell::Cell::new(0);
-    let refused = reader.accept(&bytes, |host| {
-        calls.set(calls.get() + 1);
-        key_of(host)
-    });
-    assert_eq!(
-        (refused, calls.get()),
-        (Err(ReportError::Schema { found: 2 }), 0)
-    );
-    assert_eq!(format!("{reader:?}"), kept);
+    for (refusal, why) in [(&bytes, "the sealed status"), (&later, "the next sequence")] {
+        let calls = std::cell::Cell::new(0);
+        let refused = reader.accept(refusal, |host| {
+            calls.set(calls.get() + 1);
+            key_of(host)
+        });
+        assert_eq!(
+            (refused, calls.get()),
+            (Err(ReportError::Schema { found: 2 }), 0),
+            "{why}"
+        );
+        assert_eq!(format!("{reader:?}"), kept, "{why}");
+    }
+    let accepted = reader.accept(&next, key_of).unwrap();
+    assert_eq!((accepted.sequence, accepted.sealed_at_us), (2, SEALED + 1));
 }
 
 /// The field at the dotted `path` of `scope`, `None` when a key is missing.
@@ -594,13 +602,38 @@ fn retagged(mut bytes: Vec<u8>) -> Vec<u8> {
 
 #[test]
 fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
+    let lsn = LSN_LIMIT + 1;
     let zones: Vec<ZonePart> = (1..=MAX_ZONES as u16)
-        .map(|zone| sample(zone, MAX_ROWS))
+        .map(|zone| {
+            let mut part = sample(zone, MAX_ROWS);
+            let at = u64::from(zone);
+            part.budgets = match zone {
+                1 => Budgets {
+                    attempts: Members::Unavailable,
+                    generation: Members::Unavailable,
+                    lsn: Members::Unavailable,
+                },
+                2 => Budgets {
+                    lsn: known(0, lsn),
+                    ..part.budgets
+                },
+                3 => Budgets {
+                    lsn: known(lsn, lsn),
+                    ..part.budgets
+                },
+                _ => Budgets {
+                    attempts: known(at, u64::from(ATTEMPTS_MAX)),
+                    generation: known(100 + at, u64::from(u32::MAX) - 1),
+                    lsn: known(1_000 * at, lsn),
+                },
+            };
+            part
+        })
         .collect();
     let bytes = sealed(&zones);
     assert_eq!(bytes.len(), MAX_LEN);
     assert_eq!(bytes.len(), 16_640);
-    assert!(bytes.len() <= 17 * 1024);
+    assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
     assert_eq!((accepted.sequence, accepted.sealed_at_us), (1, SEALED));
@@ -659,13 +692,27 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     for found in [1, 2, 4] {
         let mut schema = bytes.clone();
         schema[5] = found;
+        let mut oversized = schema.clone();
+        oversized.resize(MAX_LEN + 1, 0);
         schema.truncate(8);
-        assert_eq!(
-            StatusReader::default().accept(&schema, key_of),
-            Err(ReportError::Schema {
-                found: found.into()
-            })
-        );
+        for input in [&schema, &oversized] {
+            let calls = std::cell::Cell::new(0);
+            let refused = StatusReader::default().accept(input, |host| {
+                calls.set(calls.get() + 1);
+                key_of(host)
+            });
+            assert_eq!(
+                (refused, calls.get()),
+                (
+                    Err(ReportError::Schema {
+                        found: found.into()
+                    }),
+                    0
+                ),
+                "schema {found}, {} bytes",
+                input.len()
+            );
+        }
     }
     for at in 0..bytes.len() {
         let mut flipped = bytes.clone();
@@ -758,6 +805,11 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         accepted.zones[0].budgets.lsn,
         known(LSN_LIMIT + 1, LSN_LIMIT + 1),
         "a spent sequence seals and accepts at its limit"
+    );
+    assert_eq!(
+        accepted.zones[1].budgets.lsn,
+        known(30, LSN_LIMIT + 1),
+        "the second zone keeps its own LSN budget"
     );
     assert_eq!(
         refused(|z| z[0].census = known(4097, 64)),

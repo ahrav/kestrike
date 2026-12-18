@@ -1033,7 +1033,7 @@
   "zones.blockers.self-suspect": "shards by the survey blocker of the tick, one per shard at most: self-suspect",
   "zones.blockers.store-unavailable": "shards by the survey blocker of the tick, one per shard at most: store-unavailable",
   "zones.blockers.volume-impaired": "shards by the survey blocker of the tick, one per shard at most: volume-impaired",
-  "zones.budgets": "the highest attempt counter, generation and next LSN among the zone's shard records; null when the tick read none",
+  "zones.budgets": "the highest attempt counter, generation and next LSN among the zone's shard records; the object and its three members are always present, each member null where it is unavailable: the builder sets the three members together and leaves all three null when the tick read no record, and the codec reads each member's presence flag on its own",
   "zones.budgets.attempts": "the highest attempt counter E, of 2^31 - 2",
   "zones.budgets.attempts.limit": "ATTEMPTS_MAX, 2^31 - 2; a reader refuses any other limit",
   "zones.budgets.attempts.used": "the highest attempt counter",

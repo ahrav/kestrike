@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use super::events::at;
 use super::part::{
     ATTACHES, BLOCKERS, CLASSES, CLOSED, CREATES, Class, DECISIONS, ENROLLMENTS, ExceptionRow,
-    Flags, GENERATION_MAX, HEALTHS, LSN_BUDGET, NEEDS, OUTCOMES, RECEIPTS, RECLAIMS, REFUSED,
+    Flags, GENERATION_MAX, HEALTHS, LSN_END_MAX, NEEDS, OUTCOMES, RECEIPTS, RECLAIMS, REFUSED,
     RESERVATIONS, STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby, VERDICTS, ZonePart,
 };
 use super::{MAX_ROWS, MAX_ZONES, ROW_LEN, ReconcilerStatus, SCHEMA};
@@ -254,7 +254,7 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     for (budget, limit) in [
         (&mut b.attempts, u64::from(ATTEMPTS_MAX)),
         (&mut b.generation, GENERATION_MAX),
-        (&mut b.lsn, LSN_BUDGET),
+        (&mut b.lsn, LSN_END_MAX),
     ] {
         f.members(budget)?;
         field(limit_is(*budget, limit))?;

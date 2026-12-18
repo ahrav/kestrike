@@ -3806,13 +3806,26 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         if row["source"] != "status" || !fed || unread.contains(&signal) {
             continue;
         }
-        let control = controls::history(row, row["control"].as_str().unwrap());
-        let mut gap = controls::history(row, row["clean"].as_str().unwrap()).remove(0);
-        let controls::Step::Status(parts) = &mut gap else {
+        let complete = |steps: &mut Vec<controls::Step>| {
+            for step in steps {
+                if let controls::Step::Status(parts) = step {
+                    for part in parts {
+                        part.flags.reports = true;
+                        part.flags.instances = true;
+                        part.flags.volumes = true;
+                    }
+                }
+            }
+        };
+        let mut control = controls::history(row, row["control"].as_str().unwrap());
+        complete(&mut control);
+        let mut gap = vec![controls::history(row, row["clean"].as_str().unwrap()).remove(0)];
+        complete(&mut gap);
+        let controls::Step::Status(parts) = &mut gap[0] else {
             panic!("a status row")
         };
         parts[0].flags.store = false;
-        let steps = [control.clone(), vec![gap], control.clone()].concat();
+        let steps = [control.clone(), gap, control.clone()].concat();
         assert_eq!(fired(row, &steps).len(), 1, "{signal}");
         let mut unguarded = row.clone();
         let store = |filter: &&Value| !COMPLETENESS.contains(&filter["field"].as_str().unwrap());

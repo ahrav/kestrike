@@ -460,6 +460,7 @@
    "region": [{"cells": "budget-lsn", "cell": 4}],
    "in": ["The last tenth is 429,496,730 LSNs",
           "82.8 days at 60 sealed blocks a second and 4.97 days at 1,000",
+          "both times hold for a steady rate on one shard, and each new tenure's reservation step shortens them",
           "a tenure's suffix open stops, hits are served and every mutation is refused",
           "a restart meets the same record"]},
   {"case": "the_committed_ownership_guide_states_which_listed_ended_pair_the_owner_drops",

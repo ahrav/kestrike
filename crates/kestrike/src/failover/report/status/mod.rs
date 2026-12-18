@@ -50,7 +50,7 @@ pub use build::{Builder, Clock, Memory};
 pub use codec::{StatusKey, StatusReader, StatusWriter};
 pub use part::{
     ATTACHES, AttachOutcome, Attaches, BLOCKERS, Budgets, CLASSES, CREATES, Class, Create,
-    DECISIONS, Decided, ENROLLMENTS, Enrollment, Events, ExceptionRow, Flags, Hosts, LSN_BUDGET,
+    DECISIONS, Decided, ENROLLMENTS, Enrollment, Events, ExceptionRow, Flags, Hosts, LSN_END_MAX,
     RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, ReceiptCount, Reclaim, Refused, Reservation,
     STANDBYS, STEP_ERRORS, STORE_ALARMS, Standby, StepError, StoreAlarm, StoreState, ZonePart,
     closed_at, health_at, need_at, positions, verdict_at,
