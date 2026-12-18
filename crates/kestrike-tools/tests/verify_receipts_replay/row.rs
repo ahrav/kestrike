@@ -57,8 +57,10 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// under `lock-path` the path of a lock file outside every scratch copy; under
 /// `build-directory` a build directory of Cargo's outside every scratch copy; under
 /// `caller-build` a toolchain that the workflow does not state and a level of the dev profile
-/// that the lane does not build at.
-const CALLER: [(&str, &str, &str); 9] = [
+/// that the lane does not build at; under `caller-terminal` the settings of Cargo's terminal
+/// under which Cargo colors its lines, prints no header and no test name, and prints each
+/// header as a command line.
+const CALLER: [(&str, &str, &str); 12] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -72,6 +74,9 @@ const CALLER: [(&str, &str, &str); 9] = [
     ("build-directory", "CARGO_BUILD_BUILD_DIR", "{work}/build"),
     ("caller-build", "RUSTUP_TOOLCHAIN", "0.0.0"),
     ("caller-build", "CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+    ("caller-terminal", "CARGO_TERM_COLOR", "always"),
+    ("caller-terminal", "CARGO_TERM_QUIET", "true"),
+    ("caller-terminal", "CARGO_TERM_VERBOSE", "true"),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -238,7 +243,9 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// test threads and no step summary, and writes the recorded evidence; with `ROW_STANDIN=caller-pins` it requires each
 /// pin of the fixture's workflow as the workflow states it, where a pin of another value leaves
 /// a file in the receipts' directory that names the pin and the value, and the caller's place
-/// of the native install; a lane that holds the path of a lock file or a build directory of
+/// of the native install; with `ROW_STANDIN=caller-terminal` it requires Cargo's terminal
+/// settings in the plain form under which the lane's listing and run read as the hosted
+/// job's, where another value leaves a file that names the setting and the value; a lane that holds the path of a lock file or a build directory of
 /// Cargo's in its environment leaves
 /// a file in the receipts' directory that says so; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
@@ -286,6 +293,14 @@ case "${1-}:${ROW_STANDIN-}" in
         exit 1
       done
       [ "${SPDK_PKG_CONFIG_PATH-}" = /caller/pkgconfig ] || exit 1
+    fi
+    if [ "${ROW_STANDIN-}" = caller-terminal ]; then
+      for setting in COLOR=never QUIET=false VERBOSE=false; do
+        eval "held=\${CARGO_TERM_${setting%%=*}-}"
+        [ "$held" = "${setting#*=}" ] && continue
+        : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-CARGO_TERM_${setting%%=*}-as-$held"
+        exit 1
+      done
     fi
     [ -z "${GITHUB_STEP_SUMMARY-}" ] || exit 1
     [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
@@ -1629,6 +1644,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a caller whose environment holds other pins than the judged commit's workflow",
         shows: "the lane's own recipe: the lane runs under the toolchains and the versions of the native install that the judged commit's workflow states, whatever the caller's environment holds under those names, and under the caller's place of the install",
         stored: false, standin: "caller-pins", said: CREDITED, ..GOOD },
+    Case { name: "a caller whose environment holds settings of Cargo's terminal",
+        shows: "the lane's own recipe: a caller's CARGO_TERM_QUIET or CARGO_TERM_VERBOSE changes the headers and the test names that the lane's judgment of its own listing reads, which ends a row the hosted job credits at exit 2 behind the lane's whole run; the lane runs under the plain settings whatever the caller holds",
+        stored: false, standin: "caller-terminal", said: CREDITED, ..GOOD },
     Case { name: "a workflow that states no pin of DPDK's commit",
         shows: "the lane's own recipe: a pin the judged commit's workflow lacks is no value the caller's environment supplies; exit 2 ahead of the lane's run, which would leave its trace",
         committed: NO_PIN, stored: false, standin: "trace",

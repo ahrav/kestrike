@@ -25,7 +25,7 @@ const PINS: [&str; 7] = [
 const REQUIRED_PINS: [&str; 3] = ["STABLE", "NIGHTLY", "LOOM"];
 /// Plain, unsilenced Cargo status lines carry the `Compiling` and `Checking` lines that the rebuild
 /// evidence reads.
-pub(super) const TERM: [(&str, &str); 2] =
+pub(crate) const TERM: [(&str, &str); 2] =
     [("CARGO_TERM_COLOR", "never"), ("CARGO_TERM_QUIET", "false")];
 
 static PIN_LINE: LazyLock<Regex> = LazyLock::new(|| {

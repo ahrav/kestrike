@@ -33,7 +33,7 @@ use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG
 use crate::selector::{self, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
 use crate::text::newlines;
-use crate::tools::weaken_orderings::scalars;
+use crate::tools::weaken_orderings::{TERM, scalars};
 
 #[cfg(test)]
 #[path = "row_workspace_tests.rs"]
@@ -53,6 +53,11 @@ const JOBS: (&str, &str) = ("CARGO_BUILD_JOBS", "2");
 /// The count of test threads that the hosted workflow gives each of its jobs, under which the
 /// lane's bounds are measured.
 const THREADS: (&str, &str) = ("RUST_TEST_THREADS", "4");
+/// Cargo's setting, beside [`TERM`], under which it prints the header of each test target in
+/// its concise form, the executable's path: the lane judges its own listing and run by those
+/// headers and the test names under them, which a caller's verbose or quiet Cargo words
+/// otherwise or leaves out.
+const CONCISE: (&str, &str) = ("CARGO_TERM_VERBOSE", "false");
 /// The pins of the lane that are values: the toolchains' names, the native install's two
 /// versions, to which the lane's script holds the install, and the two commits it records.
 /// The hosted workflow states them, so the recipe gives the lane the judged commit's own.
@@ -1001,7 +1006,9 @@ impl Arm for Workspace {
     }
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
-    /// workflow's count of Cargo's jobs and of test threads, none of the caller's step files or start-up files, no lock file's path of the caller's and a home directory
+    /// workflow's count of Cargo's jobs and of test threads, Cargo's terminal settings in their
+    /// plain form, [`TERM`] and [`CONCISE`], whatever the caller holds under those names,
+    /// none of the caller's step files or start-up files, no lock file's path of the caller's and a home directory
     /// beside the worktree, made by the recipe itself for the caller alone whatever the caller's umask, with no entry taken that stands at its name, under which the lane script keeps its build directory. The
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
     /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
@@ -1043,6 +1050,9 @@ impl Arm for Workspace {
         environ::set(&mut environ, "EVIDENCE", evidence.into());
         environ::set(&mut environ, JOBS.0, JOBS.1.into());
         environ::set(&mut environ, THREADS.0, THREADS.1.into());
+        for (name, value) in TERM.into_iter().chain([CONCISE]) {
+            environ::set(&mut environ, name, value.into());
+        }
         pinned(&mut environ, &workflow(run)?)?;
         let mut stopped = None;
         for (at, step) in RECIPE.iter().enumerate() {
