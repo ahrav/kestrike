@@ -2999,10 +2999,76 @@ fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_loc
     drop(lock);
 }
 
+/// A symlink retarget can invalidate `Overlap::Apart`. `entered_beside` therefore rechecks the directory opened by the guard and returns `Err("KESTRIKE_CELL_STATE")` on overlap before creating the lifecycle lock file or calling the probe.
+#[test]
+fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_the_lifecycle_lock() {
+    use super::super::cell::owner::{Overlap, overlap};
+    use super::measure::entered_beside;
+    let refusal = Err("KESTRIKE_CELL_STATE".to_owned());
+    let probes = Cell::new(0);
+
+    let state = Dir::new();
+    let own = inputs(state.path(), false);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&own))
+    };
+    let before = entries(state.path());
+    let user = owner(state.path());
+    let refused = entered_beside(&own.base(), user, state.path(), probe).map(|_| ());
+    assert_eq!(refused, refusal, "the device directory itself");
+    assert_eq!(entries(state.path()), before, "no lock file is made");
+
+    let (first, second, links) = (Dir::new(), Dir::new(), Dir::new());
+    let via = links.path().join("via");
+    let led = |to: &Dir| {
+        let _ = std::fs::remove_file(&via);
+        std::os::unix::fs::symlink(to.path().parent().unwrap(), &via).unwrap();
+    };
+    led(&first);
+    let (given, device) = (inputs(&via.join("state"), false), second.path());
+    let apart = overlap(&given.state, device);
+    assert_eq!(apart, Overlap::Apart, "premise: the path as given");
+    led(&second);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&given))
+    };
+    let before = entries(device);
+    let user = owner(&given.state);
+    let refused = entered_beside(&given.base(), user, device, probe).map(|_| ());
+    assert_eq!(refused, refusal, "a path led to the device directory");
+    assert_eq!(entries(device), before, "no lock file is made");
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
+}
+
+#[test]
+fn a_guarded_directory_beside_the_device_directory_is_admitted() {
+    use super::measure::entered_beside;
+    use std::os::unix::fs::DirBuilderExt;
+    let state = Dir::new();
+    let device = state.path().with_file_name("device");
+    let private = std::fs::DirBuilder::new().mode(0o700).create(&device);
+    private.expect("a directory beside the state directory");
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let entry = entered_beside(&base, user, &device, probe);
+    let (_guard, Admission { lock, .. }) = entry.expect("a directory beside the device's");
+    assert_eq!(probes.get(), 1, "the admission calls its probe");
+    let lifecycle = state.path().join("cell-lifecycle.lock");
+    assert!(lifecycle.exists(), "the lifecycle lock file");
+    drop(lock);
+}
+
 #[test]
 fn the_driver_holds_the_lifecycle_lock_from_ahead_of_its_admission_to_its_release_or_hand_back() {
     let source = include_str!("measure.rs");
-    let entry = "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    guard.alone()?.admitting(base, owner, probe)\n}";
+    let entry = "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    held_apart(&guard, device)?;\n    guard.alone()?.admitting(base, owner, probe)\n}";
     assert_eq!(source.matches(entry).count(), 1, "ahead of the admission");
     let through = "let cycle = lifecycle(&self.held()).map_err(";
     assert_eq!(source.matches(through).count(), 1, "the guarded directory");
@@ -3589,9 +3655,16 @@ fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone
     assert_eq!(calls(".admitting("), 1);
     assert_eq!(
         calls(
-            "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    guard.alone()?.admitting(base, owner, probe)\n}"
+            "let guard = AdmittedDir::at(&base.state)?;\n    // The rule of mode and owner comes ahead of the lifecycle lock, whose acquisition makes the lock file: a directory the rule refuses gains no entry.\n    state_rule(&guard.held().join(\".\"), owner)\n        .map_err(|why| format!(\"KESTRIKE_CELL_STATE: {why}\"))?;\n    held_apart(&guard, device)?;\n    guard.alone()?.admitting(base, owner, probe)\n}"
         ),
         1
+    );
+    assert_eq!(
+        calls(
+            "let device = Path::new(super::super::cell::device::DEVICE_DIR);\n    entered_beside(base, owner, device, probe)\n}"
+        ),
+        1,
+        "the entry hands in the cell's device directory"
     );
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();

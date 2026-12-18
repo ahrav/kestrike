@@ -2411,6 +2411,59 @@ fn a_guarded_directory_that_the_rule_refuses_gets_no_lock_file() {
     assert_eq!(named(state.path()), [PathBuf::from("bind.lock")]);
 }
 
+/// A symlink retarget can invalidate `Overlap::Apart`. `guarded_lock_beside` therefore rechecks the directory opened by the guard and returns `Err("KESTRIKE_CELL_STATE")` on overlap before asking for the owner lock, whose acquisition creates the lock file.
+#[test]
+fn a_guarded_directory_that_overlaps_the_device_directory_gets_no_lock_file() {
+    use super::super::cell::owner::{Overlap, overlap};
+    use super::characterize::guarded_lock_beside;
+    use std::os::unix::fs::MetadataExt;
+    let refusal = Err("KESTRIKE_CELL_STATE".to_owned());
+    let asked = std::cell::Cell::new(0);
+    let acquire = |held: &Path| {
+        asked.set(asked.get() + 1);
+        OwnerLock::acquire(held)
+    };
+
+    let state = Dir::new();
+    let owner = std::fs::metadata(state.path()).unwrap().uid();
+    let before = entries(state.path());
+    let refused = guarded_lock_beside(state.path(), owner, state.path(), acquire).map(drop);
+    assert_eq!(refused, refusal, "the device directory itself");
+    assert_eq!(entries(state.path()), before, "no lock file");
+
+    let (first, second, links) = (Dir::new(), Dir::new(), Dir::new());
+    let via = links.path().join("via");
+    let led = |to: &Dir| {
+        let _ = std::fs::remove_file(&via);
+        std::os::unix::fs::symlink(to.path().parent().unwrap(), &via).unwrap();
+    };
+    led(&first);
+    let (given, device) = (via.join("state"), second.path());
+    let apart = overlap(&given, device);
+    assert_eq!(apart, Overlap::Apart, "premise: the path as given");
+    led(&second);
+    let before = entries(device);
+    let refused = guarded_lock_beside(&given, owner, device, acquire).map(drop);
+    assert_eq!(refused, refusal, "a path led to the device directory");
+    assert_eq!(entries(device), before, "no lock file");
+    assert_eq!(asked.get(), 0, "no owner lock is asked for");
+}
+
+#[test]
+fn a_guarded_directory_beside_the_device_directory_gets_the_guard_and_the_lock() {
+    use super::characterize::guarded_lock_beside;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let state = Dir::new();
+    let owner = std::fs::metadata(state.path()).unwrap().uid();
+    let device = state.path().with_file_name("device");
+    let private = std::fs::DirBuilder::new().mode(0o700).create(&device);
+    private.expect("a directory beside the state directory");
+    let admitted = guarded_lock_beside(state.path(), owner, &device, OwnerLock::acquire);
+    let (guard, lock) = admitted.expect("a directory beside the device's");
+    assert!(guard.identity().is_some() && identity(&lock) == guard.identity());
+    assert!(state.path().join("bind.lock").exists(), "the lock file");
+}
+
 /// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable and its path's walk for procfs, the limit's floor, the sums, the second read of the workload, its miss share and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory by their paths and then by device and inode, the stop mark through the lock's descriptor and the cell's probe inside that read, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
 #[test]
 fn the_admission_holds_each_refusal_once_and_in_its_order() {
@@ -2455,12 +2508,13 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
     }
     assert_eq!(driver.matches("usage(&reason)").count(), 2, "{driver}");
     let (_, guarded) = source
-        .split_once("\npub(super) fn guarded_lock_by(")
+        .split_once("\npub(super) fn guarded_lock_beside(")
         .expect("the guard and the lock");
     let (guarded, _) = guarded.split_once("\n}\n").expect("its end");
     let taken = [
         "AdmittedDir::at(state)?;",
         "state_rule(&guard.held().join(\".\"), owner)",
+        "super::measure::held_apart(&guard, device)?;",
         "acquire(&guard.held())",
         "std::fs::symlink_metadata(state)",
         "guarded.is_some() && identity(&lock) == guarded,",
@@ -2474,6 +2528,16 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         1,
         "the guard's numbers are read once, so two reads that fail never compare equal"
     );
+    let (_, handed) = source
+        .split_once("\npub(super) fn guarded_lock_by(")
+        .expect("the form that hands in the device directory");
+    let (handed, _) = handed.split_once("\n}\n").expect("its end");
+    for step in [
+        "let device = Path::new(super::super::cell::device::DEVICE_DIR);",
+        "guarded_lock_beside(state, owner, device, acquire)",
+    ] {
+        assert_eq!(handed.matches(step).count(), 1, "{step}");
+    }
     for held in [
         "match admission(var) {",
         "sealing: Some(&admission.lock),",

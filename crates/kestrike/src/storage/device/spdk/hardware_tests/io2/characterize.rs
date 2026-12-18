@@ -1173,6 +1173,8 @@ pub(super) fn held_admitted(held: &Path, owner: u32) -> Result<(), String> {
 }
 
 /// The guard of this module's runs on the directory at `state` and the state directory's owner lock, taken as the measure case's seal takes its lock: through the guarded directory's own descriptor, by its held form ([`AdmittedDir::held`]), and not by the name, so the lock file is made and the lock taken in the guarded directory, whatever stands at the name, and no other directory has a lock taken or a lock file made in it. Ahead of the acquisition the guarded directory is held to the cell's rule of a state directory, mode 0700 and `owner` as its owner, read through the guard's descriptor: a directory that the rule refuses is refused by the state's variable with no lock taken and no lock file made in it; the rule is read again under the lock ([`held_admitted`]), and a change of the directory's mode between the two reads is not prevented. The name is then held to the guarded directory by its numbers, with no link followed, and so is the lock's own directory: a name that leads to another directory or to none refuses the run with [`NAMED_ELSEWHERE`], and numbers of the guard or of the lock's own directory that cannot be read, or a lock whose own directory states other numbers, with [`GUARDED_ELSEWHERE`]; each refusal releases both.
+///
+/// After checking mode and owner, `guarded_lock` repeats the input check's overlap check through the guard's descriptor (`measure::held_apart`). If the state path changed after the input check and the opened directory overlaps the cell's device directory, `guarded_lock` returns the state variable's name before the acquisition creates the lock file.
 pub(super) fn guarded_lock(state: &Path, owner: u32) -> Result<(AdmittedDir, OwnerLock), String> {
     guarded_lock_by(state, owner, OwnerLock::acquire)
 }
@@ -1183,10 +1185,22 @@ pub(super) fn guarded_lock_by(
     owner: u32,
     acquire: impl FnOnce(&Path) -> std::io::Result<OwnerLock>,
 ) -> Result<(AdmittedDir, OwnerLock), String> {
+    let device = Path::new(super::super::cell::device::DEVICE_DIR);
+    guarded_lock_beside(state, owner, device, acquire)
+}
+
+/// The `device` parameter lets a case run the overlap check against a device directory it controls.
+pub(super) fn guarded_lock_beside(
+    state: &Path,
+    owner: u32,
+    device: &Path,
+    acquire: impl FnOnce(&Path) -> std::io::Result<OwnerLock>,
+) -> Result<(AdmittedDir, OwnerLock), String> {
     let guard = AdmittedDir::at(state)?;
     // The rule of mode and owner comes ahead of the acquisition, which makes the lock file: a directory the rule refuses gains no entry.
     state_rule(&guard.held().join("."), owner)
         .map_err(|why| format!("KESTRIKE_CELL_STATE: {why}"))?;
+    super::measure::held_apart(&guard, device)?;
     let lock = acquire(&guard.held())
         .map_err(|error| format!("KESTRIKE_CELL_STATE: the owner lock: {:?}", error.kind()))?;
     let guarded = guard.identity();
