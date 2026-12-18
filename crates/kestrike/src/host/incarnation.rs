@@ -833,7 +833,8 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// full, as behind a reader that stalls, holds the write, and with it the first serving turn, the stop
     /// read and the caller's stop, and a stop request whose signal handler restarts the call does not end
     /// that write. In non-blocking mode a full one answers `WouldBlock` and takes nothing, and one with room
-    /// for a part of the line can take that part, a pipe of a line longer than `PIPE_BUF` alone. A
+    /// for a part of the line can take that part; a pipe takes a line of at most `PIPE_BUF` bytes whole or
+    /// answers `WouldBlock`. A
     /// write that starts at or past the process's file size limit is answered with `SIGXFSZ`, and a write to a
     /// pipe whose reader closed with `SIGPIPE`; the default action of each ends the process with its custody
     /// held, outside every unwind boundary. A write to the controlling terminal from a background job, while
