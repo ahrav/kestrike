@@ -286,8 +286,10 @@ pub(crate) enum Scenario {
     /// The supervisor of the process reads the end under no label, hands the final status the process left over
     /// to the volume's cell, and its core starts the next incarnation with the next number; that incarnation
     /// restarts the shard on H0 and serves its retained set. No standby takes a shard over: H0's agent keeps reporting.
-    /// The layout's two reconcilers run, as the scenario is none of those [`Scenario::repairs`] leaves out, and
-    /// the scenario's credit does not read the settle verdict ([`Scenario::judges`]).
+    /// The layout's two reconcilers run, as the scenario is none of those [`Scenario::repairs`] leaves out. The
+    /// scenario's credit does not require its settle verdict to pass ([`Scenario::judges`]): one that is unrun or
+    /// inconclusive holds no credit back, and one that fails fails the run, as in every scenario, apart from the
+    /// unsettled rule in a run whose prober premise failed ([`Report::failures`](super::Report::failures)).
     SupervisedKill,
 }
 
@@ -3892,6 +3894,13 @@ impl<'c> Fleet<'c> {
             // `ReconcilerReadUnaimed` removed the aimed read a running reconciler would have served.
             self.planted |= self.config.script().1 && !self.reconcilers.is_empty();
         }
+        // `NoCrashEpisode` and `FaultUnarmed` took an episode out of the scenario's script, which the fleet plays
+        // unless a test replaced it (`AlarmLog::scripted`): the plant took nothing out of a replacement.
+        let scenario = self.config.scenario;
+        let unarmed =
+            self.config.planted(Plant::NoCrashEpisode) || self.config.planted(Plant::FaultUnarmed);
+        let cut = scenario.episodes(true).len() < scenario.episodes(false).len();
+        self.planted |= unarmed && cut && !self.alarms.scripted;
         for member in 0..self.hosts.len() {
             self.boot_host(member);
         }
