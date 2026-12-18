@@ -134,10 +134,10 @@
   in this pass. A shard still pending behind them, on a withhold, on a label or on a report that does not
   advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap
   verification stays open for that shard unless its need is fresh. A later pass starts again at this step's reads.
-  The pending reading and its later reads apply to a shard whose need is not fresh, a row recorded undecided
-  included. A shard whose need is fresh has a lost owner, so a report of that owner that does not advance, or
-  that cannot be read, is its expected reading: record what the first reads show and make no later read for
-  it. Such a shard closes no pass as pending, since the kept-cap verification asks the serving check of no
+  The pending reading and its later reads apply to a shard whose need is not known to be fresh, a row recorded undecided
+  included. A shard whose need is fresh has an owner that counts as lost for that shard; its host's report may
+  advance, show no advance or be unreadable. Record what the first reads show and make no later pending
+  serving-check read for it in this pass. Such a shard closes no pass as pending, since the kept-cap verification asks the serving check of no
   shard whose need is fresh.
   `entries.withheld` reads true while the owner's
   serving gate answers each GET that reaches it as a miss. A label in `entries.refusal` names the last recorded

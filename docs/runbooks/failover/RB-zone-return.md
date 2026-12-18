@@ -286,12 +286,12 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   with the entry and the two fields as each report read them.
   A changed owner whose report does not advance, as step 4's Expected invariant reads a report, has not passed
   the serving check either, whatever its entry reads: the takeover is not accepted, and no further batch
-  starts. Where the report still does not advance behind the one further read that invariant asks, the
-  changed owner's host is a host that does not report: it takes the escalation that step 4's Deviation names
-  for such a host, whichever batch started it, with no wait for `{restart_wait}`. Read `holds.operator` in
-  the current document then, and the record names it as read, with each read's `writer.boot` and `sequence`.
+  starts. Apply any immediate stop here first. Where the one further read that invariant asks still shows no advance,
+  take the escalation that step 4's Deviation names for a host that does not report, whichever batch started
+  the changed owner's host, with no wait for `{restart_wait}`. Read `holds.operator` in the current document
+  then, and record it as read, with each readable report's `writer.boot` and `sequence`; note any failed read.
   The wait applies only where the withhold or the label is all that the entry lacks: a
-  changed owner whose entry also does not show the warm load takes the escalation below at once, with no wait
+  changed owner whose entry serves at the record's tenure but does not show the warm load takes the escalation below at once, with no wait
   for the two fields.
   A changed owner whose entry serves at the
   record's tenure and does not show the warm load is no accepted takeover either: start no further batch, keep the
@@ -409,7 +409,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   twice then, two sealing periods apart (the parameter `{report_period}`, which the operator file sets to
   `report_period_us` of the reconciler's configuration), each read
   behind the host's start, and take the entry from the later read where it shows the same `writer.boot` as
-  the earlier one at a higher `sequence`. A read that shows another `writer.boot` is no advance by itself: a
+  the earlier one at a `sequence` above both that read's and any already accepted from that writer. A read that shows another `writer.boot` is no advance by itself: a
   boot is a nonce with no order, and `sequence` starts again with each boot. Begin the comparison again from that read, and take
   no entry from a boot that an earlier read of this run showed before another boot.
   Where a pair of reads shows no advance, read the report once more, two sealing periods on, before the host
@@ -465,8 +465,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   batch is not verified; start no further batch, keep the hold, and go on as step 2's Deviation does for that record
   or for the shard's row. A shard record that names another owner than step 2's last repetition read, outside
   hosts started together as a cycle: the batch is not verified; start no further batch, keep the hold and judge
-  the changed owner by step 3's precondition, which accepts a takeover, keeps one pending on a withhold or a
-  refusal label, escalates one that does not show the warm load or whose host does not report, or opens
+  the changed owner by step 3's precondition, which accepts a takeover, keeps one pending where only a withhold or
+  refusal label prevents acceptance, escalates one whose entry reads `entries.serving` `serving` at the record's
+  tenure but does not show the warm load, takes the nonreporting escalation for a host that does not report or whose
+  further read shows the same `writer.boot` and still no advance, or opens
   [RB-blocker](RB-blocker.md) for
   the shard. A receipt item whose decode is blocked is not judged: stop there and escalate to
   `{escalation_owner}` with the item's `ver`. For an owner entry whose `entries.tenure.a` is below twice the record's
@@ -551,11 +553,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     read leaves the return stopped there: read `holds.operator` in the current document then, and the record
     names it as read, with the entry and the two fields as each report read them.
   - An owner entry whose report does not advance, as step 4's Expected invariant reads a report: the entry has
-    not passed the serving check, whatever it reads, and the hold does not clear on it. Where the report still
-    does not advance behind the one further read that invariant asks, the owner's host is a host that does not
-    report: it takes the escalation that step 4's Deviation names for such a host, whichever batch started
-    it, with no wait for `{restart_wait}`. Read `holds.operator` in the current document then, and the record
-    names it as read, with each read's `writer.boot` and `sequence`.
+    not passed the serving check, whatever it reads, and the hold does not clear on it. Apply any immediate deviation of this repetition first. Where the one further read that invariant asks
+    still shows no advance, take the escalation that step 4's Deviation names for a host that does not report,
+    whichever batch started it, with no wait for `{restart_wait}`. Read `holds.operator` in the current document
+    then, and record it as read, with each readable report's `writer.boot` and `sequence`; note any failed read.
   - A named standby whose host part reads `detector.self_suspect_us` above 0: the standby suspects itself,
     whatever its shard's row reads. Open [a host that suspects itself](RB-blocker.md#a-host-that-suspects-itself)
     for that host. A named standby whose host part reads the field null, or that has no report issued after the
