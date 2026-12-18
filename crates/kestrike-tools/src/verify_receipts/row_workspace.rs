@@ -9,6 +9,22 @@
 //! that the reproducer reports as failed, that the attempt's own outcome lines report as the
 //! one test that failed, and whose stored output holds the row's expected text
 //! outside the lines the test harness prints around a failure.
+//!
+//! Limits: the image that runs `row` derives the workspace lane's receipt from the run's
+//! evidence by the code compiled into it, the verifier's derivation and the selection judge,
+//! over the judged commit's inventory, registry and catalog. A row is judged at a commit
+//! whose sources of that derivation are the image's: the tools crate's sources under
+//! `crates/kestrike-tools/src/verify_receipts/` and `crates/kestrike-tools/src/selector/`,
+//! with the modules of the crate that they call, by which the judged commit's own build
+//! lists and judges the lane's run and, for a stored run, saved the lane's receipt; and
+//! `scripts/rust-lane.sh`, which writes the evidence files that the derivation reads. The
+//! commit the image was built from is one such commit. At a commit where they conflict in a
+//! way that the standing checks detect (an evidence file that the derivation does not read
+//! as the lane's, a listing or a run that the image's selection judge refuses, a saved
+//! receipt that differs from the derived one) `row` ends at exit 2, writes no receipt and
+//! credits nothing. That exit is the tool's refusal, and no verdict on the row or on the
+//! evidence. The arm compares no list of sources, so an exit 0 does not show that every
+//! such source is equal.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
