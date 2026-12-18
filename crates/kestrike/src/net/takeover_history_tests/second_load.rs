@@ -45,19 +45,23 @@
 //! arms differ at D in what its load reports of C's suffix. In `Unwritten`, as in the control, the suffix's first
 //! block is a hole that ends its unflushed tail, which the report counts, and the load raises no certified end. In
 //! `Removed` the report counts no tail and the load raises one certified end, C's suffix through the block of the
-//! removal: the blocks below a certified end are those the load read whole and replayed. The client's outcome is
-//! `Missing` or `Failed(IntegrityError)`: the owner answers a first header that names another key `Missing`, as a
-//! lookup's fingerprint false positive, and any other failing header check `IntegrityError`, and the client reads
-//! the wire statuses `Missing` and `Expired` of a GET that handed out no byte as the one outcome `Missing`. Every
-//! object of this harness has one size, so the fill's header passes the checks ahead of its key. In the control the
-//! same GET returns the entry's exact bytes.
+//! removal: the blocks below a certified end are those the load read whole and replayed.
+//!
+//! The client's outcome is `Missing` or `Failed(IntegrityError)`: the owner answers a first header that names
+//! another key `Missing`, as a lookup's fingerprint false positive, and any other failing header check
+//! `IntegrityError`, and the client reads the wire statuses `Missing` and `Expired` of a GET that handed out no
+//! byte as the one outcome `Missing`. A lookup that finds no entry also ends `Missing`, with no unit read, so the
+//! case holds the owner's count of lookup false positives around the GET: it rises by one where the GET ends
+//! `Missing` and by none where it ends otherwise. Every object of this harness has one size, so the fill's header
+//! passes the checks ahead of its key. In the control the same GET returns the entry's exact bytes.
 //!
 //! The case's assertions are each load's own report, the certified ends D's load raises, the two resident sets,
 //! D's allocator's hold of the lost entry's payload unit, the record on that unit and the blocks of C's suffix on
-//! the media, and the client's outcome; the history oracle's verdict on the history lies outside them. The fault is
-//! the history's own, armed by [`attached_under_a_corrupt_read`] outside the world's list of lies
-//! ([`World::lies`]), which holds a lie for a history's last successor alone, and the history holds no damage row
-//! for it: here a second successor follows the one whose read is faulted.
+//! the media, and the client's outcome with the owner's count of lookup false positives around the GET; the history
+//! oracle's verdict on the history lies outside them. The fault is the history's own, armed by
+//! [`attached_under_a_corrupt_read`] outside the world's list of lies ([`World::lies`]), which holds a lie for a
+//! history's last successor alone, and the history holds no damage row for it: here a second successor follows the
+//! one whose read is faulted.
 
 use super::*;
 use crate::storage::checkpoint::UnitDamage;
@@ -259,7 +263,9 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 ///   block of the removal and in the other arms none;
 /// - when D holds the asked object elsewhere than on the payload unit its checkpoint row names, or D's allocator
 ///   lists that unit free, ahead of the GET or behind it. Every object of this harness holds one payload unit, so
-///   the unit is the entry's whole extent.
+///   the unit is the entry's whole extent;
+/// - when the owner's count of lookup false positives rises over the GET by other than one where the GET ends
+///   `Missing`, or by other than none where it ends otherwise.
 fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     let mut world = World::new(50, false);
     let at_rest = world.a.media.borrow().to_vec();
@@ -371,8 +377,10 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
             !units_free(serving.storage, extent),
             "{arm:?}: D's allocator holds unit {held}, object {asked}'s payload unit, ahead of the GET"
         );
+        let foreign = serving.owner.report().false_positives;
         let id = serving.send(object_key(asked));
         let (outcome, bytes, _) = serving.finish(id);
+        let foreign = serving.owner.report().false_positives - foreign;
         assert_eq!(
             unit_of(serving, asked),
             resident,
@@ -381,6 +389,12 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
         assert!(
             !units_free(serving.storage, extent),
             "{arm:?}: D's allocator holds unit {held}, object {asked}'s payload unit, behind the GET"
+        );
+        assert_eq!(
+            foreign,
+            u64::from(outcome == Fetched::Missing),
+            "{arm:?}: over the GET the owner counts one lookup false positive where the GET ends `Missing` and \
+             none where it ends otherwise: {outcome:?}"
         );
         (outcome, bytes)
     });
