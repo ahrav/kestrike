@@ -258,7 +258,16 @@ impl Transcript {
 /// `binaries` holds a `:`, which would cut it into two entries of `PATH`.
 pub fn on_path(binaries: &Path) -> OsString {
     let path = std::env::var_os("PATH").expect("the test process has a PATH");
-    let entries = std::iter::once(binaries.to_path_buf()).chain(std::env::split_paths(&path));
+    ahead_of(binaries, &path)
+}
+
+/// `ahead_of` returns the `PATH` that holds `binaries` and then each entry of `caller`, a `PATH`.
+///
+/// # Panics
+///
+/// `binaries` holds a `:`, which would cut it into two entries of `PATH`.
+pub fn ahead_of(binaries: &Path, caller: &OsStr) -> OsString {
+    let entries = std::iter::once(binaries.to_path_buf()).chain(std::env::split_paths(caller));
     std::env::join_paths(entries)
         .unwrap_or_else(|error| panic!("{} stands on no PATH: {error}", binaries.display()))
 }
@@ -391,9 +400,15 @@ pub fn tree_under(root: &Path, claim: Claim) -> Scratch {
 /// of a caller's `SHELLOPTS` and `BASHOPTS`, and define each function a caller exports, which then
 /// runs in place of the program of its name on `PATH`.
 pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
+    let caller = std::env::var_os("PATH").expect("the test process has a PATH");
+    render_from(tree, script, fail, &caller)
+}
+
+/// `render_from` is [`render`] with `caller` in the place of the test process's `PATH`.
+pub fn render_from(tree: &Scratch, script: &str, fail: bool, caller: &OsStr) -> Run {
     let root = tree.path();
     let binaries = root.join("bin");
-    let path = on_path(&binaries);
+    let path = ahead_of(&binaries, caller);
     first(&binaries, &path, "python3");
     let mut command = Command::new("bash");
     command

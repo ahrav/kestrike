@@ -2067,40 +2067,59 @@ fn the_python3_stand_in_runs_the_validator_alone() {
     assert!(started.is_err(), "{started:?}");
 }
 
-/// A render's child starts with `PATH` and `FAIL` and no variable of the test process: the script
-/// writes the environment its shell started with, one entry a line, from `/proc/$$/environ` to the
-/// file `started` of the tree, which the case reads as bytes, since `PATH` holds the tree's path. An
-/// exported function of the test process named for a program of the render would stand in that
-/// listing; `bash` runs such a function ahead of the stand-in of that name on `PATH`. The first
-/// assertion compares names alone, so where it fails it prints the names of the test process's
-/// variables and none of their values.
+/// A render's child starts with `PATH` and `FAIL` and no variable of the test process. The script's
+/// shell opens `/proc/self/environ`, the environment its own process started with, and hands the
+/// open descriptor to `cat`, which copies the bytes unchanged to the file `started` of the tree. The
+/// case splits that file at each NUL and takes an entry's name up to its first `=`, so a line feed
+/// inside a value stays in that value: the second row's caller holds one in its `PATH`. An exported
+/// function of the test process named for a program of the render would stand in that listing;
+/// `bash` runs such a function ahead of the stand-in of that name on `PATH`. The first assertion
+/// compares names alone, so where it fails it prints the names of the test process's variables and
+/// none of their values. The second holds each value: `PATH` as the render builds it from its
+/// caller's, and `FAIL` as `1` for a render that fails and as `0` for one that passes.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_render_starts_its_child_with_path_and_fail_alone() {
     render_environment_under(scratch_root());
 }
 
-/// `render_environment_under` runs the case of the render's environment with its tree under `root`.
+/// `variable` cuts one entry of an environment at its first `=` into its name and its value. An
+/// entry that holds no `=` is a name with an empty value.
+#[cfg(target_os = "linux")]
+fn variable(entry: &[u8]) -> (&[u8], &[u8]) {
+    let name = entry.iter().position(|&byte| byte == b'=');
+    let name = name.unwrap_or(entry.len());
+    (&entry[..name], entry.get(name + 1..).unwrap_or_default())
+}
+
+/// `render_environment_under` runs the case of the render's environment with its trees under `root`.
 #[cfg(target_os = "linux")]
 fn render_environment_under(root: &Path) {
-    use children::{Claim, on_path, render, tree_under};
-    let scratch = tree_under(root, Claim::Plain);
-    let path = on_path(&scratch.path().join("bin"));
-    let script = "tr '\\0' '\\n' < \"/proc/$$/environ\" > started";
-    let done = render(&scratch, script, true);
-    assert_eq!(done.code, Some(0), "{}", done.stderr);
-    let listing = fs::read(scratch.path().join("started")).expect("the child's listing reads");
-    let lines = listing.split(|&byte| byte == b'\n');
-    let mut started: Vec<&[u8]> = lines.filter(|line| !line.is_empty()).collect();
-    started.sort_unstable();
-    let name = |line: &&[u8]| {
-        let end = line.iter().position(|&byte| byte == b'=');
-        String::from_utf8_lossy(&line[..end.unwrap_or(line.len())]).into_owned()
-    };
-    let names: Vec<String> = started.iter().map(name).collect();
-    assert_eq!(names, ["FAIL", "PATH"], "the child's variables");
-    let path = [b"PATH=", path.as_encoded_bytes()].concat();
-    assert_eq!(started, [b"FAIL=1".as_slice(), path.as_slice()]);
+    use children::{Claim, ahead_of, render_from, tree_under};
+    let own = std::env::var_os("PATH").expect("the test process has a PATH");
+    let mut fed = own.clone();
+    fed.push(":/a line\nfeed");
+    for (caller, fail, value) in [(&own, true, "1"), (&fed, false, "0")] {
+        let scratch = tree_under(root, Claim::Plain);
+        let script = "exec 3< /proc/self/environ\ncat <&3 > started";
+        let done = render_from(&scratch, script, fail, caller);
+        assert_eq!(done.code, Some(0), "{}", done.stderr);
+        let listing = fs::read(scratch.path().join("started")).expect("the child's listing reads");
+        let entries = listing.strip_suffix(b"\0");
+        let entries = entries.expect("the child's listing ends with a NUL");
+        let mut started: Vec<(&[u8], &[u8])> =
+            entries.split(|&byte| byte == 0).map(variable).collect();
+        started.sort_unstable();
+        let name = |(name, _): &(&[u8], &[u8])| String::from_utf8_lossy(name).into_owned();
+        let names: Vec<String> = started.iter().map(name).collect();
+        assert_eq!(names, ["FAIL", "PATH"], "the child's variables");
+        let path = ahead_of(&scratch.path().join("bin"), caller);
+        let held: [(&[u8], &[u8]); 2] = [
+            (b"FAIL", value.as_bytes()),
+            (b"PATH", path.as_encoded_bytes()),
+        ];
+        assert_eq!(started, held, "the child's values");
+    }
 }
 
 #[test]
