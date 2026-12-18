@@ -45,7 +45,10 @@
 //!   the boot, and each bound device's identity, geometry and original
 //!   driver and override, and names its one format; the binder and the
 //!   owner refuse a file naming any other. The owner refuses a file from another
-//!   instance or boot and re-identifies the device before any payload I/O.
+//!   instance or boot and re-identifies the device before any payload I/O. Its
+//!   admission, its restart authority, its fresh records and its storage
+//!   connect hold the file to the host's instance and boot as the binder
+//!   stamps them (`Host::shown_instance_and_boot`).
 //! - The dataplane ENI is the one secondary interface the configured ENI ID
 //!   names in the instance metadata, which lists exactly one IPv4 address
 //!   for it, inside its subnet and on its device. Its permanent MAC names
@@ -272,6 +275,8 @@ mod lock_contention_tests;
 #[cfg(test)]
 mod lock_directory_tests;
 #[cfg(test)]
+mod lock_file_tests;
+#[cfg(test)]
 mod lock_link_tests;
 #[cfg(test)]
 mod lock_state_path_tests;
@@ -364,7 +369,7 @@ pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
     mappings_path, prepare_state_dir, private_state_dir,
 };
-pub(crate) use binder::{VFIO, private_canonical_outside_proc};
+pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
 #[cfg(test)]
 pub(crate) use held_directory::UNREPORTED;
@@ -380,7 +385,7 @@ pub(crate) use identity::{
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
-pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
+pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record};

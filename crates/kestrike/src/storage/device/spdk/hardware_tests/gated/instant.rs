@@ -1,0 +1,224 @@
+//! The nine named states of the cache's write path and the two words of a gated command that name one.
+//!
+//! Invariant:
+//!
+//! - EVENT-ALONE: The writes record's reader, [`named`], reads the instant's word under the event arm alone.
+//!   Under the control arm it names no state of the write path, whatever the instant's word holds. The arm is
+//!   that reader's: the crash's reader knows none and reads the word under either. The cell's reader of a
+//!   command's exercise reads the arm's word too, so a gated command observes it once ([`once`]) and hands
+//!   both readers the one value: the check, so that the cell's verdict was given under the arm the case
+//!   judged by, and the start and the owner, behind the crash's read.
+//! - ONE-WORD-TWO-READERS: The instant's variable also names the instant of a crash exercise's kill, which
+//!   [`super::instants::Given::read`] reads, and that reader refuses a word outside its three. The gated start
+//!   and its owner observe the variable once ([`observed`]) and route that one value: they hand it to the
+//!   crash's reader through [`crash_words`], where a word of the nine reads as absent, and
+//!   [`named`] reads an empty word and a word of that reader's three as no state. So a command arms by at most
+//!   one of the two readers and hands its unit that reader's settings alone, and a word that neither takes is
+//!   refused once, by the crash's reader, which both commands call first, with this module's text beside its
+//!   line ([`beside`]).
+//! - NO-CRASH-AT-CHECK: A gated check reads the instant's word through this module's reader alone, and reads
+//!   no crash. Under the event arm it judges the reading of a cycle that holds a state of the write path, so
+//!   it refuses a word of a crash's instant ([`Word::Crash`]): read as no instant, the word would leave the
+//!   check with no hold and no reading, and the cell's pass would stand as an event check's verdict.
+
+use std::ffi::OsString;
+
+use super::super::cell::commands::Var;
+use super::super::cell::inputs::Reader;
+use super::super::cell::rules::Arm;
+
+pub(crate) const ARM: &str = "ARM";
+pub(crate) const INSTANT: &str = "INSTANT";
+
+/// The text a refusal of the instant's word prints ahead of the cell's usage text.
+pub(crate) const WORDS: &str = "\
+The gated start and its owner also read:
+  KESTRIKE_CELL_ARM          event, or unset, has them read KESTRIKE_CELL_INSTANT for a state of the write path;
+                             under control they read no such state, the owner's unit gets neither word of the
+                             writes record and the tenure runs unrecorded. The arm is the writes record's: a
+                             crash's instant is read under either arm, and so is a word of neither list
+  KESTRIKE_CELL_INSTANT      unset, or one of activation-write, root-slot-write, root-slot-landed, segment-write,
+                             segment-landed, header-write, header-landed, suffix-write, suffix-landed; another word
+                             exits 2, and so does root-slot-landed on the network-disk kind; an empty word and a
+                             word of a crash's instant (payload-write-outstanding, suffix-write-outstanding,
+                             streaming) name no state here. suffix-write is a state of the write path, read under
+                             the event arm alone; suffix-write-outstanding is a crash's instant, read under either.
+                             The gated check reads the same two words and no crash: under event it exits 2 for a
+                             word of a crash's instant, since it then judges a state's reading and takes no pass
+                             on such a word; a crash exercise's check runs with the word unset, or under control
+With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then a
+line behind each driver's attach that states the attach's facts and the persistence profile the cache
+derives from them, a
+synced line ahead of each write it passes to the device and of each write completion it hands to the cache, a
+line ahead of each read of the cache's that starts in the root area and a line behind each write the device
+refused. The gated attach makes no read of its own ahead of the cache, so each such read has a line. A
+cell-writes of another run, cycle or instant, one that opens with no header and one that states a start whose
+start record or tenure record does not stand, or whose start record is not the one its header states by its
+digest, exit 2; so does, at the owner, one that states the owner's own
+start or a later one. A start and an owner that find no cell-writes behind an earlier start's tenure record
+exit 2 as well: the record of the cycle's first tenure is lost or was never begun, and a later start begins
+none in its place. An owner that finds cell-writes and no cell-reading of its own start exits 2 ahead of its
+first device command: its start read nothing of the device, as a start that reused a standing bind or read
+its words ahead of the record, and a later tenure writes to no device that its own start did not read. A
+start that finds its cycle's cell-writes and runs its bind step reads each piece a
+completed write left on the device, ahead of its bind or, where the kernel's node gives no read, through its
+owner's driver ahead of the cache, a road that gives no read on a cell while that driver stands under the
+medium gate, and writes cell-reading. The gated check then prints a passing result of the
+cell's check with ok false and check:reading where that reading does not stand whole, and with
+check:completed-write where a piece read short or with other bytes.";
+
+/// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Instant {
+    ActivationWrite,
+    RootSlotWrite,
+    RootSlotLanded,
+    SegmentWrite,
+    SegmentLanded,
+    HeaderWrite,
+    HeaderLanded,
+    SuffixWrite,
+    SuffixLanded,
+}
+
+impl Instant {
+    pub(crate) const ALL: [Self; 9] = [
+        Self::ActivationWrite,
+        Self::RootSlotWrite,
+        Self::RootSlotLanded,
+        Self::SegmentWrite,
+        Self::SegmentLanded,
+        Self::HeaderWrite,
+        Self::HeaderLanded,
+        Self::SuffixWrite,
+        Self::SuffixLanded,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::ActivationWrite => "activation-write",
+            Self::RootSlotWrite => "root-slot-write",
+            Self::RootSlotLanded => "root-slot-landed",
+            Self::SegmentWrite => "segment-write",
+            Self::SegmentLanded => "segment-landed",
+            Self::HeaderWrite => "header-write",
+            Self::HeaderLanded => "header-landed",
+            Self::SuffixWrite => "suffix-write",
+            Self::SuffixLanded => "suffix-landed",
+        }
+    }
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|instant| instant.name() == name)
+    }
+
+    /// The two variables a gated start sets for its owner's unit.
+    pub(crate) fn passed(self) -> [(String, String); 2] {
+        [
+            (Reader::name(ARM), Arm::Event.word().to_owned()),
+            (Reader::name(INSTANT), self.name().to_owned()),
+        ]
+    }
+}
+
+/// The full names of the two variables the gated owner reads beside the cell's.
+pub(crate) fn read_names() -> [String; 2] {
+    [Reader::name(ARM), Reader::name(INSTANT)]
+}
+
+/// `refused` is the reason of a refused instant: the word's name, `rule` and the gated module's text of the words.
+pub(crate) fn refused(rule: &str) -> String {
+    format!("{}: {rule}\n{WORDS}", Reader::name(INSTANT))
+}
+
+/// What the instant's word names to the writes record's reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Word {
+    /// No state: the control arm, an unset word or an empty one.
+    Unset,
+    /// A word of a crash's instant ([`super::instants::Instant`]), under the event arm: no state either. A
+    /// start and an owner route it to the crash's reader; a check, which reads no crash, refuses it.
+    Crash,
+    /// One of the nine named states.
+    State(Instant),
+}
+
+/// `named` reads the instant the command's words name: `None` under the control arm, where the instant's word is
+/// unset or empty, and where it is a word of a crash's instant ([`super::instants::Instant`]).
+///
+/// # Errors
+///
+/// As [`worded`].
+pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
+    worded(var).map(|word| match word {
+        Word::State(instant) => Some(instant),
+        Word::Unset | Word::Crash => None,
+    })
+}
+
+/// `worded` reads what the instant's word names to the writes record's reader, with one read of each of the
+/// two variables.
+///
+/// # Errors
+///
+/// The arm's name for a word that is neither `event` nor `control`, and [`refused`] for an instant's word outside
+/// the nine names and a crash's three, or one that is not UTF-8.
+pub(crate) fn worded(var: Var<'_>) -> Result<Word, String> {
+    let reader = Reader(var);
+    let arm = Arm::parse(reader.set(ARM)?.as_deref()).ok_or_else(|| Reader::name(ARM))?;
+    if arm == Arm::Control {
+        return Ok(Word::Unset);
+    }
+    let rule = "one of the nine named states";
+    let Some(word) = reader.set(INSTANT).map_err(|_| refused(rule))? else {
+        return Ok(Word::Unset);
+    };
+    if word.is_empty() {
+        return Ok(Word::Unset);
+    }
+    if super::instants::Instant::parse(&word).is_some() {
+        return Ok(Word::Crash);
+    }
+    (Instant::parse(&word).map(Word::State)).ok_or_else(|| refused(rule))
+}
+
+/// `crash_words` is `var` as the crash's reader takes it ([`super::instants::Given::read`]): the instant's
+/// variable reads as absent where its word is one of the nine names, whatever the arm's word holds, and every
+/// other variable and word reads as `var` gives it. Each lookup reads `var` once.
+pub(crate) fn crash_words(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '_ {
+    move |name| {
+        let value = var(name)?;
+        let state = name == Reader::name(INSTANT)
+            && (value.to_str()).is_some_and(|word| Instant::parse(word).is_some());
+        (!state).then_some(value)
+    }
+}
+
+/// `observed` is `var` with the instant's variable read once, at this call. A gated start and a gated owner
+/// route the one value they observed: both readers of the variable take it from here, whatever `var` gives
+/// for the name later. Every other variable reads as `var` gives it.
+pub(crate) fn observed(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '_ {
+    once(var, Reader::name(INSTANT))
+}
+
+/// `once` is `var` with the variable `name` read once, at this call: every reader of that name behind it gets
+/// the value observed here, whatever `var` gives for the name later. Every other variable reads as `var`
+/// gives it.
+pub(crate) fn once(var: Var<'_>, name: String) -> impl Fn(&str) -> Option<OsString> + '_ {
+    let word = var(&name);
+    move |asked| match asked == name {
+        true => word.clone(),
+        false => var(asked),
+    }
+}
+
+/// `beside` is the one refusal of a gated start and of a gated owner for what the crash's reader refused,
+/// `crash`. Where that names the instant's variable, the word is one neither reader takes: the crash reader's
+/// line, which lists its three words, stands with this module's text of the two words beside it, which lists
+/// the nine, so the refusal names every word the variable admits. A refusal of another variable stands alone.
+pub(crate) fn beside(crash: &str) -> String {
+    match crash.starts_with(&Reader::name(INSTANT)) {
+        true => format!("{crash}\n{WORDS}"),
+        false => crash.to_owned(),
+    }
+}
