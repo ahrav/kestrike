@@ -4127,6 +4127,57 @@ fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed()
     assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
 }
 
+/// A write to the judge's text that fails is a fault: the tool ends 1 behind the error's line and
+/// starts no listing and no judge. The tool runs under a soft file size limit, with standard
+/// output a pipe that the case reads, so no write to it fails; each stream's own file and the
+/// stand-in's record stay under the limit. In the first run the three streams' texts hold 30,000
+/// bytes each: the judge's text, which takes each piece behind the write that prints it, passes
+/// the limit in the last stream's. In the second the three texts hold 64,000 bytes together,
+/// under the limit, and a test program of the first stream wrote one cancel marker of some 2,000
+/// bytes to standard error: the marker's append behind the streams' texts alone passes the limit.
+/// A tool that drops the error of either write goes on to the listings.
+#[test]
+fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
+    let line = format!("{}\n", "x".repeat(999));
+    let filled = |thousands: [usize; 3]| {
+        let mut planned = plan(&[], &[], 0);
+        for ((stream, _), times) in STREAMS.into_iter().zip(thousands) {
+            planned.step(stream).chunks = vec![Chunk {
+                writer: Writer::Out,
+                text: line.clone(),
+                times,
+            }];
+        }
+        planned
+    };
+    let passed = filled([30, 30, 30]);
+    let mut marked = filled([20, 20, 24]);
+    let canceled = format!(
+        "##[error]The operation {} was canceled.\n",
+        "y".repeat(2000)
+    );
+    marked
+        .step("tools")
+        .chunks
+        .push(chunk(Writer::Program, canceled));
+    for (planned, what) in [(passed, "the streams' texts"), (marked, "a marker")] {
+        let case = Case::new();
+        let ended = case.ended(case.start_after(&planned, Stdio::piped(), limit_file_size));
+        assert_eq!(ended.code, 1, "{what}: {}", ended.err);
+        assert_eq!(
+            ended.err,
+            "suite-with-selection: cannot write the judge's text: File too large (os error 27)\n",
+            "{what}"
+        );
+        assert!(ended.out.starts_with(&planned.text(&BUILD)), "{what}");
+        let listed = ended.records.iter().any(|record| {
+            matches!(record, Record::Call { step, .. } if LIST.contains(&step.as_str())
+                || IGNORED.contains(&step.as_str()))
+        });
+        assert!(!listed, "{what}: a listing started");
+    }
+}
+
 /// A work directory that the tool cannot remove ends the tool 1 behind a line that names the directory
 /// and the error, whatever the four statuses were. The first stream's call leaves a directory of mode 000
 /// with one file beside the stream's file, which the tool's user cannot empty; root can, so the case
