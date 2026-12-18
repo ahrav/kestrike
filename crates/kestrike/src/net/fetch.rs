@@ -39,7 +39,7 @@ pub const GAP_ACK_US: u64 = 1_000;
 
 /// Timing of the client's retries and its window.
 ///
-/// `retry_us` and `attempts` are the fetch ladder: an unanswered request resends after waits of `retry_us × 2^min(i, RETRY_DOUBLINGS)` for `i` from 0, `attempts` times, and ends once the wait behind its last resend passed, `retry_us × Σ(i = 0..attempts) 2^min(i, RETRY_DOUBLINGS)` after its admission where each due retry is polled at its time. [`new`](FetchCore::new) takes any two values; a product start holds them to their low ends with [`check_ladder`](Self::check_ladder).
+/// `retry_us` and `attempts` are the fetch ladder: an unanswered request resends after waits of `retry_us × 2^min(i, RETRY_DOUBLINGS)` for `i` from 0, `attempts` times, and ends once the wait behind its last resend passed, `retry_us × Σ(i = 0..attempts) 2^min(i, RETRY_DOUBLINGS)` after its admission where each due retry is polled at its time. [`new`](FetchCore::new) and [`Client::initialize`](super::Client::initialize) take any two values: neither calls [`check_ladder`](Self::check_ladder), which holds the two to their low ends for the start that calls it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FetchConfig {
     /// Microseconds before the first GET retry before START, or ACK retry after it; each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
