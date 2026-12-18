@@ -590,6 +590,14 @@ struct Passed {
     len: u32,
 }
 
+/// The read at the hold: the held write's token, under which the read goes out, that write's buffer,
+/// which the read fills, and the write's own bytes, which the wrapper keeps until the read has ended.
+struct Probe {
+    token: CommandToken,
+    memory: DmaRange,
+    saved: Vec<u8>,
+}
+
 /// The name of the trip record in the state directory.
 pub(crate) const TRIP: &str = "cell-trip";
 /// The form of the trip record.
@@ -756,11 +764,11 @@ pub(crate) struct HoldAt<D> {
     picked: VecDeque<Completion>,
     /// The buffer of one pick from the inner driver, of the queue depth's capacity. It is empty between picks.
     fresh: Vec<Completion>,
-    /// The token of the read at the hold while that read may be with the inner driver: from ahead of its
-    /// submit until the driver refuses it, its completion is picked or the driver's stop is proven. It is
-    /// the held write's token, and an unwind out of the read leaves it set, so a later pick takes the
-    /// read's completion as the wrapper's own.
-    probe: Option<CommandToken>,
+    /// The read at the hold while that read may be with the inner driver: from ahead of its submit until
+    /// the driver refuses it, its completion is picked or the driver's stop is proven. An unwind out of
+    /// the read leaves it set, so a later pick takes the read's completion as the wrapper's own, and the
+    /// write's bytes go back into its buffer only once the read has ended.
+    probe: Option<Probe>,
 }
 
 /// `summary` states the facts of a persistence profile as [`PersistenceProfile::derive`] gave them, or null
@@ -993,7 +1001,9 @@ impl<D: Disk> HoldAt<D> {
     /// length of `device`: the bytes are mapped, no reference to them is live, no other path reads or
     /// writes them during the call, and no command of the driver holds `token`. Where the call unwinds, the
     /// read may still be with the device under `token` and the buffer holds what the device left: the
-    /// caller keeps the buffer as one of a submit that unwound (I10 of [`Disk`]).
+    /// caller keeps the buffer as one of a submit that unwound (I10 of [`Disk`]), and the wrapper puts
+    /// the write's bytes back at the pick that takes the read's completion or at the driver's proven
+    /// stop ([`HoldAt::restored`]).
     unsafe fn held(&mut self, token: CommandToken, device: DeviceRange, memory: DmaRange) -> bool {
         let hold = {
             let mut writes = self.writes.borrow_mut();
@@ -1017,15 +1027,23 @@ impl<D: Disk> HoldAt<D> {
         // SAFETY: As in `stated`: the range is the prefix of one mapped arena buffer, whose bytes are
         // initialized, and the caller keeps them free of a writer and of a live reference for this call. The
         // slice ends at the copy, before the inner driver receives the range.
-        let new = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) }.to_vec();
+        let saved = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) }.to_vec();
+        let new: Vec<String> = saved.chunks(PIECE).map(sha256_of).collect();
         self.writes.borrow_mut().latched = true;
+        // The wrapper keeps the write's bytes beside the read's token: an unwind out of the read leaves
+        // both, and the bytes go back once that read has ended ([`HoldAt::restored`]).
+        self.probe = Some(Probe {
+            token,
+            memory,
+            saved,
+        });
         // SAFETY: The caller's preconditions for `token`, `device` and `memory` are those of the read.
         let stood = unsafe { self.stood(token, device, memory, &*hold.turn) };
         self.writes.borrow_mut().latched = false;
-        // SAFETY: `new` holds `len` bytes, and the buffer's `len` bytes are mapped and the caller's alone for
-        // this call; the read above has ended, by its refusal or its picked completion, so no driver
-        // holds them. The write's bytes stand in its buffer again whatever the read left there.
-        unsafe { std::ptr::copy_nonoverlapping(new.as_ptr(), memory.addr().as_ptr(), len) };
+        // SAFETY: The read above has ended, by its refusal or its picked completion, so no driver holds
+        // the buffer, whose bytes are mapped and the caller's alone for this call. The write's bytes
+        // stand in its buffer again whatever the read left there.
+        unsafe { self.restored() };
         let instant = hold.of.instant;
         let old = match stood {
             Ok(old) => old,
@@ -1040,7 +1058,7 @@ impl<D: Disk> HoldAt<D> {
             start: device.start(),
             len: device.byte_len(),
             old,
-            new: new.chunks(PIECE).map(sha256_of).collect(),
+            new,
         };
         if trip.kept {
             self.tripped(&trip, None, hold);
@@ -1049,6 +1067,25 @@ impl<D: Disk> HoldAt<D> {
         hold.landing = Some((self.attach, token, trip));
         self.writes.borrow_mut().hold = Some(hold);
         false
+    }
+
+    /// `restored` puts the held write's bytes back into its buffer, where the wrapper keeps them for a
+    /// read at the hold, and forgets that read. It runs once the read has ended and at no other time: a
+    /// copy while the read may still be with the driver would race the device's own transfer.
+    ///
+    /// # Safety
+    ///
+    /// The read at the hold has ended: the driver refused it, its completion is picked or the driver's
+    /// stop is proven, so no driver holds the buffer. The caller of the held write's submit keeps the
+    /// buffer mapped, unreferenced and free of another reader or writer: through that submit, and behind a
+    /// submit that unwound until the command's completion reaches it or a stop is proven.
+    unsafe fn restored(&mut self) {
+        if let Some(probe) = self.probe.take() {
+            let (saved, buffer) = (probe.saved.as_ptr(), probe.memory.addr().as_ptr());
+            // SAFETY: `saved` holds as many bytes as the buffer's range, which the caller keeps mapped
+            // and reached by nothing else, and no driver holds it.
+            unsafe { std::ptr::copy_nonoverlapping(saved, buffer, probe.saved.len()) };
+        }
     }
 
     /// `stood` reads the bytes `device` holds into `memory` through the inner driver and returns one digest
@@ -1075,9 +1112,7 @@ impl<D: Disk> HoldAt<D> {
         // SAFETY: The caller holds the inner driver's `submit_read` preconditions for `token`, `device` and
         // `memory`, and the buffer stays the caller's, unreferenced, until the loop below has picked the
         // read's completion.
-        self.probe = Some(token);
         if let Err(refusal) = unsafe { self.disk.submit_read(token, device, memory) } {
-            self.probe = None;
             let reason = refusal.reason;
             return Err(format!("the driver refused the read: {reason:?}"));
         }
@@ -1090,7 +1125,6 @@ impl<D: Disk> HoldAt<D> {
                 None => turn(),
             }
         };
-        self.probe = None;
         if status.classify(device.byte_len()) != Classification::Success {
             return Err(format!("the device failed the read: {status:?}"));
         }
@@ -1179,12 +1213,16 @@ impl<D: Disk> HoldAt<D> {
         let mut at = 0;
         while sink.remaining() > 0 && at < self.picked.len() {
             let completion = self.picked[at];
-            if self.probe == Some(completion.token) {
+            if (self.probe.as_ref()).is_some_and(|probe| probe.token == completion.token) {
                 // The read at the hold, which an unwind left with the driver under the held write's token.
                 // The latched record passed no command on behind it, so the completion is that read's: it
                 // is the wrapper's own and no completion of the caller's write.
                 self.picked.remove(at);
-                self.probe = None;
+                // SAFETY: The read's completion is picked, so no driver holds the buffer. The caller of
+                // the submit that unwound keeps the buffer mapped, unreferenced and free of another
+                // reader or writer until that command's completion reaches it or a stop is proven (I10),
+                // and this completion reaches no caller.
+                unsafe { self.restored() };
                 continue;
             }
             if let Some((trip, hold)) = self.landing(Some(completion.token)) {
@@ -1260,8 +1298,11 @@ impl<D: Disk> HoldAt<D> {
 // reported to no caller, whose one completion under the token is the write's (I2). A kept write is refused
 // behind that read: the inner driver never received the write, and the read that touched its memory has ended
 // (I1). A landed write's completion is withheld behind the hold's latch, as the latch withholds any (I2). An
-// unwind inside the hold leaves the read possibly with the device and the buffer possibly unrestored, as I10
-// allows of a submit that unwinds; the record stays latched behind it, so no later command goes out under the
+// unwind inside the hold leaves the read possibly with the device and the buffer holding what the device
+// left, which the caller keeps as the buffer of a submit that unwound (I10). The wrapper keeps the write's
+// bytes beside the read's token and puts them back once the read has ended, at the pick that takes its
+// completion or at a proven stop, and not before, so the buffer the caller takes back at that stop holds what
+// it lent (I3). The record stays latched behind the unwind, so no later command goes out under the
 // token, and the wrapper keeps the token until the driver refuses the read, its completion is picked or a stop
 // is proven: a later pick takes that completion as the wrapper's own, and none reaches the caller under the
 // token of a write the device never received (I2).
@@ -1400,7 +1441,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         if status == QuiesceStatus::Stopped {
             self.fresh.clear();
             self.picked.clear();
-            self.probe = None;
+            // SAFETY: The stop is proven, so no driver holds the buffer of a read at the hold that an
+            // unwind left, and the caller of that submit keeps the buffer mapped, unreferenced and free
+            // of another reader or writer until this call returns the stop to it (I10).
+            unsafe { self.restored() };
             self.forget(|_| true);
             self.ended(
                 None,

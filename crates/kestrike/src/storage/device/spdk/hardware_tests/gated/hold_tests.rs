@@ -2264,3 +2264,47 @@ fn the_read_at_the_hold_that_an_unwind_left_is_never_handed_on_as_the_write_s() 
         let _driver = case.held.into_inner();
     }
 }
+
+/// The read at the hold fills the held write's own buffer, and the wrapper keeps the write's bytes until
+/// that read has ended. Where the write's submit unwinds behind the read's transfer, the buffer holds what
+/// the range held. The write's bytes stand in it again once a later pick has taken the read's completion,
+/// and once the driver's stop is proven with that completion unpicked.
+#[test]
+fn the_write_s_bytes_stand_in_its_buffer_again_once_an_unwound_read_at_the_hold_has_ended() {
+    let arena = arena();
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    for picks in [true, false] {
+        buffer.bytes_mut()[..IO_UNIT].fill(0xa5);
+        let memory = buffer.range(UNIT as u32).unwrap();
+        let turned = Cell::new(false);
+        // The first turn lets the device run the read, which fills the buffer, and unwinds.
+        let turn = move |device: &SimControl| {
+            device.tick(64);
+            if !turned.replace(true) {
+                panic!("a turn that unwinds");
+            }
+        };
+        let mut case = holding_over(Instant::SegmentLanded, |disk| disk, turn);
+        let at = 40 * IO_UNIT;
+        case.control.shared_media().borrow_mut()[at..at + IO_UNIT].fill(0x11);
+        let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves; its bytes are read again only behind the read's picked completion or that stop.
+            unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
+        }));
+        assert!(submitted.is_err(), "picks {picks}: the submit unwinds");
+        match picks {
+            true => assert_eq!(case.picked(), [0_u64; 0], "the read's completion"),
+            false => case.stopped(),
+        }
+        let lent = buffer.bytes()[..IO_UNIT].iter().all(|byte| *byte == 0xa5);
+        assert!(lent, "picks {picks}: the write's bytes stand in its buffer");
+        let media = case.control.shared_media();
+        let old = media.borrow()[at..at + IO_UNIT]
+            .iter()
+            .all(|byte| *byte == 0x11);
+        assert!(old, "picks {picks}: the range holds what it held");
+        if picks {
+            case.stopped();
+        }
+    }
+}
