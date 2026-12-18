@@ -53,7 +53,9 @@
 //! on a 32-bit GNU target in the libc crate's default build, it refuses a FILE of 2 GiB
 //! or more, as `line_ended` states. Where the line feed cannot be written, the program does not
 //! start. The entry writes it with SIGXFSZ ignored, so a write past the file size limit fails, and
-//! then sets that signal's disposition back, so the program gets the one Cargo gave the entry.
+//! then lays that signal's action back as it stood, with its flags and its mask, so the program
+//! gets the disposition that Cargo gave the entry. An instance of the signal that stood pending
+//! when the entry set ignore is discarded by that change, and the program starts without it.
 //!
 //! The program is started by one `execve` of its path, or of each candidate path of a bare name, through
 //! the crate's `process::exec_last`: a file that the kernel refuses to run is a failed start, and no shell
@@ -292,13 +294,18 @@ pub(super) fn ends_line(tail: &[u8]) -> bool {
 /// offsets of 64 bits, which refuses no file for that size.
 ///
 /// The write runs with SIGXFSZ ignored, so a write past the soft file size limit fails with `EFBIG`
-/// and no signal ends the entry. Behind the write, failed or not, `line_ended` sets the signal's
-/// disposition back to what it was.
+/// and no signal ends the entry. Behind the write, failed or not, `line_ended` lays the signal's
+/// action back as it stood, whole: the disposition with its flags and its mask, as the
+/// `sigaction` call that set ignore returned them. In the entry as Cargo starts it that action is
+/// the default one or ignore, since an `execve` leaves no handler standing and the entry sets its
+/// own handler of the signal only at a refusal, behind this call. An instance of the signal that
+/// stood pending at the change to ignore is discarded by that change and does not come back
+/// with the action: a program that starts then starts without it.
 ///
 /// # Errors
 ///
-/// The file's status, the open for reading, the read or the write fails, or `signal` refuses one of
-/// the two changes of the disposition.
+/// The file's status, the open for reading, the read or the write fails, or `sigaction` refuses
+/// one of the two changes of the action.
 fn line_ended(mut errors: &File) -> io::Result<()> {
     let entry = errors.metadata()?;
     let length = entry.len();
@@ -313,16 +320,24 @@ fn line_ended(mut errors: &File) -> io::Result<()> {
     if ends_line(tail) {
         return Ok(());
     }
-    // SAFETY: `signal` sets the disposition of SIGXFSZ to ignore, which runs no handler, and returns
-    // the disposition that stood.
-    let earlier = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
-    if earlier == libc::SIG_ERR {
+    // SAFETY: the zeroed bytes are a valid `sigaction`, and `sigemptyset` initializes the mask of
+    // the one that ignores the signal, which runs no handler. `sigaction` reads that action and
+    // writes the action that stood through the second pointer; both name live values.
+    let (changed, earlier) = unsafe {
+        let mut ignore: libc::sigaction = std::mem::zeroed();
+        ignore.sa_sigaction = libc::SIG_IGN;
+        libc::sigemptyset(&raw mut ignore.sa_mask);
+        let mut earlier: libc::sigaction = std::mem::zeroed();
+        let changed = libc::sigaction(libc::SIGXFSZ, &raw const ignore, &raw mut earlier);
+        (changed, earlier)
+    };
+    if changed != 0 {
         return Err(io::Error::last_os_error());
     }
     let written = errors.write_all(b"\n");
-    // SAFETY: `signal` sets the disposition of SIGXFSZ to `earlier`, the one the call above returned
-    // for this process.
-    if unsafe { libc::signal(libc::SIGXFSZ, earlier) } == libc::SIG_ERR {
+    // SAFETY: `sigaction` reads `earlier`, the whole action that the call above wrote for this
+    // process's SIGXFSZ, and takes a null pointer for the action it replaces.
+    if unsafe { libc::sigaction(libc::SIGXFSZ, &raw const earlier, std::ptr::null_mut()) } != 0 {
         return Err(io::Error::last_os_error());
     }
     written
