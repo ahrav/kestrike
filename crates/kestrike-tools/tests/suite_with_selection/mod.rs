@@ -4527,7 +4527,10 @@ fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed()
 /// the limit in the last stream's. In the second the three texts hold 64,000 bytes together,
 /// under the limit, and a test program of the first stream wrote one cancel marker of some 2,000
 /// bytes to standard error: the marker's append behind the streams' texts alone passes the limit.
-/// A tool that drops the error of either write goes on to the listings.
+/// In the third the first stream's text holds as many bytes as the limit and ends at no line feed,
+/// and the two later streams write nothing: the line feed that the tool writes behind that text
+/// alone passes the limit.
+/// A tool that drops the error of one of the three writes goes on to the listings.
 #[test]
 fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
     let line = format!("{}\n", "x".repeat(999));
@@ -4552,7 +4555,18 @@ fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
         .step("tools")
         .chunks
         .push(chunk(Writer::Program, canceled));
-    for (planned, what) in [(passed, "the streams' texts"), (marked, "a marker")] {
+    let limit = usize::try_from(FILE_LIMIT).expect("the limit is a length");
+    let mut joined = filled([limit / line.len(), 0, 0]);
+    joined
+        .step("tools")
+        .chunks
+        .push(chunk(Writer::Out, "z".repeat(limit % line.len())));
+    let runs = [
+        (passed, "the streams' texts"),
+        (marked, "a marker"),
+        (joined, "the line feed between two streams' texts"),
+    ];
+    for (planned, what) in runs {
         let case = Case::new();
         let ended = case.ended(case.start_after(&planned, Stdio::piped(), limit_file_size));
         assert_eq!(ended.code, 1, "{what}: {}", ended.err);
