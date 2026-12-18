@@ -978,10 +978,12 @@ const SECOND_RAN: &[Edit] = &[
         "finished in 0.01s\n\n     Running tests/replay_it.rs (target/debug/deps/replay_it-1a2b3c4d5e6f7a8b)\n\nrunning 1 test\ntest it::binds ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n",
     ),
 ];
-/// The workflow without its pin of DPDK's commit, and with its pin of the nightly toolchain
-/// behind a quote that nothing closes.
+/// The workflow without its pin of DPDK's commit, with its pin of the nightly toolchain
+/// behind a quote that nothing closes, and with its pin of SPDK's version bare in a form that
+/// YAML reads as a number.
 const NO_PIN: &[Edit] = &[(WORKFLOW, "  DPDK_COMMIT: cf36799c\n", "")];
 const OPEN_PIN: &[Edit] = &[(WORKFLOW, "\"nightly-2026-07-27\"", "\"nightly-2026-07-27")];
+const BARE_PIN: &[Edit] = &[(WORKFLOW, "SPDK_VERSION: \"25.5.1\"", "SPDK_VERSION: 25.10")];
 /// The credited detail of the fixture's first row.
 const CREDITED: &str = "unit-one: workspace credited at {head}; unit::one ... ok; control unit::negative_control ... ok";
 /// The line by which the first unit's test rejects the fixture's mutant.
@@ -1371,6 +1373,10 @@ const SCRATCH: &[Case] = &[
         shows: "the lane's own recipe: a pin in a form the workflow's reader does not take is refused as a pin the workflow lacks; exit 2 ahead of the lane's run",
         committed: OPEN_PIN, stored: false, standin: "trace",
         said: "the env block of .github/workflows/agent-checks.yml at the judged commit states no NIGHTLY", ..REFUSED },
+    Case { name: "a workflow that states a version pin bare, in a form YAML reads as a number",
+        shows: "the lane's own recipe: a bare pin that the hosted workflow reads by YAML's types, as a number and no text, is no value the recipe hands its lane as the text written; exit 2 ahead of the lane's run, which would leave its trace",
+        committed: BARE_PIN, stored: false, standin: "trace",
+        said: "the env block of .github/workflows/agent-checks.yml at the judged commit states SPDK_VERSION as the bare value 25.10, which YAML reads as a number, a boolean or a null and not as the text written: write it in quotes", ..REFUSED },
     Case { name: "a caller whose shell names a start-up file, with no stored lane run",
         shows: "the lane's own recipe: the lane's script is run by a Bash that is not interactive, which runs the file BASH_ENV names ahead of the script's first line; no child of the lane inherits the name, so none runs the caller's file, which would give the lane the caller's step summary back",
         stored: false, standin: "startup-file", said: CREDITED, ..GOOD },

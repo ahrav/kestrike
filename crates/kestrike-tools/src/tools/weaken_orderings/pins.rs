@@ -35,6 +35,17 @@ static PIN_LINE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// A bare value that YAML's core schema reads as no text: a null, a boolean, an integer or a
+/// floating-point number, each in the forms that schema gives it.
+static TYPED: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(concat!(
+        r"^(?:~|null|Null|NULL|true|True|TRUE|false|False|FALSE",
+        r"|[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+",
+        r"|[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?",
+        r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
+    ))
+});
+
 /// The ordered pins of a workflow.
 pub(crate) type Pins = Vec<(String, String)>;
 
@@ -46,7 +57,16 @@ pub(crate) type Pins = Vec<(String, String)>;
 /// line in a pin's form outside the mapping, in a block scalar of another key among them, is none it
 /// reads. A name whose line holds its value in another form, with an unmatched quote or with white space
 /// outside quotes, is none it returns.
-pub(crate) fn scalars(text: &str) -> Pins {
+///
+/// # Errors
+///
+/// A line of the mapping holds a bare value that YAML's core schema reads as a null, a boolean or a
+/// number, by [`TYPED`]. The hosted workflow reads a bare value by that schema, so its jobs get what the
+/// value's type prints, which need not be the text written, as for a version written `25.10`. The reader
+/// hands no such value on as its text, and models no type's printing. The error opens with `states`,
+/// names the line's name and its value, and asks for quotes; a caller puts the workflow's name ahead of
+/// it. A value in quotes is a text to both readers, and so is a bare value of any other form.
+pub(crate) fn scalars(text: &str) -> Result<Pins, String> {
     let block = text.split_once("\njobs:").map_or(text, |(block, _)| block);
     let opens = |line: &&str| {
         line.strip_prefix("env:").is_some_and(|rest| {
@@ -59,16 +79,22 @@ pub(crate) fn scalars(text: &str) -> Pins {
     let mapping = mapping.skip(1).take_while(within);
     let mut pins: Pins = Vec::new();
     for found in mapping.filter_map(|line| PIN_LINE.captures(line)) {
+        let name = &found[1];
+        if let Some(bare) = found.get(4).filter(|bare| TYPED.is_match(bare.as_str())) {
+            return Err(format!(
+                "states {name} as the bare value {}, which YAML reads as a number, a boolean or a null and not as the text written: write it in quotes",
+                bare.as_str()
+            ));
+        }
         let value = (2..=4)
             .find_map(|group| found.get(group))
             .map_or("", |value| value.as_str());
-        let name = &found[1];
         match pins.iter_mut().find(|(held, _)| held == name) {
             Some(pin) => pin.1 = value.to_owned(),
             None => pins.push((name.to_owned(), value.to_owned())),
         }
     }
-    pins
+    Ok(pins)
 }
 
 /// `workflow_pins` reads the pins of the workflow's top-level `env` block in `copy`, as [`scalars`] reads
@@ -76,13 +102,14 @@ pub(crate) fn scalars(text: &str) -> Pins {
 ///
 /// # Errors
 ///
-/// A refusal of exit 2 for a missing or empty pin of [`REQUIRED_PINS`], and a failure for a workflow that
-/// cannot be read as UTF-8.
+/// A refusal of exit 2 for a missing or empty pin of [`REQUIRED_PINS`] and for a bare value that
+/// [`scalars`] refuses, and a failure for a workflow that cannot be read as UTF-8.
 pub(super) fn workflow_pins(copy: &Path) -> Result<Pins, Halt> {
     let path = copy.join(".github/workflows/agent-checks.yml");
     let text =
         read_text(&path).map_err(|error| Halt::failed(format!("{}: {error}", path.display())))?;
-    let pins = scalars(&text);
+    let untexted = |reason: String| Halt::stop(2, format!("the workflow's env block {reason}"));
+    let pins = scalars(&text).map_err(untexted)?;
     let get = |name: &str| {
         pins.iter()
             .find(|(held, _)| held == name)

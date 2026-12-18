@@ -745,16 +745,20 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
 ///
 /// The workflow states a pin in no form that reader takes, bare or in matched quotes, or
 /// states it empty: a lane under a caller's value would judge another toolchain or another
-/// install than the judged commit names.
+/// install than the judged commit names. The workflow states a value of its `env` block bare
+/// where YAML reads the bare value as a number, a boolean or a null, which that reader
+/// refuses: the hosted workflow gives its jobs such a value by its type, so a lane under the
+/// text written could judge another toolchain or install than the hosted lane runs.
 fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
-    let stated = scalars(workflow);
+    let block = format!("the env block of {WORKFLOW} at the judged commit");
+    let stated = scalars(workflow).map_err(|reason| refusal(format!("{block} {reason}")))?;
     for name in PINS {
         let value = stated.iter().find(|(held, _)| held == name);
         match value {
             Some((_, value)) if !value.is_empty() => environ::set(environ, name, value.into()),
             _ => {
                 return Err(refusal(format!(
-                    "the env block of {WORKFLOW} at the judged commit states no {name}, bare or in matched quotes, so the lane's recipe has no value for it"
+                    "{block} states no {name}, bare or in matched quotes, so the lane's recipe has no value for it"
                 )));
             }
         }
