@@ -3260,7 +3260,8 @@ fn run_case_refuses_an_occupied_case_directory_and_a_missing_output_parent() {
 }
 
 #[test]
-fn run_case_refuses_a_jar_path_that_holds_a_colon_ahead_of_the_case_directory_and_of_java() {
+fn run_case_refuses_a_jar_path_that_holds_a_colon_or_a_byte_outside_ascii_ahead_of_the_case_directory_and_of_java()
+ {
     let scratch = Scratch::new("tlc-colon-jar-case");
     let source = scratch.0.join("source");
     let output = scratch.0.join("output");
@@ -3295,17 +3296,25 @@ fn run_case_refuses_a_jar_path_that_holds_a_colon_ahead_of_the_case_directory_an
         )
     };
     let mut printed = Vec::new();
-    let error = run("held:apart/made.jar", &mut printed).unwrap_err();
-    assert_eq!(
-        (error.class(), error.to_string().as_str()),
+    for (jar, refusal) in [
         (
-            "ValueError",
-            "the jar path held:apart/made.jar holds a colon, which splits a Java class path"
-        )
-    );
-    assert!(printed.is_empty(), "no progress line");
-    assert!(names_in(&output).is_empty(), "no case directory");
-    assert!(!started.exists(), "no Java start");
+            "held:apart/made.jar",
+            "the jar path held:apart/made.jar holds a colon, which splits a Java class path",
+        ),
+        (
+            "café/made.jar",
+            "the jar path café/made.jar holds a byte outside ASCII, which Java's decode of a class path can change",
+        ),
+    ] {
+        let error = run(jar, &mut printed).unwrap_err();
+        assert_eq!(
+            (error.class(), error.to_string().as_str()),
+            ("ValueError", refusal)
+        );
+        assert!(printed.is_empty(), "{jar}: no progress line");
+        assert!(names_in(&output).is_empty(), "{jar}: no case directory");
+        assert!(!started.exists(), "{jar}: no Java start");
+    }
 
     let result = run("made.jar", &mut printed).unwrap();
     assert!(started.is_file(), "the stand-in marks a Java start");

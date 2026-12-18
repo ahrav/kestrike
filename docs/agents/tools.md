@@ -1310,10 +1310,13 @@ functions of `crates/kestrike-tools/src/tla_check/command.rs`. A jar whose looku
 regular file, are a usage error; any other failed lookup of the jar, `EACCES` and `ENAMETOOLONG`
 among them, ends the command with exit 1 and the path's error ahead of the checks that `--workers`
 is positive and that each `--case` is known. The runner resolves the jar's path at selection and
-gives Java the resolved path. Java on Linux splits a class path at each colon, so a resolved path
-that holds a colon is a usage error that names the path, ahead of the same two checks, the
-evidence directory, the jar's digest and every Java start. `run_case` gives Java the jar path its
-caller names and refuses one that holds a colon as `Invalid`, ahead of the case's directory.
+gives Java the resolved path. Java on Linux splits a class path at each colon, and under the POSIX
+locale it opens each byte above 0x7F of a class path as `?`, so a resolved path that holds a colon
+or a byte outside ASCII is a usage error that names the path, ahead of the same two checks, the
+evidence directory, the jar's digest and every Java start. An ASCII path reaches Java's open
+unchanged under the POSIX and the UTF-8 locale, and the rule reads no locale. `run_case` gives Java
+the jar path its caller names and refuses one that holds a colon or a byte outside ASCII as
+`Invalid`, ahead of the case's directory.
 The runner prints the evidence directory first, retains model and configuration copies and logs,
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
 120 if a standard-stream write fails, and 129, 130 or 143 for a recorded SIGHUP,
@@ -1370,8 +1373,8 @@ line ahead of those lines and `All <count> expected outcomes verified.` behind t
 where every selected case passed and `results.json` was written and closed. Each progress line is
 flushed when it is written.
 
-SANY and TLC receive the jar path as native filename bytes. The evidence line
-also prints the directory's native bytes; the JSON record escapes undecodable
+SANY and TLC receive the jar path as its bytes, which the jar rule above holds to ASCII. The
+evidence line prints the directory's native bytes; the JSON record escapes undecodable
 bytes. The runner gives `java -version` and its capture one 60-second deadline after
 spawn. The supervisor accepts bytes when a nonblocking probe obtains the result by
 the final probe and both the capture timestamp and the observed exit meet the original

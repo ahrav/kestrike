@@ -152,9 +152,16 @@ fn component(name: &str) -> Result<&Path, RunFailure> {
 /// Java on Linux splits the `-cp` operand at each colon, so a jar path that holds a colon names
 /// other entries than the one file whose digest the run records.
 pub(super) fn sole_entry(jar: &Path) -> Result<(), RunFailure> {
-    if jar.as_os_str().as_encoded_bytes().contains(&b':') {
+    let bytes = jar.as_os_str().as_encoded_bytes();
+    if bytes.contains(&b':') {
         return Err(RunFailure::Invalid(format!(
             "the jar path {} holds a colon, which splits a Java class path",
+            shown(jar)
+        )));
+    }
+    if !bytes.is_ascii() {
+        return Err(RunFailure::Invalid(format!(
+            "the jar path {} holds a byte outside ASCII, which Java's decode of a class path can change",
             shown(jar)
         )));
     }

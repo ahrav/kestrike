@@ -527,7 +527,7 @@ fn the_environment_supplies_the_jar_and_the_parent_of_the_evidence() {
 }
 
 #[test]
-fn native_path_bytes_reach_java_evidence_and_json() {
+fn native_path_bytes_reach_the_evidence_and_json_and_java_takes_the_resolved_jar() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
 
@@ -546,20 +546,16 @@ fn native_path_bytes_reach_java_evidence_and_json() {
     let parent = scratch.0.join(OsStr::from_bytes(b"output-\xff"));
     directory(&parent);
     env.push(("TMPDIR".into(), parent.into_os_string()));
-    let jar = scratch.0.join(OsStr::from_bytes(b"jar-\xff"));
-    fs::rename(scratch.0.join("tlc.jar"), &jar).unwrap();
-    symlink(&jar, scratch.0.join("tlc.jar")).unwrap();
+    let jar = scratch.0.join("tlc.jar");
+    let link = scratch.0.join(OsStr::from_bytes(b"jar-\xff"));
+    symlink(&jar, &link).unwrap();
+    env.push(("TLA_TOOLS_JAR".into(), link.into_os_string()));
     let supplemental = OsStr::from_bytes(b"\xff.tla");
     new_file(&scratch.0.join("tla").join(supplemental), b"made module\n").unwrap();
     let cases = available();
     let facts = made_facts(&cases, &env);
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let args = [
-        "--jar".into(),
-        scratch.0.join("tlc.jar").into_os_string(),
-        "--case".into(),
-        "first".into(),
-    ];
+    let args = ["--case".into(), "first".into()];
     assert_eq!(
         command(&scratch.0, &args, &facts, &mut out, &mut err),
         0,
@@ -584,7 +580,7 @@ fn native_path_bytes_reach_java_evidence_and_json() {
         b"made module\n"
     );
     let summary = fs::read_to_string(evidence.join("results.json")).unwrap();
-    assert!(summary.contains(r"jar-\udcff"));
+    assert!(!summary.contains(r"jar-\udcff"));
     assert!(summary.contains(&format!(
         r#""\udcff.tla": "{}""#,
         python::hexdigest(b"made module\n")
@@ -1464,7 +1460,9 @@ fn composed_refusals_name_the_first_fault_ahead_of_the_run() {
 }
 
 #[test]
-fn a_jar_whose_resolved_path_holds_a_colon_is_refused_ahead_of_its_digest_and_of_each_java_start() {
+fn a_jar_whose_resolved_path_holds_a_colon_or_a_byte_outside_ascii_is_refused_ahead_of_its_digest_and_of_each_java_start()
+ {
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
 
     let records = rows("command_recorded.json", DOCUMENT);
@@ -1493,31 +1491,73 @@ fn a_jar_whose_resolved_path_holds_a_colon_is_refused_ahead_of_its_digest_and_of
     symlink(&plain, &outward).unwrap();
     let mut named = env.clone();
     named.push(("TLA_TOOLS_JAR".into(), colon.clone().into_os_string()));
-    let refusal = format!(
-        "{USAGE}\ntla-check: error: the jar path {} holds a colon, which splits a Java class path\n",
-        colon.display()
-    );
+    let refusal = |jar: &Path, reason: &str| {
+        format!(
+            "{USAGE}\ntla-check: error: the jar path {} holds {reason}\n",
+            crate::text::Text::from_os(jar.as_os_str())
+        )
+    };
+    let split = "a colon, which splits a Java class path";
+    let changed = "a byte outside ASCII, which Java's decode of a class path can change";
+    let accented = top.join("café");
+    directory(&accented);
+    let outside = accented.join("tlc.jar");
+    new_file(&outside, &bytes).unwrap();
+    let decoded = top.join("caf??");
+    directory(&decoded);
+    new_file(
+        &decoded.join("tlc.jar"),
+        b"the jar Java opens under the POSIX locale",
+    )
+    .unwrap();
+    let unencoded = top.join(OsStr::from_bytes(b"jar-\xff"));
+    new_file(&unencoded, &bytes).unwrap();
+    let toward = top.join("toward.jar");
+    symlink(&unencoded, &toward).unwrap();
     let available = available();
     let names = names_in(top);
-    for (label, jar, environ, workers) in [
+    for (label, jar, environ, workers, refused) in [
         (
             "a jar under a directory whose name holds a colon",
             Some(&colon),
             &env,
             "8",
+            refusal(&colon, split),
         ),
-        ("such a jar ahead of the workers", Some(&colon), &env, "0"),
+        (
+            "such a jar ahead of the workers",
+            Some(&colon),
+            &env,
+            "0",
+            refusal(&colon, split),
+        ),
         (
             "a link whose target stands under such a directory",
             Some(&inward),
             &env,
             "8",
+            refusal(&colon, split),
         ),
         (
             "a jar that TLA_TOOLS_JAR names under such a directory",
             None,
             &named,
             "8",
+            refusal(&colon, split),
+        ),
+        (
+            "a jar under café beside the caf?? that the POSIX locale opens",
+            Some(&outside),
+            &env,
+            "8",
+            refusal(&outside, changed),
+        ),
+        (
+            "a link that resolves to a name that holds a byte that is no UTF-8",
+            Some(&toward),
+            &env,
+            "8",
+            refusal(&unencoded, changed),
         ),
     ] {
         let mut args: Vec<OsString> = vec![
@@ -1534,7 +1574,7 @@ fn a_jar_whose_resolved_path_holds_a_colon_is_refused_ahead_of_its_digest_and_of
         let code = command(top, &args, &facts, &mut out, &mut err);
         assert_eq!(
             (code, String::from_utf8(err).unwrap()),
-            (2, refusal.clone()),
+            (2, refused),
             "{label}"
         );
         assert!(out.is_empty(), "{label}: no evidence line");
