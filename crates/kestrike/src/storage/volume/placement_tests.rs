@@ -854,9 +854,11 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
 
 /// The owner exits while a unit write of the next capture is outstanding and its completion never arrives. The
 /// write was admitted only to the stage's reserved slot, so the named slot holds the bytes its own stage verified,
-/// the store names the same checkpoint, the exposed slot is quarantined, and a reader over the device's prefix loads
-/// every entry of the named checkpoint. A placement over no unavailable slot takes the named slot, which the
-/// named-slot byte comparison guards.
+/// the store names the checkpoint that stage published, the exposed slot is quarantined, and a reader of the
+/// checkpoint, cut and ancestry the store's record names loads every entry of the named checkpoint from the device's
+/// prefix. A placement over no unavailable slot takes the named slot, which the named-slot byte comparison guards.
+/// Once a raw exact-version write makes the record name the next slot, a reader built the same way from the store
+/// ends in a load other than the warm load of those entries, so the load follows the record the store holds.
 #[test]
 fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
@@ -872,8 +874,9 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     use super::bootstrap_tests::submitted;
     use super::checkpoint::UnitDone;
     use super::journal_tests::{poll, published};
-    use crate::failover::records::{Host, ShardRecord};
+    use crate::failover::records::{Host, NamedCheckpoint, ShardRecord};
     use crate::failover::retire::Target;
+    use crate::failover::takeover::tests::rewrite;
     use crate::storage::EngineBudget;
 
     let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
@@ -1012,21 +1015,44 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     let prefix = dev
         .control
         .device(0, layout.units as usize * super::super::IO_UNIT);
-    let mut reader = SlotReader::new(
-        Crc32c::detect(),
-        &layout,
-        shard(),
-        (named, 0, &[]),
-        SESSION,
-        (load_limits(50), &EngineBudget::unlimited()),
-        routing(4),
-    )
-    .unwrap();
-    while let Some(range) = reader.next_read() {
-        let start = range.start() as usize;
-        reader.complete(range, &prefix[start..start + range.byte_len() as usize]);
-    }
-    assert_eq!(whole(reader.load()), GuardedLoad::Warm(entries));
+    assert_eq!(
+        stored(&store).1.checkpoint,
+        Some(named),
+        "the store names the checkpoint the stage published"
+    );
+    // The load of the checkpoint, cut and ancestry the store's record names, read from the device's prefix.
+    let recovered = || {
+        let record = stored(&store).1;
+        let checkpoint = record.checkpoint.expect("the record names a checkpoint");
+        let mut reader = SlotReader::new(
+            Crc32c::detect(),
+            &layout,
+            shard(),
+            (checkpoint, record.cut, record.ancestry.as_slice()),
+            SESSION,
+            (load_limits(50), &EngineBudget::unlimited()),
+            routing(4),
+        )
+        .unwrap();
+        while let Some(range) = reader.next_read() {
+            let start = range.start() as usize;
+            reader.complete(range, &prefix[start..start + range.byte_len() as usize]);
+        }
+        reader.load()
+    };
+    let warm = GuardedLoad::Warm(entries);
+    assert_eq!(whole(recovered()), warm);
+    rewrite(&store, |record| ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot: (slot + 1) % layout.slots,
+            ..named
+        }),
+        ..record
+    });
+    assert!(
+        recovered().load() != warm,
+        "control: a record that names the next slot does not load the named checkpoint's entries"
+    );
 }
 
 /// Checkpoint-unit commands under a recovery I/O share of two units per ten ticks, whose bucket holds one unit of
