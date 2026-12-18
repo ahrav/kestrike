@@ -67,13 +67,14 @@ impl Scratch {
     ///
     /// # Errors
     ///
-    /// `made` returns the error `unchecked` of the helper's text makes for a `mkdir`, a mode step
-    /// or the owner's read that fails for another reason than a taken name, which it passes over
-    /// for the next: an error of the system's kind that reads as the path, a colon and the
-    /// system's text, and holds no system error code. For a made directory that does not belong
-    /// to the real user id it returns the refusal of the helper's `foreign` the same way: an error
-    /// of the kind `PermissionDenied` that reads as the path, a colon and the helper's sentence
-    /// with both ids.
+    /// `made` returns the error `unchecked` of the helper's text makes for a `mkdir`, a mode step,
+    /// the made entry's read or the owner's read that fails for another reason than a taken name,
+    /// which it passes over for the next: an error of the system's kind that reads as the path, a
+    /// colon and the system's text, and holds no system error code. For a made entry that does
+    /// not read as a directory of mode 0700 behind its mode step, and for a made directory that
+    /// does not belong to the real user id, it returns the refusal of the helper's `narrow` or
+    /// `foreign` the same way: an error of the kind `PermissionDenied` that reads as the path, a
+    /// colon and the helper's sentence, with the mode that was read or with both ids.
     ///
     /// # Panics
     ///
@@ -1578,6 +1579,24 @@ fn a_made_directory_that_belongs_to_another_user_id_is_refused_and_removed() {
     assert_eq!(refused.to_string(), sentence);
     assert_eq!(names_in(&scratch.0), Vec::<String>::new());
     assert!(foreign(7, 7).is_ok());
+}
+
+/// A mode step that reports success proves no mode. The making reads the entry behind the step
+/// and refuses one that is no directory of mode 0700, by a sentence that names the mode it read,
+/// and removes it: here the step leaves the mode 0755. The same name is then made by the helper's
+/// own step, which passes.
+#[test]
+fn a_mode_step_that_leaves_another_mode_is_refused_and_the_directory_removed() {
+    let scratch = Scratch::new("paths-mode");
+    let path = scratch.0.join("made");
+    let loose = |made: &Path| fs::set_permissions(made, fs::Permissions::from_mode(0o755));
+    let refused = made_private(&path, loose).expect_err("another mode is refused");
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    let sentence = "the entry that was made reads as mode 755 behind its mode step, or as no \
+                    directory, and not as a directory of mode 700";
+    assert_eq!(refused.to_string(), sentence);
+    assert_eq!(names_in(&scratch.0), Vec::<String>::new());
+    private_dir(&path).expect("the helper's own step passes");
 }
 
 /// The making compares the owner of the directory it made with the id it is handed, which each

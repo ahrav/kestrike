@@ -290,8 +290,9 @@ impl Scratch {
     ///
     /// # Errors
     ///
-    /// `unchecked` returns the error of a `mkdir`, a mode step or the owner's read that fails for
-    /// another reason than a taken name, and the refusal of [`foreign`], each made again from its
+    /// `unchecked` returns the error of a `mkdir`, a mode step, the made entry's read or the
+    /// owner's read that fails for another reason than a taken name, and the refusals of
+    /// [`narrow`] and of [`foreign`], each made again from its
     /// kind and a text: the path, a colon and the error's text. Behind the making it removes the
     /// directory it made. The error it returns holds no system error code.
     ///
@@ -380,21 +381,43 @@ impl Drop for Scratch {
 
 /// `private_dir` creates the directory `path` and then sets its mode to 0700 by `fchmodat` with
 /// `AT_SYMLINK_NOFOLLOW`, so `fchmodat` rejects a symlink at `path`. The second step restores owner
-/// bits that the umask cleared from the mode `mkdir` took.
+/// bits that the umask cleared from the mode `mkdir` took. Behind it [`made_private`] reads the
+/// entry and refuses one that is no directory of mode 0700.
 pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     made_private(path, owner_only)
 }
 
-/// If `restrict` fails, `made_private` attempts cleanup with `fs::remove_dir`,
-/// which removes an empty directory only.
+/// `made_private` makes the directory `path` and has `restrict` set its mode. A mode step that
+/// reports success proves no mode, so `made_private` then reads the entry's own status, with no
+/// link followed, and has [`narrow`] refuse one that is no directory of mode 0700. If `restrict`,
+/// that read or `narrow` fails, `made_private` attempts cleanup with `fs::remove_dir`, which
+/// removes an empty directory only.
 pub(super) fn made_private(
     path: &Path,
     restrict: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     DirBuilder::new().mode(0o700).create(path)?;
-    restrict(path).inspect_err(|_| {
-        let _ = fs::remove_dir(path);
-    })
+    restrict(path)
+        .and_then(|()| narrow(&fs::symlink_metadata(path)?))
+        .inspect_err(|_| {
+            let _ = fs::remove_dir(path);
+        })
+}
+
+/// `narrow` passes the status of a directory whose permission bits are exactly 0700, and is the
+/// refusal of any other entry: a file system can take a mode step, report success and keep
+/// another mode. The refusal names the mode that was read. It reads the reported mode bits
+/// alone, and no access list.
+fn narrow(status: &fs::Metadata) -> io::Result<()> {
+    let mode = status.mode() & 0o7777;
+    if status.is_dir() && mode == 0o700 {
+        return Ok(());
+    }
+    let said = format!(
+        "the entry that was made reads as mode {mode:o} behind its mode step, or as no \
+         directory, and not as a directory of mode 700"
+    );
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, said))
 }
 
 /// `foreign` passes a made directory whose own status names `uid` as its owner, and is the
