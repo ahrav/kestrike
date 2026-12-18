@@ -18,8 +18,10 @@
 //! a directory whose owner and mode pass the rule. It trusts three owner ids: this user's, the one
 //! [`root_id`] returns, and 0, which in a user namespace is that namespace's root even where it
 //! does not denote the initial root. This user's id is the real user id, and the checking entries
-//! refuse, ahead of any `mkdir`, a process whose effective user id differs from it: the lineage
-//! would pass for one account and `mkdir` would make the scratch for the other. The id [`root_id`]
+//! refuse, ahead of any `mkdir`, a process whose effective user id differs from it. `mkdir` makes
+//! the scratch for the thread's file system user id, which the helper does not read: behind the
+//! making and the mode step it reads the owner of the directory that was made, and it removes and
+//! refuses one whose owner is not the real user id. The id [`root_id`]
 //! returns comes from the kernel alone: it is the owner of the overflow file under
 //! `/proc/sys/kernel`, read from a descriptor that is opened name by name beneath `/proc`, with no
 //! link followed and no wait for a writer, and only where `/proc` is the root of a procfs and the
@@ -82,7 +84,9 @@ fn real_uid() -> u32 {
 /// # Panics
 ///
 /// `one_user` panics, naming both ids, where they differ: the lineage is checked for the real
-/// user id and `mkdir` makes the scratch for the effective one.
+/// user id, and the suites run with one id. `mkdir` makes the scratch for the thread's file
+/// system user id, which is neither argument and which the helper does not read: [`foreign`]
+/// judges the owner of the directory that was made.
 pub(super) fn one_user(real: u32, effective: u32) -> u32 {
     assert!(
         real == effective,
@@ -266,16 +270,19 @@ impl Scratch {
         Self::unchecked(&parent, label).unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// `unchecked` makes the directory in `parent` by [`private_dir`] and checks nothing of
-    /// `parent` but that its path is absolute. It passes over a taken name for the next. The
-    /// checking entries call it behind their checks, and the library's unit tests give it to their
-    /// callers as `Scratch::made` and `Scratch::under`.
+    /// `unchecked` makes the directory in `parent` as [`private_dir`] does and checks nothing of
+    /// `parent` but that its path is absolute. Behind the making and the mode step it reads the
+    /// made directory's own status, following no link, and has [`foreign`] judge its owner against
+    /// the real user id, the id for which the checking entries check a lineage. It passes over a
+    /// taken name for the next. The checking entries call it behind their checks, and the
+    /// library's unit tests give it to their callers as `Scratch::made` and `Scratch::under`.
     ///
     /// # Errors
     ///
-    /// `unchecked` returns the error of a `mkdir` or a mode step that fails for another reason
-    /// than a taken name, made again from its kind and a text: the path, a colon and the system's
-    /// text. The error it returns holds no system error code.
+    /// `unchecked` returns the error of a `mkdir`, a mode step or the owner's read that fails for
+    /// another reason than a taken name, and the refusal of [`foreign`], each made again from its
+    /// kind and a text: the path, a colon and the error's text. Behind the making it removes the
+    /// directory it made. The error it returns holds no system error code.
     ///
     /// # Panics
     ///
@@ -296,13 +303,18 @@ impl Scratch {
              pass one fragment of a file's name",
             parent.display()
         );
+        let uid = rustix::process::getuid().as_raw();
+        let owned = |path: &Path| {
+            owner_only(path)?;
+            foreign(fs::symlink_metadata(path)?.uid(), uid)
+        };
         loop {
             let at = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!(
                 "kestrike-tools-{label}-{}-{at}",
                 std::process::id()
             ));
-            match private_dir(&path) {
+            match made_private(&path, owned) {
                 Ok(()) => return Ok(Self(path.clone(), Some(path))),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
@@ -373,6 +385,22 @@ pub(super) fn made_private(
     restrict(path).inspect_err(|_| {
         let _ = fs::remove_dir(path);
     })
+}
+
+/// `foreign` passes a made directory whose own status names `uid` as its owner, and is the
+/// refusal of one that belongs to any other id. `mkdir` makes for the thread's file system user
+/// id, and a mount can map the caller to another account, so a directory that was just made can
+/// belong to an account for which no lineage was checked. The refusal names both ids; the making
+/// puts the path ahead of it and removes the directory.
+pub(super) fn foreign(owner: u32, uid: u32) -> io::Result<()> {
+    if owner == uid {
+        return Ok(());
+    }
+    let said = format!(
+        "the directory that was made belongs to the user id {owner} and not to this process's \
+         real user id {uid}, the one a lineage is checked for"
+    );
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, said))
 }
 
 fn owner_only(path: &Path) -> io::Result<()> {

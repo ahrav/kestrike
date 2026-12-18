@@ -48,7 +48,9 @@ pub(crate) fn on_stack(bytes: usize, body: impl FnOnce() + Send + 'static) {
 mod scratch;
 
 pub(crate) use scratch::{Scratch, private_dir};
-use scratch::{exposed, exposes, kernel_owner, made_private, on_procfs, one_user, root_id};
+use scratch::{
+    exposed, exposes, foreign, kernel_owner, made_private, on_procfs, one_user, root_id,
+};
 
 impl Scratch {
     /// `made` makes the directory in `parent` as `new` and `within` do behind their checks, and
@@ -1491,6 +1493,21 @@ fn a_private_directory_whose_mode_step_fails_is_removed_and_a_taken_name_is_left
         Err(io::ErrorKind::AlreadyExists)
     );
     assert_eq!(names_in(&path), ["kept"]);
+}
+
+/// The helper reads the owner of the directory it made. A made directory that belongs to another
+/// id than the real user id, for which a lineage is checked, is refused by a sentence that names
+/// both ids, and the making removes it; this user's own passes.
+#[test]
+fn a_made_directory_that_belongs_to_another_user_id_is_refused_and_removed() {
+    let scratch = Scratch::new("paths-foreign");
+    let path = scratch.0.join("made");
+    let refused = made_private(&path, |_| foreign(8, 7)).expect_err("another owner is refused");
+    let sentence = "the directory that was made belongs to the user id 8 and not to this \
+                    process's real user id 7, the one a lineage is checked for";
+    assert_eq!(refused.to_string(), sentence);
+    assert_eq!(names_in(&scratch.0), Vec::<String>::new());
+    assert!(foreign(7, 7).is_ok());
 }
 
 #[test]
