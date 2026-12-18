@@ -33,7 +33,8 @@ const ALLOWED: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[lib]\
 /// so the complete attribute line appears only in the scratch repository.
 pub const HASH: &str = "#";
 
-/// A scratch directory of the checked helper, removed when the value drops, that holds the
+/// A scratch directory of the checked helper, which tries to remove it when the value drops and
+/// ignores a failed removal, that holds the
 /// repository `repo` and the configuration file its Git commands read; `env` is the environment
 /// each child starts in. `temp` is the directory's path.
 pub struct Repo {

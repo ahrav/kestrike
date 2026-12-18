@@ -127,8 +127,8 @@ fn rows(recorded: &Object, mode: &str) -> Vec<Object> {
     of_mode
 }
 
-/// The scratch directory of one mode's rows. The checked helper makes it and gives its path up, so
-/// the drop is its one removal.
+/// The scratch directory of one mode's rows, or of one case of this suite that replays no row.
+/// The checked helper makes it and gives its path up, so the drop is its one removal.
 struct Inputs(PathBuf);
 
 impl Inputs {

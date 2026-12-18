@@ -107,8 +107,8 @@ fn name(value: &Value) -> OsString {
     OsString::from_vec(unhex(text(value)))
 }
 
-/// The scratch directory of one row. The checked helper makes it and gives its path up, so the
-/// drop is its one removal.
+/// The scratch directory of one row, or of one case that builds a tree by hand. The checked
+/// helper makes it and gives its path up, so the drop is its one removal.
 struct Tree(PathBuf);
 
 impl Tree {

@@ -224,7 +224,8 @@ pub(crate) fn member_mut<'a>(document: &'a mut Value, path: &[&str]) -> &'a mut 
     at
 }
 
-/// A directory the case made with mode 0700 under the temporary directory, removed on drop.
+/// A directory the case made with mode 0700 under the temporary directory, which the checked
+/// helper it holds tries to remove on drop, ignoring a failed removal.
 pub(crate) struct Folder(Scratch);
 
 impl Folder {

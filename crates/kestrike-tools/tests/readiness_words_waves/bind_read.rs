@@ -33,7 +33,8 @@ const LIMIT: Duration = Duration::from_secs(120);
 const HOST_LIMIT: Duration = Duration::from_secs(900);
 
 /// A case's directory under the scratch root. Dropping it opens each directory under it for its
-/// owner, and the helper it holds then removes it, on a case's pass and on its failure alike.
+/// owner, and the helper it holds then tries to remove it by the path it was made at, ignoring a
+/// failed removal, on a case's pass and on its failure alike.
 struct Tree(Scratch);
 
 impl Tree {
