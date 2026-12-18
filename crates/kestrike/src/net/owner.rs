@@ -4198,8 +4198,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// `refuse_mutations` sets `mutations_refused` for the rest of the tenure. [`Owner::invalidate`],
-    /// [`Owner::invalidate_interval`] and a wire INVALIDATE then refuse `History` before any removal or coverage hold,
-    /// and [`Owner::cover_open`] returns `false`. The owner continues to serve GETs.
+    /// [`Owner::invalidate_interval`] and a wire INVALIDATE then return `History` before any key removal or coverage
+    /// hold. [`Owner::invalidate`] returns `Closed` when admission is closed or the owner is draining mutations.
     pub(crate) fn refuse_mutations(&mut self) {
         self.mutations_refused = true;
     }

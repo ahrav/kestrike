@@ -225,7 +225,7 @@ fn spent_incarnation(world: &World, serving: bool) -> Seen {
                 let refused = owner.invalidate_interval(&object_key(9), interval, 4, &mut work);
                 seen.absent = Some(refused.map(drop));
             }
-            seen.held = owner.held_invalidations();
+            seen.held = seen.held.max(owner.held_invalidations());
             let entry = owner.report_entry(now, &duties.observed());
             seen.entry_spent = entry.map(|entry| entry.spent);
             let sent = seen.wire_sent.is_some();

@@ -162,7 +162,7 @@ fn spent_tenure(volume: (Shared, Media), capture: bool) -> (Spent, (Shared, Medi
                     absent = Some(refused.map(drop));
                     mutated.set(true);
                 }
-                held = owner.held_invalidations();
+                held = held.max(owner.held_invalidations());
                 entry_spent = owner.report_entry(now, &duties.observed()).map(|e| e.spent);
                 let sent = wired.get().is_some();
                 ended.set(got.get() && sent && invalidate.is_some() && now >= at + 12 * VIEW_US);
