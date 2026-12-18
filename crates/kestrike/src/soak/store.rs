@@ -45,8 +45,8 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
-    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Store, StoreError,
-    Unavailable, Version, Watermark, WatermarkLog, Write,
+    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Regression, Store,
+    StoreError, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
 
@@ -144,17 +144,20 @@ impl LocalStore {
         };
         let meta = file.metadata()?;
         let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
-        if !meta.is_file() || !private || meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
+        let named = |cause: fn(String) -> UnfitRecord| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            io::Error::new(io::ErrorKind::InvalidData, cause(name.into_owned()))
+        };
+        if !meta.is_file() || !private {
+            return Err(named(UnfitRecord::Shared));
+        }
+        if meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
             return Err(io::ErrorKind::InvalidData.into());
         }
         match meta.nlink() {
             1 => Ok(Some(file)),
             0 => Err(io::ErrorKind::InvalidData.into()),
-            _ => {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                let cause = LinkedRecord(name.into_owned());
-                Err(io::Error::new(io::ErrorKind::InvalidData, cause))
-            }
+            _ => Err(named(UnfitRecord::Linked)),
         }
     }
 
@@ -166,24 +169,35 @@ impl LocalStore {
     }
 }
 
-/// `LinkedRecord` identifies the `InvalidData` error that [`LocalStore::open`] returns for a record file with more
-/// than one hard link. Its field holds the record file's name.
+/// `UnfitRecord` is the cause of an `InvalidData` error of [`LocalStore::open`]: `Shared` for an entry that is not a
+/// regular file of the store's user with mode 0600, and `Linked` for such a file within the length bound that has
+/// more than one hard link. Each variant holds the record file's name.
 #[derive(Debug)]
-struct LinkedRecord(String);
+enum UnfitRecord {
+    Shared(String),
+    Linked(String),
+}
 
-impl LinkedRecord {
-    fn of(error: &io::Error) -> bool {
-        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+impl UnfitRecord {
+    fn linked(error: &io::Error) -> bool {
+        let cause = error.get_ref().and_then(|cause| cause.downcast_ref());
+        matches!(cause, Some(Self::Linked(_)))
     }
 }
 
-impl std::fmt::Display for LinkedRecord {
+impl std::fmt::Display for UnfitRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the record file {} has more than one hard link", self.0)
+        match self {
+            Self::Shared(name) => write!(
+                f,
+                "the record file {name} is not a regular file of this user with mode 0600"
+            ),
+            Self::Linked(name) => write!(f, "the record file {name} has more than one hard link"),
+        }
     }
 }
 
-impl std::error::Error for LinkedRecord {}
+impl std::error::Error for UnfitRecord {}
 
 /// `standing` returns `true` only when the final directory entry at `path` identifies the open `file`, by device
 /// and inode, and both metadata reads report one hard link.
@@ -287,7 +301,7 @@ impl Store for LocalStore {
         let path = self.path(key);
         let file = match self.open(&path, true) {
             Ok(file) => file,
-            Err(error) if LinkedRecord::of(&error) => {
+            Err(error) if UnfitRecord::linked(&error) => {
                 return Outcome::NotCommitted(Refusal::Denied);
             }
             Err(_) => return Outcome::NotCommitted(Refusal::Rejected),
@@ -616,7 +630,7 @@ impl Unopened {
     fn unread(what: &str, error: &io::Error) -> Self {
         let text = format!("{what}: {error}");
         match error.kind() {
-            _ if LinkedRecord::of(error) => Self::Records(format!("{text}; {UNLINK_RECORD}")),
+            _ if UnfitRecord::linked(error) => Self::Records(format!("{text}; {UNLINK_RECORD}")),
             io::ErrorKind::InvalidData => Self::Records(text),
             _ => Self::Other(text),
         }
@@ -699,13 +713,21 @@ fn open_typed(
                 StoreError::Codec(codec) => Unopened::Records(format!(
                     "soak store: shard {SHARD} does not decode ({codec:?}); {FORMAT}"
                 )),
+                StoreError::Regression(regression @ Regression::Value(key))
+                    if key == Key::Shard(shard) =>
+                {
+                    Unopened::other(format!(
+                        "soak store: shard {SHARD} fell below or reused the mark its watermark holds \
+                         (Regression({regression:?})); {RESTORE}"
+                    ))
+                }
                 error => failed(error),
             })?
     };
     if read.value().active != *volume {
         return Err(Unopened::Records(format!(
-            "soak store: shard {SHARD} names {:?}, not {}; {RESTORE}",
-            read.value().active,
+            "soak store: shard {SHARD} names {}, not {}; {RESTORE}",
+            read.value().active.as_str(),
             volume.as_str()
         )));
     }
