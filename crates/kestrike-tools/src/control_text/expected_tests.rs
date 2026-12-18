@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::declarations::PATH;
+use super::declarations::{PATH, spaces};
 use super::{ExpectedPanic, Reader};
 use crate::classes::{compiled, is_word};
 use crate::paths::tests::Scratch;
@@ -769,6 +769,37 @@ fn escaped_includes(source: &str) -> Vec<&str> {
     literals.filter(|literal| literal.contains('\\')).collect()
 }
 
+/// The offset of each `#[path]` attribute that `source` spells at a `#` of its code and whose
+/// value is a raw literal, whatever the literal holds: a `#`, a `[`, the word, a `=` and an
+/// `r` with its `#`s and a quote, with the white space of the walk's pattern between them. That
+/// pattern ends a literal at its first quote that a `]` follows, and a raw literal can hold
+/// such a quote ahead of its end, so the pattern's path can be shorter than the literal. A
+/// source whose text spells no such attribute is not masked.
+fn raw_paths(source: &str) -> Vec<usize> {
+    let raw = |&(at, _): &(usize, &str)| {
+        let value = || {
+            let word = source[at + 1..]
+                .strip_prefix('[')?
+                .trim_start_matches(spaces);
+            let sign = word.strip_prefix("path")?.trim_start_matches(spaces);
+            sign.strip_prefix('=')?
+                .trim_start_matches(spaces)
+                .strip_prefix('r')
+        };
+        value().is_some_and(|literal| literal.trim_start_matches('#').starts_with('"'))
+    };
+    let signs = source.match_indices('#').filter(raw);
+    let spelled: Vec<usize> = signs.map(|(at, _)| at).collect();
+    if spelled.is_empty() {
+        return spelled;
+    }
+    let code = rust_text::code(source);
+    let real = spelled
+        .into_iter()
+        .filter(|&at| code.as_bytes()[at] == b'#');
+    real.collect()
+}
+
 /// The count of the `.rs` files below `directory`, and one line for each thing among them that
 /// the read of an expected panic text rests on the absence of, in the lines' order: a source
 /// that holds a carriage return with no line feed behind it, with the offset of the first; a
@@ -783,6 +814,10 @@ fn escaped_includes(source: &str) -> Vec<&str> {
 /// literal: the compiler decodes an escape of the literal where the reader splices the file
 /// that the literal spells, so the two can read two files. The line refuses such a call in
 /// these sources and changes nothing of the reader, which still splices the spelled file.
+/// A line names each `#[path]` attribute whose value is a raw literal, whatever the literal
+/// holds, with the attribute's offset: the walk's pattern can end such a literal ahead of its
+/// end, where the walk follows a shorter path than the compiler's. The line refuses the
+/// attribute in these sources, and the walk still reads a raw literal by its pattern.
 fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
     let mut pending = vec![directory.to_owned()];
     let (mut read, mut held) = (0, Vec::new());
@@ -826,6 +861,9 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
                 for literal in escaped_includes(&text) {
                     held.push(format!("{shown}: include!({literal})"));
                 }
+                for at in raw_paths(&text) {
+                    held.push(format!("{shown}: #[path] with a raw literal, byte {at}"));
+                }
             }
         }
     }
@@ -848,7 +886,11 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// would read another text than the compiler. A root's `include!` call names its sibling by a
 /// literal whose escapes the compiler decodes and the reader does not: the reader still splices
 /// the file that the literal spells, another file than the compiler's where both stand, so the
-/// case holds that no `include!` call of those sources spells a backslash in its literal. A
+/// case holds that no `include!` call of those sources spells a backslash in its literal. The
+/// walk takes the path of a `#[path]` attribute up to the first quote that a `]` follows, and a
+/// raw literal can hold such a quote ahead of its end: the walk still follows that shorter
+/// path, another file than the compiler's, so the case holds that no `#[path]` attribute of
+/// those sources has a raw literal. A
 /// module file that a `#[path]` attribute of an
 /// included sibling of another extension names, and one below an inline module whose own
 /// `#[path]` names a directory, stay outside the case.
@@ -876,7 +918,9 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// directory is named and not entered, and a link to a file is read as the file by the link's
 /// own name, also where the file it leads to is no Rust source by its name. An `include!` call
 /// in the code of a root whose name holds an escape is named with its literal, which the reader
-/// would splice by its spelling.
+/// would splice by its spelling. A `#[path]` attribute whose literal is raw is named with its
+/// offset, also where the path that the walk's pattern takes from it names a file below the
+/// directory: the planted literal holds a quote and a `]`, and the pattern ends at them.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     let top = Scratch::new("unread-sources");
@@ -904,6 +948,7 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         ("last.rs", "fn t() {}\r"),
         ("notes.txt", "a note\r"),
         ("overrides.rs", overrides),
+        ("raw.rs", "#[path = r#\"one.rs\"]two.rs\"#]\nmod raw;\n"),
     ] {
         fs::write(source.join(name), text).unwrap();
     }
@@ -931,11 +976,12 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "k/src/overrides.rs: #[path = \"]c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"c\\\\x61ses.rs\"]",
         "k/src/overrides.rs: #[path = \"notes.txt\"]",
+        "k/src/raw.rs: #[path] with a raw literal, byte 0",
         "k/src/tool.rs: an interpreter line",
         "linked: a link to a directory",
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (11, held.map(str::to_owned).to_vec())
+        (12, held.map(str::to_owned).to_vec())
     );
 }
