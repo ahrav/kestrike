@@ -401,6 +401,42 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     assert_eq!(names(unclosed), ["Draw"]);
 }
 
+/// Among top-level non-test `cell` modules, `binding.rs` alone assigns `write_join`, calls `checkpoint_run` and
+/// `stage_unit_run`, and names `UnitDone::Written`.
+#[test]
+fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
+    const HEAD_ONLY: [&str; 4] = [
+        ".write_join =",
+        ".checkpoint_run()",
+        ".stage_unit_run(",
+        "UnitDone::Written {",
+    ];
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut named = Vec::new();
+    for entry in std::fs::read_dir(&cell).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        let form = ["binding.rs", "binding_start.rs"];
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") || form.contains(&name.as_str()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let found = HEAD_ONLY.iter().filter(|item| text.contains(*item));
+        named.extend(found.map(|item| format!("{name}: {item}")));
+    }
+    assert_eq!(named, Vec::<String>::new());
+    for item in [
+        "volume.write_join = join;",
+        "volume.checkpoint_run()",
+        "volume.stage_unit_run(",
+        "UnitDone::Written { slot, unit, count }",
+    ] {
+        assert!(include_str!("binding.rs").contains(item), "{item}");
+        assert!(!include_str!("binding_start.rs").contains(item), "{item}");
+    }
+}
+
 /// Shared executor files may reference `crate::soak::STORE_DIR` and `crate::soak::SoakFailure` directly.
 #[test]
 fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
