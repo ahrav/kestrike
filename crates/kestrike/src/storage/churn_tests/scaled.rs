@@ -258,29 +258,37 @@ fn a_geometry_that_never_fired_the_failed_terminal_witness_fails_by_its_name() {
 /// whose second fires all but the write custody across a failed terminal,
 /// the run fails by the second geometry's label with that situation's
 /// table name: what the first geometry fired does not stand for the
-/// second. The run passes once the second geometry's runner fires it too.
+/// second. Under a runner whose first geometry leaves it out, the run
+/// fails by the first geometry's label and reaches no second geometry:
+/// the last geometry's witnesses do not stand for the first's. The run
+/// passes, with one line a geometry, once both fire it.
 #[test]
 fn a_geometry_run_requires_the_failed_terminal_witness_of_each_geometry_s_own_members() {
     let [first, second] = Geometry::LARGER;
-    let run_with = |fired_by_second: bool| {
+    // The run's outcome and the geometries it reached, under a runner that
+    // leaves the witness out of `missing`.
+    let run_without = |missing: Option<Geometry>| {
         let mut ran = Vec::new();
         let outcome = geometries_by(|geometry, w, _| {
             ran.push(geometry);
             fire_all_but_the_failed_terminal(w);
-            if geometry == first || fired_by_second {
+            if missing != Some(geometry) {
                 w.saw(Situation::WriteCustodyAcrossFailedTerminal);
             }
             Ok((1, 1))
         });
-        assert_eq!(ran, [first, second], "the run reached both geometries");
-        outcome
+        (outcome.map(|lines| lines.len()), ran)
+    };
+    let refused = |geometry| {
+        Err(format!(
+            "{}: write custody across a failed terminal beside held writes never fired",
+            label(geometry)
+        ))
     };
     assert_eq!(
-        run_with(false).unwrap_err(),
-        format!(
-            "{}: write custody across a failed terminal beside held writes never fired",
-            label(second)
-        )
+        run_without(Some(second)),
+        (refused(second), vec![first, second])
     );
-    assert_eq!(run_with(true).map(|lines| lines.len()), Ok(2));
+    assert_eq!(run_without(Some(first)), (refused(first), vec![first]));
+    assert_eq!(run_without(None), (Ok(2), vec![first, second]));
 }
