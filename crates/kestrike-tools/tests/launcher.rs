@@ -22,12 +22,18 @@
 //! readonly `RUSTC` with no value on bash 4.4, where `${name@a}` is empty for such a name, and the values
 //! that hold lines like records up to bash 5.1, where `declare -p` prints a value's line feed as it
 //! stands.
+//!
+//! [`kept`] is the part of a test process's environment that a case of another module hands a launcher
+//! of the checkout that it starts under a cleared environment. Its case starts the launcher's copy with
+//! [`CARGO_OF_EACH_VALUE`] in the place of the `cargo` stand-in and reads no call log: it checks each
+//! call's exit, the stand-in's record of the builds it made and the inode of the binary's name behind
+//! each call.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -84,6 +90,33 @@ const CHECKED: [&str; 16] = [
     "CARGO_TARGET_DIR",
 ];
 
+/// The entries Cargo reads for a build's incremental setting where no configuration file names one:
+/// `CARGO_INCREMENTAL`, and `CI` and `TF_BUILD`, either of which turns the setting off where the first
+/// is unset. The launcher leaves the three to its build as its caller holds them.
+const INCREMENTAL: [&str; 3] = ["CARGO_INCREMENTAL", "CI", "TF_BUILD"];
+
+/// The entries of `environment` that a case hands a launcher of the checkout that it starts under a
+/// cleared environment: each entry under a name of `names` or of [`INCREMENTAL`]. A case passes the
+/// test process's environment. Cargo keeps one build of the tools binary with the incremental setting
+/// on and one with it off, and links the binary's name under `target/tools` to the build of the call in
+/// hand. With the entries handed on, a cleared launcher resolves the setting that an inheriting launcher
+/// of the same test process resolves, so it selects no other build for an entry the clearing dropped. A
+/// build input outside these entries can still select another build.
+pub(crate) fn kept(
+    names: &[&str],
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    environment
+        .into_iter()
+        .filter(|(name, _)| {
+            INCREMENTAL
+                .iter()
+                .chain(names)
+                .any(|listed| name == *listed)
+        })
+        .collect()
+}
+
 const RUSTUP: &str = r#"#!/bin/sh
 root='@ROOT@'
 args=
@@ -131,6 +164,26 @@ echo 'the binary on standard error' >&2
 exit 7
 EOF
 chmod 755 "$binary.new" && mv -f "$binary.new" "$binary"
+"#;
+
+/// A `cargo` that keeps one build for each label of the entries of [`INCREMENTAL`] it is started under
+/// and links the binary's name to the build of the call in hand. The label is the value of
+/// `CARGO_INCREMENTAL`, and where that is unset it is `unset` with `-ci` behind it for each of `CI` and
+/// `TF_BUILD` that is set. The stand-in keeps a build for each label, at least as many as Cargo keeps
+/// for its two settings. It appends the label to `made` for each build it makes. A build's binary
+/// exits 7.
+const CARGO_OF_EACH_VALUE: &str = r#"#!/bin/sh
+root='@ROOT@'
+for arg; do target=$arg; done
+debug="$target/@HOST@/debug"
+label=${CARGO_INCREMENTAL-unset${CI+-ci}${TF_BUILD+-ci}}
+build="$debug/deps/kestrike_tools-$label"
+mkdir -p "$debug/deps"
+if [ ! -e "$build" ]; then
+  printf '#!/bin/sh\nexit 7\n' > "$build" && chmod 755 "$build"
+  echo "$label" >> "$root/made"
+fi
+[ "$debug/kestrike-tools" -ef "$build" ] || ln -f "$build" "$debug/kestrike-tools"
 "#;
 
 const RUSTC: &str = r#"#!/bin/sh
@@ -2393,4 +2446,69 @@ fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
     let output = tree.call(&args);
     ran("the directory once its entry is removed", &output, 2);
     assert_eq!(tree.take_log(), resolved_fresh(&tree, &held, 2));
+}
+
+/// The launchers of one suite keep one build of the stand-in [`CARGO_OF_EACH_VALUE`]. Each row is a
+/// suite's entries of [`INCREMENTAL`] and the stand-in's label of them: `CARGO_INCREMENTAL` at `0`, at
+/// `1` and empty, none of the three, and `CI` or `TF_BUILD` alone. A case that inherits hands its
+/// launcher the suite's whole environment, and a case that clears hands it [`kept`]'s part: the suite's
+/// `PATH` and the row's entries, and none of the suite's other entries. Over three rounds of the two
+/// calls the stand-in makes the one build of the row's label, and the binary's name keeps the inode the
+/// first call gave it.
+#[test]
+fn a_cleared_launcher_and_an_inheriting_one_keep_one_build_and_one_inode_of_the_binary_s_name() {
+    let rows: [(&[(&str, &str)], &str); 6] = [
+        (&[("CARGO_INCREMENTAL", "0")], "0"),
+        (&[("CARGO_INCREMENTAL", "1")], "1"),
+        (&[("CARGO_INCREMENTAL", "")], ""),
+        (&[], "unset"),
+        (&[("CI", "true")], "unset-ci"),
+        (&[("TF_BUILD", "True")], "unset-ci"),
+    ];
+    let entry = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+    for (held, label) in rows {
+        let tree = Tree::new(workflow_text("\n").as_bytes());
+        script(
+            &tree.at("toolchain/bin/cargo"),
+            &tree.fill(CARGO_OF_EACH_VALUE),
+        );
+        let path = entry("PATH", &tree.default_path());
+        let mut suite = vec![
+            path.clone(),
+            entry("SUITE", "held"),
+            entry("CARGO_INCREMENTALS", "1"),
+            entry("path", "/nonexistent"),
+        ];
+        suite.extend(held.iter().map(|(name, value)| entry(name, value)));
+        let cleared = kept(&["PATH"], suite.clone());
+        let mut inodes = Vec::new();
+        for round in 0..3 {
+            for environment in [&suite, &cleared] {
+                let mut command = Command::new(bash());
+                command
+                    .arg(tree.launcher())
+                    .arg("tool")
+                    .current_dir(tree.at("caller"))
+                    .env_clear()
+                    .envs(environment.iter().map(|(name, value)| (name, value)));
+                let output = finish(command, b"");
+                assert_eq!(
+                    output.status.code(),
+                    Some(7),
+                    "{held:?}, round {round}: {output:?}"
+                );
+                let name = fs::metadata(tree.binary()).expect("the binary's name stands");
+                inodes.push(name.ino());
+            }
+        }
+        let made = fs::read_to_string(tree.at("made")).expect("the record of the builds reads");
+        assert_eq!(
+            (made, &inodes[..]),
+            (format!("{label}\n"), &[inodes[0]; 6][..]),
+            "{held:?}"
+        );
+        let mut expected = vec![path];
+        expected.extend(held.iter().map(|(name, value)| entry(name, value)));
+        assert_eq!(cleared, expected, "{held:?}");
+    }
 }
