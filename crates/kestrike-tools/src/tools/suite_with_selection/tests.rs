@@ -1,10 +1,16 @@
-//! Unit cases of the tool's two opens that go through a descriptor's entry: [`read_of`], which opens a
-//! work file for reading through the descriptor the tool made it with, and the runner's entry's
-//! [`appended`], which opens the file its look holds. Each open names its descriptor in the calling
-//! thread's own table, `/proc/thread-self/fd`, and holds the opened file to the device and inode of
-//! the descriptor. A third case holds where the entry's line goes where the entry has no copy of its
-//! standard error, a fourth holds the bound on a line that the tool reads for a marker, and a fifth
-//! holds that a marker the tool carries is one the judge's reader leaves as it stands.
+//! Unit cases of the tool's parts that a case through the built tool does not reach alone.
+//!
+//! Two opens go through a descriptor's entry: [`read_of`], which opens a work file for reading
+//! through the descriptor the tool made it with, and the runner's entry's [`appended`], which opens
+//! the file its look holds. Each open names its descriptor in the calling thread's own table,
+//! `/proc/thread-self/fd`, and holds the opened file to the device and inode of the descriptor. The
+//! cases hold both, the order of the entry's open and its judgment of the file it looked at. The
+//! others hold where the entry's line goes where the entry has no copy of its standard error, ahead
+//! of its try of the replacement and behind it; what the wait does with a signal that the kernel
+//! refuses and with a command that stops under a trace; which parent of the work directory the tool
+//! takes; a copy of a work file that lost bytes; and the reader of the markers: its bound on a
+//! line, as the line's bytes stand and as they read once decoded, where it cuts a line, and that a
+//! marker the tool carries is one the judge's reader leaves as it stands.
 
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
@@ -222,38 +228,73 @@ fn the_entry_takes_a_regular_file_of_its_own_user_with_one_name_and_no_other() {
 }
 
 /// An entry that has no copy of its standard error keeps the line of a start that is refused ahead
-/// of any try of the replacement: descriptor 2 is then still the entry's own. The case runs the
-/// entry's steps on a thread with a descriptor table of its own, whose descriptor 2 it turns to a
-/// file of the case's, and gives them the error of a copy that could not be made, a stream's file
-/// that stands, and a program of one name of more bytes than a file's name holds, which
-/// `exec_last` refuses before it tries a path. The entry returns 126, its line stands in the case's
-/// file, and the stream's file holds no byte. An entry that reads descriptor 2 as replaced ahead of
-/// that refusal drops the line.
+/// of any try of the replacement, and drops the line of a start that fails behind that try:
+/// descriptor 2 is the entry's own until the try and may be the stream's file behind it. The case
+/// runs in a process of its own, a second start of the test executable for this one case, since
+/// the entry sets a handler of SIGXFSZ and ignores SIGPIPE for its whole process on each refusal
+/// and leaves both: the process that runs the other cases keeps its settings. There the case runs
+/// the entry's steps twice, each on a thread with a descriptor table of its own, whose descriptor
+/// 2 it turns to a file of the case's, and gives them the error of a copy that could not be made
+/// and a stream's file that stands. The first start names a program of one name of more bytes
+/// than a file's name holds, which `exec_last` refuses before it tries a path: the entry returns
+/// 126, its line stands in the case's file, and the stream's file holds no byte. An entry that
+/// reads descriptor 2 as replaced ahead of that refusal drops the line. The second start names a
+/// path with no entry, so the try runs and fails with descriptor 2 turned to the stream's file:
+/// the entry returns 126, the case's file holds the first line and no other byte, and the
+/// stream's file holds no byte. An entry that does not mark the try writes its line into the
+/// stream's file.
 #[test]
-fn an_entry_with_no_copy_of_its_standard_error_keeps_the_line_of_a_start_refused_ahead_of_its_try()
+fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind()
 {
+    const ROLE: &str = "KESTRIKE_SUITE_ENTRY_LINE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().expect("the test executable")),
+            module_path!(),
+            "an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind",
+            ROLE,
+        );
+        return;
+    }
     let scratch = Scratch::new("suite-entry-line");
-    let [decoy, said, stream] =
-        ["decoy", "said.txt", "stream.err"].map(|name| scratch.0.join(name));
+    let [decoy, said, stream, absent] =
+        ["decoy", "said.txt", "stream.err", "no-program"].map(|name| scratch.0.join(name));
     fs::write(&decoy, "").unwrap();
     fs::write(&stream, "").unwrap();
+    let start = |program: OsString| {
+        let words = [OsString::from(&stream), program];
+        let own = said.clone();
+        apart(&decoy, move |_| {
+            let sink = File::options()
+                .append(true)
+                .create(true)
+                .open(&own)
+                .expect("the case's file opens");
+            // SAFETY: `dup2` takes two descriptor numbers. The table is this thread's own, so the
+            // call turns this thread's descriptor 2 to the case's file and leaves the leader's as
+            // it is.
+            let turned = unsafe { libc::dup2(sink.as_raw_fd(), 2) };
+            assert_eq!(turned, 2, "{}", io::Error::last_os_error());
+            entered(&words, Err(io::Error::other("no copy was made")))
+        })
+    };
     let program = "p".repeat(300);
-    let words = [OsString::from(&stream), OsString::from(&program)];
-    let own = said.clone();
-    let status = apart(&decoy, move |_| {
-        let sink = File::create(&own).expect("the case's file is made");
-        // SAFETY: `dup2` takes two descriptor numbers. The table is this thread's own, so the call
-        // turns this thread's descriptor 2 to the case's file and leaves the leader's as it is.
-        let turned = unsafe { libc::dup2(sink.as_raw_fd(), 2) };
-        assert_eq!(turned, 2, "{}", io::Error::last_os_error());
-        entered(&words, Err(io::Error::other("no copy was made")))
-    });
-    assert_eq!(status, 126);
+    let line =
+        format!("suite-with-selection: cannot start {program}: File name too long (os error 36)\n");
+    assert_eq!(start(OsString::from(&program)), 126);
+    assert_eq!(fs::read_to_string(&said).unwrap(), line);
+    assert_eq!(fs::read_to_string(&stream).unwrap(), "");
+    assert_eq!(start(absent.into_os_string()), 126);
     assert_eq!(
         fs::read_to_string(&said).unwrap(),
-        format!("suite-with-selection: cannot start {program}: File name too long (os error 36)\n")
+        line,
+        "a line behind the try"
     );
-    assert_eq!(fs::read_to_string(&stream).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(&stream).unwrap(),
+        "",
+        "the entry's line stands in the stream's file"
+    );
 }
 
 /// The fault's text of a [`Markers`] call, which is no other end.

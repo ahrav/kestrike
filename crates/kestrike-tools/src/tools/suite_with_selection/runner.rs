@@ -46,7 +46,8 @@
 //! the crate's `process::exec_last`: a file that the kernel refuses to run is a failed start, and no shell
 //! reads it. Where FILE is refused or cannot be opened, its open last line cannot be ended, or the
 //! program cannot be started, the entry
-//! writes one line to the standard error it was started with and returns above 0, so Cargo reports the
+//! writes one line to the standard error it was started with, or drops that line where it holds no
+//! copy of that stream and the try of the replacement has run, and returns above 0, so Cargo reports the
 //! test program as failed and its call ends above 0. The entry ends FILE's open last line once
 //! `exec_last` has taken the start: a start that `exec_last` refuses, as for a name that no file
 //! can have, adds no byte to FILE, and a start that fails at `execve` itself has ended that line.
@@ -273,7 +274,8 @@ pub(super) fn run(words: &[OsString]) -> u8 {
 /// error of making it. Where the copy could not be made, the entry's line goes to descriptor 2 while
 /// that is still the entry's own: for a refusal ahead of the try of the replacement, a start that
 /// [`exec_last`] refuses among them. Behind that try descriptor 2 may be FILE, and the line is
-/// dropped.
+/// dropped. Each refusal sets a handler of SIGXFSZ and ignores SIGPIPE for the whole process, ahead
+/// of its line, and leaves both settings as it returns.
 pub(super) fn entered(words: &[OsString], inherited: io::Result<File>) -> u8 {
     // The line is written with SIGXFSZ caught and SIGPIPE ignored: the standard library sets SIGPIPE
     // to its default ahead of the replacement, and under either default a write that moves no byte
