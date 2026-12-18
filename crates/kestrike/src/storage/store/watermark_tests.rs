@@ -505,3 +505,84 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_lo
     }
     assert_eq!(seen.len(), 6);
 }
+
+#[test]
+fn a_log_s_sweep_syncs_the_log_ahead_of_a_marked_stage_s_unlink_and_keeps_the_stage_where_that_sync_fails()
+ {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    let mut marked = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let marks = marked.encode();
+    let put = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .unwrap();
+    };
+    let mut seen = Vec::new();
+    for outcomes in [
+        vec![],
+        vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))],
+    ] {
+        let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-synced", 0o700);
+        let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+        put(&staging, &marks);
+        put(&log_path, &marks);
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(log_path.clone()).unwrap();
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let reached: Vec<RecordStep> = SCRIPT
+            .take()
+            .unwrap()
+            .reached
+            .into_iter()
+            .map(|(step, _)| step)
+            .collect();
+        let left = std::fs::read(&staging).ok();
+        std::fs::remove_dir_all(&directory).unwrap();
+        seen.push((kept, reached, left));
+    }
+    let kept = "kept the staging entry \"watermark.tmp\": its read failed: it holds marks and the sync of the \
+                log \"watermark\" beside it failed: Input/output error (os error 5)";
+    assert_eq!(
+        seen,
+        [
+            (
+                vec![],
+                vec![
+                    RecordStep::FileSync,
+                    RecordStep::Unlink,
+                    RecordStep::DirectoryOpen,
+                    RecordStep::DirectorySync
+                ],
+                None
+            ),
+            (
+                vec![kept.to_owned()],
+                vec![RecordStep::FileSync],
+                Some(marks)
+            ),
+        ],
+        "(the reports, the steps in order, the stage)"
+    );
+}

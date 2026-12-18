@@ -553,7 +553,9 @@ struct Table {
 impl FileLog {
     /// `directory` must be the directory that holds the log's file. The caller must exclude all log writers during
     /// the call. The sweep removes a staged watermark containing a mark only if the log in `directory` passes the
-    /// same checks as [`load`](WatermarkLog::load). Otherwise, the sweep retains the staged watermark.
+    /// same checks as [`load`](WatermarkLog::load) and a sync of the log's file through the descriptor that read it
+    /// succeeds before the sweep unlinks the stage. Otherwise, the sweep retains the staged watermark. The sync
+    /// flushes the log's dirty pages.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
         use std::os::unix::ffi::OsStrExt;
@@ -593,7 +595,20 @@ impl FileLog {
                 .map_err(refused)?;
         Watermark::decode(&bytes)
             .map(drop)
-            .map_err(|_| refused(io::ErrorKind::InvalidData.into()))
+            .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
+        let unsynced = |error: io::Error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "it holds marks and the sync of the log {:?} beside it failed: {error}",
+                    self.name
+                ),
+            )
+        };
+        crate::bind::record_step::step(crate::bind::record_step::RecordStep::FileSync, || {
+            file.sync_all()
+        })
+        .map_err(unsynced)
     }
 
     /// A log at `path`.
