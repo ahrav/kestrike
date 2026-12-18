@@ -2208,7 +2208,18 @@
             "failover::zone_loop::tests::spend::an_open_receipt_the_provider_refuses_alarms_while_another_receipt_holds_every_unit",
             "failover::zone_loop::tests::spend::an_open_receipt_the_provider_refuses_alarms_with_no_write_and_leaves_the_write_to_the_next_create",
             "failover::zone_loop::tests::spend::create_replacement_judges_a_recorded_volume_by_its_listed_capacity_and_tag_whatever_the_create_spec",
-            "failover::zone_loop::tests::spend::create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses"
+            "failover::zone_loop::tests::spend::create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses",
+            "failover::zone_loop::tests::takeover_fence::a_detach_that_sticks_alarms_fence_at_the_bound_and_a_force_detach_marks_behind_two_listings",
+            "failover::zone_loop::tests::takeover_fence::a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings",
+            "failover::zone_loop::tests::takeover_fence::a_lost_standby_starts_no_fence_of_its_owner",
+            "failover::zone_loop::tests::takeover_fence::an_owners_ended_entry_takes_the_detach_and_the_mark_with_no_end",
+            "failover::zone_loop::tests::takeover_fence::reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop",
+            "failover::records::tests::the_fence_mark_ends_the_owners_attach_and_appends_its_detach_with_the_pair_kept",
+            "failover::takeover::tests::a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own_tenure",
+            "failover::takeover::tests::a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair",
+            "failover::takeover::tests::a_takeover_refuses_unfenced_over_an_ended_entry_with_no_mark",
+            "failover::takeover::tests::a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach",
+            "failover::zone_loop::tests::takeover_detach::a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detached_it"
           ]
         },
         "kestrike": {

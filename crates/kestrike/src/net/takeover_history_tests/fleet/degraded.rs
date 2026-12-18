@@ -45,7 +45,7 @@ use std::collections::BTreeSet;
 
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
-use crate::failover::zone_loop::plan::{Plan, Step};
+use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::tests::world::Event;
 use crate::storage::store::sim::{Counts, Sent};
 use crate::storage::store::{Key, Store};
@@ -101,6 +101,8 @@ pub(crate) struct Plane {
     pub(crate) complete: Vec<(bool, bool)>,
     pub(crate) at_fire: Reading,
     pub(crate) at_close: Option<Reading>,
+    /// `at_end` stays `None` during the run; the report records the zone's final reading.
+    pub(crate) at_end: Option<Reading>,
     from: usize,
     to: Option<usize>,
 }
@@ -165,23 +167,53 @@ impl Kind {
             Self::Replace => return None,
         })
     }
+
+    /// [`Tick::allowed`] uses this row, in the order of [`Kind::footprint`], for an `End`, `Detach` or
+    /// `ReleaseAttach` whose host is the surveyed shard record's owner. Each step first reads the shard record and
+    /// the volume record for its witness (`Reconciler::deposition`). The `End` then reads the shard record, reads and
+    /// writes the volume record and reads the shard record again (`Reconciler::end_deposed`). The `ReleaseAttach`
+    /// then reads the shard record and reads and writes the volume record (`Reconciler::mark_deposed`).
+    fn fence_footprint(self) -> Option<[(u64, u64); 5]> {
+        Some(match self {
+            Self::End => [(0, 0), (3, 0), (2, 1), (0, 0), (0, 0)],
+            Self::Detach => [(0, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
+            Self::ReleaseAttach => [(0, 0), (2, 0), (2, 1), (0, 0), (0, 0)],
+            _ => return None,
+        })
+    }
 }
 
 /// What a tick logs of the plan its survey made: the kind and shard of each of the plan's steps and, apart from
 /// them, of each `End` the plan refused (`Plan::refused`), each list in the plan's order. `ZoneLoop::actuate`
 /// returns one outcome for each step, in that order, and one for each refused `End` behind them.
+/// `fenced` records the kind and shard of each `End`, `Detach` or `ReleaseAttach` whose host matches the surveyed
+/// shard record's owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Logged {
     pub(crate) steps: Vec<(Kind, u32)>,
     pub(crate) refused: Vec<(Kind, u32)>,
+    pub(crate) fenced: Vec<(Kind, u32)>,
 }
 
 impl Logged {
-    pub(super) fn of(plan: &Plan) -> Self {
+    pub(super) fn of(survey: &Survey) -> Self {
+        let plan = survey.plan();
         let logged = |step: &Step| (Kind::of(step), step.shard().get());
+        let owner = |shard| {
+            let view = survey.observation().zone.as_ref().ok()?;
+            let held = view.shards.iter().find(|held| held.shard == shard)?;
+            Some(held.records.as_ref().ok()?.as_ref()?.record.owner)
+        };
+        let fenced = |step: &&Step| match step {
+            Step::End { shard, host }
+            | Step::Detach { shard, host }
+            | Step::ReleaseAttach { shard, host } => owner(*shard) == Some(*host),
+            _ => false,
+        };
         Self {
             steps: plan.steps.iter().map(logged).collect(),
             refused: plan.refused.iter().map(logged).collect(),
+            fenced: plan.steps.iter().filter(fenced).map(logged).collect(),
         }
     }
 }
@@ -208,6 +240,9 @@ pub(crate) struct Tick {
     /// The `End`s the tick's plan refused (`Plan::refused`), each an outcome row with no step: the actuation sends
     /// no request for one, so [`Tick::allowed`] grants it none, and no judgment of a tick's steps reads it as one.
     pub(crate) refused: Vec<(Kind, u32)>,
+    /// The kind and shard of each `End`, `Detach` or `ReleaseAttach` of `steps` whose host matches the surveyed
+    /// shard record's owner ([`Logged::fenced`]).
+    pub(crate) fenced: Vec<(Kind, u32)>,
     pub(crate) sent: Vec<(Key, Sent)>,
 }
 
@@ -226,6 +261,7 @@ impl std::fmt::Debug for Tick {
             actuated,
             steps,
             refused,
+            fenced,
             sent,
         } = self;
         let mut tick = f.debug_struct("Tick");
@@ -239,6 +275,9 @@ impl std::fmt::Debug for Tick {
         if !refused.is_empty() {
             tick.field("refused", refused);
         }
+        if !fenced.is_empty() {
+            tick.field("fenced", fenced);
+        }
         tick.field("sent", sent).finish()
     }
 }
@@ -249,9 +288,22 @@ impl Tick {
     /// census for every step and on a shard's records for the steps of that shard. A key the tick's zone and shards
     /// do not name allows nothing, and so does an `End` the plan refused ([`Tick::refused`]), which is no step.
     /// `None` when the plan holds a step with no footprint.
+    /// Each entry of `fenced` gives its [`Kind::fence_footprint`] to the first step of its kind and shard that no
+    /// earlier entry took.
     pub(crate) fn allowed(&self, key: &Key) -> Option<(u64, u64)> {
+        let mut fenced = self.fenced.clone();
         let footprints: Option<Vec<_>> = (self.steps.iter())
-            .map(|(kind, shard)| Some((kind.footprint()?, *shard)))
+            .map(|step| {
+                let (kind, shard) = *step;
+                let footprint = match fenced.iter().position(|of| of == step) {
+                    Some(at) => {
+                        fenced.remove(at);
+                        kind.fence_footprint()?
+                    }
+                    None => kind.footprint()?,
+                };
+                Some((footprint, shard))
+            })
             .collect();
         let footprints = footprints?;
         let volume = |volume: &VolumeId| {
@@ -681,6 +733,7 @@ impl Fleet<'_> {
                 complete: Vec::new(),
                 at_fire: reading,
                 at_close: None,
+                at_end: None,
                 from: logged,
                 to: None,
             };
@@ -808,13 +861,14 @@ impl Fleet<'_> {
             actuated: plan.is_some(),
             steps: plan.map_or_else(Vec::new, |plan| plan.steps.clone()),
             refused: plan.map_or_else(Vec::new, |plan| plan.refused.clone()),
+            fenced: plan.map_or_else(Vec::new, |plan| plan.fenced.clone()),
             sent: sent.collect(),
         };
         self.degraded.ticks.push(tick);
     }
 
     /// The control-plane windows for the report: a window that never healed takes the zone double's requests and its
-    /// closing reading at the end of the run.
+    /// closing reading at the end of the run, and every window takes the zone's final reading.
     pub(super) fn planes(&self) -> Vec<Plane> {
         let mut planes = self.degraded.planes.clone();
         for plane in planes.iter_mut().filter(|plane| plane.healed.is_none()) {
@@ -822,6 +876,9 @@ impl Fleet<'_> {
             plane.during = self.events(zone)[plane.from..].to_vec();
             plane.checks = self.enrollment_checks(zone, plane.from, None);
             plane.at_close = Some(self.reading(zone));
+        }
+        for plane in &mut planes {
+            plane.at_end = Some(self.reading(Zone(plane.zone)));
         }
         planes
     }

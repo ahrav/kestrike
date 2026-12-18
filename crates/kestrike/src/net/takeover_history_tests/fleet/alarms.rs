@@ -344,6 +344,8 @@ const ZONE_LOST: &[&str] = &[
 /// possible probers of H5, the standby of H0's shard s2, stand in one partition, fewer than any quorum counts, so the
 /// zone's status names s2's blocker `QuorumUnreachable` (`quorum-unreachable`; QUORUM-PREMISE in
 /// `failover::zone_loop::plan`), and s2 has no live owner until H4 returns and H5 takes it over (`shard-silent`).
+/// The zone loop fences H0 on s2 ahead of that takeover (TAKEOVER-FENCE in `failover::zone_loop::plan`), so s2's
+/// record names H0 owner while H0's attach entry is ended (`owner-attach-ended`).
 ///
 /// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
 /// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
@@ -358,6 +360,9 @@ const ZONE_LOST: &[&str] = &[
 ///
 /// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
 /// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
+/// In the attach-closed layout the zone loop fences the lost owner of each shard whose standby it reads unlost, so
+/// that shard's record names its owner while the owner's attach entry is ended, until the standby takes the shard
+/// over (`owner-attach-ended`).
 ///
 /// The isolated owner's takeovers load at once, and the owner's deposed tenures withdraw while its records still name
 /// it owner, so its reports list no entry for those roles until the zone's hosts reread the shard records after each
@@ -475,10 +480,16 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Settle => &[],
         StandbyLoss | StandbySilent => &["host-silent"],
         Reenroll => &["host-silent"],
-        PartitionRepair | Racing => &["host-silent"],
+        PartitionRepair => &["host-silent"],
+        Racing => &["host-silent", "owner-attach-ended", "shard-silent"],
         AttachSurvivor => SILENT,
         DoubleLoss => FRESH,
-        QuorumLoss => &["host-silent", "quorum-unreachable", "shard-silent"],
+        QuorumLoss => &[
+            "host-silent",
+            "owner-attach-ended",
+            "quorum-unreachable",
+            "shard-silent",
+        ],
         UnknownBump => &["unknown-recovery-write"],
         Forged => &["report-forged"],
         ReconcilerNamespace => &["store-instance-change-reconciler"],
@@ -513,6 +524,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "fresh-held-zone-host",
             "host-silent",
             "need-fresh",
+            "owner-attach-ended",
             "self-suspect-host",
             "self-suspect-zone",
             "shard-silent",

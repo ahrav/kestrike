@@ -268,6 +268,23 @@ fn exact(report: &Report) {
                 some
             })
             .collect();
+        let marks: Vec<usize> = (0..tick.fenced.len())
+            .filter(|at| tick.fenced[*at].0 == Kind::ReleaseAttach)
+            .collect();
+        let waiting: Vec<Tick> = (waiting.iter())
+            .flat_map(|some| {
+                (0..1u32 << marks.len()).map(|held| {
+                    let mut some = some.clone();
+                    let mut at = 0;
+                    some.fenced.retain(|_| {
+                        let place = marks.iter().position(|of| *of == at);
+                        at += 1;
+                        place.is_none_or(|place| held & (1 << place) == 0)
+                    });
+                    some
+                })
+            })
+            .collect();
         let sent = |key: &Key| {
             let found = tick.sent.iter().find(|(of, _)| of == key);
             found.map_or((0, 0), |(_, sent)| (sent.reads, sent.writes))
@@ -333,9 +350,14 @@ pub(super) fn a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_sta
     assert!(healed - plane.fired >= FAULT_ROUNDS);
     let close = plane.at_close.as_ref().expect("the heal's reading");
     assert_eq!(plane.at_fire.taken, 0);
+    assert_eq!(
+        close.taken, 0,
+        "no takeover returned its session inside the outage"
+    );
+    let end = plane.at_end.as_ref().expect("the run's final reading");
     assert!(
-        close.taken >= 1,
-        "a takeover returned its session inside the outage"
+        end.taken > close.taken,
+        "a takeover returned its session after the heal"
     );
     assert!(
         taken(&report)
@@ -1043,8 +1065,8 @@ fn each_dependency_fault_witness_reads_unrun_without_its_event_and_a_dropped_cen
     assert_eq!(judged(&unticked), None);
     assert_eq!(unrun(&unticked), Some(oracles::PLANE_TICKED));
     let mut idle = plane.clone();
-    let close = idle.degraded.planes[0].at_close.as_mut();
-    close.expect("the heal's reading").taken = 0;
+    let end = idle.degraded.planes[0].at_end.as_mut();
+    end.expect("the run's final reading").taken = 0;
     assert_eq!(unrun(&idle), Some(oracles::PLANE_TAKEOVER));
     let mut unnamed = plane.clone();
     unnamed.recon.runs.clear();
@@ -1889,13 +1911,14 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
     };
     assert!(took(&plane));
     let mut more = plane.clone();
-    let close = more.degraded.planes[0].at_close.as_mut();
-    close.expect("the closing reading").taken += 1;
+    let end = more.degraded.planes[0].at_end.as_mut();
+    end.expect("the run's final reading").taken += 1;
     assert!(!took(&more));
     let mut unmoved = plane.clone();
-    let owners = unmoved.degraded.planes[0].at_fire.owners.clone();
-    let close = unmoved.degraded.planes[0].at_close.as_mut();
-    close.expect("the closing reading").owners = owners;
+    let close = unmoved.degraded.planes[0].at_close.as_ref();
+    let owners = close.expect("the heal's reading").owners.clone();
+    let end = unmoved.degraded.planes[0].at_end.as_mut();
+    end.expect("the run's final reading").owners = owners;
     assert!(!took(&unmoved));
 
     // The stuck enrollment's window is its script's outage over the stuck host, and its release is planned on a
@@ -2178,7 +2201,7 @@ fn a_store_window_s_heal_bound_grants_a_refused_end_no_request() {
 /// none prints the text a derived `Debug` prints for a tick of its eight other fields, so the line of a run whose
 /// plans refuse no `End` reads as it does with no such field. The same tick with a refused `End` of s2 prints that
 /// text with `refused` and its entry between `steps` and `sent`, so two ticks that differ in the field alone print
-/// two forms.
+/// two forms. The report's closing line hashes the `fenced` entries as part of the tick's `Debug` text.
 #[test]
 fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
     let volume = crate::failover::records::VolumeId::new("vol-0a1").expect("a volume id");
@@ -2195,6 +2218,7 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
         actuated: true,
         steps: vec![(Kind::Reserve, 1), (Kind::Designate, 2)],
         refused: Vec::new(),
+        fenced: Vec::new(),
         sent: vec![(Key::Standbys(Zone(1)), read)],
     };
     let head = format!(
@@ -2205,10 +2229,16 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
     assert_eq!(format!("{plain:?}"), format!("{head}, {tail}"));
     let refusing = Tick {
         refused: vec![(Kind::End, 2)],
-        ..plain
+        ..plain.clone()
     };
     let named = format!("{head}, refused: [(End, 2)], {tail}");
     assert_eq!(format!("{refusing:?}"), named);
+    let fencing = Tick {
+        fenced: vec![(Kind::End, 2)],
+        ..plain
+    };
+    let named = format!("{head}, fenced: [(End, 2)], {tail}");
+    assert_eq!(format!("{fencing:?}"), named);
 }
 
 /// The steps of a logged tick are the outcomes its actuation returned: the unplanned rule compares the steps of the

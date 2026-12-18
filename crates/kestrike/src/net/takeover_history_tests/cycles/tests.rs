@@ -1640,7 +1640,15 @@ fn control_a_release_before_its_detach_fails_containment_and_the_next_poll_retir
 /// The fourth-attach control: a fourth live entry fails containment, and the next cycle's `record_standby` refuses.
 #[test]
 fn control_a_fourth_live_attach_fails_containment_and_the_next_attach_is_refused() {
-    let report = slot_planted(Plant::FourthAttach, 3);
+    let at = 4;
+    let report = slot_planted_at(Plant::FourthAttach, (SLOT_SEEDS[0], at), at + 2);
+    assert!(
+        report.safety.passed() && report.retention.passed(),
+        "{}",
+        report.summary()
+    );
+    let recovery = report.cycles.get(at as usize).map(|cycle| cycle.recovery);
+    assert_eq!(recovery, Some(Recovery::Restart));
     let rule = "a record holds more than three live attaches";
     assert_eq!(
         report.containment.rule(),

@@ -653,14 +653,14 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
 /// restart grace.
 pub(crate) const HOLD_GRACE_US: u64 = crate::host::agent::RESTART_GRACE_US;
 
-/// TAKEOVER-FENCE: whether the owner reports a hold its standby's takeover ends: a restart held on its bump, a
-/// device-failure hold, or an impaired or lost active volume beside an owner entry that is not serving.
+/// TAKEOVER-FENCE: whether the owner reports a hold its standby's takeover ends: a restart held on its bump or a
+/// device-failure hold. A lost or impaired active volume takes the replacement's path.
 fn fence_hold(records: &ShardRecords) -> bool {
-    let owner = Zone::owner_entry(records);
-    let hold = owner_side(records, owner);
-    let held = matches!(hold, Some(Blocker::RestartHeld | Blocker::DeviceFailureHold));
-    let failing = matches!(records.judgement.health, Some(Health::Impaired | Health::Lost));
-    held || (failing && !owner.is_some_and(serving))
+    let hold = owner_side(records, Zone::owner_entry(records));
+    matches!(
+        hold,
+        Some(Blocker::RestartHeld | Blocker::DeviceFailureHold)
+    )
 }
 
 fn serving(entry: &VolumeEntry) -> bool {
@@ -1757,7 +1757,8 @@ impl<'a> Zone<'a> {
             return None;
         }
         let (seq, event) = volume.latest(owner)?;
-        let deposes = (self.lost(owner) || self.held.contains(&shard)) && !self.lost(standby);
+        let live = self.verdict(standby) == HostEvidence::Live;
+        let deposes = (self.lost(owner) || self.held.contains(&shard)) && live;
         let listed = || self.view.directory.host(owner);
         let binds = event.instance.is_some()
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
@@ -3144,13 +3145,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let unread = memory.due.is_none() || !memory.unread.iter().all(read);
         memory.debts.unread = recent && unread;
         if let Ok(view) = &observation.zone {
-            let read = view.shards.iter().filter_map(|held| held.records.as_ref().ok()?.as_ref());
+            let read = view
+                .shards
+                .iter()
+                .filter_map(|held| held.records.as_ref().ok()?.as_ref());
             let tenure = |record: &ShardRecord| {
-                (record.shard, record.generation.get(), record.owner.get(), record.attempts)
+                (
+                    record.shard,
+                    record.generation.get(),
+                    record.owner.get(),
+                    record.attempts,
+                )
             };
-            let holding: BTreeSet<(Shard, u64, u64, u32)> = (read.filter(|records| fence_hold(records)))
-                .map(|records| tenure(&records.record))
-                .collect();
+            let holding: BTreeSet<(Shard, u64, u64, u32)> = (read
+                .filter(|records| fence_hold(records)))
+            .map(|records| tenure(&records.record))
+            .collect();
             memory.holds.retain(|key, _| holding.contains(key));
             for key in holding {
                 memory.holds.entry(key).or_insert(now_us);
