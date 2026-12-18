@@ -251,8 +251,9 @@ pub(super) fn appended_within(
 /// or three bytes are the whole UTF-8 form of one character that the crate's
 /// `text::is_line_break` names. Those are the line breaks of one byte, a line feed and a carriage
 /// return among them, and U+0085, U+2028 and U+2029. A last byte of such a form that no lead byte
-/// precedes, as a lone `0x85`, is no character and ends no line: the judge's reader reads it as
-/// the replacement character.
+/// precedes, as a lone `0x85`, is no character and ends no line. The tool's reader of the
+/// markers, which reads the file, reads such a byte as the replacement character. The judge's
+/// reader decodes no byte that is no UTF-8 text: it refuses a text that holds one.
 pub(super) fn ends_line(tail: &[u8]) -> bool {
     (1..=tail.len().min(3)).any(|bytes| {
         std::str::from_utf8(&tail[tail.len() - bytes..]).is_ok_and(|end| {
