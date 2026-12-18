@@ -182,8 +182,8 @@ enum Scanned {
     Taken(Option<u64>),
     /// The scan's start lay behind the window's end: no read was submitted.
     Expired,
-    /// The read gave no image: the scans are halted.
-    Failed,
+    /// The read gave no image: the scans are halted. A window's scan holds the slot its start fell on.
+    Failed(Option<u64>),
 }
 
 impl Scans {
@@ -239,7 +239,7 @@ impl Scans {
             Err(failure) => {
                 self.failure = Some(format!("a scan failed: {failure:?}"));
                 self.halted = true;
-                return Scanned::Failed;
+                return Scanned::Failed(slot);
             }
         };
         // The scan ends where its read returned: the time the digest takes is no part of it.
@@ -285,7 +285,8 @@ impl Scans {
     /// `fence.end`. The first scan starts at once. Each later scan waits for the first slot that has not passed,
     /// and is credited to the slot its own start falls on, so a slot that passed during a wait or during the
     /// preparation of a scan's ranges is credited to no scan. Each planned slot that no scan is credited to is
-    /// recorded as missed, once. The watch lasts to the window's end, which lies behind the last slot where the
+    /// recorded as missed, once; behind a failed read, which halts the scans, those are the slots that passed
+    /// ahead of that scan's start. The watch lasts to the window's end, which lies behind the last slot where the
     /// interval does not divide the window, and the window's last image is then saved as a file of its own.
     ///
     /// The window bounds a scan's start and not when its bytes were read. With F the fence's end and W the
@@ -312,8 +313,14 @@ impl Scans {
         while due <= last {
             // SAFETY: the caller's contract is this function's, and the loop ends at the first failed scan.
             let scanned = unsafe { scans.scan(disk, arena, view, Some(fence.end)) };
-            let Scanned::Taken(Some(slot)) = scanned else {
-                break;
+            let slot = match scanned {
+                Scanned::Taken(Some(slot)) => slot,
+                // The slots that passed ahead of a failed scan's start are missed; the scans halt on its own.
+                Scanned::Failed(Some(slot)) => {
+                    scans.missed.extend(due..slot);
+                    break;
+                }
+                _ => break,
             };
             scans.missed.extend(due..slot);
             due = slot + 1;
