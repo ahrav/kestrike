@@ -153,10 +153,13 @@ fn a_thread_with_its_own_descriptor_table_reads_and_appends_to_its_own_files() {
     assert_eq!(fs::read_to_string(&decoy).unwrap(), other);
 }
 
-/// The file that the entry opens for appending waits at a write, as a program's standard error
-/// does. The entry makes that open with `O_NONBLOCK`, so that it waits for no reader, and takes the
-/// flag off the opened file: the file's status flags hold `O_APPEND` and no `O_NONBLOCK`. An open
-/// that keeps the flag hands a program a standard error whose writes to a full pipe fail.
+/// The file that the entry opens for appending holds `O_APPEND` and no `O_NONBLOCK` among its
+/// status flags, which a program inherits on its standard error and can read with `F_GETFL`. The
+/// entry makes that open with `O_NONBLOCK`, so that the open itself waits for no reader whatever
+/// stands at the entry it opens, and takes the flag off the opened file. The entry takes a
+/// regular file alone, and the case reads the status flags of the file that it returns for one.
+/// An open that keeps the flag hands a program a standard error with a status flag that the
+/// program did not ask for.
 #[test]
 fn the_file_the_entry_opens_for_appending_holds_no_nonblocking_flag() {
     let scratch = Scratch::new("suite-appended-flags");
