@@ -197,12 +197,9 @@ fn actual(
     let seconds = if signal.is_some() { 600 } else { 10 };
     let mut runner =
         Runner::new(&env, &interrupt, &mut stdout).with_bounds(seconds, Duration::from_secs(1));
-    let run_case: &mut RunCase<'_> = &mut |loaded, case, source, output, quint, workers| {
-        runner.run_case(loaded, case, source, output, quint, workers)
-    };
     let log = directory.join("quint.log");
     let (end, signaled) = signaled_at_marker(&log, &interrupt, signal, || {
-        run_case(
+        runner.run_case(
             loaded,
             &case,
             &source,
