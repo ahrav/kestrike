@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use super::super::super::cell::tools::hex;
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
+use super::super::record::standard_output;
 use super::super::session::{
     HISTORY_MOST, Inputs, REGION_MOST, SLOTS_A_RUN, SLOTS_A_TRIAL, TRIAL_AS_SLOTS, history, hold,
     holding, pair, settle, take,
@@ -496,6 +497,92 @@ fn a_line_the_output_refuses_leaves_the_record_its_lines_through_the_stop_and_th
     assert_eq!(words, (&json!("failure"), &json!("failure")));
     assert!(end["end"]["clocks"].is_object(), "{end}");
     assert_eq!(rig.said(), "");
+}
+
+/// Runs `body` with `target` standing at descriptor 1, or with the descriptor closed, and puts the descriptor
+/// back behind it, whatever `body` returned or panicked with. Its case runs alone in its child, which reserves
+/// the process-wide descriptor.
+fn at_descriptor_1<R>(target: Option<std::os::fd::BorrowedFd<'_>>, body: impl FnOnce() -> R) -> R {
+    use std::os::fd::{AsFd, AsRawFd};
+    let kept = std::io::stdout().as_fd().try_clone_to_owned().unwrap();
+    // SAFETY: descriptor 1 and `target` are open, and the calls repoint or close descriptor 1 alone.
+    let placed = unsafe {
+        match target {
+            Some(target) => libc::dup2(target.as_raw_fd(), 1),
+            None => libc::close(1),
+        }
+    };
+    assert!(placed >= 0, "descriptor 1 takes the case's state");
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    // SAFETY: `kept` is this function's own duplicate of the descriptor it puts back.
+    assert_eq!(unsafe { libc::dup2(kept.as_raw_fd(), 1) }, 1);
+    ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// An output that takes no line latches its refusal, and the side ends at a status other than 0. Each side's
+/// output is opened as the case on the bound volume opens it, a duplicate of descriptor 1, and the side records
+/// one trial that reads `counted`. Over a file that takes lines, the control, the file holds `TRIAL` and
+/// `RESULT` and the side ends at status 0. Over a descriptor open for reading alone, which standard output's own
+/// handle writes to with no error, and over a pipe whose reading end is closed, the first line latches the
+/// output's refusal with the kernel's error: the output takes nothing, the record's file holds the trial's line
+/// and the end, and the side ends unclean. With descriptor 1 closed the output does not open, which ends a case
+/// ahead of its attach.
+#[test]
+fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() {
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::refusals";
+    let name = "an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean";
+    let deadline = std::time::Duration::from_secs(120);
+    crate::exact_child::run(&format!("{tests}::{name}"), deadline, || {
+        use std::os::fd::AsFd;
+        let (rig, _) = Rig::new();
+        // A side of `seed` whose output is opened with descriptor 1 as it stands, and one trial that reads
+        // `counted`: the record's refusal, whether the side ends at status 0, and the lines its file holds.
+        let ended = |seed: u64| {
+            let output = standard_output().expect("descriptor 1 is duplicated");
+            let mut side = rig.side_saying(1, seed, PLAN, Box::new(output));
+            let trial = Trial::new(0, side.inputs.region_of(0));
+            assert_eq!(side.record.trial(&trial), Word::Counted);
+            let clean = side.end();
+            let record = format!("fence-premise.holder.{:016x}.jsonl", side.nonce);
+            let written = std::fs::read_to_string(rig.dir.join(record)).unwrap();
+            let refused = side.record.refused().map(str::to_owned);
+            (refused, clean, written.lines().count())
+        };
+        let said = rig.dir.join("output");
+        let taking = std::fs::File::create(&said).unwrap();
+        let healthy = at_descriptor_1(Some(taking.as_fd()), || ended(1));
+        assert_eq!(healthy, (None, true, 3));
+        let taken = std::fs::read_to_string(&said).unwrap();
+        let [trial, result] = taken.lines().collect::<Vec<_>>()[..] else {
+            panic!("a TRIAL and a RESULT: {taken}");
+        };
+        let counts = "RESULT other-keys counted=1 apart=0 landing=0 failure=0 record-sha256=";
+        assert_eq!(trial, "TRIAL other-keys 0 counted");
+        assert!(result.starts_with(counts), "{result}");
+        let reading = std::fs::File::open(&said).unwrap();
+        let (refused, clean, written) = at_descriptor_1(Some(reading.as_fd()), || ended(2));
+        let refused = refused.expect("a descriptor open for reading alone takes no line");
+        let output = refused.starts_with("the side's output refused a line of ");
+        assert!(
+            output && refused.ends_with(": Bad file descriptor (os error 9)"),
+            "{refused}"
+        );
+        assert_eq!((clean, written), (false, 3));
+        let unchanged = std::fs::read_to_string(&said).unwrap();
+        assert_eq!(unchanged, taken, "the output took no line");
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let (refused, clean, written) = at_descriptor_1(Some(writer.as_fd()), || ended(3));
+        let refused = refused.expect("a pipe with no reader takes no line");
+        assert!(
+            refused.ends_with(": Broken pipe (os error 32)"),
+            "{refused}"
+        );
+        assert_eq!((clean, written), (false, 3));
+        let closed = at_descriptor_1(None, || standard_output().map(drop));
+        let closed = closed.expect_err("a closed descriptor 1 has no duplicate");
+        assert_eq!(closed.raw_os_error(), Some(libc::EBADF));
+    });
 }
 
 /// A line the record's file refuses leaves the output its `LANDING`. A success that shares its poll with the

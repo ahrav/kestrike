@@ -18,6 +18,7 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -79,6 +80,19 @@ struct Ahead<'a> {
     ahead_of_stop: &'a Trial,
 }
 
+/// The output of a side on the bound volume: a duplicate of this process's descriptor 1, which the side's record
+/// holds and writes a line at a time. A write through the duplicate returns the kernel's error, so a descriptor
+/// that takes no line is a refusal the record latches; standard output's own handle returns success for a
+/// descriptor that is not open for writing, and a line said through it would pass the latch unseen.
+///
+/// # Errors
+///
+/// The failed duplicate: descriptor 1 is closed, or the process has no descriptor left.
+pub(super) fn standard_output() -> std::io::Result<File> {
+    let duplicate = std::io::stdout().as_fd().try_clone_to_owned()?;
+    Ok(File::from(duplicate))
+}
+
 impl Record {
     /// Creates the record `fence-premise.<side>.<nonce>.jsonl` in `dir`, which must hold no such file, with
     /// `header` as its first line, synced with its directory entry, and sends the side's lines to `lines`.
@@ -137,13 +151,15 @@ impl Record {
         }
     }
 
-    /// Says `line` on the side's output, which takes lines until it refuses one of its own.
+    /// Says `line` on the side's output, which takes lines until it refuses one of its own. The line and its
+    /// newline go to the output as one buffer, with none of the record's between them: a refused line stands in
+    /// no buffer that a later write or the record's drop would send.
     fn say(&mut self, line: &str) {
         if self.unsaid.is_some() {
             return;
         }
-        let said = writeln!(self.lines, "{line}").and_then(|()| self.lines.flush());
-        if let Err(error) = said {
+        let said = self.lines.write_all(format!("{line}\n").as_bytes());
+        if let Err(error) = said.and_then(|()| self.lines.flush()) {
             self.unsaid = Some(self.refusal("the side's output", &error));
         }
     }

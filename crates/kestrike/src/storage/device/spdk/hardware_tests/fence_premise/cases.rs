@@ -15,6 +15,7 @@ use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::{AbortOnUnwind, CONFIG, Refused, Unreachable, arena_on, attach_as, bound};
 use super::pace::Wall;
+use super::record::standard_output;
 use super::reserve::Steps;
 use super::session::{Inputs, Side, holding, limits, pair, settle};
 use super::stamp::Form;
@@ -43,11 +44,14 @@ fn inputs() -> Inputs {
     read.unwrap_or_else(|refusal| panic!("{refusal}"))
 }
 
-/// Opens the side `name` of `form` under `own` on this host, with its lines on standard output.
+/// Opens the side `name` of `form` under `own` on this host, with its lines on a duplicate of descriptor 1
+/// that the side's record holds. The case opens its side ahead of its attach, so a descriptor 1 that cannot be
+/// duplicated ends the case with nothing attached.
 ///
 /// # Panics
 ///
-/// When the host's boot identifier does not read, or as [`inputs`] and [`Side::open`] do.
+/// When the host's boot identifier does not read, when descriptor 1 cannot be duplicated, or as [`inputs`] and
+/// [`Side::open`] do.
 fn open<'p>(
     (form, name): (Form, &str),
     (own, limits): (Pair, ReservationLimits),
@@ -57,7 +61,8 @@ fn open<'p>(
     let boot = Host::system().instance_and_boot();
     let (_, boot) = boot.expect("the host's instance and boot identifier read");
     let steps = Steps::new(own, limits, pace);
-    let lines = Box::new(std::io::stdout());
+    let lines = standard_output().expect("the side duplicates descriptor 1 ahead of its attach");
+    let lines = Box::new(lines);
     Side::open((form, name), inputs(), steps, (&boot, pairs), lines)
 }
 
