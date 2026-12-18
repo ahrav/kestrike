@@ -292,12 +292,12 @@ const PROVIDER: &str = "LabClock";
 /// The lab door, the one library file beside the declaring files that names a lab item, and its declaration in
 /// [`HOST_MOD`]. It re-exports every lab item but [`PROVIDER`].
 const DOOR: &str = "crates/kestrike/src/host/lab.rs";
-const DOOR_DECLARED: &str = "#[cfg(kestrike_lab)]\npub mod lab;\n";
+const DOOR_DECLARED: &str = "#[cfg(kestrike_lab)]\npub mod lab;";
 
 /// The declaration of the fixture clock's module in [`PORTABLE`], the names of the scripted fixture, which
 /// the test build alone compiles, and the functions a build without `test` compiles of the fixture's file, in
 /// order: the two methods of the provider's clock implementation and the lab clock's constructor.
-const FIXTURE_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;\n";
+const FIXTURE_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;";
 const FIXTURE: [&str; 2] = ["ScriptedClock", "ClockScript"];
 const PROVIDED: [&str; 3] = ["scale", "read", "lab_clock"];
 
@@ -1807,9 +1807,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const DECLARED: &str = "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct LabQualification {\n    instance: String,";
     const DECLARATION: &str =
         "unexpected_cfgs = { level = \"warn\", check-cfg = [\"cfg(kestrike_lab)\"] }";
-    const DOOR_MOD: &str = "#[cfg(kestrike_lab)]\npub mod lab;";
     const DOOR_FINDING: &str = "clause 6: crates/kestrike/src/host/mod.rs declares the lab door otherwise than once, out of line, under cfg(kestrike_lab) as its one attribute";
-    const FIXTURE_MOD: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;";
     const FIXTURE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
     const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
@@ -1846,7 +1844,7 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             SCRIPTED,
-            "#[cfg(kestrike_lab)]\nstruct LabClock;",
+            PROVIDER_DECLARED,
             "struct LabClock;",
             "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without kestrike_lab compiles LabClock",
         ),
@@ -1864,13 +1862,13 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             SCRIPTED,
-            "#[cfg(kestrike_lab)]\nstruct LabClock;",
+            PROVIDER_DECLARED,
             "#[cfg(kestrike_lab)]\nimpl super::clock::PhysicalClock for Queued {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
             "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another provider than the lab clock's",
         ),
         (
             PORTABLE,
-            FIXTURE_MOD,
+            FIXTURE_DECLARED,
             "// #[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
             FIXTURE_FINDING,
         ),
@@ -1894,44 +1892,44 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             PORTABLE,
-            FIXTURE_MOD,
+            FIXTURE_DECLARED,
             "#[cfg(any(test, kestrike_lab, fuzzing))]\npub(crate) mod scripted;",
             FIXTURE_FINDING,
         ),
         (
             PORTABLE,
-            FIXTURE_MOD,
+            FIXTURE_DECLARED,
             "#[cfg(target_os = \"linux\")]\n#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
             FIXTURE_FINDING,
         ),
         (
             PORTABLE,
-            FIXTURE_MOD,
+            FIXTURE_DECLARED,
             "#[path = \"scripted.rs\"]\n#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;",
             FIXTURE_FINDING,
         ),
         (
             PORTABLE,
-            FIXTURE_MOD,
+            FIXTURE_DECLARED,
             "#[cfg(any(test, kestrike_lab))]\npub(crate) mod scripted;\n#[cfg(not(any(test, kestrike_lab)))]\nmod scripted {}",
             FIXTURE_FINDING,
         ),
-        (HOST_MOD, DOOR_MOD, "pub mod lab;", DOOR_FINDING),
+        (HOST_MOD, DOOR_DECLARED, "pub mod lab;", DOOR_FINDING),
         (
             HOST_MOD,
-            DOOR_MOD,
+            DOOR_DECLARED,
             "#[cfg(target_os = \"linux\")]\n#[cfg(kestrike_lab)]\npub mod lab;",
             DOOR_FINDING,
         ),
         (
             HOST_MOD,
-            DOOR_MOD,
+            DOOR_DECLARED,
             "#[path = \"lab.rs\"]\n#[cfg(kestrike_lab)]\npub mod lab;",
             DOOR_FINDING,
         ),
         (
             HOST_MOD,
-            DOOR_MOD,
+            DOOR_DECLARED,
             "#[cfg(kestrike_lab)]\npub mod lab;\n#[cfg(not(kestrike_lab))]\nmod lab {}",
             DOOR_FINDING,
         ),
