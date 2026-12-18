@@ -820,6 +820,15 @@ fn below(scratch: &Path, relative: &str) -> PathBuf {
             .all(|part| matches!(part, Component::Normal(_))),
         "{relative} leaves the row's directory"
     );
+    for above in path.ancestors().skip(1) {
+        let linked =
+            fs::symlink_metadata(scratch.join(above)).is_ok_and(|entry| entry.is_symlink());
+        assert!(
+            above.as_os_str().is_empty() || !linked,
+            "{relative} runs through the link {}",
+            above.display()
+        );
+    }
     scratch.join(path)
 }
 
@@ -2081,6 +2090,40 @@ fn a_case_the_runner_does_not_list_makes_no_directory() {
 }
 
 #[test]
+fn a_row_file_beneath_an_earlier_link_entry_is_refused_before_its_write() {
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let made = Scratch(make_temp_dir("judge-quint-below-", &root).expect("the directory is made"));
+    let row = made.0.join("row");
+    let elsewhere = made.0.join("elsewhere");
+    make(&row);
+    make(&elsewhere);
+    let entry = |pairs: &[(&str, &str)]| {
+        let mut entry = Object::new();
+        for &(name, value) in pairs {
+            entry.insert(name, Value::String(value.into()));
+        }
+        Value::Object(entry)
+    };
+    let target = elsewhere.to_str().expect("a UTF-8 scratch path");
+    let files = [
+        entry(&[("path", "out"), ("kind", "link"), ("target", target)]),
+        entry(&[("path", "out/escape.txt"), ("kind", "file"), ("text", "x")]),
+    ];
+    let document = recorded();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        materialized(&row, &files, &document.fixture);
+    }));
+    let panicked = ended.expect_err("an entry beneath a link fails");
+    let said = panicked
+        .downcast_ref::<String>()
+        .expect("the failure is a sentence");
+    assert_eq!(said, "out/escape.txt runs through the link out");
+    assert!(!elsewhere.join("escape.txt").exists());
+}
+
+#[test]
 fn a_case_file_named_outside_its_directory_is_refused_before_any_write() {
     let document = recorded();
     let shard = document.fixture.cases[0].shard;
@@ -2098,7 +2141,9 @@ fn a_case_file_named_outside_its_directory_is_refused_before_any_write() {
     let made = Scratch(make_temp_dir("judge-quint-cases-", &root).expect("the directory is made"));
     let path = made.0.join("cases");
     let shard = u64::try_from(shard).expect("a shard is a small count");
-    for file in ["../outside.txt", "/outside.txt", "inner/outside.txt", ".."] {
+    let absolute = made.0.join("absolute.txt");
+    let absolute = absolute.to_str().expect("a UTF-8 scratch path");
+    for file in ["../outside.txt", absolute, "inner/outside.txt", ".."] {
         let mut texts = Object::new();
         texts.insert(file, Value::String("x".into()));
         let mut own = Object::new();
@@ -2120,6 +2165,7 @@ fn a_case_file_named_outside_its_directory_is_refused_before_any_write() {
         );
         assert!(!path.join("outside.txt").exists(), "{file}");
         assert!(!made.0.join("outside.txt").exists(), "{file}");
+        assert!(!made.0.join("absolute.txt").exists(), "{file}");
         let written = fs::read_dir(path.join(name)).expect("the case's directory stands");
         assert_eq!(written.count(), 0, "{file}");
         fs::remove_dir_all(&path).expect("the cases directory goes");
