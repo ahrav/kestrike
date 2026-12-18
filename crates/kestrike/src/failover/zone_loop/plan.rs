@@ -657,7 +657,10 @@ pub(crate) const HOLD_GRACE_US: u64 = crate::host::agent::RESTART_GRACE_US;
 /// device-failure hold. A lost or impaired active volume takes the replacement's path.
 fn fence_hold(records: &ShardRecords) -> bool {
     let hold = owner_side(records, Zone::owner_entry(records));
-    matches!(hold, Some(Blocker::RestartHeld | Blocker::DeviceFailureHold))
+    matches!(
+        hold,
+        Some(Blocker::RestartHeld | Blocker::DeviceFailureHold)
+    )
 }
 
 fn serving(entry: &VolumeEntry) -> bool {
@@ -3141,13 +3144,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let unread = memory.due.is_none() || !memory.unread.iter().all(read);
         memory.debts.unread = recent && unread;
         if let Ok(view) = &observation.zone {
-            let read = view.shards.iter().filter_map(|held| held.records.as_ref().ok()?.as_ref());
+            let read = view
+                .shards
+                .iter()
+                .filter_map(|held| held.records.as_ref().ok()?.as_ref());
             let tenure = |record: &ShardRecord| {
-                (record.shard, record.generation.get(), record.owner.get(), record.attempts)
+                (
+                    record.shard,
+                    record.generation.get(),
+                    record.owner.get(),
+                    record.attempts,
+                )
             };
-            let holding: BTreeSet<(Shard, u64, u64, u32)> = (read.filter(|records| fence_hold(records)))
-                .map(|records| tenure(&records.record))
-                .collect();
+            let holding: BTreeSet<(Shard, u64, u64, u32)> = (read
+                .filter(|records| fence_hold(records)))
+            .map(|records| tenure(&records.record))
+            .collect();
             memory.holds.retain(|key, _| holding.contains(key));
             for key in holding {
                 memory.holds.entry(key).or_insert(now_us);

@@ -234,7 +234,10 @@ fn reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop() {
         "the mark stays the host's latest event"
     );
     let closed = crate::failover::standbys::own_entry_closed(&held, owner);
-    assert!(!closed, "the host may attach again once its fenced entry is gone");
+    assert!(
+        !closed,
+        "the host may attach again once its fenced entry is gone"
+    );
     cell.clean();
 }
 
@@ -274,11 +277,20 @@ fn a_holding_live_owner_is_fenced_past_the_hold_grace_and_taken_over() {
         }
     }
     let ended = ended.expect("the loop ended the holding owner's attach");
-    assert!(ended >= held_from + HOLD_GRACE_US, "the end at {ended}, the hold from {held_from}");
-    assert!(marked(&cell.volume(1), owner), "no mark within {TICKS} ticks");
+    assert!(
+        ended >= held_from + HOLD_GRACE_US,
+        "the end at {ended}, the hold from {held_from}"
+    );
+    assert!(
+        marked(&cell.volume(1), owner),
+        "no mark within {TICKS} ticks"
+    );
     assert!(!listed(&cell, owner));
     let held = cell.volume(1);
-    let (a_pair, c_pair) = (held.pinned(owner, held.deposed(owner).unwrap().0).unwrap(), held.enrolled(standby).unwrap());
+    let (a_pair, c_pair) = (
+        held.pinned(owner, held.deposed(owner).unwrap().0).unwrap(),
+        held.enrolled(standby).unwrap(),
+    );
     let registrant = crate::failover::fresh::tests::registrant;
     let table = core::cell::RefCell::new(Table {
         entries: vec![registrant(a_pair, 1, true), registrant(c_pair, 2, false)],
@@ -304,6 +316,9 @@ fn an_owner_hold_that_ends_inside_the_grace_is_not_fenced() {
         outcomes.extend(cell.tick().1);
     }
     assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
-    assert!(cell.volume(1).live(owner).is_some(), "the owner's attach stays live");
+    assert!(
+        cell.volume(1).live(owner).is_some(),
+        "the owner's attach stays live"
+    );
     cell.clean();
 }

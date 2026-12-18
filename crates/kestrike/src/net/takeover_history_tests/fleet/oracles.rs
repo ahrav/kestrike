@@ -2775,19 +2775,22 @@ pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str
     };
     let took = planes.iter().all(|plane| {
         let close = plane.at_close.as_ref().filter(|_| plane.healed.is_some());
-        close.zip(plane.at_end.as_ref()).is_some_and(|(close, end)| {
-            let owners = close.owners.iter();
-            let changed: Vec<_> = owners
-                .filter_map(|(shard, from)| {
-                    let mut later = end.owners.iter();
-                    let (_, to) = later.find(|(of, to)| of == shard && to != from)?;
-                    Some((*shard, *from, *to))
-                })
-                .collect();
-            let taken = end.taken.checked_sub(close.taken);
-            let counted = taken.is_some_and(|taken| taken >= 1 && taken as usize == changed.len());
-            counted && (changed.iter()).all(|(shard, from, to)| moved(*shard, *from, *to))
-        })
+        close
+            .zip(plane.at_end.as_ref())
+            .is_some_and(|(close, end)| {
+                let owners = close.owners.iter();
+                let changed: Vec<_> = owners
+                    .filter_map(|(shard, from)| {
+                        let mut later = end.owners.iter();
+                        let (_, to) = later.find(|(of, to)| of == shard && to != from)?;
+                        Some((*shard, *from, *to))
+                    })
+                    .collect();
+                let taken = end.taken.checked_sub(close.taken);
+                let counted =
+                    taken.is_some_and(|taken| taken >= 1 && taken as usize == changed.len());
+                counted && (changed.iter()).all(|(shard, from, to)| moved(*shard, *from, *to))
+            })
     });
     let deferred = planes.iter().all(|plane| {
         plane.healed.is_some_and(|healed| {
