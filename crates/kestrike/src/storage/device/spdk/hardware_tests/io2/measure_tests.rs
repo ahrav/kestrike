@@ -115,7 +115,7 @@ pub(super) fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', r"'\''"))
 }
 
-/// Writes a stand-in for the tools at `inputs.top`. Each run adds its words to `words`, a line a run, the targets file it was handed to `seen`, and the digest of the samples file it was handed to `judged`. It picks its branch by that digest and not by the file's name, which a sealed copy does not carry: for the bytes of the capture samples as they stand published when this is called it prints `capture` and exits `status`, and for any other bytes it prints the arm "none"'s lines.
+/// The stand-in at `inputs.top` appends one line of arguments per run to `words`, the supplied targets file to `seen`, and the supplied samples digest to `judged`. Each run appends the digest at the capture samples path to `stood`, or `absent` if the path is missing. If the supplied digest matches the capture samples digest at setup or at judgment, the stand-in prints `capture` and exits with `status`. Otherwise, the stand-in prints the `none` arm's lines.
 pub(super) fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
     let state = &inputs.state;
     let named = |name: &str| quoted(&state.join(name));
@@ -125,6 +125,7 @@ pub(super) fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
     std::fs::write(state.join("none.out"), lines(&NONE_LINES)).unwrap();
     std::fs::write(state.join("capture.out"), lines(capture)).unwrap();
     let (none, captured) = (named("none.out"), named("capture.out"));
+    let (stood, capture_file) = (named("stood"), named(CAPTURE_SAMPLES));
     let published = std::fs::read(state.join(CAPTURE_SAMPLES));
     let digest = published.map_or("unpublished".to_owned(), |bytes| sha256_of(&bytes));
     let script = format!(
@@ -132,7 +133,8 @@ pub(super) fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
          while [ $# -gt 1 ]; do\n  case \"$1\" in --samples) samples=\"$2\";; --targets) targets=\"$2\";; esac\n  shift\ndone\n\
          if [ -n \"$targets\" ]; then cat \"$targets\" >> {seen}; echo >> {seen}; fi\n\
          digest=$(sha256sum < \"$samples\" | cut -d' ' -f1)\necho \"$digest\" >> {judged}\n\
-         case \"$digest\" in\n  {digest}) cat {captured}; exit {status};;\n  *) cat {none};;\nesac\n"
+         stood=absent\nif [ -f {capture_file} ]; then stood=$(sha256sum < {capture_file} | cut -d' ' -f1); fi\necho \"$stood\" >> {stood}\n\
+         case \"$digest\" in\n  {digest}|\"$stood\") cat {captured}; exit {status};;\n  *) cat {none};;\nesac\n"
     );
     std::fs::write(&inputs.top, script).unwrap();
 }
@@ -188,7 +190,7 @@ pub(super) struct Run {
     pub(super) capture: Captured,
     sealing: OwnerLock,
     /// The sealed copies of the arm "none"'s samples and of the capture samples.
-    copies: (Option<Pinned>, Option<Pinned>),
+    copies: (Option<Pinned>, std::cell::OnceCell<Option<Pinned>>),
     tools: Result<Tools, String>,
 }
 
@@ -208,13 +210,12 @@ impl Run {
             OwnerLock::acquire(state.path()).expect("the owner lock of the state directory");
         let samples = super::super::cell::record::SAMPLES;
         let stored = published_sealed(Some(&sealing), samples, none.samples.text(), &Pinned::of);
-        let captured = published_capture(Some(&sealing), capture.samples.text(), &Pinned::of);
         Self {
             state,
             none,
             capture,
             sealing,
-            copies: (stored, captured),
+            copies: (stored, std::cell::OnceCell::new()),
             tools: Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned()),
         }
     }
@@ -245,7 +246,6 @@ impl Run {
             spans: &[],
             seal: &Pinned::of,
         };
-        let arm = capture.then_some((&self.capture, self.copies.1.as_ref()));
         let released = Ok("ok".to_owned());
         // The record states a targets digest for a run that was given a targets file, and null for one that was given none.
         let provenance = Provenance {
@@ -253,7 +253,16 @@ impl Run {
             shape,
             ..provenance()
         };
-        end.judged(ran, arm, released, provenance)
+        let (ended, judging, install_run) = end.none_judged(ran, released, provenance);
+        let arm = capture.then(|| (&self.capture, self.captured()));
+        end.capture_amended(ended, judging.as_ref(), arm, install_run)
+    }
+
+    /// The fixture publishes `CAPTURE_SAMPLES` after the `none` verdict and before the `capture` judge runs.
+    fn captured(&self) -> Option<&Pinned> {
+        let text = self.capture.samples.text();
+        let published = || published_capture(Some(&self.sealing), text, &Pinned::of);
+        self.copies.1.get_or_init(published).as_ref()
     }
 
     fn words(&self) -> Vec<String> {
@@ -273,18 +282,35 @@ impl Run {
 
     /// The digests of the two sealed copies, the arm "none"'s first.
     fn digests(&self) -> (Option<&str>, Option<&str>) {
-        fn digest(copy: &Option<Pinned>) -> Option<&str> {
-            copy.as_ref().map(Pinned::sha256)
-        }
-        (digest(&self.copies.0), digest(&self.copies.1))
+        let capture = self.copies.1.get().and_then(Option::as_ref);
+        let none = self.copies.0.as_ref();
+        (none.map(Pinned::sha256), capture.map(Pinned::sha256))
     }
 
     /// The judge's words ahead of its targets for the samples copy `copy`.
-    fn handed(&self, inputs: &Inputs, copy: &Option<Pinned>) -> String {
-        let samples = copy.as_ref().expect("a sealed copy").path();
+    fn handed(&self, inputs: &Inputs, copy: Option<&Pinned>) -> String {
+        let samples = copy.expect("a sealed copy").path();
         let (workload, samples) = (inputs.workload.display(), samples.display());
         format!("measure-judge samples --workload {workload} --samples {samples}")
     }
+}
+
+/// The fixture publishes `CAPTURE_SAMPLES` between the `none` and `capture` judge runs. The `capture` judge observes the sealed copy's SHA-256 digest.
+#[test]
+fn the_fixture_publishes_the_capture_samples_behind_the_arm_none_s_verdict() {
+    let run = Run::new(None);
+    let named = run.state.path().join(CAPTURE_SAMPLES);
+    assert!(!named.exists(), "premise: no capture samples at the start");
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!(ended.exit, 0, "{}", ended.record);
+    let stood = std::fs::read_to_string(run.state.path().join("stood")).unwrap();
+    let stood: Vec<&str> = stood.lines().collect();
+    let copy = run.digests().1.expect("the capture samples' copy");
+    assert_eq!(stood, ["absent", copy], "at the two judge runs");
+    let published = std::fs::read(&named).expect("the published capture samples");
+    assert_eq!(sha256_of(&published), copy);
 }
 
 fn membered(lines: &[&str]) -> Vec<String> {
@@ -303,7 +329,7 @@ const RENAMED: [&str; 3] = [
 #[test]
 fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targets_copy() {
     let run = Run::new(None);
-    assert!(run.capture.stands() && run.digests().1.is_some());
+    assert!(run.capture.stands() && run.digests().1.is_none());
     let header = |text: &str| text.lines().next().unwrap().to_owned();
     let (none, capture) = (run.none.samples.text(), run.capture.samples.text());
     assert_eq!(header(none), header(capture), "one tape, one seed, one run");
@@ -369,10 +395,10 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
     let [first, second] = words.as_slice() else {
         panic!("{words:?}");
     };
-    let handed = |copy: &Option<Pinned>| format!("{} --targets ", run.handed(&inputs, copy));
+    let handed = |copy: Option<&Pinned>| format!("{} --targets ", run.handed(&inputs, copy));
     let (first, second) = (
-        first.strip_prefix(&handed(&run.copies.0)),
-        second.strip_prefix(&handed(&run.copies.1)),
+        first.strip_prefix(&handed(run.copies.0.as_ref())),
+        second.strip_prefix(&handed(run.captured())),
     );
     let (first, second) = first.zip(second).unwrap_or_else(|| panic!("{words:?}"));
     assert!(
@@ -397,6 +423,7 @@ fn the_relay_of_the_judge_returns_its_caller_s_measures_under_its_caller_s_suffi
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), true);
     std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
+    assert!(run.captured().is_some(), "premise: the capture samples");
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let judging = Judging::of(&inputs).unwrap();
     let sealed = judging.capture_by(&Pinned::of).unwrap();
@@ -459,6 +486,7 @@ fn rows_of_another_case_in_the_targets_file_change_neither_copy_nor_line() {
 fn each_judge_reads_the_sealed_bytes_whose_digest_the_record_states() {
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
+    assert!(run.captured().is_some(), "premise: the capture samples");
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let digests = (
         sha256_of(run.none.samples.text().as_bytes()),
@@ -505,8 +533,11 @@ fn a_run_with_no_targets_file_judges_both_samples_files_with_none() {
     let ended = run.ended(&inputs, Ok(&run.none), true);
     assert_eq!((ended.exit, ended.measures.len()), (0, 5));
     assert_eq!(ended.measures[2..], membered(&RENAMED)[..]);
-    let handed = |copy: &Option<Pinned>| run.handed(&inputs, copy);
-    assert_eq!(run.words(), [handed(&run.copies.0), handed(&run.copies.1)]);
+    let handed = |copy: Option<&Pinned>| run.handed(&inputs, copy);
+    assert_eq!(
+        run.words(),
+        [handed(run.copies.0.as_ref()), handed(run.captured())]
+    );
     assert!(!run.state.path().join("seen").exists());
 }
 
@@ -652,7 +683,7 @@ fn a_capture_arm_that_does_not_stand_has_no_targets_copy_made_or_sealed() {
             spans: &[],
             seal: &seal,
         };
-        let arm = capture.then_some((&run.capture, run.copies.1.as_ref()));
+        let arm = capture.then(|| (&run.capture, run.captured()));
         let ended = end.judged(Ok(&run.none), arm, Ok("ok".to_owned()), provenance());
         assert_eq!(ended.exit, 0, "{}", ended.record);
         seals.borrow().clone()
@@ -666,7 +697,7 @@ fn a_capture_arm_that_does_not_stand_has_no_targets_copy_made_or_sealed() {
         "a capture arm that does not stand"
     );
     let mut unpublished = Run::new(None);
-    unpublished.copies.1 = None;
+    unpublished.copies.1 = std::cell::OnceCell::from(None);
     assert!(unpublished.capture.stands());
     assert_eq!(
         ended(&unpublished, true),
@@ -698,11 +729,12 @@ fn a_capture_arm_that_does_not_stand_has_no_targets_copy_made_or_sealed() {
 #[test]
 fn a_pass_that_ended_early_prints_the_arm_none_alone_and_records_why() {
     let run = Run::new(Some(FIRST_US + 600_000));
-    assert!(!run.capture.stands() && run.digests().1.is_some());
+    assert!(!run.capture.stands() && run.digests().1.is_none());
     let inputs = inputs(run.state.path(), true);
     std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert!(run.digests().1.is_some(), "premise: the samples' copy");
     assert_eq!((ended.exit, &ended.measures), (0, &membered(&NONE_LINES)));
     assert_eq!(run.words().len(), 1, "the arm none's judge run alone");
     let arm = &ended.record["capture"];
@@ -4682,7 +4714,7 @@ fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand
     assert_eq!(ended.record["capture"]["judge"], Value::Null);
 
     let unpublished = Run {
-        copies: (run.copies.0, None),
+        copies: (run.copies.0, std::cell::OnceCell::from(None)),
         ..run
     };
     stand_in(&inputs, &CAPTURE_LINES, 0);
@@ -4728,11 +4760,7 @@ fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
     let moved = park.path().join("held");
     let (here, there) = (quoted(state), quoted(&moved));
     // The stand-in tells the capture judge's run by the digest of the samples it is handed, as [`stand_in`] does.
-    let capture = run
-        .digests()
-        .1
-        .expect("the capture samples' copy")
-        .to_owned();
+    let capture = sha256_of(run.capture.samples.text().as_bytes());
     let script = format!(
         "#!/bin/sh\nsamples=\nwhile [ $# -gt 1 ]; do\n  case \"$1\" in --samples) samples=\"$2\";; esac\n  shift\ndone\n\
          case \"$(sha256sum < \"$samples\" | cut -d' ' -f1)\" in\n  {capture}) mv -T {here} {there} && mkdir {here} && cat {there}/capture.out;;\n  *) cat {here}/none.out;;\nesac\n"
@@ -4788,7 +4816,7 @@ fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_
     let released = Ok("ok".to_owned());
     let (ended, judging, install_run) = end.none_judged(Ok(&run.none), released, provenance());
     assert_eq!(ended.exit, 0, "premise: {}", ended.record);
-    let arm = Some((&run.capture, run.copies.1.as_ref()));
+    let arm = Some((&run.capture, run.captured()));
     let (other, park) = (Dir::new(), Dir::new());
     let moved = park.path().join("held");
     let (ended, made) = {
@@ -4885,7 +4913,7 @@ fn a_tool_run_stages_its_output_in_the_held_directory_under_a_state_name_that_le
         spans: &[],
         seal: &seal,
     };
-    let arm = Some((&run.capture, run.copies.1.as_ref()));
+    let arm = Some((&run.capture, run.captured()));
     let ended = end.judged(Ok(&run.none), arm, Ok("ok".to_owned()), provenance());
     let swapped = moved.is_dir();
     let (staged, kept) = (modified(&locked), modified(&named));
@@ -5439,7 +5467,7 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         seal: &seal,
     };
     let far = clock_us().unwrap() + 600_000_000;
-    let arm = Some((&run.capture, run.copies.1.as_ref()));
+    let arm = Some((&run.capture, run.captured()));
     let first = |fail: usize| {
         seals.set(0);
         fails.set(fail);
