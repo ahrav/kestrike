@@ -6324,12 +6324,12 @@ mod verification {
 
     /// Over a symbolic ancestry field with a symbolic `g`, `E` at most `ATTEMPTS_MAX` and cut: the decoder admits
     /// exactly the chains the predicate admits, with a count above the cap refusing `Length` and a nonzero unused
-    /// byte refusing `Flag`, and every admitted chain re-encodes to its input bytes. The decoder judges the unused
-    /// slots by the equality of `Suffix`, so no assertion here calls it: the unused bytes are read as the four words
-    /// of each slot past the count, the decoded chain is compared with the parsed suffixes word by word, and the
-    /// encoder's output is compared with the input at one symbolic index below the wire length, which stands for
-    /// every byte and needs no loop. The suffix loops stay within four iterations; the encoder's eight-byte extends
-    /// need eight, so the unwind bound is ten.
+    /// byte behind admitted suffixes refusing `Flag`, and every admitted chain re-encodes to its input bytes. The
+    /// decoder judges the unused slots by the equality of `Suffix`, so no assertion here calls it: the unused bytes
+    /// are read as the four words of each slot past the count, the decoded chain is compared with the parsed
+    /// suffixes word by word, and the encoder's output is compared with the input at one symbolic index below the
+    /// wire length, which stands for every byte and needs no loop. The suffix loops stay within four iterations;
+    /// the encoder's eight-byte extends need eight, so the unwind bound is ten.
     #[kani::proof]
     #[kani::unwind(10)]
     fn ancestry_codec_admits_exactly_ordered_bounded_chains() {
