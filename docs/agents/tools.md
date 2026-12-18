@@ -592,6 +592,13 @@ the two family CLI recordings, `over.properties` names the models whose property
 `registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
 registry that recording laid over the tree beside the paths.
 
+A header that holds a `note` on the loss family beside `over` was taken with that family's files
+laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
+`crates/kestrike/src/failover/loss_replay_fixtures` as the commit that holds the recording holds
+them, and a copy of the first commit's loss check program with the declarations of
+`crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The note names the model's blob,
+the copy's blob where a row depends on the copy, and the rows that hold that family's change.
+
 `judge_quint_replay_recorded.json` and `quint_replay_report/watermark_run_recorded.json` hold the
 programs that recorded their rows, and neither program prints `over`. Each of the two headers
 states its invocation over the overlay in `command`, as numbered steps: a checkout of the base that
@@ -601,11 +608,15 @@ that lays `over` into the head the recorder printed, which `over.step` names. Th
 starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
 step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
 base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
-checks that `git status` lists the overlay's paths alone, each path's blob and the registry's
-SHA-256. The case
+checks that `git status` lists the overlay's paths, the registry and the loss family's files alone,
+each path's blob and the registry's SHA-256. The loss family's files stand in that tree beside the
+overlay, as the header's `note` states them: `quint/loss.qnt` and its 118 traces as the commit that
+holds the rows holds them, and the loss check program as the base's text with the declarations of
+`crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
 `tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
-path and registry digest. The case
+path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK` and `LOSS_TRACES` of its module, which
+name those files with the blob of the model and of the check program. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
 `tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and
 `over`, and compares `over.blobs` with the header's own `blobs`, a member the judge's header does
@@ -1389,19 +1400,111 @@ a failed write.
 
 `bash scripts/tool.sh tla-check --jar <jar>` runs the finite TLC suite on Linux. The caller supplies
 trusted checkout and evidence paths. `--workers`, `--case`, `--tier` and `--output` select the run.
+The runner reads `--output` and the jar that `--jar` or `TLA_TOOLS_JAR` names in their lexical
+form, with empty and `.` components dropped, so a trailing slash or a `.` component names what the
+other components name. It creates the `--output` directory with
+mode 0700 and, where its parent is missing, makes each missing parent in turn and creates it
+again; each failure names the path whose step failed. With no `--output`, it makes the evidence
+directory under the first parent that takes one, of `TMPDIR`, `TEMP` and `TMP` where set to one
+byte or more, then `/tmp`, `/var/tmp`, `/usr/tmp` and the working directory. It keeps a parent
+spelled `.` as written and reads every other parent by its text: a relative parent is joined to
+the working directory where that directory can be read, empty and `.` components are dropped, and
+each `..` is removed with the component before it, so `absent/../made` names `made`. A parent
+that refuses the directory's creation passes
+the search to the next; a failed draw of random bytes for the name, and a parent where each of
+10,000 drawn names is taken, end the run at that parent. `quint-check` makes its `--output`
+directory, with the default mode, and its evidence directory under these parents through the same
+functions of `crates/kestrike-tools/src/tla_check/command.rs`. A jar whose lookup fails with `ENOENT`,
+`ENOTDIR`, `EBADF` or `ELOOP`, a jar path that holds a NUL byte, and a jar path that names no
+regular file, are a usage error; any other failed lookup of the jar, `EACCES` and `ENAMETOOLONG`
+among them, ends the command with exit 1 and the path's error ahead of the checks that `--workers`
+is positive and that each `--case` is known. The runner resolves the jar's path at selection and
+gives Java the resolved path. Java on Linux splits a class path at each colon, and under the POSIX
+locale it opens each byte above 0x7F of a class path as `?`, so a resolved path that holds a colon
+or a byte outside ASCII is a usage error that names the path, ahead of the same two checks, the
+evidence directory, the jar's digest and every Java start. An ASCII path reaches Java's open
+unchanged under the POSIX and the UTF-8 locale, and the rule reads no locale. `run_case` gives Java
+the jar path its caller names and refuses one that holds a colon or a byte outside ASCII as
+`Invalid`, ahead of the case's directory.
 The runner prints the evidence directory first, retains model and configuration copies and logs,
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
 120 if a standard-stream write fails, and 129, 130 or 143 for a recorded SIGHUP,
-SIGINT or SIGTERM, respectively. A recorded signal takes precedence over exit 120.
-An interruption before the summary write leaves no `results.json`. Once the
-entry's stream writer observes a recorded signal, it refuses further writes.
+SIGINT or SIGTERM, respectively. Behind the summary's encode the runner reads the signal record
+ahead of the summary write, and a signal recorded by that read leaves no `results.json`. The
+command reads the record for the last time behind the closing line or the line of its failure,
+and a signal recorded by that read takes precedence over every other exit: the command removes the
+`results.json` its exclusive create made and exits 129, 130 or 143, or exits 1 where the removal
+fails. A `results.json` the run did not create stays. Exits 129, 130 and 143 thus stand beside no
+`results.json` of the run, and a signal recorded behind the last read leaves the exit that read
+found beside the file, exit 0 beside a whole file where every case passed. A SIGKILL, or the loss
+of the host, between the summary write and the exit leaves a whole file beside the kill's exit
+status or beside no recorded exit. Exit 0, and not the file's
+presence, shows an uninterrupted run: the TLC judge refuses a nonzero exit, and evidence with no
+recorded exit, ahead of its read of the summary. Once the entry's stream writer observes a
+recorded signal, it refuses further writes.
+A failure of a step on a Java child, the pipe of its captured output, the reader thread, a read of
+the output or the wait for and the end of the child, names that step ahead of the system's error,
+and output that is not UTF-8 names its source: `java -version output`, `SANY output`, the model a
+mutation edits or the jar's manifest.
 
-SANY and TLC receive the jar path as native filename bytes. The evidence line
-also prints the directory's native bytes; the JSON record escapes undecodable
+The runner library's error, `RunFailure` of `crates/kestrike-tools/src/tla_check/run.rs`, serves two
+callers: `run_case`, which a caller of the library starts for one case, and the command, which
+writes the error of each variant other than `Interrupted` and `Stream` behind `tla-check: ` on
+standard error and exits 1. Its variants:
+
+- `Io`: a system error whose text names its subject, written as the error's own text; class `OSError`.
+- `IoAt`: a system error of an open, read, write, close or start at a path, written `<path>: <error>`;
+  class `OSError`.
+- `Step`: a system error of a step on a Java child (`the pipe of <output>`, `the reader of <output>`,
+  `the read of <output>`, `the wait for <output>`, `the wait for java`, `the end of java`), or of
+  the draw of random bytes for a temporary evidence name (`the draw of a temporary name`), written
+  `<step>: <error>`; class `OSError`.
+- `Case`: a refusal of the case library, with the library's own class.
+- `Decode`: bytes that are not UTF-8, written `<source> is not UTF-8: <decoder error>`; class
+  `UnicodeDecodeError`.
+- `Invalid`: an input or a retained file the runner refuses; class `ValueError`.
+- `Runtime`: a failed `java -version`, a failed SANY step or a TLC log the case's checks refuse; class
+  `RuntimeError`.
+- `Limit`: a byte bound or a deadline that passed; class `Limit`.
+- `Sigchld`: SIGCHLD ignored or set with `SA_NOCLDWAIT` ahead of a Java start; class `Sigchld`.
+- `Interrupted`: a recorded signal, by its number, written `interrupted by signal <number>`; class
+  `Interrupted`. The command exits 128 plus the number. It offers the line
+  `tla-check: interrupted by signal <number>` to standard error, and the entry's stream writer,
+  which refuses each write once a signal is recorded, leaves that line unwritten.
+- `Stream`: a failed write or flush of a standard stream; class `OSError`. The command exits 120
+  and writes no line of the stream's own error; where the write or close of `results.json` also
+  fails, it writes that error behind `tla-check: ` ahead of the exit.
+
+`run`, the command's entry, installs process-wide handlers that record SIGHUP, SIGINT and SIGTERM
+and a SIGXFSZ handler that does nothing, as `process::install_handlers` and
+`stream::catch_file_size_signal` state. It blocks the three signals in the calling thread alone
+while the handlers register, so its caller calls it before it starts another thread. The record
+keeps the first signal after `run` returns, and a later `run` in the same process ends at that
+signal.
+
+`run_case` writes a `RUN  <case>` line (two spaces) ahead of each case's TLC start and a
+`PASS <case> (<seconds>s)` line behind each case that passes. The command writes the `Evidence:`
+line ahead of those lines and `All <count> expected outcomes verified.` behind them, the last only
+where every selected case passed and `results.json` was written and closed. Each progress line is
+flushed when it is written.
+
+SANY and TLC receive the jar path as its bytes, which the jar rule above holds to ASCII. The
+evidence line prints the directory's native bytes; the JSON record escapes undecodable
 bytes. The runner gives `java -version` and its capture one 60-second deadline after
 spawn. The supervisor accepts bytes when a nonblocking probe obtains the result by
 the final probe and both the capture timestamp and the observed exit meet the original
-deadline. It opens a process descriptor after launch
+deadline.
+
+The observation rule holds for every Java child, `java -version`, SANY and TLC alike. Each
+reading is of the monotonic clock. The count starts at the reading the supervisor takes when the
+spawn returns, ahead of the open of the child's process descriptor. The supervisor observes the exit at the reading it
+takes behind the poll that reaps the exit status, and the end of captured output at the reading
+the capture reader takes when its read meets end of file, its byte bound or an error. The child
+ends in time when the exit and, for captured output, its end both stand at readings no later than
+the start plus the deadline; a later reading of either fails the run with the deadline's message,
+so a child that exits late and a child whose output a background process holds open past the
+deadline each fail alone. The supervisor waits between probes no longer than the time the deadline
+leaves, and the deadline's passage ends the count. It opens a process descriptor after launch
 and uses that descriptor to poll, signal and reap the direct child. If the open fails, or the
 kernel refuses the descriptor's signal while the child is unreaped, the supervisor kills and
 reaps the child by its process ID. Behind a signal the kernel takes, the supervisor sends no
@@ -1413,7 +1516,10 @@ wait, polls for the reap by the process ID, and reports the kept error once the 
 and that error joined to the reap's failure or timeout otherwise. Each poll for a reap, the one
 behind a refused signal included, runs for five seconds from its start and then makes one more
 wait, and a reap that wait finds counts. On error, a
-direct-child reap and a bounded worker join can follow the deadline.
+direct-child reap and a bounded worker join can follow the deadline. Behind a failure, the
+supervisor ends the child and then checks for a recorded signal: a recorded signal replaces the
+failure and a failed end of the child, and a failed end of the child replaces the failure, so an
+exit of 129, 130 or 143 alone does not show that the child was reaped.
 
 The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
 `EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT` lets the search try the next candidate. Other errors end
@@ -1454,7 +1560,11 @@ models are the files of `tla/`, both under the top.
   the jar's digest and manifest version, each `.tla` and `.cfg` digest, and the compiled `tla_check`
   source digest in `identity.json` and
   `pins.txt` of the evidence directory, which it makes with its parents. `java -version` has 60
-  seconds to end; the jar is read once, up to 256 MiB.
+  seconds to end; the jar is read once, up to 256 MiB. The source digest covers every file the build
+  hashes under `crates/kestrike-tools/src/tla_check`, `command.rs` and `run.rs` among them, the two
+  modules the runner library compiles on Linux alone; the judge compiles on Linux alone as well, and
+  the registry case `the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone` holds
+  the library's Linux-gated modules to that list.
 - `judge` checks the identity record, the static contract of the registry against the runner's cases and
   the models, the lane's recorded command, its output's first line, its exit and each case's result,
   retained inputs and logs, and writes `report.json`, then `receipt.json`, which binds the report's

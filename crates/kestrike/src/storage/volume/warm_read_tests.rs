@@ -104,7 +104,8 @@ fn checkpointed_on(
 ) {
     let store = media(super::super::super::volume_fixture::MEDIA);
     let buffers = arena_maintaining(2, super::super::super::volume_fixture::maintenance_len());
-    let mut dev = Device::over(storage, &buffers, Rc::clone(&store));
+    let authority = crate::storage::ServingAuthority::fixture().laid_out(layout);
+    let mut dev = Device::attached(storage, &buffers, Rc::clone(&store), authority);
     let mut count = 0;
     for (key, body) in objects {
         drop(

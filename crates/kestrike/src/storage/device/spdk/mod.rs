@@ -129,7 +129,7 @@ pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
     scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_silent,
-    scripted_silent_at, scripted_table,
+    scripted_silent_over, scripted_table,
 };
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};

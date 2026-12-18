@@ -330,7 +330,7 @@ pub(super) fn launcher(id: &str, said: &Path) -> Command {
 }
 
 /// `fresh` is the test executable with no word, its standard error the new file `said`, and a case environment that holds neither spelling of the child marker and no `KESTRIKE_CELL_CASE_` setting.
-fn fresh(said: &Path) -> Command {
+pub(super) fn fresh(said: &Path) -> Command {
     let mut launched = Command::new(std::env::current_exe().unwrap());
     launched
         .env_remove("EXACT_CHILD")

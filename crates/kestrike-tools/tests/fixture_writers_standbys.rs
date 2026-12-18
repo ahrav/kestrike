@@ -9,7 +9,8 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::{standbys, verify_fixtures};
 
-use crate::fixture_writers::{Scratch, run, top, write_script};
+use crate::fixture_writers::{run, top, write_script};
+use crate::paths::tests::Scratch;
 
 const TOOL: &str = "standbys_fixtures";
 static RECORD: LazyLock<Value> = LazyLock::new(|| {
@@ -64,7 +65,7 @@ fn write(quint: &OsStr, output: &Path, jobs: &str) -> std::process::Output {
 #[test]
 fn empty_path_refuses_a_bare_quint_even_when_the_working_directory_has_it() {
     const FIRST: &str = "run_capRefusesSecond";
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     write_script(
         &scratch.0.join("q"),
@@ -125,7 +126,7 @@ cat "$root/$name.reply" > quint.itf.json
 
 #[test]
 fn every_recorded_standbys_call_places_the_exact_trace_and_binds_it() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let stub = scratch.0.join("stub");
     let traces = list(field(&RECORD, "traces"));
@@ -244,7 +245,7 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
         if name == "equal" {
             continue;
         }
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let stub = scratch.0.join("stub");
         let output = scratch.0.join("out");
         fs::create_dir(&output).unwrap();
@@ -377,7 +378,7 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
 
 #[test]
 fn equal_state_sequences_with_reordered_keys_refuse_the_batch() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let stub = scratch.0.join("stub");
     let output = scratch.0.join("out");
     fs::create_dir(&output).unwrap();
@@ -466,7 +467,7 @@ fn the_standbys_fixture_declaration_refuses_the_recorded_binding_defects() {
             panic!("bad binding row")
         };
         let name = text(name);
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let directory = scratch.0.join(declaration.directory());
         fs::create_dir_all(&directory).unwrap();
         let source = scratch.0.join("quint");
@@ -523,7 +524,7 @@ fn the_standbys_fixture_declaration_refuses_the_recorded_binding_defects() {
 }
 #[test]
 fn a_later_failed_job_leaves_the_successful_jobs_unpublished() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let stub = scratch.0.join("stub");
     let output = scratch.0.join("out");
     fs::create_dir(&output).unwrap();
