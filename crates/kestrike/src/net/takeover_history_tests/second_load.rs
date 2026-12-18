@@ -51,10 +51,10 @@
 //! In every arm the history claims the record on the lost entry's payload unit by its header's own checks, under
 //! the record configuration of the harness's volume, and requires the key and the session which that header names:
 //! the fill's under C's session, and in the control the entry's own under tenure A's. It then holds that header, by
-//! the checks of a read in a read's order, to the one first extent of an object of this harness's one size, one unit
-//! long, and requires behind the header the object's bytes under the verified header's checksum of them. In
-//! `Removed` the insert that C's suffix holds on the media names the identity which that header names, whole: its
-//! key, its allocation word, its session and its cache version.
+//! the header checks the case makes through `verify_header`, at the lengths the case gives, to the one first extent
+//! of an object of this harness's one size, one unit long, and requires behind the header the object's bytes under
+//! the verified header's checksum of them. In `Removed` the insert that C's suffix holds on the media names the
+//! identity which that header names, whole: its key, its allocation word, its session and its cache version.
 //!
 //! The two fill arms are the ends of C in which no entry of C's suffix claims the unit at D's replay: the insert
 //! never reached the media, or a whole removal excludes it (FRONTIER of `storage::recovery::delta_replay`). Between
@@ -91,15 +91,17 @@
 //! positive, and any other failing header check `IntegrityError`, and the client reads the wire statuses `Missing`
 //! and `Expired` of a GET that handed out no byte as the one outcome `Missing`. A lookup that finds no entry also
 //! ends `Missing`, and the owner counts a false positive only for a first header that names another key, so the
-//! count tells this end from a lookup's miss. The history fixes which check the fill's header fails under a read's
-//! checks: it verifies the header on the media as a first extent of this harness's one object size, so the header
-//! passes the checks ahead of its key, and the header names another key. In the control the same GET returns the
-//! entry's exact bytes and the count stays. In every arm D's device delivers with success a read whose byte range
-//! covers that header on the asked entry's payload unit, and the device accepted the read between the client's
-//! admission of the GET and the end of the round in which the client has its outcome. The owner's count is sampled
-//! at the same two points, so its rise over the GET is its rise between them. The case compares that read's range
-//! and its delivery: it does not compare the bytes the device returned for the read, and it does not tie the
-//! owner's count to that read.
+//! count tells this end from a lookup's miss. The history fixes which of the header checks that the case makes
+//! through `verify_header`, at the lengths the case gives, the fill's header fails: it verifies the header on the
+//! media as a first extent of this harness's one object size, so the header passes those of them ahead of its key,
+//! and the header names another key. The volume's own read also holds the end of the record that the header claims
+//! against the record end of the slot it reads, ahead of the key. In the control the same GET returns the entry's
+//! exact bytes and the count stays. In every arm D's device delivers with success a read whose byte range covers
+//! that header on the asked entry's payload unit, and the device accepted the read between the client's admission
+//! of the GET and the end of the round in which the client has its outcome. The owner's count is sampled at the
+//! same two points, so its rise over the GET is its rise between them. The case compares that read's range and its
+//! delivery: it does not compare the bytes the device returned for the read, and it does not tie the owner's count
+//! to that read.
 //!
 //! The case's assertions are each load's own report, the certified ends D's load raises, the unit that C and that D
 //! holds each object of the cut on and the count of the resident slots of each, C's allocator's free set over the
@@ -243,13 +245,14 @@ fn attached_under_a_corrupt_read<'w>(
     serving
 }
 
-/// For each object of `objects`, in their order, the first device unit of the slot that `serving`'s storage holds
-/// resident for the object's key, and `None` where it holds none; beside them the count of the slots the storage
-/// holds resident. One copy of the storage's slot facts gives both.
+/// For each object of `objects`, in their order, the first device unit of the first slot, in slot order, that
+/// `serving`'s storage holds resident with the fingerprint the object's key routes to, and `None` where it holds
+/// none; beside them the count of the slots the storage holds resident. One copy of the storage's slot facts gives
+/// both.
 ///
 /// # Panics
 ///
-/// When the storage routes no key.
+/// When the storage routes no key or its pool is not live.
 fn units_of(serving: &Serving<'_>, objects: &[u8]) -> (Vec<(u8, Option<u64>)>, usize) {
     let resident = serving.resident();
     let unit = |&n: &u8| {
@@ -261,18 +264,18 @@ fn units_of(serving: &Serving<'_>, objects: &[u8]) -> (Vec<(u8, Option<u64>)>, u
     (objects.iter().map(unit).collect(), resident.len())
 }
 
-/// The first device unit of the slot that `serving`'s storage holds resident for object `n`'s key, and `None` when
-/// it holds none.
+/// The first device unit of the first slot, in slot order, that `serving`'s storage holds resident with the
+/// fingerprint object `n`'s key routes to, and `None` when it holds none.
 ///
 /// # Panics
 ///
-/// When the storage routes no key.
+/// When the storage routes no key or its pool is not live.
 fn unit_of(serving: &Serving<'_>, n: u8) -> Option<u64> {
     units_of(serving, &[n]).0[0].1
 }
 
-/// The first device unit and the length in units of the slot that `serving`'s storage holds resident for object
-/// `n`'s key, both from one slot fact, and `None` when it holds none.
+/// The first device unit and the length in units of the first slot, in slot order, that `serving`'s storage holds
+/// resident with the fingerprint object `n`'s key routes to, both from one slot fact, and `None` when it holds none.
 ///
 /// # Panics
 ///
@@ -476,10 +479,10 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
 ///   takeover gave C's tenure, or reserves for it another count of blocks than [`RESERVED`];
 /// - when the asked object's payload unit holds another record than the arm leaves there, the fill's under C's
 ///   session or, in the control, the object's own under A's: when the unit's record header fails a check of its
-///   own under the volume's record configuration or names another key or session, when the header fails a read's
-///   check of it as the first extent, one unit long, of an object with this harness's metadata and body lengths,
-///   and when the bytes behind the header are other than the object's or fail the verified header's checksum of
-///   them;
+///   own under the volume's record configuration or names another key or session, when the header fails a check
+///   that `verify_header` makes of it as the first extent, one unit long, of an object with this harness's metadata
+///   and body lengths, and when the bytes behind the header are other than the object's or fail the verified
+///   header's checksum of them;
 /// - when the media behind C's end hold other whole blocks of C's suffix than the arm's: none, or in `Removed` one
 ///   at the suffix's first LSN and one at the next, which hold the fill's insert on that unit and the filled
 ///   entry's removal for an invalidation;
@@ -555,9 +558,11 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         "{arm:?}: the record header on unit {held}, object {asked}'s payload unit, names object {written}'s key \
          and its writer's session"
     );
-    // Every record of this harness is the one first extent of an object of one size, one unit long. The header is
-    // held to that extent by the checks a read makes, in a read's order. The identity it is held to is its own,
-    // whose key and session the comparison above fixed, with its writer's session as the reader's.
+    // Every record of this harness is the one first extent of an object of one size, one unit long. The case holds
+    // the header to that extent by the header checks it makes through `verify_header`, at the lengths the case
+    // gives. The volume's own read also holds the end of the record that the header claims against the record end of
+    // the slot it reads, ahead of the key. The identity the header is held to is its own, whose key and session the
+    // comparison above fixed, with its writer's session as the reader's.
     let lengths = (METADATA, BODY as u32);
     let first_extent = ExpectedHeader {
         identity: claimed.identity,
@@ -568,8 +573,9 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
     };
     let verified = verify_header(crc, &config, &unit, &first_extent).unwrap_or_else(|mismatch| {
         panic!(
-            "{arm:?}: the record header on unit {held}, object {asked}'s payload unit, fails a read's check of it \
-             as the first extent, one unit long, of an object of this harness's lengths: {mismatch:?}"
+            "{arm:?}: the record header on unit {held}, object {asked}'s payload unit, fails a check that \
+             `verify_header` makes of it as the first extent, one unit long, of an object of this harness's \
+             lengths: {mismatch:?}"
         )
     });
     let start = config.layout(lengths.0, lengths.1).header_bytes();
@@ -637,8 +643,15 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         "{arm:?}: each unit that C's suffix reserves behind the blocks the arm writes holds the bytes it held \
          ahead of C's tenure; the blocks whose unit holds others: {rewritten:?}"
     );
-    // Only `Removed` leaves a whole block, and its first block holds the one insert.
-    if let [[SuffixRecord::Insert(entry)], ..] = &records[..] {
+    // The arms other than `Removed` hold no whole block and check nothing here.
+    if arm == Arm::Removed {
+        let [[SuffixRecord::Insert(entry)], ..] = &records[..] else {
+            panic!(
+                "{arm:?}: the first whole block of C's suffix on the media is other than the one insert whose \
+                 identity the case compares; the first whole block found: {:?}",
+                records.first()
+            );
+        };
         let inserted = RecordIdentity {
             key: entry.key,
             allocation: entry.allocation,
@@ -652,12 +665,8 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         );
     }
     // In `Removed` the end the case expects is the LSN past the removal's block, one block below the suffix's
-    // recorded end. A load reads a predecessor's suffix from the checkpoint's cut upward, and the blocks from there
-    // up to a certified end are those it read whole. What the case observes in `Removed` is the reads that D's
-    // device delivered over the units of both whole blocks, one tail and this end. A load that does not walk C's
-    // suffix counts no tail, and it raises the suffix's recorded end where the ancestry it is handed holds C's
-    // suffix and no end where it does not, so the one tail and this end exclude both. They do not show where the
-    // replay began, and they do not show apart that the replay applied both records.
+    // recorded end. The module comment says what that end, the one tail and D's reads show of D's load and what
+    // they do not.
     let certified: Vec<(u64, u64)> = match arm {
         Arm::Removed => vec![(suffix.session, written.end)],
         Arm::Unwritten | Arm::NoFill(_) => Vec::new(),
