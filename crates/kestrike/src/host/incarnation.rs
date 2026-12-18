@@ -781,15 +781,17 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// storage from its `now_us` in those readings. Behind the call of `lane`, which marks the owner `Live`, the
     /// flag ends the tenure, and a withdrawal would withhold a serving owner's storage.
     pub stop: &'r AtomicBool,
-    /// Takes the tenure's recovery line, as [`serve`] writes it, on the owner's thread. Whatever it reaches,
-    /// the writer never blocks, in its call, in the drop of what it answers or in the drop of an unwind's
-    /// payload, as [`Composition::opens`] states for its own writer; one that reaches a descriptor of the
-    /// process owes the signals' dispositions that field names as well.
+    /// Takes the tenure's recovery line, as [`serve`] writes it, on the owner's thread. Whatever the writer
+    /// reaches, the caller passes one that never blocks, in its call, in the drop of what it answers or in
+    /// the drop of the payload of an unwind of either, as [`Composition::opens`] states for its own writer;
+    /// for a writer that reaches a descriptor of the process the caller owes the signals' dispositions that
+    /// field names as well.
     pub record: &'r mut dyn std::io::Write,
     /// Takes the line of a bring-up held on a clock refusal, as [`Handover::sink`] states, on the owner's
-    /// thread. Whatever it reaches, the writer never blocks, in its call, in the drop of what it answers or in
-    /// the drop of an unwind's payload, as [`Composition::opens`] states for its own writer; one that reaches
-    /// a descriptor of the process owes the signals' dispositions that field names as well.
+    /// thread. Whatever the writer reaches, the caller passes one that never blocks, in its call, in the drop
+    /// of what it answers or in the drop of the payload of an unwind of either, as [`Composition::opens`]
+    /// states for its own writer; for a writer that reaches a descriptor of the process the caller owes the
+    /// signals' dispositions that field names as well.
     pub sink: &'r mut dyn std::io::Write,
     /// Takes the open line, one for each open (ONE-LINE), offered whole with its line feed in one `write` call
     /// directly ahead of the call of `opened`:
@@ -845,10 +847,10 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// write, and one that `SIGTTOU` would answer goes to the terminal. A block stays on its thread for the
     /// thread's life, since the kernel keeps the `SIGXFSZ` or `SIGPIPE` of a refused write pending there and
     /// an unblock would deliver it. `record` and `sink` are written on the owner's thread too, each inside an
-    /// unwind boundary: whatever such a writer reaches, it never blocks in its call, in the drop of what it
-    /// answers or in the drop of such a payload, and one that reaches a descriptor owes the signals'
-    /// dispositions as well. The driver ends no wait of a writer's call or of one of these drops: one that
-    /// waits for what the caller's stop would send holds the owner for good.
+    /// unwind boundary: whatever either reaches, the caller passes a writer that never blocks in its call, in
+    /// the drop of what it answers or in the drop of such a payload, and owes the signals' dispositions as
+    /// well for one that reaches a descriptor. The driver ends no wait of a writer's call or of one of these
+    /// drops: one that waits for what the caller's stop would send holds the owner for good.
     pub opens: &'r mut dyn std::io::Write,
     /// The drain bound of each teardown, in microseconds of the turn clock. A drain ends on it only as that
     /// clock's readings advance.
