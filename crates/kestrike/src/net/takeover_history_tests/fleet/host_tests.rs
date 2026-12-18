@@ -8100,6 +8100,54 @@ fn a_restart_beside_a_store_outage_targets_no_host_an_unknown_bump_reply_left_un
     );
 }
 
+/// The spans of a drawn timed impairment and of a drawn restart beside a store outage start zero held entries.
+/// The slot ledger's charge (`cycles::Ledger`) rests on this count: it charges the takeovers a hold starts to a
+/// stall and to a restart with an unknown bump reply alone, so a change that makes an impairment or a restart beside
+/// a store outage end in a hold fails this case, and the ledger then owes that kind a hold's charge. The reports can
+/// show a hold: in the same runs the span of each drawn restart with an unknown bump reply starts a held entry, and
+/// the span of a drawn stall starts one.
+#[test]
+fn a_drawn_timed_impairment_and_a_restart_beside_a_store_outage_end_in_no_hold() {
+    use super::cycles::{FIRST_ROUND, Kind, Kinds, SPAN_ROUNDS};
+    let outage = Kinds::DRAWN.with(Kind::RestartOutage);
+    let sets = [
+        (Kinds::DRAWN, Kind::VolumeImpair, [3, 4, 6]),
+        (outage, Kind::RestartOutage, [1, 3, 4]),
+    ];
+    let mut stalls_held = 0;
+    for (drawn, kind, roots) in sets {
+        for root in roots {
+            let config = Config {
+                drawn,
+                ..Config::large(root)
+            };
+            let report = run_shared(&config).expect("a run inside the limits");
+            let kinds = &report.cycles.kinds;
+            let what = format!("root {root} of the runs of {}", kind.name());
+            assert!(kinds.iter().any(|(of, _)| *of == kind), "{what}: {kinds:?}");
+            let spans: BTreeSet<usize> = (report.hosts.held.iter())
+                .map(|&(round, _, _)| {
+                    let span = round.saturating_sub(FIRST_ROUND) / SPAN_ROUNDS;
+                    (span as usize).min(kinds.len() - 1)
+                })
+                .collect();
+            for (span, &(of, target)) in kinds.iter().enumerate() {
+                let held = spans.contains(&span);
+                let round = format!("{what}: round {span}, {}:{target}", of.name());
+                match of {
+                    Kind::VolumeImpair | Kind::RestartOutage => {
+                        assert!(!held, "{round} holds")
+                    }
+                    Kind::RestartUnknown => assert!(held, "{round} holds nothing"),
+                    Kind::Stall => stalls_held += usize::from(held),
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(stalls_held > 0, "no drawn stall of the runs starts a hold");
+}
+
 /// Each return of a shard acknowledges an INVALIDATE of an object of its own. H3, the owner of s3 alone, crashes and
 /// returns two rounds later, twice, before a suspicion both times. Each returning tenure serves and acknowledges one
 /// FILL and one INVALIDATE, and no takeover starts.
