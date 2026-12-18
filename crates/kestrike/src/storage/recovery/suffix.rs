@@ -307,8 +307,8 @@ impl SuffixLog {
         self.required
     }
 
-    /// Records whether the store's record names a checkpoint or a suffix of another tenure, `inherited`, and whether
-    /// it names a checkpoint at all, `named`. The
+    /// Records whether the store's record names a checkpoint or a suffix of another tenure, `inherited`. `named` says
+    /// whether the record names a checkpoint at all; the log reads it at this call and does not keep it. The
     /// membership of a tenure that loaded such a record warm is what one load restored, and a later load of the
     /// record can rebuild other entries: those the conversion omitted, those of a checkpoint unit that failed its
     /// checks, and those of a suffix block the load took for the unflushed tail. While `inherited`,
