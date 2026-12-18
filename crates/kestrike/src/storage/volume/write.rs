@@ -508,17 +508,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
-    /// When `scratch` is empty or the volume is lost, `flush_runs` seals every open run, then processes them in list order, issuing one write command per admitted run.
+    /// `flush_runs` seals every open run even when nonempty `scratch` defers processing. Volume loss bypasses that deferral.
     /// `flush_runs` fails a run on volume loss. Otherwise, it refuses the run if the volume or storage is closed, readiness is `Withheld` or `Closed`, metadata is not open, or the token fails the `Fill` authority check.
     /// A `busy` submission refusal ends the pass with the run first in line for retry; other submission refusals fail the run.
     pub(super) fn flush_runs(&mut self) -> u32 {
         let mut submitted = 0;
-        if self.open_runs.is_empty() || (!self.scratch.is_empty() && !self.observe_recorded_loss())
-        {
+        if self.open_runs.is_empty() {
             return submitted;
         }
         for &index in &self.open_runs {
             self.runs[index as usize].state = RunState::Sealed;
+        }
+        if !self.scratch.is_empty() && !self.observe_recorded_loss() {
+            return submitted;
         }
         while let Some(&index) = self.open_runs.front() {
             let token = self.runs[index as usize].token;
