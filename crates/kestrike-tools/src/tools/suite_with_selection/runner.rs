@@ -168,6 +168,9 @@ pub(super) fn leaf_refusal(
 /// names to the device and inode of `found`. Only then it opens the entry for appending, with
 /// `O_NONBLOCK`, so the open waits for no reader, and holds the opened file to that device and
 /// inode again. It takes `O_NONBLOCK` off the opened file, which is the program's standard error.
+/// The open asks for `O_LARGEFILE`, as the standard library's own opens do: a 64-bit kernel sets
+/// it on every open, and on a 32-bit GNU target an open without it refuses a file of 2 GiB or
+/// more and fails a write that would pass that size.
 ///
 /// # Errors
 ///
@@ -208,8 +211,12 @@ pub(super) fn appended_within(
         Ok(())
     };
     same(&open_followed(Some(&directory), &number, libc::O_PATH)?)?;
-    let flags =
-        libc::O_WRONLY | libc::O_APPEND | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let flags = libc::O_WRONLY
+        | libc::O_APPEND
+        | libc::O_NONBLOCK
+        | libc::O_NOCTTY
+        | libc::O_CLOEXEC
+        | libc::O_LARGEFILE;
     // SAFETY: `directory` keeps its descriptor open for the call, `number` is a NUL-terminated
     // string that outlives it, and `openat` reads both by value.
     let opened = unsafe { libc::openat(directory.as_raw_fd(), number.as_ptr(), flags) };
