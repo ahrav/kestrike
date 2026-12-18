@@ -1008,11 +1008,17 @@ struct End {
     stderr: String,
 }
 
-/// `ended` runs `body` behind the line `first` and returns what the run left. A run that started no
-/// `git` call has no record of one.
+/// `ended` runs `body` behind the line `first` and returns what the run left.
 #[cfg(target_os = "linux")]
 fn ended(first: &str, body: &str) -> End {
-    let (run, transcript) = children::fetch(&format!("{first}\n{body}"), "token");
+    left(&format!("{first}\n{body}"))
+}
+
+/// `left` runs `body` through [`children::fetch`] and returns what the run left. A run that started
+/// no `git` call has no record of one.
+#[cfg(target_os = "linux")]
+fn left(body: &str) -> End {
+    let (run, transcript) = children::fetch(body, "token");
     let git = match transcript.started {
         0 => Vec::new(),
         _ => recorded(&transcript.complete()),
@@ -1077,54 +1083,116 @@ fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_ste
     );
 }
 
-/// The exit rules of the `gh` and `git` stand-ins, each row on a call that its rule alone decides. A
-/// stand-in whose answer cannot be written, here to the full device, exits 1: behind a status of 0 a
-/// body would go on with an empty id. The `git` stand-in fails a call by its switch only where
-/// `GIT_FAILS` is set: an empty first argument passes with the switch unset and fails with the switch
-/// set and empty. The `gh` stand-in counts its record only where `GH_FAILS` is set and not empty:
-/// with the stand-ins' directory alone on its `PATH`, where no `wc` stands, a call with the switch
-/// unset passes and leaves its standard error empty, and a call with the switch set exits 1 on the
-/// failed count though the switch names a later call. A row that draws a line from the stand-in's
-/// shell sends that stream to the null device or to a file of the tree, since the line names the
-/// stand-in by its path.
+/// The exit rules of the `gh` and `git` stand-ins, each row on a call that its rule alone decides,
+/// with the requests and the `git` calls that the stand-ins recorded held beside each status. A
+/// stand-in whose answer cannot be written exits 1: behind a status of 0 a body would go on with an
+/// empty id. Each of the three write rows gives the stand-in a standard output that is open for
+/// reading alone, and stands beside a row that sends the same call to a pipe and holds its answer,
+/// so the call is one the stand-in answers. The `git` stand-in fails a call by its switch only where
+/// `GIT_FAILS` is set and is the call's first argument: an empty first argument passes with the
+/// switch unset and fails with the switch set and empty, and a switch that names `fetch` fails a
+/// `fetch` and passes a `diff`. The `gh` stand-in counts its record only where `GH_FAILS` is set and
+/// not empty: with the stand-ins' directory alone on its `PATH`, where no `wc` stands, a call with
+/// the switch unset or set and empty passes and leaves its standard error empty, and a call with the
+/// switch set exits 1 on the failed count though the switch names a later call. The status of the
+/// count decides and its output does not: under a `wc` that prints a count and exits 1 the call
+/// exits 1, and under a `wc` that prints nothing and exits 0 it passes. No row creates or cuts a
+/// file by a redirection: the one output that a row redirects is a standard error that holds a line
+/// of the stand-in's shell, which names the stand-in by its path, and it goes to the null device.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_alone() {
-    use children::BASE_TIP;
+    use children::{BASE_TIP, MERGE_BASE};
     let read = r#"gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF" --jq .object.sha"#;
     let compare = format!(
         r#"gh api "repos/$GITHUB_REPOSITORY/compare/{BASE_TIP}...$HEAD_SHA" --jq .merge_base_commit.sha"#
     );
+    let info = "git rev-parse --git-path info";
+    let unwritable = "1< /dev/null 2> /dev/null";
     let alone = r#"PATH="${PATH%%:*}""#;
-    let tip = format!("{BASE_TIP}\n");
+    let counted = |count: &str| {
+        format!(
+            "mkdir counts\n\
+             printf '%s\\n' '#!/bin/sh' {count} | install -m 0755 /dev/stdin counts/wc\n\
+             export GH_FAILS=2\n\
+             PATH=\"${{PATH%%:*}}:$PWD/counts\" {read}"
+        )
+    };
+    let requests = diff_requests();
+    let [tip_asked, compare_asked] = requests.each_ref().map(Some);
+    let row = |body: String, code: i32, stdout: &str, request: Option<&String>, git: &[&str]| {
+        let call: Vec<String> = git.iter().map(|&word| word.to_owned()).collect();
+        let held = End {
+            code: Some(code),
+            requests: request.into_iter().cloned().collect(),
+            git: if call.is_empty() {
+                Vec::new()
+            } else {
+                vec![call]
+            },
+            stdout: stdout.to_owned(),
+            stderr: String::new(),
+        };
+        (body, held)
+    };
+    let (tip, base) = (format!("{BASE_TIP}\n"), format!("{MERGE_BASE}\n"));
+    let parsed = ["rev-parse", "--git-path", "info"];
+    let answered = format!("answer=$({info})\n[ \"$answer\" = \"$PWD/info\" ]\necho answered");
     let rows = [
-        (format!("{read} > /dev/full 2> /dev/null"), 1, ""),
-        (format!("{compare} > /dev/full 2> /dev/null"), 1, ""),
-        (
-            "git rev-parse --git-path info > /dev/full 2> /dev/null".to_owned(),
+        row(format!("{read} {unwritable}"), 1, "", tip_asked, &[]),
+        row(read.to_owned(), 0, &tip, tip_asked, &[]),
+        row(format!("{compare} {unwritable}"), 1, "", compare_asked, &[]),
+        row(compare.clone(), 0, &base, compare_asked, &[]),
+        row(format!("{info} {unwritable}"), 1, "", None, &parsed),
+        row(answered, 0, "answered\n", None, &parsed),
+        row("git ''".to_owned(), 0, "", None, &[""]),
+        row("GIT_FAILS= git ''".to_owned(), 1, "", None, &[""]),
+        row(
+            "GIT_FAILS=fetch git diff".to_owned(),
+            0,
+            "",
+            None,
+            &["diff"],
+        ),
+        row(
+            "GIT_FAILS=fetch git fetch".to_owned(),
             1,
             "",
+            None,
+            &["fetch"],
         ),
-        ("git ''".to_owned(), 0, ""),
-        ("GIT_FAILS= git ''".to_owned(), 1, ""),
-        (
-            format!("{alone} {read} 2> said\n[ ! -s said ]"),
+        row(format!("{alone} {read}"), 0, &tip, tip_asked, &[]),
+        row(
+            format!("export GH_FAILS=\n{alone} {read}"),
             0,
-            tip.as_str(),
+            &tip,
+            tip_asked,
+            &[],
         ),
-        (
+        row(
             format!("export GH_FAILS=2\n{alone} {read} 2> /dev/null"),
             1,
-            tip.as_str(),
+            &tip,
+            tip_asked,
+            &[],
         ),
+        row(counted("'echo 1' 'exit 1'"), 1, &tip, tip_asked, &[]),
+        row(counted("'exit 0'"), 0, &tip, tip_asked, &[]),
     ];
+    let elsewhere: Vec<&String> = rows
+        .iter()
+        .map(|(body, _)| body)
+        .filter(|body| body.matches('>').count() != body.matches("2> /dev/null").count())
+        .collect();
+    assert!(
+        elsewhere.is_empty(),
+        "the rows {elsewhere:#?} redirect an output to another place than the null device"
+    );
     let failed: Vec<_> = rows
         .into_iter()
-        .filter_map(|(body, code, stdout)| {
-            let (run, _) = children::fetch(&body, "token");
-            let left = (run.code, run.stdout.as_str(), run.stderr.as_str());
-            let held = left == (Some(code), stdout, "");
-            (!held).then_some((body, run))
+        .filter_map(|(body, held)| {
+            let left = left(&body);
+            (left != held).then_some((body, left))
         })
         .collect();
     assert!(failed.is_empty(), "the rows {failed:#?} failed");
