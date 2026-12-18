@@ -131,7 +131,9 @@ pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, E
         .collect())
 }
 
-/// `form_problem` returns `None` for a text that stands in the catalog's form, and otherwise the
+/// `form_problem`, compiled for the cases alone, reads `text` and gives the judgment of [`judged`]
+/// for it and the document it holds, with no tree.
+/// It returns `None` for a text that stands in the catalog's form, and otherwise the
 /// first reason it does not, in this order: the text is no JSON or holds no list of records; a
 /// record holds no text id to sort it by; a record, or a member outside the records, holds a
 /// number or a lone surrogate; the text nests past [`MAX_REGISTRY_DEPTH`] levels of lists and
@@ -161,7 +163,8 @@ pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, E
 /// `form_problem` returns [`Error::Fault`] where the document, its layout or its second reading
 /// finds no room in memory. The fault's sentence names the bytes that found none; where the
 /// sentence itself finds no room, the fault holds a shorter text or none.
-pub fn form_problem(text: &str) -> Result<Option<Text>, Error> {
+#[cfg(test)]
+pub(super) fn form_problem(text: &str) -> Result<Option<Text>, Error> {
     match json::try_parse(text).map_err(unfit)? {
         Ok(document) => judged(text, &document, None),
         Err(error) => Ok(Some(text!(

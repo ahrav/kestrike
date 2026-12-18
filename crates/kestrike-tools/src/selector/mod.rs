@@ -4,8 +4,7 @@
 //! the policy gaps of its `flaky-quarantine` rows on a given [`Day`], and the judgment of an `--ignored`
 //! listing's tests against the rows, or an error: a refusal with its code and reason, or a fault with
 //! its sentence. [`Pattern`] compiles a test inventory row's pattern and searches one output line with
-//! it. [`form_problem`] gives the first reason the obligation catalog's text stands outside its form:
-//! its records in the order of their ids, in the one layout of the crate's in-order writer.
+//! it.
 //!
 //! [`read`] reads one file, [`load_registry`] reads the registry's file through [`read`], and
 //! [`load_inventory`] and [`read_committed`] read the inventory's, the registry's and the catalog's
@@ -37,7 +36,6 @@ mod samples;
 mod sections;
 mod summaries;
 
-pub use catalog_form::form_problem;
 pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;
 pub use documents::judged_through;
