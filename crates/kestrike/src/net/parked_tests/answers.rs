@@ -19,7 +19,10 @@
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
 use crate::net::owner::{DrainStage, OwnerConfig, OwnerReport};
+use crate::net::owner_tenure_tests::token;
 use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key};
+use crate::net::owner_view::tenure_of;
+use crate::net::ownership::{ActivatedEpoch, Tenure};
 use crate::net::parked::{PLANT, Plant};
 use crate::net::put_tests::{Scene, request, scene, scene_with};
 use crate::net::serve::ServeConfig;
@@ -659,6 +662,78 @@ fn a_parked_frame_the_link_carries_twice_counts_once() {
     });
 }
 
+/// What the poll that receives a parked GET's first answer shows: the
+/// frames the shard's route refused in it, the answers the reader counted
+/// and the GET's outcome behind it. The reader sends the GET's first frame
+/// and is not polled again until the owner's one answer waits at its end of
+/// the link. With `raise`, another session's admission then binds the
+/// shard's route two activated epochs above the tenure of the reader's
+/// session, ahead of that poll.
+fn an_answer_received_under_the_route(raise: bool) -> (u32, u64, Option<Outcome>) {
+    let mut shown = None;
+    scene(&PRINCIPALS, |mut scene| {
+        let _open = open_upload(&mut scene);
+        settle(&mut scene);
+        let before = (
+            scene.owner.report().parked.answers,
+            scene.clients[1].fetch_report().parked_answers,
+        );
+        let id = get(&mut scene, 1, WAIT_US);
+        let _ = scene.clients[1].poll(scene.turn * TURN_US);
+        scene.turns(20);
+        assert_eq!(
+            (
+                parked(&scene),
+                scene.owner.report().parked.answers - before.0,
+                scene.clients[1].outcome(id),
+            ),
+            (1, 1, None),
+            "premise: the GET parked, the owner answered its one frame, and the reader has yet to take the answer"
+        );
+        if raise {
+            let held = tenure_of(token(&scene));
+            let above = Tenure {
+                epoch: ActivatedEpoch::new(held.epoch.get() + 2).expect("a nonzero epoch"),
+                ..held
+            };
+            assert!(
+                (scene.clients[1].routes()).admit(token(&scene).shard, above, || None),
+                "premise: the route binds the higher tenure"
+            );
+        }
+        let report = scene.clients[1].poll(scene.turn * TURN_US);
+        assert_eq!(
+            report.received, 1,
+            "premise: the poll receives the answer alone: {report:?}"
+        );
+        shown = Some((
+            report.unrouted,
+            scene.clients[1].fetch_report().parked_answers - before.1,
+            scene.clients[1].outcome(id),
+        ));
+    });
+    shown.expect("the scene ran its body")
+}
+
+/// The reader admits a PARKED frame under its shard's route, as it admits a
+/// START, DATA, COMPLETE or ERROR frame. Under the route its session
+/// bound, the poll that receives a parked GET's answer counts the answer
+/// and the GET waits on. Once the route stands above the session's tenure,
+/// the same poll counts the frame as refused by the route and as no
+/// answer, and ends the session's GET as it ends every GET of a session
+/// the route withholds.
+#[test]
+fn a_parked_frame_the_shard_route_refuses_counts_as_no_answer() {
+    assert_eq!(
+        [false, true].map(an_answer_received_under_the_route),
+        [
+            (0, 1, None),
+            (1, 0, Some(Outcome::Failed(Status::SessionMismatch)))
+        ],
+        "the frames the route refused, the answers the reader counted and the GET's outcome, under the session's route and under a raised one"
+    );
+}
+
 /// The owner's turns allocate nothing while it answers: two GETs of one
 /// peer park, and over their first frames and three rounds of resends the
 /// owner takes eight GET frames with the parked table occupied, finds each
@@ -942,6 +1017,71 @@ fn a_get_frame_at_the_deadline_draws_no_answer_and_the_end_empties_the_queued_on
                 && ended[0].status == Status::TimedOut as u16,
             "the pacer's next token carries the request's ERROR, and its queued answer leaves with no later token of the window: {ended:?}"
         );
+    });
+}
+
+/// A request's end empties its own queued answer and leaves another
+/// request's. Two requests of one peer park behind the open upload under
+/// the one-token pacer, the first with a wait of 30 ms and the second with
+/// the scene's long wait. Duplicates in the ten turns up to the first's
+/// deadline leave an answer of each queued behind the pacer, the first's
+/// ahead of the second's. The first request's end empties its own answer
+/// alone: the pacer's next two tokens carry the second request's answer
+/// and the first's `TimedOut` ERROR, no PARKED frame names the first, and
+/// the second request stays parked.
+#[test]
+fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
+    scene_with(PACED, &PRINCIPALS, |mut scene| {
+        let _open = open_upload(&mut scene);
+        let at = own_request(&mut scene);
+        let other = request(3, 1);
+        let wait_ms = 30;
+        let frame = |scene: &mut Scene<'_, '_>| Header {
+            remaining_ms: wait_ms,
+            ..scene.get(1, at, NAME)
+        };
+        let before = scene.owner.report();
+        let deadline = scene.turn + u64::from(wait_ms) * 1_000 / TURN_US;
+        let first = frame(&mut scene);
+        scene.inject(1, &first);
+        let mut sent = sent_in(&mut scene, 1);
+        let second = scene.get(1, other, NAME);
+        scene.inject(1, &second);
+        sent.extend(sent_in(&mut scene, 1));
+        assert_eq!(parked(&scene), 2, "premise: both GETs parked");
+        let ahead = deadline - 10 - scene.turn;
+        sent.extend(sent_in(&mut scene, ahead));
+        for turn in 0..10 {
+            let duplicate = if turn == 5 {
+                scene.get(1, other, NAME)
+            } else {
+                frame(&mut scene)
+            };
+            scene.inject(1, &duplicate);
+            sent.extend(sent_in(&mut scene, 1));
+        }
+        let named: Vec<u64> = sent.iter().map(|sent| sent.request).collect();
+        assert!(
+            counts(&scene, &before) == (5, 7, 0, 12)
+                && named == [at, other, at]
+                && sent.iter().all(|sent| sent.kind == Kind::Parked),
+            "premise: at the first request's deadline its third answer and the second request's second stand queued behind the pacer: {:?}, sent {sent:?}",
+            counts(&scene, &before)
+        );
+        let ended = sent_in(&mut scene, 60);
+        let errors = (ended.iter())
+            .filter(|sent| {
+                sent.kind == Kind::Error
+                    && sent.request == at
+                    && sent.status == Status::TimedOut as u16
+            })
+            .count();
+        let answered = ended.iter().filter(|sent| answers(sent, other)).count();
+        assert!(
+            ended.len() == 2 && errors == 1 && answered == 1,
+            "the first request's end leaves the second request's queued answer, which leaves beside the first's ERROR, and no PARKED frame names the first: {ended:?}"
+        );
+        assert_eq!(parked(&scene), 1, "the second request stays parked");
     });
 }
 

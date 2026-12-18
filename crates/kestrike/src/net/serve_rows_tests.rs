@@ -248,3 +248,56 @@ fn a_queued_answer_of_another_session_answers_no_frame() {
         "a session's first frame queues its answer, its next shares it, and another session's frame queues its own"
     );
 }
+
+/// A queued PARKED answer answers the frames of its own wire request and key alone. Under one session, a frame of another wire request and a frame of the same wire request under another key each queue an answer of their own, and a second frame of each of the three then shares its own.
+#[test]
+fn a_queued_answer_of_another_request_or_key_answers_no_frame() {
+    let (mut core, _) = built(0);
+    let mut queue = |request, key| {
+        (core.serve).queue_parked(crate::net::datagram::PeerId(0), 4, request, [key; 32])
+    };
+    assert_eq!(
+        [queue(7, 1), queue(8, 1), queue(7, 2)],
+        [Answer::Queued; 3],
+        "a request's first frame, another request's and the same request's under another key each queue an answer"
+    );
+    assert_eq!(
+        [queue(7, 1), queue(8, 1), queue(7, 2)],
+        [Answer::Shared; 3],
+        "a second frame of each shares the answer queued for it"
+    );
+}
+
+/// The lookup of a request's queued answer follows the ring where its queue wraps. Peer 0's ring of eight entries sends seven answers, so its queue starts at the last entry; two further answers then stand in the last entry and the first. A second frame of each request shares its answer, the wrapped one included, and the ring queues two entries.
+#[test]
+fn a_queued_answer_is_found_where_the_rings_queue_wraps() {
+    let (mut core, _) = built(0);
+    let peer = crate::net::datagram::PeerId(0);
+    let queue =
+        |core: &mut Core<Chunk>, request| (core.serve).queue_parked(peer, 4, request, [1; 32]);
+    let width = u64::from(CONFIG.replies);
+    for request in 1..width {
+        assert_eq!(queue(&mut core, request), Answer::Queued);
+    }
+    let sent = core.poll(0, 64, |frames| frames.count());
+    assert_eq!(
+        (sent as u64, core.serve.reply_heads[0]),
+        (width - 1, (CONFIG.replies - 1, 0)),
+        "premise: the ring sent seven answers, and its empty queue starts at its last entry"
+    );
+    assert_eq!(
+        [width, width + 1, width, width + 1].map(|request| queue(&mut core, request)),
+        [
+            Answer::Queued,
+            Answer::Queued,
+            Answer::Shared,
+            Answer::Shared
+        ],
+        "the answer in the ring's last entry and the one that wrapped to its first each answer their request's next frame"
+    );
+    assert_eq!(
+        core.serve.reply_heads[0],
+        (CONFIG.replies - 1, 2),
+        "the ring queues the two answers"
+    );
+}
