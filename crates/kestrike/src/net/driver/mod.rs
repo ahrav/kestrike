@@ -28,13 +28,6 @@ use super::fetch::FetchReport;
 
 mod config;
 mod operation;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the table's return of a start its driver did not take has no caller in this crate but its cases until the lock gives the polling thread the call that reaches it"
-    )
-)]
 pub(crate) mod table;
 #[cfg(kani)]
 mod table_kani;
