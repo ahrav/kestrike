@@ -120,10 +120,12 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   holds no held restart's entry and reads `entries.recovery.kind` `takeover` at a later `E`: the named standby
   took the held restart's shard over before this read, and the record's owner is that successor, not the writer.
   Record the row as it was read and the record's `(g, owner, E)`, and take step 3's branch for
-  the former standby. The row no longer reads `RestartHeld` while the record's owner reads no takeover: the
-  agent's latch cleared (an agent restart, or a new incarnation's start), the owner no longer reads live, or a
-  blocker the plan prints first hides this one. Take the record's owner as the writer, and let
-  step 3 decide by the record.
+  the former standby. The row no longer reads `RestartHeld` while the record's owner reads no takeover.
+  Possible causes: the agent's latch cleared (an agent restart, or a new incarnation's start),
+  the record names another owner, the owner no longer reads live,
+  or a blocker the plan prints first hides this one. Record the current owner from the shard record.
+  Name the writer only from evidence of that held attempt: the held restart's entry or the alarm's series.
+  Otherwise record the writer as unknown. Let step 3 decide by the roles the record names.
 - **Retry or reconcile:** the record read repeats as step 2's Retry or reconcile states. The report entry's
   read: none.
 - **Rollback or roll-forward:** none; nothing changed.

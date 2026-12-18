@@ -278,7 +278,7 @@
    "region": [{"step": "1", "field": "Deviation"}],
    "in": ["A record read answers with no item, or with an item that holds no `ver` or no `val`: the reply names no tenure. Save the reply as it came, decide nothing from it, and follow [RB-store-degraded](RB-store-degraded.md) as for a table that went back.",
           "Record the row as it was read and the record's `(g, owner, E)`, and take step 3's branch for the former standby.",
-          "Take the record's owner as the writer, and let step 3 decide by the record."],
+          "Record the current owner from the shard record. Name the writer only from evidence of that held attempt: the held restart's entry or the alarm's series. Otherwise record the writer as unknown. Let step 3 decide by the roles the record names."],
    "out": ["go on to step 2"],
    "starts": "the record read fails: step 2's Deviation applies, and this step starts again at that read."},
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
