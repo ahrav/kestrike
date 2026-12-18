@@ -1212,6 +1212,90 @@ fn a_start_whose_admission_was_reported_does_not_go_back() {
     assert_eq!(table.counters(), counters(0, 0, 0));
 }
 
+/// A put of [`KEY`] with the polling side, in a table of one entry: its ticket, the key of its start and the start's submit.
+fn a_started_put(table: &mut Table) -> (Ticket, Started, Submit) {
+    let lent = table.lend(10).unwrap();
+    let ticket = table.put(lent, KEY, put(1, 1, 1), 1, 100, 11).unwrap();
+    let (started, submit) = begin(table, 20);
+    (ticket, started, submit)
+}
+
+/// `unstarted` refuses the start of [`a_started_put`] and hands its submit back whole, and the table's one entry stays in use.
+fn the_start_stays_out(table: &mut Table, started: Started, submit: Submit) -> Submit {
+    let home = submit.buffer.as_ptr();
+    let submit = (table.unstarted(started, submit))
+        .expect_err("a start whose admission was reported is the driver's");
+    assert_eq!(
+        (submit.intended_us, submit.buffer.as_ptr()),
+        (1, home),
+        "the submit comes back whole"
+    );
+    assert_eq!(table.counters().entries_in_use, 1);
+    submit
+}
+
+/// An admission reported behind a cancel is recorded, so the start does not go back: `unstarted` refuses it whole, the cancel's notice still stands for the polling side, and the entry serves no lend until its dropped publication and its retirement.
+#[test]
+fn a_start_admitted_behind_a_cancel_does_not_go_back() {
+    let mut table = Table::new(1, LIMITS);
+    let (ticket, started, submit) = a_started_put(&mut table);
+    assert!(table.cancel(ticket));
+    table.admitted(started, 21);
+    let submit = the_start_stays_out(&mut table, started, submit);
+    assert!(matches!(table.lend(22), Err(Refusal::Busy)));
+    let notice = table.next(23);
+    assert!(
+        matches!(notice, Some(Work::Cancel { started: told }) if told == started),
+        "the cancel's notice stands: {notice:?}"
+    );
+    let ending = Terminal::of(submit, Outcome::Cancelled, 24);
+    assert_eq!(table.publish(started, ending, 24), Ok(false));
+    assert!(table.retired(started));
+    assert_eq!(table.counters(), counters(0, 1, 0));
+}
+
+/// An admission reported behind a take at the deadline is recorded, so the start does not go back: with the taken terminal released, `unstarted` refuses it whole, and the entry serves no lend until its dropped publication and its retirement.
+#[test]
+fn a_start_admitted_behind_a_take_at_the_deadline_does_not_go_back() {
+    let mut table = Table::new(1, LIMITS);
+    let (ticket, started, submit) = a_started_put(&mut table);
+    let expired = done(table.take(ticket, 100));
+    table.admitted(started, 101);
+    table.release(expired);
+    let submit = the_start_stays_out(&mut table, started, submit);
+    assert!(matches!(table.lend(102), Err(Refusal::Busy)));
+    let unknown = Terminal::of(submit, Outcome::Unknown, 103);
+    assert_eq!(table.publish(started, unknown, 103), Ok(false));
+    assert!(table.retired(started));
+    assert_eq!(table.counters(), counters(0, 1, 0));
+}
+
+/// An admission reported behind the stop is recorded, so the start does not go back: `unstarted` refuses it whole, the terminal the stop wrote stays as written, with no admission, and the entry stays in use behind that terminal's release until its dropped publication and its retirement.
+#[test]
+fn a_start_admitted_behind_the_stop_does_not_go_back() {
+    let mut table = Table::new(1, LIMITS);
+    let (ticket, started, submit) = a_started_put(&mut table);
+    table.stop(50);
+    table.admitted(started, 51);
+    let submit = the_start_stays_out(&mut table, started, submit);
+    let stopped = done(table.take(ticket, 52));
+    assert_eq!(
+        stamps(&stopped),
+        (Outcome::Stopped, 50, 50, None),
+        "the terminal the stop wrote stays as written"
+    );
+    table.release(stopped);
+    assert_eq!(
+        table.counters().entries_in_use,
+        1,
+        "the entry waits for its publication and its retirement"
+    );
+    let unknown = Terminal::of(submit, Outcome::Unknown, 53);
+    assert_eq!(table.publish(started, unknown, 53), Ok(false));
+    assert!(table.retired(started));
+    assert_eq!(table.counters(), counters(0, 0, 0));
+}
+
 /// A returned start is held to its entry's own request and buffer. Two puts of one key, request and instants differ in their bytes alone, and each start returned under the other's key is refused: its buffer is not the one that entry's turn handed out. A submit that carries the entry's own buffer and differs in its key, its request or one of its three instants is refused as well, and so is one that carries a copy of the buffer. Each comes back whole and nothing changes; each start then returns under its own key, and its put starts again with its own bytes. The entry's own buffer cut one byte short is refused at the end, whether or not the cut kept its address.
 #[test]
 fn a_start_returned_as_another_request_s_is_refused() {

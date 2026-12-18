@@ -565,10 +565,10 @@ impl Table {
         Some(Work::Start { started, submit })
     }
 
-    /// Records `admitted_us`, the time of the turn whose engine call admitted the request the polling side holds under `started`, so a terminal written here ahead of the polling side's own carries it. A report whose key names no request the entry holds, or one whose request is not with the polling side with no terminal, is ignored: a take at the deadline, a cancel or the stop can come ahead of it.
+    /// Records `admitted_us`, the time of the turn whose engine call admitted the request the polling side holds under `started`, while the entry owes that request's terminal: a terminal written here behind the report carries it, and the start is the driver's and goes back through [`unstarted`](Self::unstarted) no more. A take at the deadline, a cancel or the stop can come ahead of the report, which is recorded behind each of them as well; a terminal the table wrote ahead of the report stays as written. A report whose key names no request the entry holds, or one for an entry that owes no terminal, is ignored.
     pub fn admitted(&mut self, started: Started, admitted_us: u64) {
         if let Some(entry) = self.started(started)
-            && entry.phase == Phase::Driven
+            && entry.owed == Owed::Terminal
         {
             entry.admitted_us = Some(admitted_us);
         }
