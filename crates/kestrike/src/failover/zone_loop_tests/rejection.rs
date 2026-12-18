@@ -17,8 +17,8 @@ use super::config::config_of;
 use super::directory::instance;
 use super::observe::{error, in_use};
 use super::replace::{
-    FLIP_TICKS, attached, fail_next_write_to, flipped, issued_at, lost_zone, named, open_with,
-    peer, receipt, record_of, recorded,
+    FENCE_TICKS, FLIP_TICKS, attached, fail_next_write_to, flipped, issued_at, lost_zone, named,
+    open_with, peer, receipt, record_of, recorded,
 };
 use super::spend::{foreign_instance, third_replacement_recorded};
 use super::turns::{recorded_third, replace_of, sent, two_attaches_requesting};
@@ -116,7 +116,7 @@ fn a_failing_retirement_of_a_kept_rejection_yields_its_write_while_its_row_alter
         cell.faults.borrow_mut().unwritten.push(failing);
         let mut advanced = 0;
         let flipped = before[1].generation.get() + 1;
-        for tick in 0..FLIP_TICKS {
+        for tick in 0..12 + FENCE_TICKS {
             if cell.shard(2).generation.get() == flipped {
                 break;
             }
