@@ -727,7 +727,9 @@ fn warm_tenure(
 }
 
 /// [`warm_tenure`] over `storage`, a fresh storage whose pool the caller reads once the tenure is lost. The caller
-/// chose the storage, so `plan` names none by its `slots` or its `arena`.
+/// chose the storage, so `plan` names none by its `slots` or its `arena`. The helper holds the coverage it hands
+/// the load to `covered` itself: of every key the fixture can name, the coverage holds version 0 alone where
+/// `covered` lists the key and no interval otherwise, and it excludes version 0 of the listed keys alone.
 fn warm_tenure_on(
     storage: &Storage<TestPlatform>,
     (records, medium): (&Shared, &Media),
@@ -748,15 +750,26 @@ fn warm_tenure_on(
     let read = host
         .read::<ShardRecord>(StoreKey::Shard(shard()))
         .expect("premise: the shard record reads");
-    let covered: Vec<[u8; 32]> = covered.iter().map(|&n| key(n)).collect();
+    let listed: Vec<[u8; 32]> = covered.iter().map(|&n| key(n)).collect();
+    let coverage = fenced(&listed);
+    // The coverage is held to the list itself, apart from the fixture that builds it.
+    let version = crate::storage::CacheVersion(0);
+    let alone = crate::storage::page_coverage::Interval::new(version, version);
+    for n in 0..=u8::MAX {
+        let held = covered.contains(&n);
+        assert_eq!(
+            (
+                coverage.intervals_of(&key(n)),
+                coverage.excludes(&key(n), version)
+            ),
+            (alone.filter(|_| held).into_iter().collect(), held),
+            "premise: the load's coverage holds version 0 alone of each key of {covered:?} and no interval of \
+             another key: key {n}"
+        );
+    }
     let mut authority = ServingAuthority::fixture_under(session_at(3, e));
-    authority.warm = WarmSource::new(
-        read.value(),
-        layout(),
-        authority.session(),
-        &fenced(&covered),
-    )
-    .map(Box::new);
+    authority.warm =
+        WarmSource::new(read.value(), layout(), authority.session(), &coverage).map(Box::new);
     assert!(
         authority.warm.is_some(),
         "premise: the record mints a warm source"
