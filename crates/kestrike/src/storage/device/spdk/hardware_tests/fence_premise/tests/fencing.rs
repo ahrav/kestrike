@@ -645,6 +645,60 @@ fn a_write_that_lands_behind_the_window_is_found_by_the_closing_scan() {
     ));
 }
 
+/// An output that refused a line ahead of a closing landing leaves the record's file its lines. The output
+/// refuses the trial's `TRIAL` line, and a kept write then lands behind the window. The closing scan's line
+/// stands in the file with the landing and the word `landing`, and the end line counts it. The output, which
+/// refused a line of its own, says no `LANDING` and no `RESULT`, and the side ends at a status other than 0
+/// with the output's refusal as the one it names.
+#[test]
+fn an_output_that_refused_a_line_ahead_of_a_closing_landing_leaves_the_file_its_closing_line() {
+    let (rig, [holder, issuer]) = Rig::new();
+    let (mut holding, mut issuing) = (rig.side(1, 5, PLAN), rig.side(2, 5, PLAN));
+    let mut table = rig.table(holder, 1);
+    let (_, _, tokens) = kept(&rig, &mut holding, &mut table, (0, 1));
+    let (driver, mut trial) = fenced(&rig, &mut issuing, issuer, 0);
+    let mut disk = driver.expect("the issuer's idle table released its driver");
+    rig.lines.1.set(Some("TRIAL"));
+    assert_eq!(issuing.record.trial(&trial), Word::Counted);
+    rig.pace.devices[0].release(tokens[0]);
+    rig.pace.turn();
+    closed(
+        &rig,
+        &mut issuing,
+        &mut disk,
+        (0, trial.scans.take().unwrap()),
+    );
+    assert!(
+        !issuing.end(),
+        "a refused line and a landing end the side at a status other than 0"
+    );
+    let refused = issuing.record.refused().expect("the output's refusal");
+    assert!(
+        refused.starts_with("the side's output refused a line of "),
+        "{refused}"
+    );
+    let (text, lines) = rig.record("issuer");
+    let [_, line, closing, end] = lines.as_slice() else {
+        panic!("a header, a trial, a closing scan and an end: {text}");
+    };
+    let landing = &closing["scans"]["landing"];
+    assert_eq!(
+        (&line["word"], &closing["word"], &landing["block"]),
+        (&json!("counted"), &json!("landing"), &json!(4))
+    );
+    assert_eq!(
+        end["counts"],
+        json!(["counted=0", "apart=0", "landing=1", "failure=0"])
+    );
+    let said = rig.said();
+    let says = |line: &str| said.lines().any(|said| said.starts_with(line));
+    assert_eq!(
+        (says("TRIAL "), says("LANDING "), says("RESULT ")),
+        (false, false, false),
+        "{said}"
+    );
+}
+
 /// A waiting Report that shows two holding pairs ends the issuer's wait: the trial reads `failure` with that
 /// Report kept whole as its last, and the issuer sends neither its Register nor its fence. The holder's four
 /// commands and the issuer's one Report are every command the two hosts sent.
