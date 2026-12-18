@@ -2467,10 +2467,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             // version check.
             self.client.replace(&active, displaced)?;
             let held = self.unheld(after.shard, after.active)?;
-            let attempt = held
-                .as_ref()
-                .map(|held| (held.value().request, held.value().attempt));
-            if attempt != Some((witness.request, witness.attempt)) {
+            let attempt = held.as_ref().map(|held| {
+                let current = held.value();
+                (current.request, current.attempt, current.phase)
+            });
+            let created = Phase::Created(witness.spare.0);
+            if attempt != Some((witness.request, witness.attempt, created)) {
                 return Err(ReconcileError::Conflict);
             }
             self.fence(held.as_ref(), read.value().active)?;

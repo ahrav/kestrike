@@ -1,4 +1,5 @@
 use crate::failover::attachments::InstanceId;
+use crate::failover::loss::Phase;
 use crate::failover::reconcile::{Fence, Flip, ReconcileError, Settle, StandbyGate};
 use crate::failover::records::{EventKind, VolumeId, VolumeState};
 use crate::failover::retire::Target;
@@ -1197,6 +1198,13 @@ fn an_observation_alone_or_a_listing_the_survey_rejects_drops_the_first_listing(
 }
 
 fn moved_attempt(store: Shared) -> Box<dyn FnOnce()> {
+    moved_receipt(store, |planted| planted.attempt += 1)
+}
+
+fn moved_receipt(
+    store: Shared,
+    change: fn(&mut crate::failover::loss::Receipt),
+) -> Box<dyn FnOnce()> {
     use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
     Box::new(move || {
         let key = Key::Replacement(shard(1));
@@ -1204,7 +1212,7 @@ fn moved_attempt(store: Shared) -> Box<dyn FnOnce()> {
         let item = store.0.borrow().current(&key).cloned().unwrap();
         let mut planted: crate::failover::loss::Receipt =
             super::super::actuate::stored(&store, key);
-        planted.attempt += 1;
+        change(&mut planted);
         let write = Write::Exact {
             expect: item.version,
             value: planted.encoded(&key).unwrap(),
@@ -1271,10 +1279,17 @@ fn a_receipt_that_moves_to_another_attempt_inside_the_writing_step_writes_no_fli
     assert!(cell.faults.borrow().before.is_none(), "the hook ran");
     assert!(!flipped(&cell, &lost));
     assert!(cell.store().0.borrow().flips.is_empty());
-    assert_ne!(
-        refused.step.and_then(|step| step.replaced),
-        Some(Replaced::Flipped)
-    );
+    let conflict = Some(Verdict::Wait(Reason::Moved));
+    assert_eq!(verdict(&refused), conflict, "another attempt");
+    let (mut cell, lost) = flip_tick();
+    let issued = moved_receipt(cell.store().clone(), |planted| {
+        planted.phase = Phase::Issued
+    });
+    before_read(&cell.faults, key, reads - 1, issued);
+    let refused = turn(&mut cell);
+    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
+    assert!(!flipped(&cell, &lost));
+    assert_eq!(verdict(&refused), conflict, "another phase of the attempt");
     let (mut cell, lost) = flip_tick();
     let spare = cell.shard(1).spare.unwrap().0;
     let keys = [Key::Volume(lost.active), Key::Volume(spare)];
