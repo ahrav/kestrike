@@ -943,16 +943,10 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "TMPDIR=$TMPDIR/absent",
             "shard#7",
             VALID.to_owned(),
-            2,
-            "not staged\n".to_owned(),
+            0,
+            decoded("5"),
         ),
-        (
-            "ulimit -f 0",
-            "shard#7",
-            VALID.to_owned(),
-            2,
-            "not staged\n".to_owned(),
-        ),
+        ("ulimit -f 0", "shard#7", VALID.to_owned(), 0, decoded("5")),
     ];
     for reply in [
         format!("{VALID}; echo"),
