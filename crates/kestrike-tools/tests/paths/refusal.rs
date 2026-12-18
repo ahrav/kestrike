@@ -27,7 +27,9 @@ fn set_mode(path: &Path, mode: u32) {
 /// by the helper's `private_dir`, which sets the mode behind the `mkdir`, so a umask that clears
 /// an owner bit does not fail the making of the inner directory ahead of the refusal. The case
 /// ends by handing its scratch to the helper's `removed`, which returns the removal's error: this
-/// build's own case of the helper calls that entry on every host.
+/// build's own case of the helper calls that entry on every host. The call stays for what the
+/// build would lose without it: the start recorder's case, the entry's other caller here, is
+/// compiled on Linux alone, so on another host the entry would be dead code in this build.
 #[test]
 fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_mkdir() {
     let scratch = Scratch::within(scratch_root(), "paths-refusal");
