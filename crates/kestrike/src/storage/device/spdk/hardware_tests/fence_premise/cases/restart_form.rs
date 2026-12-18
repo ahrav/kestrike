@@ -39,14 +39,23 @@ use crate::storage::{BufferArena, QuiesceProgress, Quiesced, ReservationLimits};
 ///
 /// Returns the error of the shared proven stop where it failed. Such an error follows the proven disable and
 /// consumes both of the driver's handles, with the controller attached or the arena registered for the
-/// process's life: it leads the trial's fault, and the case ends by its abort behind the record's end.
+/// process's life: it leads the trial's fault, and the case ends by its abort behind the record's end. A
+/// bring-up that failed is returned the same way, as the trial's fault, with no write attempted: the stop
+/// behind it may have failed behind its proven disable.
 fn earlier<'a>(
     side: &mut Side<'_>,
     (lock, env, arena): (&OwnerLock, &'a Environment, &'a BufferArena<TestPlatform>),
     trial: &mut Trial,
 ) -> Option<String> {
     let (own, limits, pace) = (side.steps.own, side.steps.limits, side.steps.pace);
-    let (registration, mut table, in_flight) = writing((lock, env, arena), (own, limits));
+    let (registration, mut table, in_flight) = match writing((lock, env, arena), (own, limits)) {
+        Ok(written) => written,
+        Err(unready) => {
+            let fault = format!("the earlier incarnation's bring-up failed: {unready}");
+            trial.fault = Some(fault.clone());
+            return Some(fault);
+        }
+    };
     let mut writer = side.writer(trial.number, in_flight);
     let wait = side.inputs.wait(trial.number);
     // The successor scans the trial's region whole, so a plan that does not lie whole on the volume takes no

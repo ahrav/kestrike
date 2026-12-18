@@ -9,7 +9,7 @@ use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
 use super::super::reserve::STEP;
 use super::super::session::{hold, pair, take, write_until};
-use super::super::stamp::{BLOCK, Stamp, UNIT};
+use super::super::stamp::{BLOCK, Form, Stamp, UNIT};
 use super::super::writer::{Class, Writer};
 use super::{MS, PLAN, Rig, drained, kept, round, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
@@ -57,6 +57,38 @@ fn a_success_ahead_of_the_refusal_in_one_poll_is_replaced_behind_the_meeting() {
     assert_eq!(landed, Some(expected));
     trial.writes = Some(writer);
     assert_eq!(side.record.trial(&trial), Word::Landing);
+}
+
+/// A writer of the restart's form sets up no write behind a refused completion: its meeting is the stop of its
+/// own controller, and a refusal ahead of that stop is no fence. A success that stands ahead of the refusal in
+/// one poll is not replaced, so the device is asked to serve nothing behind the refusal, the trial holds the
+/// two writes it started with, and it reads no landing.
+#[test]
+fn a_restart_forms_writer_sets_up_no_write_behind_a_refused_completion() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    side.form = Form::Restart;
+    let (mut table, arena, device) = (rig.table(holder, 2), &rig.arenas[0], &rig.pace.devices[0]);
+    let mut trial = Trial::new(1, side.inputs.region_of(1));
+    take(&mut side, &mut table, &mut trial, pair(2)).unwrap();
+    let mut writer = side.writer(1, 2);
+    writer.start(&mut table, arena, &rig.pace);
+    let tokens = device.ready(Stage::Execute);
+    device.fault(tokens[1], Fault::Status(status(PREEMPT_ABORTED)));
+    tokens.iter().for_each(|token| device.post(*token));
+    writer.round(&mut table, arena, &rig.pace).unwrap();
+    assert!(
+        writer.met.is_some(),
+        "the refusal is where the writer stops"
+    );
+    drained(&rig, &mut side, &mut table, &mut writer);
+    let served = writer.served_behind().map(|write| write.sequence);
+    let held = (writer.writes.len(), table.report().pending, served);
+    trial.writes = Some(writer);
+    assert_eq!(
+        (held, side.record.trial(&trial)),
+        ((2, 0, None), Word::Apart)
+    );
 }
 
 /// A trial's first success that shares its poll with the first refused completion leaves the meeting not ready,

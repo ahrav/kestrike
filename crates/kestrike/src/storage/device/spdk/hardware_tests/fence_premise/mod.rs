@@ -8,7 +8,12 @@
 //! to 3.0 seconds from the first Report that shows the holder holding, registers, sends the Preempt-and-Abort of
 //! the holder's key, and scans the region through the window behind a Report that shows it as the one holder.
 //! The holder stops at its first refused completion, collects every terminal, and takes the reservation back for
-//! the next trial, no sooner than the window and five seconds later.
+//! the next trial, no sooner than the window and five seconds later. Its stop follows its last meeting by no
+//! less than the window and five seconds as well. The stop writes a controller disable, and a reset of the
+//! deposed host inside the issuer's window would be a second act on the write attempts the fence is to end, so
+//! a run with no landing would speak for the fence and the reset together. The holder's record alone shows the
+//! wait, on that side's one clock: its end line, written ahead of the stop of the driver, holds
+//! `end.clocks.monotonic_ns`, and the last trial's line holds the meeting as `writes.fence_met.at`.
 //!
 //! `restart` is the restart's form, in one process on one host, behind the production attach case on the same
 //! binding, with the pair's other host idle and unregistered. An earlier incarnation writes as the holder does
@@ -27,11 +32,16 @@
 //! (1,048,576), the bytes of each trial's region, at most 268,435,456, since a scanning side keeps two scans of
 //! a region in memory; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS`
 //! (120,000), the time behind a fence through which the fencing side scans, which sets how long the holder waits
-//! for its fence, the window and a minute, and how soon its next trial starts, the window and five seconds
-//! behind the fence's meeting; and `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned scans. The
-//! region's first byte and its length are whole counts of 16,384 bytes, the length of one stamped write, and
-//! every trial's region lies whole on the volume. A variable that is set to other than a whole number is refused
-//! by its name.
+//! for its fence, the window and a minute, and how soon its next trial or its stop follows, the window and five
+//! seconds behind the fence's meeting; and `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned
+//! scans. A trial's window holds at most 65,536 slots, the window over the interval and one, and a run's trials
+//! at most 4,194,304 together. A scanning side keeps a row of 64 bytes for each slot of each trial to its end:
+//! 4,194,304 rows are 268,435,456 bytes, at most 536,870,912 in vectors that hold up to twice their rows. With
+//! the two scans of a region at its bound, 536,870,912 bytes, and one trial's rows as its line is written, at
+//! most 16,777,216 bytes, that is 1,090,519,040 bytes, under the 2,147,483,648 bytes the bounds budget a side.
+//! The region's first byte and its length are whole counts of 16,384 bytes, the length of one stamped write,
+//! and every trial's region lies whole on the volume. A variable that is set to other than a whole number is
+//! refused by its name.
 //!
 //! A side says `READY <form> <trial>` behind its first completed write, `TRIAL <form> <trial> <word>` with its
 //! counts at each trial's end, a `LANDING` line for each landing, and a closing `RESULT` with the four words'

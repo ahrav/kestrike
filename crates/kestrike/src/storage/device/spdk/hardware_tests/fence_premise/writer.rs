@@ -298,8 +298,10 @@ impl Writer {
     /// terminal fills every empty unit: a unit whose write ended, with success or with a status that does not
     /// depose, and a unit whose write the table refused, which so waits for the table to move. The round that
     /// meets the fence replaces the successes it took and nothing else, each of them a write set up behind the
-    /// first refused completion, and no later round sets a write up. Returns the count of terminals the round
-    /// took.
+    /// first refused completion, and no later round sets a write up. A writer of the restart's form replaces
+    /// none: its meeting is the stop of its own controller, so a refused completion ahead of that stop is no
+    /// fence to probe behind, and a write it served there would read as a landing no fence came ahead of.
+    /// Returns the count of terminals the round took.
     ///
     /// # Errors
     ///
@@ -323,10 +325,10 @@ impl Writer {
             }
         }
         if fault.is_none() && !self.closed {
-            let places = match self.met {
-                Some(_) => served,
-                None if took > 0 => (0..self.units.len()).collect(),
-                None => Vec::new(),
+            let places = match (self.met, self.form) {
+                (Some(_), Form::OtherKeys) => served,
+                (None, _) if took > 0 => (0..self.units.len()).collect(),
+                (Some(_), Form::Restart) | (None, _) => Vec::new(),
             };
             self.fill(places, table, arena, pace);
             fault = self.stalled();

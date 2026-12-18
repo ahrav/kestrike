@@ -11,10 +11,12 @@ use sha2::{Digest, Sha256};
 use super::super::super::cell::tools::hex;
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
-use super::super::session::{Inputs, REGION_MOST, hold, holding, pair, take};
+use super::super::session::{
+    Inputs, REGION_MOST, SLOTS_A_RUN, SLOTS_A_TRIAL, hold, holding, pair, settle, take,
+};
 use super::super::stamp::{BLOCK, Stamp, UNIT};
 use super::super::writer::Writer;
-use super::{MS, PLAN, Rig, status};
+use super::{MS, PLAN, Rig, drained, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, Pair, Registrant};
 use crate::storage::device::sim::{Fault, QuiesceMode, Stage};
 use crate::storage::gate_fixture::Registry;
@@ -105,6 +107,32 @@ fn a_region_longer_than_its_bound_is_refused_by_its_name() {
                    region in memory";
     let longer = bytes(REGION_MOST + u64::from(UNIT));
     assert_eq!(longer.err().as_deref(), Some(refusal));
+}
+
+/// A plan of more slots than its bounds is refused by its variables' names, ahead of any attach: a scanning
+/// side keeps a row for each slot of each trial, and the writer reads the same inputs. A window of 65,535
+/// intervals holds 65,536 slots and is taken, and one interval longer is refused. At the default window and
+/// interval a trial holds 1,201 slots: 3,492 trials hold 4,193,892 and are taken, and one trial more is
+/// refused.
+#[test]
+fn a_plan_of_more_slots_than_its_bounds_is_refused_by_its_names() {
+    let plan = |window: u64, trials: u32| {
+        let window = ("WINDOW_MS", window.to_string().into());
+        let interval = ("INTERVAL_MS", if trials == 1 { "1" } else { "100" }.into());
+        inputs(&[window, interval, ("TRIALS", trials.to_string().into())])
+    };
+    assert_eq!((SLOTS_A_TRIAL, SLOTS_A_RUN), (1 << 16, 1 << 22));
+    let refusal = |slots: u64| {
+        format!(
+            "KESTRIKE_FENCE_WINDOW_MS over KESTRIKE_FENCE_INTERVAL_MS gives {slots} slots a trial, at most \
+             65536, and with KESTRIKE_FENCE_TRIALS at most 4194304 a run: a scanning side keeps a row for \
+             each slot of each trial"
+        )
+    };
+    assert!(plan(65_535, 1).is_ok());
+    assert_eq!(plan(65_536, 1).err(), Some(refusal(65_537)));
+    assert!(plan(120_000, 3_492).is_ok());
+    assert_eq!(plan(120_000, 3_493).err(), Some(refusal(1_201)));
 }
 
 /// A run whose regions do not lie whole on the volume takes no step: eight trials that end on the volume's last
@@ -258,8 +286,9 @@ fn a_reservation_step_that_fails_ends_the_trial_with_its_cause() {
 }
 
 /// A `READY` that the side's output refuses is a failed step and no panic, with another write kept at the
-/// device: the trial reads `failure`, the side says and records nothing behind the refused line and ends at a
-/// status other than 0, and the kept write is still the table's, which the case's proven stop then ends.
+/// device: the trial reads `failure`, the side says nothing behind the refused line and ends at a status other
+/// than 0, the record's file still takes the trial's line and the end, and the kept write is still the table's,
+/// which the case's proven stop then ends.
 #[test]
 fn an_output_that_refuses_ready_fails_the_trial_and_leaves_its_writes_to_the_proven_stop() {
     let (rig, [holder, _]) = Rig::new();
@@ -287,7 +316,8 @@ fn an_output_that_refuses_ready_fails_the_trial_and_leaves_its_writes_to_the_pro
     );
     assert_eq!(side.record.refused(), Some(fault));
     let (_, lines) = rig.record("holder");
-    assert_eq!((rig.said().as_str(), lines.len()), ("", 1));
+    assert_eq!((rig.said().as_str(), lines.len()), ("", 3));
+    assert_eq!(lines[1]["fault"], json!(fault));
     // The case's proven stop: the controller's reset ends the kept write, and the table gives its driver back.
     rig.pace.devices[0].set_quiesce(QuiesceMode::Reset);
     let mut out = Vec::with_capacity(4);
@@ -299,7 +329,8 @@ fn an_output_that_refuses_ready_fails_the_trial_and_leaves_its_writes_to_the_pro
 
 /// A `TRIAL` line that the output refuses, behind a collection that passed its deadline with a write kept at the
 /// device: no panic, the trial's line stands in the record with its fault and the kept write's row without an
-/// end, no `RESULT` follows, and the side ends at a status other than 0.
+/// end, the record's end follows it in the file, no `RESULT` is said, and the side ends at a status other than
+/// 0.
 #[test]
 fn an_output_that_refuses_a_trials_line_behind_a_late_collection_ends_the_side_unclean() {
     let (rig, [holder, _]) = Rig::new();
@@ -324,13 +355,83 @@ fn an_output_that_refuses_a_trials_line_behind_a_late_collection_ends_the_side_u
     assert!(side.record.refused().is_some() && !side.end());
     assert_eq!(rig.said(), "READY other-keys 0\n");
     let (_, lines) = rig.record("holder");
-    let [_, line] = lines.as_slice() else {
-        panic!("a header and the trial's line: {lines:?}");
+    let [_, line, end] = lines.as_slice() else {
+        panic!("a header, the trial's line and the end: {lines:?}");
     };
+    assert!(end["end"]["clocks"].is_object(), "{end}");
     assert_eq!(line["fault"], json!("the writer passed its deadline"));
     let rows = line["writes"]["rows"].as_array().expect("the writes' rows");
     let kept = rows.last().expect("the kept write");
     assert_eq!((&kept[4], &kept[6]), (&json!("in-flight"), &json!(null)));
+}
+
+/// A line the output refuses does not cut the record. The output refuses `READY` with a write kept at the
+/// device, so the holder's trial fails and is owed the kept write's terminal. The file then takes the line
+/// ahead of the stop, the trial's line behind the stop that the controller's reset proved, and the end; the
+/// output takes nothing more, so the side says no `TRIAL` and no `RESULT`.
+#[test]
+fn a_line_the_output_refuses_leaves_the_record_its_lines_through_the_stop_and_the_end() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 2);
+    rig.lines.1.set(Some("READY"));
+    let (device, mut kept) = (rig.pace.devices[0].clone(), false);
+    *rig.pace.script.borrow_mut() = Box::new(move |_| {
+        if let Some(&second) = device.ready(Stage::Execute).get(1).filter(|_| !kept) {
+            device.hold(second);
+            kept = true;
+        }
+    });
+    let owed = holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    assert!(owed.is_some(), "the kept write's terminal is owed");
+    rig.pace.devices[0].set_quiesce(QuiesceMode::Reset);
+    assert!(settle(&mut side, &mut table, owed, 50 * MS).is_some());
+    assert!(!side.end(), "a refused line ends the side unclean");
+    let (_, lines) = rig.record("holder");
+    let [_, ahead, line, end] = lines.as_slice() else {
+        panic!("a header, the line ahead of the stop, the trial and the end: {lines:?}");
+    };
+    let fault = line["fault"].as_str().expect("the refused line");
+    let refused = "the side's output refused a line of ";
+    assert!(fault.starts_with(refused), "{fault}");
+    let words = (&ahead["ahead_of_stop"]["word"], &line["word"]);
+    assert_eq!(words, (&json!("failure"), &json!("failure")));
+    assert!(end["end"]["clocks"].is_object(), "{end}");
+    assert_eq!(rig.said(), "");
+}
+
+/// A line the record's file refuses leaves the output its `LANDING`. A success that shares its poll with the
+/// preempt's abort status is replaced behind the meeting and the double serves the replacement, so the trial
+/// reads `landing`. With the file refusing the trial's line, the output still says `LANDING`; it says no
+/// `TRIAL` and no `RESULT`, since each of them follows a synced line, and the side ends at a status other than
+/// 0 with the file's refusal as its own.
+#[test]
+fn a_line_the_file_refuses_leaves_the_output_its_landing_and_no_trial_or_result() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, arena, device) = (rig.table(holder, 2), &rig.arenas[0], &rig.pace.devices[0]);
+    let mut trial = Trial::new(1, side.inputs.region_of(1));
+    take(&mut side, &mut table, &mut trial, pair(2)).unwrap();
+    let mut writer = side.writer(1, 2);
+    writer.start(&mut table, arena, &rig.pace);
+    let tokens = device.ready(Stage::Execute);
+    device.fault(tokens[1], Fault::Status(status(PREEMPT_ABORTED)));
+    tokens.iter().for_each(|token| device.post(*token));
+    writer.round(&mut table, arena, &rig.pace).unwrap();
+    drained(&rig, &mut side, &mut table, &mut writer);
+    trial.writes = Some(writer);
+    side.record.file = std::fs::File::open("/dev/null").unwrap();
+    assert_eq!(side.record.trial(&trial), Word::Landing);
+    assert!(!side.end(), "a refused line ends the side unclean");
+    let refused = side.record.refused().expect("the file's refusal");
+    assert!(
+        refused.starts_with("the record's file refused a line of "),
+        "{refused}"
+    );
+    let said = rig.said();
+    let landing = said.contains("LANDING other-keys 1 ");
+    let followed = said.contains("TRIAL") || said.contains("RESULT");
+    assert_eq!((landing, followed), (true, false), "{said}");
 }
 
 /// The digest of `RESULT` is taken over the bytes the side wrote, whatever stands at the record's name when the

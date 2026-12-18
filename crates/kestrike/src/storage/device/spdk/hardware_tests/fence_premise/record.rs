@@ -33,7 +33,8 @@ use super::stamp::Form;
 
 /// One side's record file and its output.
 pub(super) struct Record {
-    file: File,
+    /// The record's file. A case puts a file that refuses every write in its place.
+    pub(super) file: File,
     /// The record's path less its `.jsonl`: the stem of the side's image files.
     stem: PathBuf,
     lines: Box<dyn Write>,
@@ -48,8 +49,10 @@ pub(super) struct Record {
     scans: bool,
     /// The SHA-256 over every line the file took, each with its newline.
     digest: Sha256,
-    /// The first line the file or the output refused, in words.
-    refused: Option<String>,
+    /// The first line the record's file refused, in words. Behind it the file takes nothing more.
+    unwritten: Option<String>,
+    /// The first line the side's output refused, in words. Behind it the output takes nothing more.
+    unsaid: Option<String>,
 }
 
 /// The record's file and its digest as one sink: the digest takes each run of bytes once the file took it.
@@ -118,7 +121,8 @@ impl Record {
             owed: Vec::new(),
             scans: false,
             digest,
-            refused: None,
+            unwritten: None,
+            unsaid: None,
         })
     }
 
@@ -134,9 +138,10 @@ impl Record {
     }
 
     /// Writes `line` into the file as it is serialized, then syncs the file; the digest takes the line's bytes as
-    /// the file takes them.
+    /// the file takes them. The file takes lines until it refuses one of its own: a line the output refused
+    /// does not cut the record, which is what a reader of a failed run holds.
     fn append(&mut self, line: &impl Serialize) {
-        if self.refused.is_some() {
+        if self.unwritten.is_some() {
             return;
         }
         let taken = Taken {
@@ -144,30 +149,31 @@ impl Record {
             digest: &mut self.digest,
         };
         if let Err(error) = written(taken, line).and_then(|()| self.file.sync_all()) {
-            self.refuse("the record's file", &error);
+            self.unwritten = Some(self.refusal("the record's file", &error));
         }
     }
 
+    /// Says `line` on the side's output, which takes lines until it refuses one of its own.
     fn say(&mut self, line: &str) {
-        if self.refused.is_some() {
+        if self.unsaid.is_some() {
             return;
         }
         let said = writeln!(self.lines, "{line}").and_then(|()| self.lines.flush());
         if let Err(error) = said {
-            self.refuse("the side's output", &error);
+            self.unsaid = Some(self.refusal("the side's output", &error));
         }
     }
 
-    fn refuse(&mut self, what: &str, error: &std::io::Error) {
+    fn refusal(&self, what: &str, error: &std::io::Error) -> String {
         let record = Self::path(&self.stem);
-        let refused = format!("{what} refused a line of {}: {error}", record.display());
-        self.refused = Some(refused);
+        format!("{what} refused a line of {}: {error}", record.display())
     }
 
-    /// The first line the record's file or the side's output refused, in words. Behind it the record writes and
-    /// says nothing, and its side ends at a status other than 0.
+    /// The first line the record's file refused, in words, or else the first the side's output refused. A sink
+    /// that refused a line takes nothing more and the other goes on; behind either refusal the side starts no
+    /// further trial, says no `TRIAL` and no `RESULT`, and ends at a status other than 0.
     pub(super) fn refused(&self) -> Option<&str> {
-        self.refused.as_deref()
+        self.unwritten.as_deref().or(self.unsaid.as_deref())
     }
 
     /// Says `READY` for `trial`: its first stamped write ended with success.
@@ -177,7 +183,8 @@ impl Record {
     /// The record's refusal, where it holds one.
     pub(super) fn ready(&mut self, trial: u32) -> Result<(), String> {
         self.say(&format!("READY {} {trial}", self.form.name()));
-        self.refused.clone().map_or(Ok(()), Err)
+        self.refused()
+            .map_or(Ok(()), |refused| Err(refused.to_owned()))
     }
 
     /// Says a `LANDING` line of `trial`.
@@ -197,7 +204,9 @@ impl Record {
     }
 
     /// Reads `trial`, writes its line into the record, synced, and says its `TRIAL` line with the side's counts
-    /// and a `LANDING` line for each landing it holds. Returns the trial's word.
+    /// and a `LANDING` line for each landing it holds. `TRIAL` follows a synced line, so it is said only where
+    /// neither sink has refused a line; a `LANDING` is said wherever the output itself has refused none. Returns
+    /// the trial's word.
     pub(super) fn trial(&mut self, trial: &Trial) -> Word {
         let (word, form) = (trial.word(), self.form.name());
         self.append(trial);
@@ -207,7 +216,9 @@ impl Record {
             self.scans = true;
         }
         let (number, counts) = (trial.number, trial.counts());
-        self.say(&format!("TRIAL {form} {number} {}{counts}", word.name()));
+        if self.refused().is_none() {
+            self.say(&format!("TRIAL {form} {number} {}{counts}", word.name()));
+        }
         for landing in trial.landings() {
             self.landing(number, &landing);
         }
@@ -231,9 +242,9 @@ impl Record {
 
     /// Writes the record's end line, synced, with `clocks`, the count of closing scans taken, the unclosed trials
     /// and the four words' counts, and says `RESULT` with those counts, the count of unclosed trials where the
-    /// side took scans, and the record's SHA-256. An unclosed trial, one that owes its closing scan and read
-    /// `counted` or `apart`, stands in no word's count. Returns whether the side ends at status 0: a trial
-    /// recorded, no landing, no failure, and no line refused.
+    /// side took scans, and the record's SHA-256, where neither sink has refused a line. An unclosed trial, one
+    /// that owes its closing scan and read `counted` or `apart`, stands in no word's count. Returns whether the
+    /// side ends at status 0: a trial recorded, no landing, no failure, and no line refused.
     pub(super) fn close(&mut self, clocks: &Value) -> bool {
         let unclosed = |(number, word): &(u32, Word)| !word.stops() && self.owed.contains(number);
         let count = |word: Word| {
@@ -250,8 +261,10 @@ impl Record {
         let end = json!({"clocks": clocks, "closing_scans": self.closings, "unclosed": apart});
         self.append(&json!({"end": end, "counts": counts}));
         let (form, digest) = (self.form.name(), hex(&self.digest.clone().finalize()));
-        self.say(&format!("RESULT {form} {said} record-sha256={digest}"));
+        if self.refused().is_none() {
+            self.say(&format!("RESULT {form} {said} record-sha256={digest}"));
+        }
         let stopped = self.words.iter().any(|(_, word)| word.stops());
-        self.refused.is_none() && !self.words.is_empty() && !stopped
+        self.refused().is_none() && !self.words.is_empty() && !stopped
     }
 }
