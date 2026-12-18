@@ -51,7 +51,7 @@ use super::register::Registration;
 use super::seeded::SplitMix64;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
-use super::volume::{ReadEvent, ReadOp, ReadStatus, Volume, VolumeWatermarks};
+use super::volume::{ReadEvent, ReadOp, ReadStatus, Volume, VolumeReport, VolumeWatermarks};
 use super::volume_fixture::{
     BUFFER, DEPTH, Device, SESSION, TICK, ample_io, arena_with, bootstrap, device_with, drive,
     read_back, settle, step,
@@ -785,13 +785,19 @@ fn covered_every_slot(served: Result<ServiceReport, ServiceError>, slots: usize)
     );
 }
 
-/// Judges the rise of the volume's written and failed counts, in that
-/// order, across the end of a fill's last `ended` writes: the written count
-/// rose by `ended` and the failed count by none, or the reverse where
-/// `fails`. A write that reached no terminal leaves its count short, and a
-/// terminal in the other status raises the other count, so either fails
-/// the comparison.
-fn ended_in_scripted_status(rise: (u64, u64), ended: u64, fails: bool) {
+/// Judges the rise of the volume's written and failed counts from `before`
+/// to `after`, the reports read across the end of a fill's last `ended`
+/// writes: the written count rose by `ended` and the failed count by none,
+/// or the reverse where `fails`. A write that reached no terminal leaves
+/// its count short, and a terminal in the other status raises the other
+/// count, so either fails the comparison. The function reads the two
+/// counters of each report and subtracts them itself, so its control
+/// plants into that reading as into the comparison.
+fn ended_in_scripted_status(before: &VolumeReport, after: &VolumeReport, ended: u64, fails: bool) {
+    let rise = (
+        after.writes_done - before.writes_done,
+        after.writes_failed - before.writes_failed,
+    );
     let scripted = if fails { (0, ended) } else { (ended, 0) };
     assert_eq!(
         rise, scripted,
@@ -1731,14 +1737,7 @@ impl Churn {
         }
         settle(&mut self.dev.volume, &self.dev.control);
         let after = self.dev.volume.report();
-        ended_in_scripted_status(
-            (
-                after.writes_done - before.writes_done,
-                after.writes_failed - before.writes_failed,
-            ),
-            ended,
-            fails,
-        );
+        ended_in_scripted_status(&before, &after, ended, fails);
     }
 
     /// While a write of an aborted fill is outstanding, service leaves the
@@ -3747,14 +3746,32 @@ fn a_write_of_another_fill_at_the_device_fails_the_end_of_the_last_writes() {
 /// count one short and one over, a failed terminal beside the written
 /// ones, the failed count one short and one over, and a written terminal
 /// beside the failed ones. Last it
-/// is handed two failed terminals where written ones are scripted.
+/// is handed two failed terminals where written ones are scripted. The
+/// control hands the comparison two reports whose counters both stand
+/// above zero ahead of the end, so the comparison's own reading of the two
+/// counters and its subtraction are planted into with it.
 #[test]
 #[should_panic(expected = "the fill's last terminal ended in its scripted status")]
 fn a_rise_of_the_counters_out_of_the_scripted_status_fails_the_end_of_the_last_writes() {
     const ENDED: u64 = 2;
+    let before = VolumeReport {
+        writes_done: 7,
+        writes_failed: 3,
+        ..VolumeReport::default()
+    };
+    // Judges the report that stands above `before` by `rise`, the written
+    // count's rise first.
+    let judge = move |rise: (u64, u64), fails| {
+        let after = VolumeReport {
+            writes_done: before.writes_done + rise.0,
+            writes_failed: before.writes_failed + rise.1,
+            ..before
+        };
+        ended_in_scripted_status(&before, &after, ENDED, fails);
+    };
     // The text by which the comparison refuses a rise, or `None` where it
     // passes the rise.
-    let refusal = |rise, fails| refusal_of(move || ended_in_scripted_status(rise, ENDED, fails));
+    let refusal = |rise, fails| refusal_of(move || judge(rise, fails));
     assert!(
         refusal((ENDED, 0), false).is_none() && refusal((0, ENDED), true).is_none(),
         "each scripted rise must pass the comparison ahead of every plant"
@@ -3776,7 +3793,7 @@ fn a_rise_of_the_counters_out_of_the_scripted_status_fails_the_end_of_the_last_w
             "the comparison did not refuse a rise by its own text: {rise:?}, fails {fails}"
         );
     }
-    ended_in_scripted_status((0, ENDED), ENDED, false);
+    judge((0, ENDED), false);
 }
 
 /// The helper that ends a fill's last writes judges the counters of its
