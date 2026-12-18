@@ -9776,24 +9776,20 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
 
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 
-#[test]
-fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write() {
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes.
+pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
-    let id = concat!(
-        "storage::device::spdk::hardware_tests::cell::binding_tests::",
-        "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
-    );
     let passed = format!("passed {id}");
     if is_child(id) {
         report(&entered(id));
-        match a_mounted_handoff_is_refused() {
+        match body() {
             Ok(()) => report(&passed),
             Err(premise) => report(&format!("skipped {premise}")),
         }
         return;
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let skipped = |premise: &str| eprintln!("skipped: a handoff on another mount: {premise}");
+    let skipped = |premise: &str| eprintln!("skipped: {what}: {premise}");
     let mut probe = std::process::Command::new("unshare");
     probe.args(UNSHARE).arg("true");
     match output_quiet(&mut probe) {
@@ -9818,6 +9814,16 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
         }
         _ => panic!("{id} in a namespace child: {outcome:?}"),
     }
+}
+
+#[test]
+fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding_tests::",
+        "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
+    );
+    let what = "a handoff on another mount";
+    in_namespaces(id, what, a_mounted_handoff_is_refused);
 }
 
 fn a_mounted_handoff_is_refused() -> Result<(), String> {

@@ -258,8 +258,11 @@ impl Stated {
     }
 }
 
-/// The declared cases of a family, the index of the first case of each [`super::probes::Kind`], and
-/// the index of the first mutant that declares the length of an earlier trace.
+/// The declared cases of a family that the recorded runner started, the index of the first case of each
+/// [`super::probes::Kind`], and the index of the first mutant that declares the length of an earlier
+/// trace. A case whose command is `replay` stands in the declared recording and in no row: the rows
+/// were recorded before the family declared one, and a replay starts the test runner, which no
+/// stand-in of the corpus answers.
 struct Declared {
     cases: Vec<Stated>,
     kinds: [usize; 6],
@@ -350,8 +353,12 @@ fn declared(family: &Family) -> Result<(Value, Declared), String> {
     let mut cases = Vec::new();
     let mut kinds: [Option<usize>; 6] = [None; 6];
     let mut traced = None;
-    for (at, case) in array(object(&document)?, "cases")?.iter().enumerate() {
+    for case in array(object(&document)?, "cases")? {
         let case = object(case)?;
+        if text(case, "command")? == "replay" {
+            continue;
+        }
+        let at = cases.len();
         let name = text(case, "name")?;
         let steps = array(case, "recipe")?.len();
         let mutated = !array(case, "mutations")?.is_empty();
