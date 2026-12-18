@@ -121,7 +121,11 @@ impl Words {
 ///
 /// # Errors
 ///
-/// A state whose pin rows name other readers than 0 and then 1, whose pass records a negative smallest pin, or whose field the replay cannot read.
+/// A state whose pin rows name other readers than 0 and then 1 or whose pass records a negative smallest pin; a state with no array of pin rows, a pin row whose era is no integer, or a pass with no flag.
+///
+/// # Panics
+///
+/// If the state's era, certified era or smallest pin, or in a pass its start or next record, is missing or is not an integer; or, under overflow checks, if the production era of a recorded era passes `u64::MAX`.
 fn modelled(model: &Value, i: usize) -> Result<Held, String> {
     let rows = model["pins"]["#map"].as_array().ok_or("model pins")?;
     let readers: Vec<Option<u64>> = rows.iter().map(|row| row[0].as_u64()).collect();
@@ -162,7 +166,7 @@ fn modelled(model: &Value, i: usize) -> Result<Held, String> {
 ///
 /// # Panics
 ///
-/// If a `#bigint` of the trace holds no text of an `i64`; if a number the trace records outside its step count and its pin rows is missing or is not an integer; if an event's reader lies outside `0..=1` or a pass visits a third record; or, under overflow checks, if the production era of a recorded era passes `u64::MAX`.
+/// If a `#bigint` of the trace holds no text of an `i64`; if a number the replay reads is missing or is not an integer: at every step the event's reader and value and the state's era, certified era and smallest pin, in a pass its start and next record, and at a release the stamp; if a pin or an unpin names a reader outside `0..=1`, or a pass visits a third record; under debug assertions, if a pass completes before it visited both records; or, under overflow checks, if the production era of a recorded era passes `u64::MAX`.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)

@@ -159,7 +159,11 @@ fn held(storage: &Storage<TestPlatform>, slot: usize) -> Held {
 ///
 /// # Errors
 ///
-/// A state whose pin rows name other readers than 0 and then 1, whose incarnation lies outside `u32`, whose pass records a negative smallest pin, or whose field the replay cannot read.
+/// A state whose pin rows name other readers than 0 and then 1, whose incarnation lies outside `u32` or whose pass records a negative smallest pin; a state with no array of pin rows, a pin row whose era is no unsigned integer, a phase the model does not name, or a missing anchor or pass flag.
+///
+/// # Panics
+///
+/// If the state's incarnation, rights, era, certified era or smallest pin, a retired slot's stamp, or in a pass its start or next record, is missing or is not an integer; or, under overflow checks, if the state records -1 rights beside an anchor.
 fn modelled(model: &Value, i: usize) -> Result<Held, String> {
     let rows = model["pins"]["#map"].as_array().ok_or("model pins")?;
     let readers: Vec<Option<u64>> = rows.iter().map(|row| row[0].as_u64()).collect();
@@ -219,7 +223,7 @@ fn modelled(model: &Value, i: usize) -> Result<Held, String> {
 ///
 /// # Panics
 ///
-/// If a `#bigint` of the trace holds no text of an `i64`; if a number the trace records outside its step count and its pin rows is missing or is not an integer; if an event's reader lies outside `0..=1`; under overflow checks, if a state records -1 rights beside an anchor; or if a step asks for a call the storage's own handles rule out: a lease with none held, a retirement with no resident.
+/// If a `#bigint` of the trace holds no text of an `i64`; if a number the replay reads is missing or is not an integer: at every step the event's reader and value and the state's incarnation, rights, era, certified era and smallest pin, for a retired slot its stamp, and in a pass its start and next record; if an enter or an exit names a reader outside `0..=1`; under overflow checks, if a state records -1 rights beside an anchor; or if a step asks for a call the storage's own handles rule out: a lease or an unlease with none held, a retirement with no resident, a republish while the one slot is taken.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)

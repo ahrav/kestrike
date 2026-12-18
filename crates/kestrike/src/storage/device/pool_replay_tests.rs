@@ -426,7 +426,7 @@ fn fixture(name: &str) -> &'static str {
 ///
 /// # Panics
 ///
-/// If the text is no ITF trace of the model: no JSON, no `states` array, or a state with no buffer rows.
+/// If the text is no JSON or holds no `states` array, or if a state it reads, each one up to the first that holds such a buffer, holds no array of buffer rows.
 fn retires(json: &str) -> bool {
     let trace: Value = serde_json::from_str(json).unwrap();
     trace["states"].as_array().unwrap().iter().any(|state| {
