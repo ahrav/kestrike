@@ -1358,9 +1358,14 @@ fn the_git_stand_in_keeps_concurrent_records_whole() {
 
 /// When the second call's `PATH` lacks `grep` or `od`, the stand-in exits 1 before recording the call,
 /// so the record holds the first call while the starts count two; the transcript refuses the run whether
-/// the step fails or `|| true` hides the failure. The shell's line on the missing program names the
-/// stand-in by its path, which is the scratch tree's and can hold a byte outside UTF-8, so the body
-/// drops that call's standard error.
+/// the step fails or `|| true` hides the failure. A missing `grep` ends the stand-in at its read of
+/// the environment and a missing `od` at the encoding of its arguments. In the third pair of rows
+/// `od` is a program that removes itself and then runs the `od` that the body finds on its own
+/// `PATH`, so the stand-in first misses it at the encoding of the configuration and ends there as
+/// well. In the last row the same `PATH` holds every program: the second call passes and the record
+/// holds both calls, so no row fails by that `PATH` alone. The shell's line on the missing program
+/// names the stand-in by its path, which is the scratch tree's and can hold a byte outside UTF-8, so
+/// the body drops that call's standard error.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
@@ -1371,20 +1376,27 @@ fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
 /// `root` and returns the tree of each row.
 #[cfg(target_os = "linux")]
 fn unread_environment_under(root: &Path) -> Vec<PathBuf> {
+    let once = concat!(
+        r#"printf '%s\n' '#!/bin/sh' 'rm -- "$0"' "exec '$(command -v od)' \"\$@\"" > tools/od"#,
+        "\nchmod +x tools/od\n"
+    );
     let rows = [
-        ("grep", "", 1),
-        ("grep", " || true", 0),
-        ("od", "", 1),
-        ("od", " || true", 0),
+        ("grep", "", "", 1, false),
+        ("grep", "", " || true", 0, false),
+        ("od", "", "", 1, false),
+        ("od", "", " || true", 0, false),
+        ("od", once, "", 1, false),
+        ("od", once, " || true", 0, false),
+        ("", "", "", 0, true),
     ];
     let mut trees = Vec::new();
     let failed: Vec<_> = rows
         .into_iter()
-        .filter(|&(withheld, tail, code)| {
+        .filter(|&(withheld, further, tail, code, both)| {
             let body = format!(
                 "mkdir tools\n\
-                 for tool in od tr grep rm cat flock; do [ \"$tool\" = {withheld} ] || ln -s \"$(command -v \"$tool\")\" \"tools/$tool\"; done\n\
-                 git first\n\
+                 for tool in od tr grep rm cat flock; do [ \"$tool\" = '{withheld}' ] || ln -s \"$(command -v \"$tool\")\" \"tools/$tool\"; done\n\
+                 {further}git first\n\
                  PATH=\"${{PATH%%:*}}:$PWD/tools\" git second 2> /dev/null{tail}\n"
             );
             let (run, transcript) = children::fetch_under(root, &body, "token");
@@ -1395,8 +1407,9 @@ fn unread_environment_under(root: &Path) -> Vec<PathBuf> {
                 .map(|call| call.argv)
                 .collect();
             let refused = std::panic::catch_unwind(|| transcript.complete()).is_err();
-            (run.code, argv, transcript.started, refused)
-                != (Some(code), vec![vec![bytes("first")]], 2, true)
+            let recorded = if both { &["first", "second"][..] } else { &["first"] };
+            let recorded = recorded.iter().map(|word| vec![bytes(word)]).collect();
+            (run.code, argv, transcript.started, refused) != (Some(code), recorded, 2, !both)
         })
         .collect();
     assert!(failed.is_empty(), "the rows {failed:?} failed");
