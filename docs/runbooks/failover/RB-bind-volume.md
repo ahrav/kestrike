@@ -280,7 +280,10 @@ statements, and what does not:
   the checks of the devices, names the state directory and the requested volume and leaves the record's bytes
   as they stood is the binder's code, which cases of the binder's tests hold over a fixture; 0 refusals were
   read on a host. The `readlink` of a controller's driver link ran once on that aarch64 host, as that user,
-  for the host's own NVMe controller, and printed a link that ends in `/nvme`. The `cat` of a record ran 0
+  for the host's own NVMe controller, and printed a link that ends in `/nvme`. The read of the entry's
+  type, `LC_ALL=C stat -c %F`, ran 4 times on an aarch64 host (Linux 6.12), as an unprivileged user, on
+  scratch entries: it printed `regular file`, `fifo` and `symbolic link` for a file, a FIFO and a link to
+  a file, and an error for a name with no entry. It ran 0 times on the record of a state directory. The `cat` of a record ran 0
   times, and no release has run behind a compare.
 
 ### Step 1: Read the volume's type and name the controller and the namespace
@@ -663,8 +666,13 @@ What the read does not see:
   read no record for it, so the refusal does not show which device the record names, which driver that
   device is on, or that the bind which wrote the record ran to its end. Compare the recorded device and
   its driver with step 1's evidence, and release nothing without that compare: a release restores the
-  devices its record names, whichever they are. As root, `cat {bind_state_dir}/mappings` prints the record,
-  whose lines `nvme.volume=` and `nvme.bdf=` name the recorded volume and its PCI address. Type no text
+  devices its record names, whichever they are. As root, first read the type of the entry at the record's
+  name, following no link: `LC_ALL=C stat -c %F {bind_state_dir}/mappings`. Where it prints `regular file`,
+  `cat {bind_state_dir}/mappings` prints the record,
+  whose lines `nvme.volume=` and `nvme.bdf=` name the recorded volume and its PCI address. Where it prints
+  another type, as `fifo`, or an error, or where the `cat` does not return within `{bind_wait}`, the record
+  cannot be read: the refusal shows an entry at that name and no file that a reader can take, and a `cat`
+  of a FIFO waits for a writer. Type no text
   of the record into a shell: the tool read no record, so no reader has checked what its lines hold.
   Compare the recorded address with the one step 1's block printed as text, and read the driver by step
   1's own variable, in step 1's shell: `readlink "/sys/bus/pci/devices/$bdf/driver"` prints the driver
