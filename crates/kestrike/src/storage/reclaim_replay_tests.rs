@@ -407,14 +407,16 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
 /// The line of the model's `step`: the eight choices that `committed_reclaim_traces_replay_against_a_live_storage` lists with their outcomes. The line names the actions and no outcome.
 const STEP: &str = "  action step = any {someEnter, someExit, lease, unlease, retire, certify, service, republish}";
 
-/// Requires `model`, a text of `quint/reclaim.qnt`, to name `action step` on one line alone, and that line to be [`STEP`].
+/// Requires the model's `step` line to match the choices the replay drives.
+///
+/// The `actionstep` count ignores whitespace and includes comments, so a copy of [`STEP`] in a block comment counts as a second match beside a live `action step` declaration.
 ///
 /// # Errors
 ///
-/// A text whose `step` chooses among other actions than that line names, or that names `action step` on a second line: a text that keeps the line in a comment beside a changed `step` is refused.
+/// Returns `Err` unless a line equals [`STEP`] exactly and the model contains exactly one `actionstep` after whitespace removal. Comments count toward both checks.
 fn step_line(model: &str) -> Result<(), &'static str> {
-    let mut steps = model.lines().filter(|line| line.contains("action step"));
-    if steps.next() == Some(STEP) && steps.next().is_none() {
+    let dense: String = model.split_whitespace().collect();
+    if model.lines().any(|line| line == STEP) && dense.matches("actionstep").count() == 1 {
         Ok(())
     } else {
         Err("the model's step chooses among other actions than the replay drives")
@@ -752,5 +754,19 @@ fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
             assert!(text.contains(STEP), "premise: the committed line stays");
             assert_eq!(step_line(&text), refused, "{kept}");
         }
+        let verdicts = ["  ", "\t", "\n  "].map(|between| {
+            let parted = grown.replacen("action step", &format!("action{between}step"), 1);
+            assert_ne!(parted, grown, "premise: the grown step names both words");
+            let text = model.replacen(STEP, &format!("/*\n{STEP}\n*/\n{parted}"), 1);
+            assert!(
+                text.lines().any(|line| line == STEP),
+                "premise: the committed line stays whole"
+            );
+            step_line(&text)
+        });
+        assert_eq!(
+            verdicts, [refused; 3],
+            "the grown step parted by two spaces, by a tab, by a line's end"
+        );
     }
 }
