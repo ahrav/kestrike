@@ -173,7 +173,7 @@ pub struct Terminal {
     pub status: Option<Status>,
     /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, a stop, an admission refusal, or the engine itself decided the operation, by its own wait, a session's end, a route that stopped admitting the session or its refusal of an object above the get's caps, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
-    /// The object of a `Complete` get; `None` under every other outcome.
+    /// The object of a `Complete` get; `None` under every other outcome in a terminal the driver or the completion table writes.
     pub object: Option<Object>,
     /// The operation's buffer. Only [`bytes`](Self::bytes) of it means anything: a put's bytes or an earlier request's bytes may stand in the rest, and a get that named no object left zeros where it had copied fragments.
     buffer: Box<[u8]>,

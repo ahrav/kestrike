@@ -674,7 +674,7 @@ fn a_freed_entry_serves_last_and_a_refused_submit_keeps_the_order() {
     );
 }
 
-/// A terminal that is not `Complete` shows no byte, whatever object it names. On a buffer an earlier loan filled, a `Missing` terminal with an object whose lengths fit the buffer reads empty, and a `Complete` one with the same object reads those bytes.
+/// A terminal that is not `Complete` shows no byte, whatever object it names. The case builds terminals that neither the driver nor the table writes: on a buffer an earlier loan filled, one of each outcome but `Complete` with an object whose lengths fit the buffer, and each reads empty. A `Complete` one with the same object reads the bytes its own turn wrote into the buffer, as a get's fragments would, and none of the earlier loan's.
 #[test]
 fn a_terminal_that_is_not_complete_shows_no_byte_of_its_buffer() {
     let mut table = Table::new(1, LIMITS);
@@ -686,16 +686,48 @@ fn a_terminal_that_is_not_complete_shows_no_byte_of_its_buffer() {
         body_len: 12,
         allocation: None,
     };
-    for (outcome, shown) in [(Outcome::Missing, 0), (Outcome::Complete, 16)] {
+
+    let others = [
+        Outcome::Missing,
+        Outcome::Published,
+        Outcome::Acknowledged,
+        Outcome::NotStarted,
+        Outcome::Failed,
+        Outcome::Pressure,
+        Outcome::Unknown,
+        Outcome::OwnerUnavailable,
+        Outcome::Expired,
+        Outcome::Cancelled,
+        Outcome::Stopped,
+    ];
+    for outcome in others {
         let ticket = get(&mut table, 1, 2, 100).unwrap();
         let (started, mut terminal) = start(&mut table, 3, outcome);
         terminal.object = Some(object);
         assert_eq!(table.publish(started, terminal, 4), Ok(true));
         let read = done(table.take(ticket, 5));
-        assert_eq!(read.terminal().bytes(), &[0xAB; 16][..shown], "{outcome:?}");
+        assert!(
+            read.terminal().bytes().is_empty(),
+            "{outcome:?}: the earlier loan's bytes stand in the buffer and none shows"
+        );
         table.release(read);
         assert!(table.retired(started));
     }
+
+    let complete = get(&mut table, 2, 6, 100).unwrap();
+    let (started, mut submit) = begin(&mut table, 7);
+    submit.buffer.fill(0xCD);
+    let mut terminal = Terminal::of(submit, Outcome::Complete, 7);
+    terminal.object = Some(object);
+    assert_eq!(table.publish(started, terminal, 8), Ok(true));
+    let read = done(table.take(complete, 9));
+    assert_eq!(
+        read.terminal().bytes(),
+        [0xCD; 16],
+        "the bytes its own turn wrote"
+    );
+    table.release(read);
+    assert!(table.retired(started));
 }
 
 /// Refusals and `unlend` preserve generation `u64::MAX` for the next accepted request. The entry retires after serving that request.
