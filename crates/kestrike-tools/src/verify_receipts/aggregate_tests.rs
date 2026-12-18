@@ -1051,8 +1051,11 @@ fn plant_shard_runs(lanes: &Path, shards: &str, cases: [&str; 2]) {
 /// the two shard runs lists in its `cases.txt` and returns the receipt of both lists, which is
 /// the saved receipt only where the runs list the cases the join saved, and answers each time
 /// that the saved report is the derived one. Where it cannot read the list of one of the two
-/// runs it derives no receipt and returns a crash. `credit` refuses nothing. `derived` counts
-/// the calls of `derive`, and `completed` those of them that returned a receipt.
+/// runs it derives no receipt and returns a crash. The crash is this stand-in's choice: for a
+/// `shards/` that holds one of the two runs the Quint judge ends at exit 0 and derives a
+/// receipt of no execution whose completion is `exhausted`. `credit` refuses nothing.
+/// `derived` counts the calls of `derive`, and `completed` those of them that returned a
+/// receipt.
 struct ShardJudges {
     derived: Cell<usize>,
     completed: Cell<usize>,
@@ -1161,10 +1164,11 @@ impl Children for InProcess<'_> {
 /// credit claim a pass in every state, and the stand-in judges agree with the saved report and
 /// refuse no credit, so the four states turn on the shard runs. Without `shards/` the lane is
 /// incomplete under `saved-join-only` and no judge derives a receipt. With one shard run alone
-/// the judge derives no receipt, and with shard runs that derive another receipt than the
-/// saved one the two receipts differ: the lane is incomplete under `unbound-input` in both.
-/// With the shard runs the join judged, the derived receipt is the saved one and the lane is
-/// complete.
+/// the stand-in judge derives no receipt and returns a crash, its own choice where the Quint
+/// judge derives an exhausted receipt, and with shard runs that derive another receipt than
+/// the saved one the two receipts differ: the lane is incomplete under `unbound-input` in
+/// both. With the shard runs the join judged, the derived receipt is the saved one and the
+/// lane is complete.
 #[test]
 fn the_quint_lane_is_credited_only_where_the_shard_runs_its_artifact_carries_derive_the_saved_receipt()
  {
