@@ -892,7 +892,7 @@ pub(super) fn admitted_held(
     admitted_held_by(base, owner, probe, identified)
 }
 
-/// Admission uses `read` once under the owner lock to verify the run's identity line. A read error selects `Elsewhere` even when the record contains that line.
+/// Admission uses `read` once under the owner lock to verify the run's identity line. For an admission that left the identity unsynced, a read error selects `Elsewhere` even when the record contains that line; for one that left nothing unsynced, a read error refuses the run.
 pub(super) fn admitted_held_by(
     base: &Base,
     owner: u32,
