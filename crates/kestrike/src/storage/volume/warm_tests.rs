@@ -196,11 +196,11 @@ fn written_bodies(
 }
 
 /// The media, captured entries and units of [`written`] for its two objects, with the fill of key 1 begun at
-/// `version` where every fill of [`written`] begins at version 0: each object is reserved, filled and published by
-/// the steps [`publish`] runs for a fill begun at version 0.
+/// `version` where every fill of [`written`] begins at version 0.
 fn written_with_key_one_at(version: u64) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
-    use super::super::super::publication_tests::{DEADLINE, admit};
+    use super::super::super::publication_tests::DEADLINE;
     use super::super::super::publish_tests::{TRIES, budget};
+    use super::super::super::writable_tests::reserve_at;
     let store = media(MEDIA);
     let storage = narrow();
     let buffers = arena_with(4, 9);
@@ -208,16 +208,7 @@ fn written_with_key_one_at(version: u64) -> (Media, Vec<CaptureEntry>, (u64, u64
     for (n, version) in [(1, version), (2, 0)] {
         let (key, body) = (key(n), [n; 40]);
         let version = super::super::super::CacheVersion(version);
-        let attempt = storage.begin_fill(&key, version, TRIES, &mut budget());
-        let admitted = admit(&storage, 4, body.len());
-        let reserved = (attempt.unwrap()).reserve_storage(
-            admitted,
-            Some(4),
-            Some(body.len()),
-            TRIES,
-            &mut budget(),
-        );
-        let mut fill = reserved.unwrap();
+        let mut fill = reserve_at(&storage, &key, version, 4, body.len()).unwrap();
         dev.fill(&mut fill, &payload(&key, &body));
         let published = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget());
         drop(published.unwrap());
