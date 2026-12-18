@@ -5,7 +5,7 @@ use super::super::checkpoint::{
     Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, publish,
 };
 use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
-use super::super::device::{BlockWrite, DeviceStatus, Operation, QuiesceProgress};
+use super::super::device::{BlockWrite, Operation, QuiesceProgress};
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::recovery::checkpoint::UNIT_LEN;
