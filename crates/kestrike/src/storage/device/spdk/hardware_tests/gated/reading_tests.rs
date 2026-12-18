@@ -4746,11 +4746,15 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
     };
     // Each row's reading stands behind an earlier reading of the directory and waits a held admission out.
     // A reading returns no refusal but the last row's, whose thread stands inside its read at the end of
-    // the start's wait and still holds its admission to the node: no row returns the directory's denial.
+    // the start's wait and still holds its admission to the node: no row returns the directory's denial,
+    // behind which no report is written and the report that stands is the row's before.
     for (what, fault, serial, why) in rows {
         let refused = read_free(&prebind(&host, &bytes, fault), &host, &state, serial);
-        let at_end = refused.is_some_and(|why| why.contains("still holds its admission"));
-        assert_eq!(at_end, fault == Fault::Held, "{what}");
+        let own = |why: &String| why.contains("still holds its admission") && !contended(why);
+        match fault {
+            Fault::Held => assert!(refused.as_ref().is_some_and(own), "{what}: {refused:?}"),
+            _ => assert_eq!(refused, None, "{what}"),
+        }
         let report = standing(&state).unwrap().expect("the start's report");
         let read = (report.road, report.settled, report.observed.read);
         assert_eq!(read, (Road::Kernel, 1, 0), "{what}");
@@ -5552,7 +5556,8 @@ fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record()
         // Each bind step takes the state directory's admission, and the case makes three over one
         // directory: a step straight behind another waits a held admission out, so the third makes its
         // reading and is not denied by the admission in its place.
-        unbound_free(&*owner, &manifest(&scratch));
+        let unbound = unbound_free(&*owner, &manifest(&scratch));
+        assert!(!contended(&unbound.why), "{}", unbound.why);
     };
     cycle.started(1);
     bind(&cycle);
