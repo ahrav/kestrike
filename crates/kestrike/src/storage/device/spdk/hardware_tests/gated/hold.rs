@@ -1136,7 +1136,10 @@ impl<D: Disk> HoldAt<D> {
     /// the inner driver into the write's own buffer, digests what stood there and puts the write's bytes
     /// back. A kept write's hold then stands: its line, the trip record and the park ([`HoldAt::tripped`]).
     /// A landed write is noted with the trip record its completion leaves, and passes on behind its line.
-    /// A read the driver refuses or fails ends the arming behind its line, and the write passes on. The
+    /// The arming ends behind its `unheld` line, and the write passes on, where the tenure's layout is
+    /// not the one the hold was armed by, where an earlier write over the range is still with a driver,
+    /// where the driver refuses the read or the device fails it, and where the trip record's line would
+    /// pass the bytes its readers take. The
     /// record is latched while the read is outstanding: a pick that unwinds there leaves a record that
     /// passes no later command on, with no line of a hold, and the read's token with the wrapper, which
     /// takes that read's completion as its own at a later pick ([`HoldAt::handed`]).
@@ -1369,7 +1372,9 @@ impl<D: Disk> HoldAt<D> {
     /// moves only behind its synced line; one whose line did not sync stays in the queue. Each completion stays
     /// there until the sink has taken it, so a line that unwinds loses none. The completion of a landed
     /// write that states a whole transfer is withheld: the hold stands there ([`HoldAt::tripped`]), and the
-    /// latched record hands on nothing behind it.
+    /// latched record hands on nothing behind it. The completion of a read at the hold that an unwind left
+    /// with the driver is the wrapper's own: it leaves the queue, the held write's bytes go back into its
+    /// buffer ([`HoldAt::restored`]), and nothing is handed on for it.
     fn handed(&mut self, sink: &mut CompletionSink<'_>) {
         let mut at = 0;
         while sink.remaining() > 0 && at < self.picked.len() {
