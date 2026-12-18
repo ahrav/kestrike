@@ -1960,6 +1960,45 @@ fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_de
 }
 
 #[test]
+fn an_inspection_of_an_attached_address_refuses_behind_its_free_device_lock_with_no_native_call() {
+    use crate::storage::Provenance;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1e.6";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, crate::bind::VFIO);
+    let locks = host.under_root(Path::new(DEVICE_LOCKS));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let provenance = Provenance {
+        instance: mappings.instance.as_str(),
+        boot: mappings.boot.as_str(),
+    };
+    let nvme = mappings.nvme.as_ref().unwrap();
+    assert!(attached().insert(bdf.to_owned()));
+    SCRIPT.take();
+    let refused = SpdkDisk::<Scripted>::inspect(
+        &host,
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        provenance,
+        nvme,
+        limits,
+    );
+    let order = calls();
+    let kept = attached().remove(bdf);
+    assert_eq!(
+        (refused.err(), order, kept),
+        (Some(SpdkAttachError::AlreadyAttached), vec![], true)
+    );
+    drop(DeviceLock::acquire(&locks, bdf).expect("the refused connect released the device lock"));
+}
+
+#[test]
 fn attach_restart_refuses_an_attached_address_and_a_record_of_another_volume_before_connecting() {
     use crate::failover::record::{Binding, LocalRecord};
     let setup = crate::bind::authority_tests::Setup::new();
