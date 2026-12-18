@@ -93,6 +93,7 @@ enum Planted {
     Table,
     Capture,
     Delayed,
+    Kept,
     DurableBlock,
     Payload,
     Pages,
@@ -179,7 +180,8 @@ fn damage(left: &Left) {
             | Planted::Probe(_)
             | Planted::Write
             | Planted::Table
-            | Planted::Capture,
+            | Planted::Capture
+            | Planted::Kept,
         )
         | None => {}
     }
@@ -807,10 +809,6 @@ fn read_keys(mut stage: Stage<'_>) -> Opened {
     }
 }
 
-fn restart(store: &Shared, media: &Media) -> Opened {
-    restart_over(store, media, false, &Start::Owner)
-}
-
 fn restart_over(store: &Shared, media: &Media, wide: bool, acquire: &Start) -> Opened {
     let registry = registry_of(acquire);
     let volume = (store.clone(), media.clone());
@@ -862,12 +860,6 @@ fn path_mark(warm: bool, named: bool) -> Option<String> {
             path_of(warm),
             path_of(named)
         )
-    })
-}
-
-fn kept_mark(named: bool) -> Option<String> {
-    named.then(|| {
-        "KEPT: the restart behind the drop read a record that names a checkpoint".to_owned()
     })
 }
 
@@ -968,32 +960,135 @@ fn returned(store: &Shared, media: &Media) -> (Opened, Vec<String>) {
     (first, marks)
 }
 
-fn fallen(store: &Shared, media: &Media) -> String {
-    let registry = crate::host::recover_tests::own_holds();
-    let ran = crate::sim::unwind::caught(|| {
-        let world = (store, &registry, media);
-        crate::host::fallback::tests::incarnation(world, |brought, _, _| match brought {
-            Ok(_) => "Live".to_owned(),
-            Err(unbrought) => {
-                let reason = match &unbrought.custody {
-                    Custody::Owner(owner) => owner.open_reason().to_string(),
-                    Custody::Driver { .. } | Custody::Volume { .. } => "no owner".to_owned(),
-                };
-                let fallen = fall_back(
-                    &HostGate::qualified(),
-                    unbrought,
-                    &mut crate::storage::store_tests::client(store),
-                    &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
-                );
-                let answer = match fallen {
-                    Fallback::Dropped(_) => "Dropped".to_owned(),
-                    other => format!("{other:?}"),
-                };
-                format!("{answer} after {reason}")
-            }
-        })
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Fell {
+    refusal: String,
+    attempt: usize,
+    answer: Fallback,
+}
+
+impl std::fmt::Display for Fell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.answer {
+            Fallback::Dropped(_) => write!(f, "Dropped after {}", self.refusal),
+            other => write!(f, "{other:?} after {}", self.refusal),
+        }
+    }
+}
+
+fn keeping<R>(keeps: bool, fall: impl FnOnce() -> R) -> R {
+    use crate::failover::flip::plant::{BREAK, Break};
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            BREAK.with(|plant| plant.set(None));
+        }
+    }
+    let _cleared = keeps.then(|| {
+        BREAK.with(|plant| plant.set(Some(Break::KeepsCheckpoint)));
+        Cleared
     });
-    ran.unwrap_or_else(|panic| format!("panicked at {panic}"))
+    fall()
+}
+
+fn restart_falling(
+    store: &Shared,
+    media: &Media,
+    (wide, acquire): (bool, &Start),
+    attempt: usize,
+) -> (Opened, Option<Fell>) {
+    use crate::host::serve::loop_tests::REFUSED;
+    struct Unobserved;
+    impl Drop for Unobserved {
+        fn drop(&mut self) {
+            REFUSED.with(|observer| observer.replace(None));
+        }
+    }
+    let _unobserved = Unobserved;
+    let fell = Rc::new(RefCell::new(None::<Fell>));
+    let (slot, falling) = (Rc::clone(&fell), store.clone());
+    let keeps = attempt == 1 && PLANTED.get() == Some(Planted::Kept);
+    REFUSED.with(|observer| {
+        observer.replace(Some(Box::new(move |unbrought| {
+            let refusal = match &unbrought.custody {
+                Custody::Owner(owner) => owner.open_reason().to_string(),
+                Custody::Driver { .. } | Custody::Volume { .. } => "no owner".to_owned(),
+            };
+            let mut client = crate::storage::store_tests::client(&falling);
+            let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+            let fall =
+                move || fall_back(&HostGate::qualified(), unbrought, &mut client, &mut status);
+            let answer = keeping(keeps, fall);
+            slot.replace(Some(Fell {
+                refusal,
+                attempt,
+                answer,
+            }));
+        })));
+    });
+    let opened = restart_over(store, media, wide, acquire);
+    (opened, fell.take())
+}
+
+struct Reopened {
+    opened: Opened,
+    refused: bool,
+    dropped: bool,
+    text: String,
+    marks: Vec<String>,
+}
+
+fn reopened(store: &Shared, media: &Media, over: (bool, &Start)) -> Reopened {
+    let (first, fell) = restart_falling(store, media, over, 1);
+    let Opened::Short { exit, outcome } = &first else {
+        return Reopened {
+            opened: first,
+            refused: false,
+            dropped: false,
+            text: String::new(),
+            marks: Vec::new(),
+        };
+    };
+    let dropped = matches!(&fell, Some(fell) if matches!(fell.answer, Fallback::Dropped(_)));
+    let answer = fell.map_or("none".to_owned(), |fell| fell.to_string());
+    let text = format!(" -> Short {exit} {outcome}; fallback {answer};");
+    if !dropped {
+        let mark = format!("FELL: the fallback of the refused restart answered {answer}");
+        return Reopened {
+            opened: first,
+            refused: true,
+            dropped: false,
+            text,
+            marks: vec![mark],
+        };
+    }
+    let mut marks = Vec::new();
+    if stored_record(store).checkpoint.is_some() {
+        marks.push(
+            "KEPT: the store's record names a checkpoint behind the fallback's drop".to_owned(),
+        );
+    }
+    let (next, _) = restart_falling(store, media, over, 2);
+    if matches!(next, Opened::Short { .. }) {
+        marks.push("HELD: the restart behind the drop ended short of Live".to_owned());
+    }
+    Reopened {
+        opened: next,
+        refused: true,
+        dropped: true,
+        text,
+        marks,
+    }
+}
+
+fn dropped_volume() -> Result<(Shared, Media), String> {
+    let (store, media, _) = crate::host::serve::tests::warm_volume_with(true);
+    match restart_falling(&store, &media, (false, &Start::Owner), 1) {
+        (Opened::Short { .. }, Some(fell)) if matches!(fell.answer, Fallback::Dropped(_)) => {
+            Ok((store, media))
+        }
+        (refused, fell) => Err(format!("the damaged volume: {refused:?}, then {fell:?}")),
+    }
 }
 
 fn prefix_and_marks(
@@ -1149,15 +1244,7 @@ fn sweep(
     let (base, held, acquire) = match sealed {
         false => {
             let (mut base, mut held) = match over {
-                Base::Dropped => {
-                    let (store, media, _) = crate::host::serve::tests::warm_volume_with(true);
-                    let refused = restart(&store, &media);
-                    let answer = fallen(&store, &media);
-                    if !matches!(refused, Opened::Short { .. }) || !answer.starts_with("Dropped") {
-                        return Err(format!("the damaged volume: {refused:?}, then {answer}"));
-                    }
-                    ((store, media), Held::new())
-                }
+                Base::Dropped => (dropped_volume()?, Held::new()),
                 Base::Warm | Base::Sealed => (warm_volume_certified(0), warm_objects()),
             };
             for at in 0..prior {
@@ -1289,11 +1376,20 @@ fn sweep(
                 (true, _) => returned(&left.store, &left.media),
                 (false, true) => (taken_over(&left.store, &left.media), Vec::new()),
                 (false, false) => {
-                    let opened = restart_over(&left.store, &left.media, shape.wide(), &again);
-                    (opened, Vec::new())
+                    let again = reopened(&left.store, &left.media, (shape.wide(), &again));
+                    line.push_str(&again.text);
+                    dropped = again.dropped;
+                    if again.refused {
+                        marks.push("OPENS: the restart ended short of Live".to_owned());
+                    }
+                    (again.opened, again.marks)
                 }
             };
             match opened {
+                Opened::Live { reason, served, .. } if dropped => {
+                    let shown = served.values().filter(|got| **got != Got::Missing).count();
+                    line.push_str(&format!(" next Live {reason} serving {shown}"));
+                }
                 Opened::Live {
                     reason,
                     warm,
@@ -1305,24 +1401,13 @@ fn sweep(
                     line.push_str(&format!(
                         " -> Live {reason} installed {installed} prefix {prefix:?}"
                     ));
-                    marks = judged;
+                    marks.extend(judged);
                     marks.extend(path_mark(warm, named));
                     served_prefix = prefix;
                 }
                 Opened::Short { exit, outcome } => {
-                    let answer = fallen(&left.store, &left.media);
-                    line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer}"));
-                    marks.push("OPENS: the restart ended short of Live".to_owned());
-                    dropped = answer.starts_with("Dropped");
-                    match restart_over(&left.store, &left.media, shape.wide(), &again) {
-                        Opened::Live { reason, served, .. } => {
-                            let shown = served.values().filter(|got| **got != Got::Missing).count();
-                            line.push_str(&format!("; next Live {reason} serving {shown}"));
-                        }
-                        other => {
-                            line.push_str(&format!("; next {other:?}"));
-                            marks.push("HELD: the next restart ended short of Live".to_owned());
-                        }
+                    if dropped {
+                        line.push_str(&format!(" next Short {exit} {outcome}"));
                     }
                 }
                 Opened::Panicked(panic) => {
@@ -1542,50 +1627,45 @@ fn sweep_open(
                 record.checkpoint.map(|named| (named.capture, named.slot)),
                 { record.attempts },
             );
-            let mut marks = Vec::new();
-            let (mut tries, mut dropped) = (0, false);
-            loop {
-                tries += 1;
-                match restart(&left.store, &left.media) {
-                    Opened::Live {
-                        reason,
-                        warm,
-                        named,
-                        installed,
-                        served,
-                    } => {
-                        let shown: Held = (served.iter())
-                            .filter_map(|(n, got)| match got {
-                                Got::Bytes(bytes) => Some((*n, bytes.clone())),
-                                Got::Missing | Got::Other(_) => None,
-                            })
-                            .collect();
-                        let odd = served.values().any(|got| matches!(got, Got::Other(_)));
-                        line.push_str(&format!(
-                            " -> Live {reason} installed {installed} serving {}",
-                            shown.len()
-                        ));
-                        if odd || shown != *expected {
-                            marks.push(format!("SERVED: the restart serves {:?}", shown.keys()));
-                        }
-                        marks.extend(path_mark(warm, named));
-                        break;
+            let again = reopened(&left.store, &left.media, (false, &Start::Owner));
+            line.push_str(&again.text);
+            let dropped = again.dropped;
+            let mut marks = again.marks;
+            if again.refused {
+                marks.push("OPENS: a restart ended short of Live".to_owned());
+            }
+            match again.opened {
+                Opened::Live {
+                    reason,
+                    warm,
+                    named,
+                    installed,
+                    served,
+                } => {
+                    let shown: Held = (served.iter())
+                        .filter_map(|(n, got)| match got {
+                            Got::Bytes(bytes) => Some((*n, bytes.clone())),
+                            Got::Missing | Got::Other(_) => None,
+                        })
+                        .collect();
+                    let odd = served.values().any(|got| matches!(got, Got::Other(_)));
+                    line.push_str(&format!(
+                        " -> Live {reason} installed {installed} serving {}",
+                        shown.len()
+                    ));
+                    if odd || shown != *expected {
+                        marks.push(format!("SERVED: the restart serves {:?}", shown.keys()));
                     }
-                    Opened::Short { exit, outcome } => {
-                        let answer = fallen(&left.store, &left.media);
-                        line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer};"));
-                        marks.push("OPENS: a restart ended short of Live".to_owned());
-                        dropped = answer.starts_with("Dropped");
-                        if tries == 3 {
-                            marks.push("HELD: three restarts ended short of Live".to_owned());
-                            break;
-                        }
+                    marks.extend(path_mark(warm, named));
+                }
+                Opened::Short { exit, outcome } => {
+                    if dropped {
+                        line.push_str(&format!(" next Short {exit} {outcome}"));
                     }
-                    Opened::Panicked(panic) => {
-                        line.push_str(&format!(" -> panicked at {panic}"));
-                        marks.push("PANIC: the restart panicked".to_owned());
-                        break;
-                    }
+                }
+                Opened::Panicked(panic) => {
+                    line.push_str(&format!(" -> panicked at {panic}"));
+                    marks.push("PANIC: the restart panicked".to_owned());
                 }
             }
             if !marks.is_empty() {
@@ -1696,21 +1776,26 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
         let (waiting, ledger) = (regions(&left.waiting), left.acked.len());
         let waits = left.waiting.clone();
         let mut served_prefix = None;
-        let mut marks = Vec::new();
-        let mut dropped = false;
-        match restart_over(&probe.0, &probe.1, shape.wide(), &Start::Owner) {
+        let again = reopened(&probe.0, &probe.1, (shape.wide(), &Start::Owner));
+        line.push_str(&again.text);
+        let dropped = again.dropped;
+        let mut marks = again.marks;
+        if again.refused {
+            marks.push("OPENS: the restart ended short of Live".to_owned());
+        }
+        match again.opened {
             Opened::Live {
                 reason,
                 warm,
                 named,
                 installed,
                 served,
-            } => {
+            } if !again.refused => {
                 let (prefix, judged) = prefix_and_marks(&left, &held, &served);
                 line.push_str(&format!(
                     " -> Live {reason} installed {installed} prefix {prefix:?}"
                 ));
-                marks = judged;
+                marks.extend(judged);
                 marks.extend(path_mark(warm, named));
                 served_prefix = prefix;
                 held = (served.into_iter())
@@ -1721,13 +1806,9 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
                     .collect();
                 base = (left.store, left.media);
             }
-            Opened::Short { exit, outcome } => {
-                let answer = fallen(&left.store, &left.media);
-                line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer}"));
-                marks.push("OPENS: the restart ended short of Live".to_owned());
-                dropped = answer.starts_with("Dropped");
+            Opened::Live { .. } | Opened::Short { .. } => {
                 held = Held::new();
-                base = (left.store, left.media);
+                base = probe;
             }
             Opened::Panicked(panic) => {
                 line.push_str(&format!(" -> panicked at {panic}"));
@@ -1811,58 +1892,48 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                     .checkpoint
                     .map(|named| (named.capture, named.slot)),
             );
-            let (mut marks, mut served_prefix, mut tries) = (Vec::new(), None, 0);
-            let mut dropped = false;
-            loop {
-                tries += 1;
-                match restart(&store, &media) {
-                    Opened::Live {
-                        reason,
-                        warm,
-                        named,
-                        installed,
-                        served,
-                    } => {
-                        let (prefix, judged) = prefix_and_marks(newer, &held, &served);
-                        line.push_str(&format!(
-                            " -> Live {reason} installed {installed} prefix {prefix:?}"
-                        ));
-                        marks.extend(path_mark(warm, named));
-                        if tries > 1 {
-                            marks.extend(kept_mark(named));
-                        }
-                        if tries == 1 {
-                            marks.extend(
-                                judged
-                                    .into_iter()
-                                    .filter(|mark| !mark.starts_with("DURABLE")),
-                            );
-                            if prefix.is_some_and(|prefix| prefix < newer.certified) {
-                                marks.push(format!(
-                                    "STALE: the restart serves prefix {prefix:?} below the certified prefix {}",
-                                    newer.certified
-                                ));
-                            }
-                        } else {
-                            marks.extend(cold_mark(&served));
-                        }
-                        served_prefix = prefix;
-                        break;
-                    }
-                    Opened::Short { exit, outcome } => {
-                        let answer = fallen(&store, &media);
-                        line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer};"));
-                        dropped = answer.starts_with("Dropped");
-                        if tries == 3 {
-                            marks.push("HELD: three restarts ended short of Live".to_owned());
-                            break;
+            let again = reopened(&store, &media, (false, &Start::Owner));
+            line.push_str(&again.text);
+            let dropped = again.dropped;
+            let (mut marks, mut served_prefix) = (again.marks, None);
+            match again.opened {
+                Opened::Live {
+                    reason,
+                    warm,
+                    named,
+                    installed,
+                    served,
+                } => {
+                    let (prefix, judged) = prefix_and_marks(newer, &held, &served);
+                    line.push_str(&format!(
+                        " -> Live {reason} installed {installed} prefix {prefix:?}"
+                    ));
+                    marks.extend(path_mark(warm, named));
+                    if dropped {
+                        marks.extend(cold_mark(&served));
+                    } else {
+                        marks.extend(
+                            judged
+                                .into_iter()
+                                .filter(|mark| !mark.starts_with("DURABLE")),
+                        );
+                        if prefix.is_some_and(|prefix| prefix < newer.certified) {
+                            marks.push(format!(
+                                "STALE: the restart serves prefix {prefix:?} below the certified prefix {}",
+                                newer.certified
+                            ));
                         }
                     }
-                    Opened::Panicked(panic) => {
-                        line.push_str(&format!(" -> panicked at {panic}"));
-                        marks.push("PANIC: the restart panicked".to_owned());
-                        break;
+                    served_prefix = prefix;
+                }
+                Opened::Short { exit, outcome } => {
+                    if dropped {
+                        line.push_str(&format!(" next Short {exit} {outcome}"));
                     }
+                }
+                Opened::Panicked(panic) => {
+                    line.push_str(&format!(" -> panicked at {panic}"));
+                    marks.push("PANIC: the restart panicked".to_owned());
                 }
             }
             if !marks.is_empty() {
@@ -1953,70 +2024,60 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                     .checkpoint
                     .map(|named| (named.capture, named.slot)),
             );
-            let (mut marks, mut served_prefix, mut tries) = (Vec::new(), None, 0);
-            let mut dropped = false;
-            loop {
-                tries += 1;
-                match restart(&store, &media) {
-                    Opened::Live {
-                        reason,
-                        warm,
-                        named,
-                        installed,
-                        served,
-                    } => {
-                        let (prefix, judged) = prefix_and_marks(&newer, &held, &served);
-                        line.push_str(&format!(
-                            " -> Live {reason} installed {installed} prefix {prefix:?}"
+            let again = reopened(&store, &media, (false, &Start::Owner));
+            line.push_str(&again.text);
+            let dropped = again.dropped;
+            let (mut marks, mut served_prefix) = (again.marks, None);
+            match again.opened {
+                Opened::Live {
+                    reason,
+                    warm,
+                    named,
+                    installed,
+                    served,
+                } => {
+                    let (prefix, judged) = prefix_and_marks(&newer, &held, &served);
+                    line.push_str(&format!(
+                        " -> Live {reason} installed {installed} prefix {prefix:?}"
+                    ));
+                    marks.extend(path_mark(warm, named));
+                    let shown: Held = (served.iter())
+                        .filter_map(|(n, got)| match got {
+                            Got::Bytes(bytes) => Some((*n, bytes.clone())),
+                            Got::Missing | Got::Other(_) => None,
+                        })
+                        .collect();
+                    if dropped {
+                        marks.extend(cold_mark(&served));
+                    } else if prefix.is_none() && history.contains(&shown) {
+                        let at = history.iter().position(|state| *state == shown);
+                        marks.push(format!(
+                            "OLDER: the restart serves state {at:?} of {} earlier states",
+                            history.len()
                         ));
-                        marks.extend(path_mark(warm, named));
-                        if tries > 1 {
-                            marks.extend(kept_mark(named));
-                        }
-                        let shown: Held = (served.iter())
-                            .filter_map(|(n, got)| match got {
-                                Got::Bytes(bytes) => Some((*n, bytes.clone())),
-                                Got::Missing | Got::Other(_) => None,
-                            })
-                            .collect();
-                        if tries > 1 {
-                            marks.extend(cold_mark(&served));
-                        } else if prefix.is_none() && history.contains(&shown) {
-                            let at = history.iter().position(|state| *state == shown);
+                    } else {
+                        marks.extend(
+                            judged
+                                .into_iter()
+                                .filter(|mark| !mark.starts_with("DURABLE")),
+                        );
+                        if prefix.is_some_and(|prefix| prefix < newer.certified) {
                             marks.push(format!(
-                                "OLDER: the restart serves state {at:?} of {} earlier states",
-                                history.len()
+                                "STALE: prefix {prefix:?} below certified {}",
+                                newer.certified
                             ));
-                        } else {
-                            marks.extend(
-                                judged
-                                    .into_iter()
-                                    .filter(|mark| !mark.starts_with("DURABLE")),
-                            );
-                            if prefix.is_some_and(|prefix| prefix < newer.certified) {
-                                marks.push(format!(
-                                    "STALE: prefix {prefix:?} below certified {}",
-                                    newer.certified
-                                ));
-                            }
-                        }
-                        served_prefix = prefix;
-                        break;
-                    }
-                    Opened::Short { exit, outcome } => {
-                        let answer = fallen(&store, &media);
-                        line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer};"));
-                        dropped = answer.starts_with("Dropped");
-                        if tries == 3 {
-                            marks.push("HELD: three restarts ended short of Live".to_owned());
-                            break;
                         }
                     }
-                    Opened::Panicked(panic) => {
-                        line.push_str(&format!(" -> panicked at {panic}"));
-                        marks.push("PANIC: the restart panicked".to_owned());
-                        break;
+                    served_prefix = prefix;
+                }
+                Opened::Short { exit, outcome } => {
+                    if dropped {
+                        line.push_str(&format!(" next Short {exit} {outcome}"));
                     }
+                }
+                Opened::Panicked(panic) => {
+                    line.push_str(&format!(" -> panicked at {panic}"));
+                    marks.push("PANIC: the restart panicked".to_owned());
                 }
             }
             if !marks.is_empty() {
@@ -2161,16 +2222,13 @@ fn a_cut_at_every_round_under_store_faults_restarts_on_a_durable_prefix_of_the_l
 
 #[test]
 fn a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_that_opens() {
-    use crate::host::serve::tests::{inline, warm_volume_with};
+    use crate::host::serve::tests::inline;
     inline(|| {
         let base = warm_volume_certified(0);
         let warm = swept_open("warm", &base, &warm_objects());
         unmarked("warm restart", &warm);
         assert_eq!(quiet(&base, &warm), Ok(()), "{:#?}", warm.lines);
-        let (store, media, _) = warm_volume_with(true);
-        assert!(matches!(restart(&store, &media), Opened::Short { .. }));
-        assert!(fallen(&store, &media).starts_with("Dropped"));
-        let base = (store, media);
+        let base = dropped_volume().unwrap_or_else(|failure| panic!("{failure}"));
         assert_eq!(writes_to_live(&base), Ok(2), "the two roots");
         let cold = swept_open("cold", &base, &Held::new());
         unmarked("cold open", &cold);
@@ -2503,7 +2561,7 @@ fn control_a_reservation_table_changed_with_no_command_is_marked_as_the_table_s_
 
 #[test]
 fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that_reads_it() {
-    use crate::host::serve::tests::{inline, warm_volume_with};
+    use crate::host::serve::tests::inline;
     let ended = under(Planted::Probe(4), PLAIN);
     let failure = failure_of("warm", &ended);
     assert!(
@@ -2516,10 +2574,8 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
         }
     }
     inline(|| {
-        let (store, media, _) = warm_volume_with(true);
-        assert!(matches!(restart(&store, &media), Opened::Short { .. }));
-        assert!(fallen(&store, &media).starts_with("Dropped"));
-        let probe = || swept_open("cold", &(store, media), &Held::new());
+        let base = dropped_volume().unwrap_or_else(|failure| panic!("{failure}"));
+        let probe = || swept_open("cold", &base, &Held::new());
         let cold = planted(Planted::Probe(0), probe);
         let failure = failure_of("cold open", &cold);
         assert!(failure.contains("SERVED: the restart serves"), "{failure}");
@@ -2544,7 +2600,7 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
 
 #[test]
 fn control_a_capture_that_lost_a_waiting_write_s_submit_fails_each_sweep_that_reads_it() {
-    use crate::host::serve::tests::{inline, warm_volume_with};
+    use crate::host::serve::tests::inline;
     const LOST: &str = "the capture holds no submit of the waiting write";
     let warm = planted(Planted::Capture, || {
         inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
@@ -2554,10 +2610,8 @@ fn control_a_capture_that_lost_a_waiting_write_s_submit_fails_each_sweep_that_re
         .expect("a cut of the warm tenure finds a write waiting");
     assert!(failure.contains(LOST), "{failure}");
     inline(|| {
-        let (store, media, _) = warm_volume_with(true);
-        assert!(matches!(restart(&store, &media), Opened::Short { .. }));
-        assert!(fallen(&store, &media).starts_with("Dropped"));
-        let open = || sweep_open("cold", &(store, media), &Held::new(), 1);
+        let base = dropped_volume().unwrap_or_else(|failure| panic!("{failure}"));
+        let open = || sweep_open("cold", &base, &Held::new(), 1);
         let cold = planted(Planted::Capture, open);
         let failure = cold
             .err()
@@ -2617,6 +2671,29 @@ fn control_a_replay_that_drops_every_insert_fails_the_older_image_sweep() {
         failure.contains("PREFIX: the served set equals no prefix"),
         "{failure}"
     );
+}
+
+#[test]
+fn control_a_fallback_that_keeps_the_checkpoint_on_the_first_refusal_fails_each_stale_row_behind_it()
+ {
+    let kept = "KEPT: the store's record names a checkpoint behind the fallback's drop";
+    let older = planted(Planted::Kept, || older_image(1, 0));
+    let earlier = planted(Planted::Kept, || {
+        crate::host::serve::tests::inline(|| sweep_stale_tenures(1, 2))
+            .unwrap_or_else(|failure| panic!("{failure}"))
+    });
+    for (name, swept) in [
+        ("older image", &older),
+        ("earlier tenure's image", &earlier),
+    ] {
+        let failure = failure_of(name, swept);
+        assert!(failure.contains(kept), "{failure}");
+        let dropped: Vec<&Row> = swept.rows.iter().filter(|row| row.dropped).collect();
+        assert!(!dropped.is_empty(), "{name}");
+        for row in dropped {
+            assert!(row.marks.iter().any(|mark| mark == kept), "{row:?}");
+        }
+    }
 }
 
 #[test]

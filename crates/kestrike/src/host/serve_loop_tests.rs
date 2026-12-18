@@ -89,6 +89,13 @@ thread_local! {
     pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
 }
 
+pub(crate) type RefusedObserver =
+    Box<dyn for<'s, 'a, 'm> FnMut(&mut Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>)>;
+
+thread_local! {
+    pub(crate) static REFUSED: RefCell<Option<RefusedObserver>> = const { RefCell::new(None) };
+}
+
 /// How the record sink answers a write.
 #[derive(Clone, Copy)]
 enum Answer {
@@ -515,7 +522,12 @@ fn staged_reading_by<R>(
     });
     let owner = match owner {
         Ok(owner) => owner,
-        Err(unbrought) => {
+        Err(mut unbrought) => {
+            REFUSED.with(|observer| {
+                if let Some(observer) = observer.borrow_mut().as_mut() {
+                    observer(&mut unbrought);
+                }
+            });
             let Unbrought { exit, custody, .. } = *unbrought;
             let (_, outcome) = custody_reading(&custody);
             eprintln!("the bring-up ended {exit:?} with {outcome:?}");
