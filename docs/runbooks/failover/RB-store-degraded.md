@@ -353,7 +353,8 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   ([reading a store record](README.md#reading-a-store-record)): a write the client answered `log` may have
   committed, so the record decides which tenure stands. `kestrike-record 'shard#<shard>'` prints that tenure in
   its `generation:`, `owner:` and `attempts:` lines; record the item's `ver` and its decode. Where the record
-  cannot be read or decoded, record the raw item and its `ver`, read which tenure serves from the fresh reports'
+  cannot be read or decoded, record the lines its read printed, the `ver:` and `val:` lines among them where the
+  decoder refuses the value, read which tenure serves from the fresh reports'
   entries of the shard (`entries.serving` and `entries.tenure`), and mark the record's tenure not read.
 - **Expected invariant:** `entries.watermark` reads `log`, the first cause that withdrew the client, on the
   reports of the incarnation that raised the mark, and that client issues no store request. `log` sets no

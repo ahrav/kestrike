@@ -106,6 +106,7 @@ To find the record: take the shard number from the `status.json` row, then read 
 ([reading a store record](README.md#reading-a-store-record)); the census key is `standbys#<zone number>`. The
 volume ids come from the decoded shard record and receipt: `kestrike-record 'shard#<shard>'` prints the active
 volume in its `active:` line and the spare in its `spare:` line, and `kestrike-record 'replacement#<shard>'`
-prints a created volume in its `phase:` line (the same README section). Record each item with its `ver` and
-`val`, and its decode or the decoder's exit status and message. When the shard record itself does not decode, no other record of the store names the shard's volume ids. The loop leaves the record as
+prints a created volume in its `phase:` line (the same README section). Record each read with the lines it
+printed: its `ver:` line and the decode, or the `ver:` and `val:` lines with the decoder's exit status and message
+where the decoder refuses the value. When the shard record itself does not decode, no other record of the store names the shard's volume ids. The loop leaves the record as
 it is, and the record's repair command is `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_store}`.

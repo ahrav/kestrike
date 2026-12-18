@@ -90,7 +90,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   checkpoint later than the baseline's is the expected reading and no difference. Then read the volume record of
   each record's active volume (`volume#<volume id>`, strongly consistent, decoded by
   `kestrike-record 'volume#<volume id>'`, which prints one `event:` line for each attachment event with its kind
-  and host) and list its live attach entries by host: step 3 orders each batch by them. Then list the zone's volumes with their state, and their
+  and host) and list its live attach entries by host: a host's attach is live where that host's latest
+  `event:` line reads the kind `attach`, and a host whose latest `event:` line reads `detach`, `force`,
+  `ended` or `gone` has none. Step 3 orders each batch by them. Then list the zone's volumes with their state, and their
   status checks:
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
   and
@@ -373,8 +375,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   or for the shard's row. A shard record that names another owner than step 2's last repetition read, outside
   hosts started together as a cycle: the batch is not verified; start no further batch, keep the hold and judge
   the changed owner by step 3's precondition, which accepts a takeover or opens [RB-blocker](RB-blocker.md) for
-  the shard. A receipt item whose decode is blocked is not judged: stop there and escalate to
-  `{escalation_owner}` with the item's `ver`. An owner entry whose `entries.tenure.a` is below twice the record's
+  the shard. A receipt or a shard record of the batch that cannot be read or decoded is not judged: stop there
+  and escalate to `{escalation_owner}` with the lines its read printed. An owner entry whose `entries.tenure.a` is below twice the record's
   attempt counter comes from an earlier incarnation than the record's tenure: read a later report, and open
   [RB-blocker](RB-blocker.md) for the shard where it stays below. One above it is later than the record read: read
   the record again.

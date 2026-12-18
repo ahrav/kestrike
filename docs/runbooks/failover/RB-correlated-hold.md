@@ -479,7 +479,7 @@ replacement can follow, and `ReconcileError::Exhausted` asks an operator to diag
   the record: the row's `target` in `status.json` is the census slot's and reads `null` for a shard with no slot,
   which an exhausted shard can be. `kestrike-record 'shard#<shard>'` prints `g` in its `generation:` line, and
   only that read confirms `g`. The zone's gauge `zones.budgets.generation` lives only in the sealed status, whose
-  reader is blocked as well, and it is the highest generation over the shards the tick read, capped at
+  reader is blocked, and it is the highest generation over the shards the tick read, capped at
   `2^32 - 2` (`shard` and `finish` in `failover/report/status/build.rs`): it names no shard. Once its reader
   exists, a gauge below `2^32 - 2` on the row's tick refutes the row (the Deviation), and a gauge at `2^32 - 2`
   shows that some shard the tick read stands there, which is this shard only in a zone of one shard. Where the

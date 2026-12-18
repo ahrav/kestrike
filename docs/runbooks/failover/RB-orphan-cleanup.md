@@ -148,14 +148,17 @@
   keys from the table itself, to its last page:
 
   ```sh
-  aws dynamodb scan --profile {store_read_profile} --region {region} --table-name {store_table} \
+  AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true aws dynamodb scan \
+    --profile {store_read_profile} --region {region} --table-name {store_table} \
     --consistent-read --projection-expression '#k' --expression-attribute-names '{"#k":"pk"}' \
     --filter-expression 'begins_with(#k, :s) OR begins_with(#k, :r)' \
     --expression-attribute-values '{":s":{"S":"shard#"},":r":{"S":"replacement#"}}'
   ```
 
   The keys that begin `shard#` and `replacement#` are the list; read each record as above. Run the command as
-  written and add no option to it: the AWS CLI then follows the table to its last page. `--max-items` cuts the
+  written and add no option to it: the AWS CLI then follows the table to its last page, and the listing ignores
+  the endpoint URLs that the shell's environment and the profile's configuration set, as the record reads do,
+  so the keys and the records come from the own endpoint of `{region}`. `--max-items` cuts the
   output at its count and adds `NextToken`; `--no-paginate` prints the first page alone, which carries
   `LastEvaluatedKey` when the table holds more; `--starting-token`, and `--segment` with `--total-segments`, read a
   part of the table and mark nothing. An output that carries `NextToken` or `LastEvaluatedKey` was cut short and is

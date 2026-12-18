@@ -428,8 +428,8 @@ prints `shard:`, `generation:` (`g`), `active:`, `owner:`, `attempts:` (`E`),
 `spare:`, `checkpoint:`, `cut:`, `pages:`, `page_cap:`, `namespace:`,
 `ancestry:` with one `suffix:` line for each suffix, `standby:`, `reach:`,
 `label:` (its state and format ID, or `none`) and `binding:` (its instance and
-execution, or `none`); formats 2 and 3 print `reach: shared` with no label and
-no binding. A volume record prints `volume:`, `state:`, `shard:`, one `pair:`
+execution, or `none`); formats 2 and 3 print `reach: shared`, `label: none` and
+`binding: none`. A volume record prints `volume:`, `state:`, `shard:`, one `pair:`
 line for each recorded pair and one `event:` line for each attachment event
 (its number, kind, host, era and instance) among its fields. A census prints
 `zone:`, `slots:` and one `slot:` line for each reserved slot, with the shard,
@@ -450,11 +450,22 @@ a reply that is not the one line of a version and a value the store writes
 prints `item unreadable`; a value the host cannot write to a temporary file
 prints `not staged`; a value that names another shard, volume or zone than the
 key exits 1 and names both keys; a value that does not decode as the key's
-kind exits 1 and names the decoder's refusal. None of them prints a field. A
-reply that holds no item prints `no item`: the strongly consistent read shows
-that no item stands under the key as written. A step that states a rule for
-that absence follows it, and every other step takes the reply as it takes a
-record that cannot be read. The read ignores the endpoint URLs that the
+kind exits 1 and names the decoder's refusal. None of them prints a field. The
+commands' exit status is the decoder's: a step reads the printed fields only
+where it is 0, and a decode that ends with another status, or that a signal
+ends, leaves the record undecoded whatever lines it printed. `key refused`,
+`no decoder` and `not staged` are faults of the key or of the operator's host:
+correct the key, the decoder's build or `TMPDIR`, and read again. `read failed`
+also covers a fault of the operator's side, a profile that does not resolve or
+credentials that have expired among them, which the AWS CLI's message on
+standard error names: correct it and read again, and take a step's path for a
+failed read where the message names the store or the read's deadline. A step
+that names no path for a record it cannot read or decode stops there, takes
+nothing from the record, and escalates to its runbook's escalation owner with
+the printed lines. A reply that holds no item prints `no item`: the strongly
+consistent read shows that no item stands under the key as written. A step
+that states a rule for that absence follows it, and every other step takes the
+reply as it takes a record that cannot be read. The read ignores the endpoint URLs that the
 shell's environment and the profile's configuration set, so it goes to the own
 endpoint of `{region}`; that selects the endpoint and authenticates no table.
 The commands check the item's `ver` and `val` alone, and the store client also
@@ -465,12 +476,16 @@ other user can rename or replace the operator's files, as a sticky `/tmp` is:
 `mktemp` makes the file's name exclusive and relies on the directory's
 permissions to keep the file from replacement. Build the decoder in a
 clean checkout of `main`'s head with
-`cargo build --release -p kestrike --bin kestrike-record`, record that
-checkout's commit (`git rev-parse HEAD`) when it builds, run the binary as
-`target/release/kestrike-record` or from a directory on `PATH`, and record the
-commit with each decode. A decoder older than a record's writer refuses a later
-format with `Length` or `Version`: on either refusal, build again from a later
-`main` and decode again before the step takes its branch for a refused value. A
+`cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
+the native SPDK install the crate links (the build stops and names it where it
+is missing), record that checkout's commit (`git rev-parse HEAD`) when it
+builds, put the checkout's `target/release` directory on `PATH`, since the
+commands call the decoder by its name, and record the commit with each decode.
+A decoder older than a record's writer refuses a later format with `Length` or
+`Version`: on either refusal from a build of a commit behind `main`'s head,
+build again from `main`'s head and decode again before the step takes its
+branch for a refused value; a refusal from a build of `main`'s head takes that
+branch. A
 coverage page holds no shard or page number of its own, so a page value read
 under another page's key decodes and prints as that key's page: only the key
 says which page the value is.

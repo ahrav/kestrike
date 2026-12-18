@@ -66,19 +66,21 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   | --- | --- | --- |
   | 1 | `complete.store` or `complete.volumes` reads false | Keep the page open and read the next status. After two further reads open [RB-control-plane](RB-control-plane.md) for `complete.volumes` and the store guide [RB-route-store](RB-route-store.md) for `complete.store`. |
   | 2 | The operator's listing fails or is cut short | Keep the page open and list again. After two further reads open [RB-control-plane](RB-control-plane.md). |
-  | 3 | A shard row reads `Replacing`, `LossUnconfirmed`, `ReplacementHeld`, `ReplacementExhausted` or `RetirementRequested` | Open that row's procedure first, by step G2 and the decision table's row; a `RetirementRequested` row goes to [RB-retirement](RB-retirement.md) with the volume-to-shard match recorded as unread. Rows 4 to 11 still apply to S. |
+  | 3 | A shard row reads `Replacing`, `LossUnconfirmed`, `ReplacementHeld`, `ReplacementExhausted` or `RetirementRequested` | Open that row's procedure first, by step G2 and the decision table's row; a `RetirementRequested` row goes to [RB-retirement](RB-retirement.md) with the volume-to-shard match recorded as unread where the row's shard record is not read and decoded. Rows 4 to 11 still apply to S. |
   | 4 | A shard row reads `Unobserved` | Keep the page open and read the next status. After two further reads open the store guide [RB-route-store](RB-route-store.md) at its `store-unread` row, or [RB-control-plane](RB-control-plane.md), by the row's `source`. |
   | 5 | A volume of S in state `error` with a status of `ok`, `warning` or `impaired`, which row 10 has not taken out of S | Record its id; lone loss. |
   | 6 | A volume of S, in any state, whose status row is missing or reads `insufficient-data` | Record the status as missing and list again. After two further reads, lone loss. |
   | 7 | A volume of S in state `creating`, `deleting` or `deleted` with a status of `ok`, `warning` or `impaired`, or in state `in-use` or `available` with a status of `warning` or `impaired` | List again. After two further reads, lone loss; a shard row that reads `VolumeImpaired` also opens [an impaired volume](RB-hold-device.md#an-impaired-volume). |
   | 8 | A volume of S that the joined listing does not show, which row 11 does not cover | Record the volume as unlisted and unmatched; lone loss. |
-  | 9 | A shard record cannot be read or decoded, so the page cannot match each volume of S to the record that names it active, and the joined listing shows no volume in state `error` | Record that the counted volume was not seen; lone loss. |
+  | 9 | A shard record cannot be read or decoded, so the page cannot match each volume of S to the record that names it active, and the joined listing shows no volume of S in state `error` | Record that the counted volume was not seen; lone loss. |
   | 10 | Every shard record decodes, and a volume in state `error` with a status value that no record names active | The volume leaves S: it is no cause of this page. |
   | 11 | The record of a volume of S names a completed replacement as its active volume | The replacement takes that volume's place in S. |
-  | 12 | None of rows 1, 2, 4 and 9 holds, and every volume of S is listed in state `in-use` or `available` with a status of `ok`, or has left S by row 10 or 11 | Record the condition as ended. |
+  | 12 | None of rows 1, 2, 4 and 9 holds, every shard record reads and decodes, and every volume of S is listed in state `in-use` or `available` with a status of `ok`, or has left S by row 10 or 11 | Record the condition as ended. |
 
   Row 12 is this page's one end. While a shard record cannot be read or decoded, no page reaches row 12: a
-  volume in state `error` goes by row 5 and a listing with none goes by row 9, each to the escalation. Where six reads of this
+  volume of S in state `error` goes by row 5 and a listing with none goes by row 9, each to the escalation. A
+  shard row whose read prints `no item`, where the decoded census `standbys#<zone>` holds no `slot:` line for
+  its shard, has no record: it names no volume active, and rows 9, 10 and 12 read it as a record that decodes. Where six reads of this
   step in all have passed since the page opened without row 12 or an escalation, take the page to
   [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone), whose escalation applies, with what each
   read showed; the count does not start again when the reading changes. Where that section's step A1 does not
