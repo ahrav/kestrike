@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use super::super::AbortOnUnwind;
 use super::super::cell::binding::{
@@ -13,8 +14,10 @@ use super::super::cell::commands::{
 use super::super::cell::device::{
     Spdk, Teardown, arena, finish, no_iommu_allowed, reported, unbound,
 };
-use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time, last_start};
-use super::super::cell::inputs::Base;
+use super::super::cell::exercise::{
+    Exercise, USAGE, composing, entered, in_host_time, last_start, started,
+};
+use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Unlocated, Untenured, clock_us, kernel_node,
 };
@@ -23,8 +26,11 @@ use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Systemd, unit_name};
+use super::hold::{self, Arming, Header, WRITES, Writes};
+use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
+use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
@@ -34,6 +40,8 @@ use crate::net::serving::Serving;
 use crate::storage::owner_fixture::TestPlatform;
 
 const VERSION_BYTES: usize = 8;
+/// The variable that states the count of the device's bytes the exercise's commands may touch.
+const BYTES: &str = "BYTES";
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
@@ -49,6 +57,112 @@ pub(crate) struct Cased(pub(crate) Binder, pub(crate) Given);
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
     Ok(Box::new(Cased(binder, Given::default())))
 }
+
+/// `Worded` is the owner object of a gated start: the gated cases' binder, [`Cased`], with what the start's
+/// words arm of the writes record and, for a start that finds its cycle's writes record, what the reading
+/// ahead of its bind takes. Its bind step makes that reading first, the words it hands the owner's unit and
+/// the names that unit reads are the binder's with the writes record's two, and every other call passes to
+/// the binder unchanged. The owner's own command takes the binder alone and reads its words in
+/// [`owner_under`].
+pub(crate) struct Worded(
+    pub(crate) Cased,
+    pub(crate) hold::Armed,
+    pub(crate) Option<Prebind>,
+);
+
+/// `named` reads the instant the words of `var` name for a command of the network-disk kind. `root-slot-landed`
+/// names the completion of a cold open's second write into the root area, the point of a kind with no
+/// activation record; this kind holds one, so its commands refuse the word.
+///
+/// # Errors
+///
+/// As [`instant::named`], and [`instant::refused`] for `root-slot-landed`.
+pub(super) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
+    let named = instant::named(var)?;
+    if named == Some(Instant::RootSlotLanded) {
+        return Err(instant::refused(NO_ROOT_SLOT_LANDED));
+    }
+    Ok(named)
+}
+
+/// The rule the network-disk kind's commands refuse `root-slot-landed` by.
+const NO_ROOT_SLOT_LANDED: &str = "root-slot-landed is no point of the network-disk kind";
+
+/// `judging` reads the instant a gated check of the network-disk kind judges by: as [`named`], with one
+/// refusal more. Under the event arm the check judges the reading of a cycle that holds a state of the write
+/// path. A word of a crash's instant names no such state, and a start and an owner route it to the crash's
+/// reader; a check that read it as no instant would hold nothing, read no reading and let the cell's pass
+/// stand as the verdict of an event check. So the check refuses the word under the event arm. A crash
+/// exercise's check runs with the instant's word unset, or under the control arm, where the case reads no
+/// instant's word and prints the cell's verdict.
+///
+/// # Errors
+///
+/// As [`named`], and [`instant::refused`] for a word of a crash's instant under the event arm.
+pub(super) fn judging(var: Var<'_>) -> Result<Option<Instant>, String> {
+    match instant::worded(var)? {
+        instant::Word::Crash => Err(instant::refused(CRASH_AT_CHECK)),
+        instant::Word::Unset => Ok(None),
+        instant::Word::State(Instant::RootSlotLanded) => Err(instant::refused(NO_ROOT_SLOT_LANDED)),
+        instant::Word::State(instant) => Ok(Some(instant)),
+    }
+}
+
+/// The rule a gated check refuses a crash's instant by under the event arm.
+pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the write path, and a check \
+    under the event arm judges a state's reading: it takes no pass on such a word; unset the word for a \
+    crash exercise's check, or run it under control";
+
+/// `arms` reads what the words of `var` arm beside the writes record of `dir`, for a command of `(run, cycle)`
+/// on the network-disk kind.
+///
+/// # Errors
+///
+/// As [`named`], and [`instant::refused`] with the reason of [`hold::armed`].
+pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold::Armed, String> {
+    hold::armed(named(var)?, dir, scope).map_err(|why| instant::refused(&why))
+}
+
+/// `worded` is [`ebs`] for a start: it refuses what [`arms`] and [`written`] refuse for the start's words and
+/// carries what they arm. It reads the run and the cycle; the cell's readers of a start's and a tenure's record
+/// take a `Base` and read its run, cycle and state directory, so the other members stay empty. A start that
+/// finds its cycle's writes record also reads the device's node name, the bytes the exercise may touch on the
+/// device, which bound the reading's reads, and the limit, for the reading ahead of
+/// its bind, which waits [`READING_SHARE`] of the limit for the reading. A start hands this function the
+/// words in which it observed the count of bytes once ([`start_under`]), so the cap read here is the count
+/// the cell's start admits. `cased` is the binder with what the
+/// start was given of the cycle's crash.
+pub(crate) fn worded(var: Var<'_>, cased: Cased) -> Result<Box<dyn Owner>, String> {
+    let reader = Reader(var);
+    let base = Base {
+        run: reader.text("RUN")?,
+        cycle: reader.number("CYCLE")?,
+        ..super::authority::based(Steps::state_dir(&cased).to_path_buf())
+    };
+    let armed = arms(var, &base.state, (&base.run, base.cycle))?;
+    let armed = written(armed, &base)?;
+    let ahead = match armed {
+        hold::Armed::Later(..) => {
+            let device = reader.device()?;
+            let namespace = device.file_name().and_then(|name| name.to_str());
+            Some(Prebind {
+                run: base.run,
+                cycle: base.cycle,
+                namespace: namespace.ok_or("the device's name")?.to_owned(),
+                bytes: reader.bytes()?,
+                bound: Duration::from_secs(reader.limit_s()?) / READING_SHARE,
+                open: Arc::new(reading::direct),
+                wait: Arc::new(reading::timed),
+            })
+        }
+        hold::Armed::Nothing | hold::Armed::First(_) => None,
+    };
+    Ok(Box::new(Worded(cased, armed, ahead)))
+}
+
+/// The part of a start's limit its reading takes: a quarter, of which the reading waits seven eighths for the
+/// kernel node's reads and one eighth for its thread's answer behind the stop.
+const READING_SHARE: u32 = 4;
 
 /// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
 /// as: the gate fixture's own pair.
@@ -78,6 +192,36 @@ impl Reads for Cased {
     }
 }
 
+impl Cased {
+    /// `admission` takes the admission of the binder's state directory to the kernel's node and to the
+    /// driver bind ([`Admission::taken`]): every bind step of a gated start takes it first, with or
+    /// without a reading, and holds it through the binder's own bind.
+    ///
+    /// # Errors
+    ///
+    /// The bind step's refusal with the admission's reason: another start's reading or bind holds the
+    /// admission, or the exclusion cannot be established. The binder is not entered.
+    fn admission(&self) -> Result<Arc<Admission>, Unbound> {
+        Admission::taken(Steps::state_dir(&self.0)).map_err(|why| Unbound {
+            why,
+            unrestored: false,
+            manifest: false,
+        })
+    }
+
+    /// `bind_under` is the binder's own bind under the state directory's admission, which its caller took
+    /// ahead of it and holds until it returns. It is the one call of that bind on a gated start's road.
+    fn bind_under(
+        &self,
+        _held: &Admission,
+        serial: &str,
+        manifest: &Manifest,
+        allow_no_iommu: bool,
+    ) -> Result<Option<Recorded>, Unbound> {
+        Steps::bind(&self.0, serial, manifest, allow_no_iommu)
+    }
+}
+
 impl Steps for Cased {
     fn attached(&self, kind: &str) -> Result<(), String> {
         Steps::attached(&self.0, kind)
@@ -87,13 +231,16 @@ impl Steps for Cased {
         Steps::state_dir(&self.0)
     }
 
+    /// The binder's bind under the state directory's admission, which this step takes first and refuses
+    /// without: a bind that makes no reading is as much another start's to be kept from as one that does.
     fn bind(
         &self,
         serial: &str,
         manifest: &Manifest,
         allow_no_iommu: bool,
     ) -> Result<Option<Recorded>, Unbound> {
-        Steps::bind(&self.0, serial, manifest, allow_no_iommu)
+        let admission = self.admission()?;
+        self.bind_under(&admission, serial, manifest, allow_no_iommu)
     }
 
     fn bound(
@@ -140,6 +287,149 @@ impl Owner for Cased {
     fn read_names(&self) -> Vec<String> {
         let mut names = Owner::read_names(&self.0);
         names.extend(Given::names());
+        names
+    }
+
+    fn recorded_serial(&self) -> Result<Option<String>, String> {
+        Owner::recorded_serial(&self.0)
+    }
+
+    fn release_within(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+        left: Left<'_>,
+        ahead: Ahead<'_>,
+    ) -> Result<Recorded, String> {
+        Owner::release_within(&self.0, lock, serial, whole, left, ahead)
+    }
+
+    fn waits_behind_its_bind(&self) -> bool {
+        Owner::waits_behind_its_bind(&self.0)
+    }
+}
+
+impl Reads for Worded {
+    fn host(&self) -> &Host {
+        Reads::host(&self.0)
+    }
+
+    fn held(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+    ) -> Result<Option<(Recorded, bool)>, String> {
+        Reads::held(&self.0, lock, pair)
+    }
+
+    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        Reads::resolved(&self.0, serial)
+    }
+
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        Reads::located(&self.0, serial)
+    }
+}
+
+impl Steps for Worded {
+    fn attached(&self, kind: &str) -> Result<(), String> {
+        Steps::attached(&self.0, kind)
+    }
+
+    fn state_dir(&self) -> &Path {
+        Steps::state_dir(&self.0)
+    }
+
+    /// A start that finds its cycle's writes record reads the device through the kernel's node here, ahead of
+    /// the driver bind, which takes the node away. [`worded`] builds the reading for such a start alone. The
+    /// reading's outcome stands in its report and ends no bind here. Two cases end a start behind its
+    /// reading, each by this step's refusal with the reading's reason, ahead of the binder's own bind. A
+    /// reading whose thread still holds its admission to the node at the end of the start's wait: the thread
+    /// may open, read or hold the node, and no bind starts beside it. And a report that did not publish, whose
+    /// entry the reading could neither cut to no byte nor remove:
+    /// the check would judge that entry with no proof of a published report.
+    ///
+    /// The step takes the state directory's admission first ([`Admission`]), with or without a reading, and
+    /// holds it through the binder's bind. The gate above is this start's own memory, and a start whose
+    /// bind step refused gives the cell's lifecycle lock up while its reading's thread may still open, read
+    /// or hold the node; that thread keeps a reference to the admission until it has let the node go. So a
+    /// later start of the directory that finds the admission held refuses here, ahead of its own reading's
+    /// open of the node and of the binder's bind, and does not wait.
+    fn bind(
+        &self,
+        serial: &str,
+        manifest: &Manifest,
+        allow_no_iommu: bool,
+    ) -> Result<Option<Recorded>, Unbound> {
+        let admission = self.0.admission()?;
+        if let Some(ahead) = &self.2 {
+            let (host, dir) = (Reads::host(&self.0), Steps::state_dir(&self.0));
+            let refused = ahead.read_under(host, dir, serial, &admission);
+            if let Some(why) = refused {
+                return Err(Unbound {
+                    why,
+                    unrestored: false,
+                    manifest: false,
+                });
+            }
+        }
+        self.0
+            .bind_under(&admission, serial, manifest, allow_no_iommu)
+    }
+
+    fn bound(
+        &self,
+        state: &Path,
+        binding: &Recorded,
+        boot: &str,
+        cpus: Option<Cpus>,
+    ) -> Result<(OwnerLock, Environment), Untenured> {
+        Steps::bound(&self.0, state, binding, boot, cpus)
+    }
+
+    fn release(
+        &self,
+        serial: &str,
+        whole: Option<&Recorded>,
+        left: Left<'_>,
+    ) -> Result<Recorded, String> {
+        Steps::release(&self.0, serial, whole, left)
+    }
+}
+
+impl Owner for Worded {
+    fn admitted(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, Refused> {
+        Owner::admitted(&self.0, lock, pair, serial, whole)
+    }
+
+    fn case(&self) -> &'static str {
+        Owner::case(&self.0)
+    }
+
+    /// The binder's words, and the writes record's two where the start's words arm it. The instant's variable
+    /// carries one word, the crash's or the write path's, so at most one of the two readers hands it on.
+    fn passed(&self) -> Vec<(String, String)> {
+        let mut passed = Owner::passed(&self.0);
+        passed.extend(self.1.instant().into_iter().flat_map(Instant::passed));
+        passed
+    }
+
+    /// The binder's names, and of the writes record's two those the binder does not list: both readers read
+    /// the instant's variable, and the unit unsets each name once.
+    fn read_names(&self) -> Vec<String> {
+        let mut names = Owner::read_names(&self.0);
+        let unlisted = |name: &String| !names.contains(name);
+        let own: Vec<String> = (instant::read_names().into_iter())
+            .filter(unlisted)
+            .collect();
+        names.extend(own);
         names
     }
 
@@ -288,24 +578,196 @@ pub(crate) fn owner_under(
     kind: Kind<'_>,
     records: &Records<'_>,
 ) -> i32 {
-    let crash = match Given::read(var) {
+    let var: Var<'_> = &instant::observed(var);
+    let crash = match Given::read(&instant::crash_words(var)) {
         Ok(crash) => crash,
-        Err(why) => return usage(&why),
+        Err(why) => return usage(&instant::beside(&why)),
     };
-    commands::owner_by(var, caller, kind, |exercise, given, binder| {
-        served(exercise, given, binder, (records, &crash))
+    // The cell's reader of the exercise and the writes record's reader each read the arm's word: both
+    // take the one value observed here, behind the crash's read, which knows no arm.
+    let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
+    commands::owner_by(var, caller, kind, |exercise, given, binder| match admitted(
+        var,
+        &exercise.base,
+        given.0,
+    ) {
+        Ok(armed) => served(exercise, given, binder, (records, &crash), armed),
+        Err(why) => usage(&why),
     })
+}
+
+/// `admitted` is what the owner of the start `ordinal` arms: what the words of `var` arm beside the writes
+/// record of `base`'s state directory, with a standing record held to an earlier start by [`earlier`] and
+/// the owner of a later tenure held to the report of its own start by [`read_first`]. This admission
+/// stands ahead of the owner's lock, its tenure record and its first device step.
+///
+/// # Errors
+///
+/// As [`arms`], [`earlier`] and [`read_first`].
+pub(super) fn admitted(var: Var<'_>, base: &Base, ordinal: u64) -> Result<hold::Armed, String> {
+    let armed = arms(var, &base.state, (&base.run, base.cycle))?;
+    let armed = earlier(armed, base, ordinal)?;
+    read_first(armed, base, ordinal)
+}
+
+/// `read_first` refuses, for the owner of the start `ordinal`, a later tenure beside a standing writes
+/// record where no report of the owner's own start stands in the state directory ([`reading::tied`]): a
+/// report that reads, of the owner's run, cycle and ordinal, that states the digest of the start record
+/// that stands for the start. The device then holds what the interruption left and no reading of this
+/// start read it. A start leaves no such report where it read its words beside no writes record and
+/// launched its owner behind another start's whole tenure, where it reused a standing bind and ran no bind
+/// step, and where its report did not publish; a report another start left is none of this owner's. A
+/// tenure through the plain adapter would write over that device unread, so the owner runs none. A report
+/// of the owner's own start passes whatever it states, a failed piece and a record that did not replay
+/// among it: the check judges it, and the tenure's adapter then reads what the report leaves the driver
+/// ([`recorded`]). Every other `armed` passes as it is: the cycle's first tenure, and a command that names
+/// no instant.
+///
+/// # Errors
+///
+/// [`instant::refused`] with the owner's start and the report that does not stand.
+pub(super) fn read_first(
+    armed: hold::Armed,
+    base: &Base,
+    ordinal: u64,
+) -> Result<hold::Armed, String> {
+    if let hold::Armed::Later(..) = armed {
+        let by = reading::Start {
+            run: base.run.clone(),
+            cycle: base.cycle,
+            ordinal,
+        };
+        reading::tied(&base.state, &by).map_err(|why| {
+            let rule = unread(ordinal, &why);
+            instant::refused(&format!("{rule}: this owner issues no device command"))
+        })?;
+    }
+    Ok(armed)
+}
+
+/// The rule a later tenure is refused by where no report of its own start stands: `why` is the report
+/// that is missing, as [`reading::tied`] states it.
+fn unread(ordinal: u64, why: &str) -> String {
+    let report = reading::READING;
+    format!(
+        "{WRITES} stands and no {report} of this owner's start {ordinal} does: {why}; the start made no \
+         reading of the device ahead of this tenure, and a later tenure writes to no device that its own \
+         start did not read"
+    )
+}
+
+/// `written` holds a standing writes record to the start its header states: that start's record and its tenure
+/// record stand in the state directory as this run's and cycle's, and the start record that stands is, by its
+/// digest, the one the header states ([`hold::created_by`]): the record of the start that created the writes
+/// record, and of no other start that drew the same ordinal. The cell's start publishes its record ahead of
+/// its bind, and its owner publishes the tenure's record ahead of its first device step, so the writes record a
+/// later command finds states a start that left both. A start draws its ordinal above every start record that
+/// stands, behind its words' reading, so the start it holds the header to is an earlier one.
+///
+/// A command that finds no writes record would begin it, as the cycle's first tenure under the instant. For
+/// that command `written` holds the cycle instead ([`unpreceded`]): no start that stands entered a tenure.
+/// A start has drawn no ordinal yet, so every tenure record that stands is an earlier start's.
+///
+/// # Errors
+///
+/// [`instant::refused`] with the start the record states and the record of it that does not stand or read, or
+/// that is another start's than the one the header states; and as [`unpreceded`].
+pub(super) fn written(armed: hold::Armed, base: &Base) -> Result<hold::Armed, String> {
+    let writer = match armed {
+        hold::Armed::Later(_, writer) => writer,
+        hold::Armed::First(_) => return unpreceded(armed, base, u64::MAX),
+        hold::Armed::Nothing => return Ok(armed),
+    };
+    let dir = base.state.as_path();
+    let stands = started(dir, writer, base).and_then(|_| entered(dir, writer, base));
+    let why = match stands {
+        Ok(true) => match hold::created_by(dir, writer) {
+            Ok(()) => return Ok(armed),
+            Err(why) => why,
+        },
+        Ok(false) => "its tenure record does not stand".to_owned(),
+        Err(why) => why,
+    };
+    Err(unwritten(writer, &why))
+}
+
+fn unwritten(writer: u64, why: &str) -> String {
+    let rule = format!(
+        "{WRITES} states the start {writer}, no earlier start that entered its tenure: {why}"
+    );
+    instant::refused(&rule)
+}
+
+/// `unpreceded` holds a command that would begin the writes record to the cycle's first tenure: no start below
+/// `ordinal` entered a tenure of `base`'s run and cycle, by the cell's owner records ([`hold::preceded`]).
+/// Behind an earlier entered tenure with no writes record, the record that tenure began is lost, or the tenure
+/// ended ahead of its record or ran under no instant. The tenure records do not tell these apart, and a record
+/// begun now would state this tenure's writes alone over a device that may hold the earlier tenure's: the
+/// command begins none and is refused. Every other `armed` passes as it is.
+///
+/// # Errors
+///
+/// [`instant::refused`] with the earlier start that entered a tenure, or with the tenure record below
+/// `ordinal` that does not read or is not the run's and cycle's.
+fn unpreceded(armed: hold::Armed, base: &Base, ordinal: u64) -> Result<hold::Armed, String> {
+    let hold::Armed::First(_) = armed else {
+        return Ok(armed);
+    };
+    let quiet = super::authority::QUIET;
+    let rule = match hold::preceded(&base.state, base, ordinal) {
+        Ok(None) => return Ok(armed),
+        Ok(Some(earlier)) => format!(
+            "no {WRITES} stands and the start {earlier} entered a tenure of this cycle: the record of the \
+             cycle's first tenure is lost or was never begun, and a later start begins none in its place; a \
+             wipe begins a cycle, only {quiet}"
+        ),
+        Err(why) => format!(
+            "no {WRITES} stands beside a tenure record this cycle cannot place: {why}; a wipe removes it \
+             ahead of a cycle's first start, only {quiet}"
+        ),
+    };
+    Err(instant::refused(&rule))
+}
+
+/// `earlier` refuses, for the owner of the start `ordinal`, a writes record that [`written`] refuses or whose
+/// header states the owner's own start or a later one. The cell's owner enters a start at most once, and a
+/// cycle's starts are numbered in their order, so the record a later tenure finds states an earlier start.
+/// An owner that finds no writes record would begin it, and is held to the cycle's first tenure: no start
+/// below its own entered a tenure ([`unpreceded`]). The owner publishes its own tenure record behind this
+/// admission.
+///
+/// # Errors
+///
+/// As [`written`] and [`unpreceded`], and [`instant::refused`] with the start the record states where it is
+/// no earlier one.
+pub(super) fn earlier(
+    armed: hold::Armed,
+    base: &Base,
+    ordinal: u64,
+) -> Result<hold::Armed, String> {
+    if let hold::Armed::First(_) = armed {
+        return unpreceded(armed, base, ordinal);
+    }
+    match written(armed, base)? {
+        hold::Armed::Later(_, writer) if writer >= ordinal => {
+            let why = format!("this owner is of the start {ordinal}");
+            Err(unwritten(writer, &why))
+        }
+        armed => Ok(armed),
+    }
 }
 
 /// `served` runs the tenure of start `ordinal` under the watch of its instant. The unit's variables state the
 /// instant, and the state directory's open records state whether an earlier start of the cycle stands. It lodges
 /// the start's armed record ahead of the tenure and exits 2 where that record is not confirmed, so no accepted
-/// open of a start with an instant stands without its armed record.
+/// open of a start with an instant stands without its armed record. `armed` is what the owner's words arm of
+/// the writes record, as [`admitted`] read it.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
     binder: &dyn Owner,
     (records, crash): (&Records<'_>, &Given),
+    armed: hold::Armed,
 ) -> i32 {
     let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {
         Ok(pattern) => pattern,
@@ -333,12 +795,76 @@ pub(crate) fn served(
             (shape, pattern),
             binder,
             records,
+            armed,
         )
     });
     drop(watching);
     drop(held);
     drop(serving);
     exit
+}
+
+/// `recorded` is what the tenure of the start `ordinal` runs under. The cycle's first tenure under an instant
+/// begins the writes record, whose header it binds to its own start by the digest of the start record that
+/// stands for it. A later tenure of the cycle says in one line that it runs unrecorded, and owes a
+/// reading through its driver where its start's reading through the kernel's node left something unread. The
+/// record is one more entry of the state directory, inside the reserve the start confirms.
+///
+/// A later tenure runs through the plain adapter only behind a report of its own start that leaves the
+/// driver nothing to read. The owner's admission refused the tenure where no such report stood
+/// ([`read_first`]); this selection looks for the report again, behind the bind and the custody steps, and
+/// holds the tenure to the same rule, so a later tenure reaches the plain adapter by no other road.
+///
+/// # Errors
+///
+/// The refusal `writes` where the start's own record does not read or the record's creation fails, and the
+/// refusal `reading` where a later tenure finds no report of its own start; the tenure then ends with a
+/// refused open of that code.
+pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<Arming, Refused> {
+    let instant = match armed {
+        hold::Armed::First(instant) => instant,
+        hold::Armed::Later(..) => {
+            told(format_args!("{WRITES} stands: this tenure is unrecorded"));
+            let by = reading::Start {
+                run: base.run.clone(),
+                cycle: base.cycle,
+                ordinal,
+            };
+            // A later tenure runs only behind a report of the owner's own start. Where none stands the
+            // tenure is refused; where one does, the driver reads what that report leaves it, or nothing.
+            let tied = reading::tied(&base.state, &by).map(|_| reading::owed(&base.state, &by));
+            let owed = tied.map_err(|why| {
+                let rule = unread(ordinal, &why);
+                told(format_args!(
+                    "{rule}: the open is refused and the cache gets no driver"
+                ));
+                Refused::new("reading")
+            })?;
+            return Ok(owed.map_or(Arming::Plain, Arming::Owed));
+        }
+        hold::Armed::Nothing => return Ok(Arming::Plain),
+    };
+    // The header binds the record to this start by its start record's digest: a start publishes that record
+    // ahead of its bind, so it stands for the owner, and a record no start record vouches for is not begun.
+    let Some(started) = reading::launched(&base.state, ordinal) else {
+        told(format_args!(
+            "{WRITES}: the start record of the start {ordinal} does not read"
+        ));
+        return Err(Refused::new("writes"));
+    };
+    let header = Header {
+        run: base.run.clone(),
+        cycle: base.cycle,
+        ordinal,
+        started,
+        instant,
+    };
+    Writes::begin(&base.state, &header)
+        .map(Arming::Recorded)
+        .map_err(|error| {
+            told(format_args!("{WRITES}: {:?}", error.kind()));
+            Refused::new("writes")
+        })
 }
 
 fn tenure(
@@ -348,6 +874,7 @@ fn tenure(
     (shape, pattern): (&Shape, Pattern),
     binder: &dyn Owner,
     records: &Records<'_>,
+    armed: hold::Armed,
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut commands::put);
@@ -394,13 +921,25 @@ fn tenure(
         }
         return false;
     }
-    let placed = arena(shape, TestPlatform::linux())
-        .and_then(|arena| limits().map(|limits| (arena, (Direct::new(limits), limits))));
-    let (arena, (mut direct, limits)) = match placed {
+    // A refusal behind the arena's placement carries the arena, so the arm below releases it with the environment.
+    let begun =
+        |limits| recorded(base, ordinal, armed).map(|arming| (Direct::new(limits), limits, arming));
+    let placed = match arena(shape, TestPlatform::linux()) {
+        Ok(arena) => match limits().and_then(begun) {
+            Ok(begun) => Ok((arena, begun)),
+            Err(refused) => Err((refused, Some(arena))),
+        },
+        Err(refused) => Err((refused, None)),
+    };
+    let (arena, (direct, limits, arming)) = match placed {
         Ok(placed) => placed,
-        Err(refused) => {
+        Err((refused, placed)) => {
             noted(&refusal(&refused.code));
-            if let Err(unfinished) = unbound(env) {
+            let ended = match placed {
+                Some(arena) => finish(env, arena),
+                None => unbound(env),
+            };
+            if let Err(unfinished) = ended {
                 told(format_args!("{unfinished}"));
             }
             hand.back(lock, Some(&binding), true);
@@ -471,7 +1010,7 @@ fn tenure(
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
     };
-    let tenured = super::owner::tenure(&mut rig, &mut direct, gated);
+    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
     if let Some(readying) = readying.borrow().as_ref() {
         readying.withdraw();
     }
@@ -496,7 +1035,10 @@ fn tenure(
         None if accepted => told(format_args!("the tenure wrote no ready record")),
         None => {}
     }
-    parted && served
+    if latched {
+        told(format_args!("{WRITES} latched: the record lacks a line"));
+    }
+    parted && served && !latched
 }
 
 /// `tenure_stopped_by` passes the pair to [`commands::tenure_stopped_by`] as idle only where `idle` is true and `ended` is `Clean` or `Unfinished`. Clean teardown preserves `ended`. If both teardown and `ended` report `Unproven`, the reason from `ended` takes precedence.
@@ -693,7 +1235,11 @@ pub(crate) fn tenure_served(
     ended_clean(tenured) && stopped_clean && matches!(readied, Some(Ok(_)))
 }
 
+/// The gated start's command: [`start_under`] over the host's service manager and the cell's launch. The
+/// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
+/// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted.
 fn start_command(var: Var<'_>) -> i32 {
+    let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -720,21 +1266,34 @@ fn start_command(var: Var<'_>) -> i32 {
     )
 }
 
-/// `start_under` launches the owner of a cycle whose crash `var` names. It exits 2 ahead of the launch where
-/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the crash. Its binder hands the owner's
-/// unit what `var` names. Behind the launch it exits as [`behind_launch`] does.
+/// `start_under` launches the owner of a cycle whose crash `var` names: the one composition the command and its
+/// cases run, over the caller, the units and the launch each gives. It exits 2 ahead of the launch where
+/// [`Given::read`] refuses a variable and where [`ahead_of_launch`] refuses the crash. The start observes the
+/// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
+/// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
+/// reader takes ends the start with that reader's line and the writes record's text beside it
+/// ([`instant::beside`]). It observes the count of the device's bytes once as well ([`instant::once`]), behind
+/// the crash's read: the cell's admission of that count against the workload and the device and the cap of
+/// the reading through the kernel's node ([`worded`]) are one value, whatever `var` gives for the name later.
+/// It observes the arm's word once in the same place: the cell's start reads it for its exercise and
+/// [`worded`] for what the start arms of the writes record, and both take the one value.
+/// Its owner object is
+/// [`worded`]'s, which reads the start's words of the writes record and hands the owner's unit what `var` names.
+/// Behind the launch it exits as [`behind_launch`] does.
 pub(crate) fn start_under<U: super::super::cell::units::Units>(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
     units: impl FnOnce(&super::super::cell::inputs::Base) -> U,
     launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
-    let crash = match Given::read(var) {
+    let var: Var<'_> = &instant::observed(var);
+    let crash = match Given::read(&instant::crash_words(var)) {
         Ok(crash) => crash,
-        Err(why) => return usage(&why),
+        Err(why) => return usage(&instant::beside(&why)),
     };
-    let kind =
-        |binder: Binder, _: Option<&str>| Ok(Box::new(Cased(binder, crash)) as Box<dyn Owner>);
+    let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
+    let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
+    let kind = |binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash));
     commands::start_by(
         var,
         caller,
@@ -824,4 +1383,10 @@ fn start() {
 #[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide; the exercise's step prepare runs it once a cycle, ahead of the first gated start"]
 fn prepare() {
     commands::run(super::authority::prepare_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text with the two words of the gated guide; the exercise's step check runs it behind the cycle's second gated start"]
+fn check() {
+    commands::run(super::check::check_command);
 }

@@ -25,7 +25,15 @@ pub(crate) fn observed_completed(
     s: &Storage<TestPlatform>,
     key: [u8; 32],
 ) -> (super::super::Completed<'_, TestPlatform>, CaptureEntry) {
-    let mut allocation = s.reserve(Some(4), Some(20), &mut budget()).unwrap();
+    try_observed_completed(s, key).unwrap()
+}
+/// `observed_completed`, with a refused reservation or completion returned by its error's name.
+pub(crate) fn try_observed_completed(
+    s: &Storage<TestPlatform>,
+    key: [u8; 32],
+) -> Result<(super::super::Completed<'_, TestPlatform>, CaptureEntry), String> {
+    let reserved = s.reserve(Some(4), Some(20), &mut budget());
+    let mut allocation = reserved.map_err(|error| format!("reserve {error:?}"))?;
     let expected = CaptureEntry {
         key,
         allocation: allocation.id().record_tag(),
@@ -37,11 +45,9 @@ pub(crate) fn observed_completed(
         extents: vec![allocation.locator().bits()],
     };
     allocation.mark_written();
-    let bound = allocation
-        .complete(key, u64::MAX, &mut budget())
-        .ok()
-        .unwrap();
-    (bound, expected)
+    let bound = allocation.complete(key, u64::MAX, &mut budget());
+    let bound = bound.map_err(|(_, error)| format!("complete {error:?}"))?;
+    Ok((bound, expected))
 }
 fn side(entries: usize) -> SideCap {
     SideCap {

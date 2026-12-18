@@ -708,6 +708,7 @@
 ["capture-mutant-LedgerConserved-release-before-hook", "sha256:10f489e3d9db1a8bdec013613d60c00d2f8e1d692e156d40f29f180fd46e13de"],
 ["capture-mutant-LoadRetains-cold-load", "sha256:53c5bbf4906bf4b52094b44e45535bb627dace6bcc3577c536cf6e13c96d7291"],
 ["capture-mutant-LoadRetains-other-id", "sha256:6390dbd7bce13abcd3189cc5c456056e1af3a811a079dab4c4ea11b8a617f06a"],
+["capture-replay", "sha256:26c0ddb5d0cd14939e2b0a8ab1877602c35d86d958fbb28b209104376d614d3c"],
 ["preserve-typecheck", "sha256:fad4f58af8ac42963f9f4f587b1ca56f0bd9d97470be51ce44782db67f8e2e7e"],
 ["preserve-safety", "sha256:8b6902a9658bfa00a75ed2ed5fcadcd553adc497d06d2af62f65f68466f78edc"],
 ["preserve-safety-damage", "sha256:2fa780e84efcacbcac1368af3f4702305468be97429a732e5c3136f0ca0bad92"],
