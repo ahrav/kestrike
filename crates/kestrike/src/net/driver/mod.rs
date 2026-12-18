@@ -14,7 +14,7 @@
 //!
 //! # Slots
 //!
-//! Every submit routes its key through the key function to a slot. This driver serves one slot of one endpoint; an index at or above the slot count names no slot, and its operation ends `OwnerUnavailable` with nothing sent.
+//! Every submit routes its key through the key function to a slot. This driver serves one slot of one endpoint; an index at or above the slot count names no slot, and its operation ends `OwnerUnavailable` with nothing sent. [`KeyFunctionName`] holds the functions a configuration can name.
 
 use std::collections::VecDeque;
 
@@ -27,6 +27,7 @@ use super::datagram::Datagrams;
 use super::fetch::FetchReport;
 
 mod config;
+mod key_function;
 mod operation;
 
 #[cfg(test)]
@@ -34,6 +35,7 @@ use super::client::Invalidated;
 #[cfg(test)]
 use super::driver_tests::{Plant, planted};
 pub use config::{DriverConfig, DriverError, DriverMemory, KeyFunction};
+pub use key_function::KeyFunctionName;
 use operation::Operation;
 pub use operation::{
     Limits, Object, OperationId, Outcome, Refusal, Refused, Request, Submit, Taken, Terminal,
