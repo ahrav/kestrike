@@ -17,12 +17,12 @@ use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
 use super::units::{
-    LISTING_BYTES, Listing, Live, OWNER_CASE, Ran, Runner, Stopped, Systemd, TOOL_PATH, Units,
-    Unlaunched, Waited, awaited, awaited_by, census, closed, ended, jobs_words, launched,
-    list_words, live_units, named, none_above, over_budget, own_unit, pending_ready_record,
-    queued_units, ran, ready_digest, ready_record, reaped, run_words, show_words, stated_over,
-    stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name,
-    waited,
+    LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Ran, Runner, Stopped, Systemd, TOOL_PATH,
+    Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended, ended_by, jobs_words,
+    launched, list_words, live_units, named, none_above, over_budget, own_unit,
+    pending_ready_record, queued_units, ran, ready_digest, ready_record, reaped, run_words,
+    show_words, stated_over, stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words,
+    system_tool, unit_name, waited,
 };
 
 const SNAPSHOT: &str = "abababababababababababababababababababababababababababababababab";
@@ -3066,6 +3066,9 @@ impl Units for Placed {
 
     fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
         self.read.push((unit.to_owned(), state));
+        if self.unloaded_at_read.iter().any(|gone| gone == unit) {
+            return stated_over("", state);
+        }
         let listed = self.live.iter().find(|(live, _)| live == unit);
         let (_, environment) = listed.expect("a listed unit");
         stated_over(environment.as_ref().map_err(Clone::clone)?, state)
@@ -3193,7 +3196,7 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
         readings += 1;
         Some(readings)
     };
-    let refusal = ended(&base, STATE, &mut units, (&mut counted, u64::MAX)).unwrap_err();
+    let refusal = ended(&base, STATE, &mut units, (&mut counted, 3)).unwrap_err();
     named(&refusal);
     assert_eq!(units.stopped, [unit(1), unit(5)], "the held directory's");
     let read: Vec<String> = units.read.iter().map(|(unit, _)| unit.clone()).collect();
@@ -3202,7 +3205,7 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
     assert_eq!((units.listings, readings), (2, 2), "no wait on a unit left");
 
     let mut foreign = Placed::of(listed().into_iter().skip(1).take(3).collect());
-    let refusal = ended(&base, STATE, &mut foreign, (&mut clock(), u64::MAX)).unwrap_err();
+    let refusal = ended(&base, STATE, &mut foreign, (&mut clock(), 3)).unwrap_err();
     assert_eq!(
         refusal.matches("stop left the unit").count(),
         3,
@@ -3211,17 +3214,9 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
     assert_eq!((foreign.stopped.len(), foreign.listings), (0, 2));
 
     let mut own = Placed::of(vec![(unit(1), Ok(launched_at(STATE)))]);
-    assert_eq!(
-        ended(&base, STATE, &mut own, (&mut clock(), u64::MAX)),
-        Ok(true)
-    );
+    assert_eq!(ended(&base, STATE, &mut own, (&mut clock(), 3)), Ok(true));
     assert_eq!(own.stopped, [unit(1)]);
-    let held_elsewhere = ended(
-        &base,
-        other,
-        &mut Placed::of(listed()),
-        (&mut clock(), u64::MAX),
-    );
+    let held_elsewhere = ended(&base, other, &mut Placed::of(listed()), (&mut clock(), 3));
     let held_elsewhere = held_elsewhere.unwrap_err();
     assert!(held_elsewhere.contains(&format!("unit {} running", unit(1))));
     assert!(!held_elsewhere.contains(&format!("unit {} running", unit(2))));
@@ -3242,46 +3237,71 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
 fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
     let scratch = Scratch::new();
     let base = base(scratch.path());
-    let (own, gone) = (unit_name(&base, 1), unit_name(&base, 2));
-    let shown = |unit: &String| -> (String, Result<String, String>) {
-        let environment = if *unit == own {
-            launched_at(STATE)
-        } else {
-            String::new()
+    let (own, gone, stays) = (
+        unit_name(&base, 1),
+        unit_name(&base, 2),
+        unit_name(&base, 3),
+    );
+    let left = format!("stop left the unit {stays} running: it states no KESTRIKE_CELL_STATE_ID");
+    let placed = |listed: &[&String], unloaded: &[&String]| {
+        let environment = |unit: &String| match *unit == stays {
+            true => String::new(),
+            false => launched_at(STATE),
         };
-        (unit.clone(), Ok(environment))
+        let live = listed
+            .iter()
+            .map(|unit| ((*unit).clone(), Ok(environment(unit))));
+        let mut units = Placed::of(live.collect());
+        units.unloaded_at_read = unloaded.iter().map(|unit| (*unit).clone()).collect();
+        units
     };
-    let left = format!("stop left the unit {gone} running: it states no KESTRIKE_CELL_STATE_ID");
     type Row<'r> = (
         &'r str,
         &'r [&'r String],
-        bool,
+        &'r [&'r String],
         Result<bool, String>,
         &'r [&'r String],
     );
-    let rows: [Row<'_>; 3] = [
-        ("the refused unit alone", &[&gone], true, Ok(false), &[]),
+    let rows: [Row<'_>; 5] = [
+        (
+            "a unit unloaded at its read",
+            &[&gone],
+            &[&gone],
+            Ok(false),
+            &[],
+        ),
+        (
+            "the same unit read ahead of its end",
+            &[&gone],
+            &[],
+            Ok(true),
+            &[&gone],
+        ),
         (
             "beside a unit it stops",
             &[&own, &gone],
-            true,
+            &[&gone],
             Ok(true),
             &[&own],
         ),
         (
             "a refused unit still listed",
+            &[&stays],
+            &[],
+            Err(left.clone()),
+            &[],
+        ),
+        (
+            "beside a refused unit still listed",
+            &[&gone, &stays],
             &[&gone],
-            false,
-            Err(left),
+            Err(left.clone()),
             &[],
         ),
     ];
     for (what, listed, unloaded, outcome, stopped) in rows {
-        let mut units = Placed::of(listed.iter().map(|unit| shown(unit)).collect());
-        if unloaded {
-            units.unloaded_at_read.push(gone.clone());
-        }
-        let ended_now = ended(&base, STATE, &mut units, (&mut clock(), u64::MAX));
+        let mut units = placed(listed, unloaded);
+        let ended_now = ended(&base, STATE, &mut units, (&mut clock(), 3));
         assert_eq!(ended_now, outcome, "{what}");
         let asked: Vec<&String> = units.stopped.iter().collect();
         assert_eq!(asked, stopped, "{what}: the stop requests");
@@ -3292,49 +3312,78 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
             "{what}: a listing behind the refused read"
         );
     }
-    let mut garbled = Garbled::default();
-    let unread = ended(&base, STATE, &mut garbled, (&mut clock(), u64::MAX)).unwrap_err();
-    let row =
+
+    let mut late = placed(&[&stays], &[]);
+    let listed_late = ended(&base, STATE, &mut late, (&mut clock(), 2));
+    let listed_late_text = format!("the cycle's units were listed at or past the limit; {left}");
+    assert_eq!(listed_late, Err(listed_late_text));
+    assert_eq!((late.stopped.len(), late.listings), (0, 2));
+    let mut stuck = placed(&[&own, &gone], &[&gone]);
+    stuck.stuck = true;
+    let stayed = ended(&base, STATE, &mut stuck, (&mut clock(), 3));
+    let stayed_text = "a unit of the cycle stayed active past the limit";
+    assert_eq!(
+        stayed,
+        Err(stayed_text.to_owned()),
+        "a gone unit at the limit"
+    );
+    assert_eq!(
+        (stuck.stopped.clone(), stuck.listings),
+        (vec![own.clone()], 3)
+    );
+
+    let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
+    let read = format!("read {stays}");
+    let mut unnamed = Scripted::of(&[&[&stays]], &[(&stays, "")]);
+    let row = Live {
+        unit: "loaded inactive dead".to_owned(),
+        state: None,
+        named: false,
+    };
+    unnamed.listings.push_back(Ok(vec![row]));
+    let refusal =
         "the units' listing holds a row that names no unit of the cycle: loaded inactive dead";
-    let left = format!("stop left the unit {gone} running: it states no KESTRIKE_CELL_STATE_ID");
+    let unread = unnamed.ended(&base);
     assert_eq!(
         unread,
-        format!("{row}; {left}"),
+        Err(format!("{refusal}; {left}")),
         "a row that may be the unit"
     );
-    assert_eq!(garbled.listings, 2);
-}
-
-#[derive(Default)]
-struct Garbled {
-    listings: u32,
-}
-
-impl Units for Garbled {
-    fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
-        self.listings += 1;
-        let row = match self.listings {
-            1 => Live {
-                unit: format!("{prefix}2"),
-                state: Some("active".to_owned()),
-                named: true,
-            },
-            _ => Live {
-                unit: "loaded inactive dead".to_owned(),
-                state: None,
-                named: false,
-            },
-        };
-        Ok(vec![row])
-    }
-
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
-        panic!("a stop request to {unit}, whose launch was refused")
-    }
-
-    fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<(), String> {
-        stated_over("", state)
-    }
+    assert_eq!(
+        *unnamed.log.borrow(),
+        [&list, &read, &pause, &list].map(String::clone)
+    );
+    let mut unlisted = Scripted::of(&[&[&stays]], &[(&stays, "")]);
+    let unread = unlisted.ended(&base);
+    assert_eq!(
+        unread,
+        Err(format!("{UNSCRIPTED}; {left}")),
+        "a failed listing"
+    );
+    assert_eq!(
+        *unlisted.log.borrow(),
+        [&list, &read, &pause, &list].map(String::clone)
+    );
+    let mut failing = Scripted::of(
+        &[&[&gone], &[&own]],
+        &[(&gone, ""), (&own, &launched_at(STATE))],
+    );
+    failing.failing.push(own.clone());
+    let refused = failing.ended(&base);
+    assert_eq!(
+        refused,
+        Err(format!("systemctl stop {own}: exit status: 1")),
+        "a failed stop request"
+    );
+    let log = [
+        &list,
+        &format!("read {gone}"),
+        &pause,
+        &list,
+        &format!("read {own}"),
+        &format!("stop {own}"),
+    ];
+    assert_eq!(*failing.log.borrow(), log.map(String::clone));
 }
 
 const UNSCRIPTED: &str = "the stand-in holds no further listing";
@@ -3343,6 +3392,7 @@ const UNSCRIPTED: &str = "the stand-in holds no further listing";
 struct Scripted {
     listings: std::collections::VecDeque<Result<Vec<Live>, String>>,
     launches: Vec<(String, String)>,
+    failing: Vec<String>,
     log: Rc<RefCell<Vec<String>>>,
 }
 
@@ -3362,6 +3412,12 @@ impl Scripted {
             ..Self::default()
         }
     }
+
+    fn ended(&mut self, base: &super::inputs::Base) -> Result<bool, String> {
+        let log = Rc::clone(&self.log);
+        let mut pause = |pause: Duration| log.borrow_mut().push(format!("pause {pause:?}"));
+        ended_by(base, STATE, self, (&mut clock(), u64::MAX), &mut pause)
+    }
 }
 
 impl Units for Scripted {
@@ -3373,7 +3429,10 @@ impl Units for Scripted {
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
         self.log.borrow_mut().push(format!("stop {unit}"));
-        Ok(Stopped::Ended)
+        match self.failing.iter().any(|failing| failing == unit) {
+            true => Err(format!("systemctl stop {unit}: exit status: 1")),
+            false => Ok(Stopped::Ended),
+        }
     }
 
     fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
@@ -3393,17 +3452,17 @@ fn a_stopped_name_that_leaves_the_listing_and_returns_is_read_again() {
     let refused = format!(
         "stop left the unit {named} running: its KESTRIKE_CELL_STATE_ID names another state directory, \"64768:78\""
     );
-    let (list, read, stop) = (
-        "list".to_owned(),
-        format!("read {named}"),
-        format!("stop {named}"),
-    );
+    let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
+    let (read, stop) = (format!("read {named}"), format!("stop {named}"));
+    let read_other = format!("read {other}");
     let first = [
         &list,
         &read,
         &stop,
+        &pause,
         &list,
-        &format!("read {other}"),
+        &read_other,
+        &pause,
         &list,
         &read,
     ];
@@ -3413,14 +3472,14 @@ fn a_stopped_name_that_leaves_the_listing_and_returns_is_read_again() {
             foreign.as_str(),
             &[&named][..],
             Err(refused),
-            vec![&list],
+            vec![&pause, &list],
         ),
         (
             "a replacement over the held directory",
             own.as_str(),
             &[][..],
             Ok(true),
-            vec![&stop, &list],
+            vec![&stop, &pause, &list],
         ),
     ];
     for (what, replacement, last, outcome, behind) in rows {
@@ -3430,13 +3489,50 @@ fn a_stopped_name_that_leaves_the_listing_and_returns_is_read_again() {
             (&named, replacement),
         ];
         let mut units = Scripted::of(&[&[&named], &[&other], &[&named], last], &launches);
-        let ended_now = ended(&base, STATE, &mut units, (&mut clock(), u64::MAX));
-        assert_eq!(ended_now, outcome, "{what}");
+        assert_eq!(units.ended(&base), outcome, "{what}");
         let log: Vec<String> = first.into_iter().chain(behind).cloned().collect();
         assert_eq!(*units.log.borrow(), log, "{what}");
     }
 }
 
+#[test]
+fn a_refused_name_that_leaves_the_listing_and_returns_is_read_again() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (own, named) = (unit_name(&base, 1), unit_name(&base, 2));
+    let foreign = launched_at((STATE.0, STATE.1 + 1));
+    let listings: [&[&String]; 4] = [&[&own, &named], &[&own], &[&own, &named], &[&named]];
+    let launches = [
+        (&own, launched_at(STATE)),
+        (&named, UNSTATED.to_owned()),
+        (&named, foreign),
+    ];
+    let launches: Vec<(&String, &str)> = launches
+        .iter()
+        .map(|(unit, environment)| (*unit, environment.as_str()))
+        .collect();
+    let mut units = Scripted::of(&listings, &launches);
+    let refused = format!(
+        "stop left the unit {named} running: its KESTRIKE_CELL_STATE_ID names another state directory, \"64768:78\""
+    );
+    assert_eq!(units.ended(&base), Err(refused), "the second read's reason");
+    let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
+    let read = format!("read {named}");
+    let log = [
+        &list,
+        &format!("read {own}"),
+        &format!("stop {own}"),
+        &read,
+        &pause,
+        &list,
+        &pause,
+        &list,
+        &read,
+        &pause,
+        &list,
+    ];
+    assert_eq!(*units.log.borrow(), log.map(String::clone));
+}
 #[test]
 fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_shows() {
     let source = include_str!("units.rs");
@@ -3453,7 +3549,7 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     assert_eq!(tokens(raw), body);
     let literals: Vec<&str> = raw.split('"').skip(1).step_by(2).collect();
     assert_eq!(literals, ["systemctl", "systemctl show {unit}: {status}"]);
-    let ended = &source[source.find("\npub(crate) fn ended(").unwrap()..];
+    let ended = &source[source.find("\npub(crate) fn ended_by(").unwrap()..];
     let ended = &ended[..ended.find("\n}\n").unwrap()];
     let read = ended.find("units.launched_over(&live.unit, state, limit_us)");
     let request = ended.find("units.stop(&live.unit, limit_us)");

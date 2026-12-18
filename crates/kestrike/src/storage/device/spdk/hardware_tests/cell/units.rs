@@ -910,7 +910,17 @@ pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
     units: &mut dyn Units,
+    clock: Clock<'_>,
+) -> Result<bool, String> {
+    ended_by(base, state, units, clock, &mut std::thread::sleep)
+}
+
+pub(crate) fn ended_by(
+    base: &Base,
+    state: (u64, u64),
+    units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
+    pause: &mut dyn FnMut(Duration),
 ) -> Result<bool, String> {
     let (mut ended_now, mut asked) = (false, Vec::new());
     let mut left: Vec<(String, String)> = Vec::new();
@@ -970,7 +980,7 @@ pub(crate) fn ended(
         if !refused.is_empty() {
             return Err(beside(refused.join("; "), &left));
         }
-        std::thread::sleep(POLL);
+        pause(POLL);
     }
 }
 
