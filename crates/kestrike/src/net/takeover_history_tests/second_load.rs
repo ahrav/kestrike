@@ -5,7 +5,8 @@
 //! The case pins what the code does in this history. Two statements bound it. Under `LossIsFaultLocal` of
 //! `storage::checkpoint` a checkpoint unit that fails its identity or crc check, or that the device could not read,
 //! loses only the entries with a row on it: the statement's subject is the failing unit, and it bounds the loss
-//! which that unit causes. What a load omits for another cause, its report counts apart from the failed units.
+//! which that unit causes. In the two loads of this case the report's counts of what a load omits for another cause,
+//! apart from the failed units, are zero, which the case requires.
 //! Row `unit-header` of the corruption table of `storage::recovery` states what a load does with a unit whose
 //! record header fails. In this fixture C's load loses exactly the objects with a row on the faulted unit, which
 //! the history requires from C's resident set. Under IDENTITY-BEFORE-BYTES of the `storage` module a read exposes
