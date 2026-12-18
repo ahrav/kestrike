@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use kestrike_tools::json::{self, Integer, Object, Value};
 
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::scratch_support::scratch_root;
 
 const TOP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -14,10 +15,14 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORDED: &str = include_str!("../src/quint_check/tenure/writer_recorded.json");
 const TRACES: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
 
-/// A directory the checked helper made under the scratch root, with the device and inode it had
-/// when made. The helper gives its path up to `Kept`, whose own drop removes the directory only
-/// while the name still holds the one it made.
-struct Kept(PathBuf, (u64, u64));
+/// A directory the checked helper made under the scratch root, with a handle on it that is opened
+/// while the helper's value still holds the directory. The helper then gives its path up to
+/// `Kept`, whose own drop removes the directory only where the name still reads as the directory
+/// the handle holds, by device and inode: while the handle is open no other directory takes that
+/// pair, one made at the name behind the original's removal among them. Nothing holds the name
+/// between that reading and the removal, so a directory put at the name in that instant is
+/// removed in the original's place.
+struct Kept(PathBuf, fs::File);
 
 impl Kept {
     fn new() -> Self {
@@ -27,19 +32,21 @@ impl Kept {
                 .unwrap()
                 .is_empty()
         );
-        let path = Scratch::within(&parent, "tenure-writer-replay").released();
-        let status = path.symlink_metadata().unwrap();
-        Self(path, (status.dev(), status.ino()))
+        let made = Scratch::within(&parent, "tenure-writer-replay");
+        let held = fs::File::open(&made.0).unwrap();
+        Self(made.released(), held)
     }
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        if self
-            .0
-            .symlink_metadata()
-            .is_ok_and(|status| status.is_dir() && (status.dev(), status.ino()) == self.1)
-        {
+        let named = |held: fs::Metadata| {
+            let status = self.0.symlink_metadata();
+            status.is_ok_and(|status| {
+                status.is_dir() && (status.dev(), status.ino()) == (held.dev(), held.ino())
+            })
+        };
+        if self.1.metadata().is_ok_and(named) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
@@ -407,12 +414,34 @@ fn scratch_cleanup_preserves_a_replacement_directory() {
     let scratch = Kept::new();
     let moved = scratch.0.with_extension("moved");
     fs::rename(&scratch.0, &moved).unwrap();
-    fs::create_dir(&scratch.0).unwrap();
-    let replacement = scratch.0.clone();
-    let sentinel = replacement.join("sentinel");
-    fs::write(&sentinel, b"kept").unwrap();
+    let (replacement, sentinel) = replaced(&scratch.0);
     drop(scratch);
     assert_eq!(fs::read(sentinel).unwrap(), b"kept");
     fs::remove_dir_all(replacement).unwrap();
     fs::remove_dir_all(moved).unwrap();
+}
+
+/// A directory made again at the name, behind the original's removal, is another directory than
+/// the one `Kept` holds a handle on, and the drop leaves it with its file. The handle is what
+/// tells the two apart: without it the file system is free to give the new directory the
+/// original's inode, and a drop that compared numbers it had stored would remove the new one.
+#[test]
+fn scratch_cleanup_preserves_a_directory_made_again_at_the_name() {
+    let scratch = Kept::new();
+    fs::remove_dir(&scratch.0).unwrap();
+    let (again, sentinel) = replaced(&scratch.0);
+    drop(scratch);
+    assert_eq!(fs::read(sentinel).unwrap(), b"kept");
+    fs::remove_dir_all(again).unwrap();
+}
+
+/// `replaced` makes a directory at the free name `path` by the helper's `private_dir`, which
+/// leaves it open to this user alone, and creates a file in it that must not stand yet. It
+/// returns the directory's path and the file's.
+fn replaced(path: &Path) -> (PathBuf, PathBuf) {
+    private_dir(path).unwrap();
+    let sentinel = path.join("sentinel");
+    let mut file = fs::File::create_new(&sentinel).unwrap();
+    file.write_all(b"kept").unwrap();
+    (path.to_owned(), sentinel)
 }
