@@ -306,7 +306,7 @@ pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result
 }
 
 /// One entry of a listing: its path, and its object id where it is a regular file.
-type Entry = (Vec<u8>, Option<Vec<u8>>);
+pub type Entry = (Vec<u8>, Option<Vec<u8>>);
 
 /// `entries` reads a listing written under `-z`. A record is `<mode> <id> <stage>`, a tab and
 /// the path for the index, and `<mode> <type> <id>`, a tab and the path for a commit. The mode
@@ -666,6 +666,16 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
     read_within(start, tree, STALL)
 }
 
+fn entered_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Vec<Entry>, String> {
+    let args = listing(tree)?;
+    let records = output_within(start, &args, limit)?;
+    entries(&records, tree).map_err(|sentence| format!("{}: {sentence}", command(&args)))
+}
+
+pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
+    entered_within(start, tree, STALL)
+}
+
 /// `read_within` lists the entries of `tree` and reads each regular file from one
 /// `git cat-file --batch` child. It returns the entries' findings and, when [`LEFT_PATH`] is
 /// present, the port-list bytes. `limit` bounds each wait for a stream result, for a batch
@@ -690,11 +700,7 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
 /// - The batch's reply for an id departs from that blob's header and bytes.
 /// - The batch writes a byte after its last reply.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
-    let args = listing(tree)?;
-    let listed = {
-        let records = output_within(start, &args, limit)?;
-        entries(&records, tree).map_err(|sentence| format!("{}: {sentence}", command(&args)))?
-    };
+    let listed = entered_within(start, tree, limit)?;
     let child =
         start(&["cat-file", "--batch"], true).map_err(|error| format!("{BATCH}: {error}"))?;
     let mut git = Git { child, stop: None };

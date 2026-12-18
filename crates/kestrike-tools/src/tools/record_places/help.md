@@ -14,28 +14,46 @@ to the next closing curved mark. The span that opens first holds every mark insi
 so a quotation keeps its backticks and a quotation in curved marks keeps its straight marks. A
 code span names a path where it holds two or more parts joined by `/`, each of ASCII letters,
 digits, `.`, `_` and `-` and none of them `.` or `..`. A quotation is a place of the path named
-last before it in its section; a line that starts with `#` starts a section. The quotation
+last before it in its section; a line that starts with `#` starts a section. A quotation behind
+the record's own path is a fault: its own line holds its words, so a search of the record finds
+them whatever the record says elsewhere. The quotation
 `not stated` is the record's own word for a cell and is counted apart. The record names the
 commit its places were read at once, as a code span of a full commit id, in either case, behind
-the words `read at commit`, with any white space between them, a line break included. Each code
+the words `read at commit`, with any white space between them, a line break included. The word
+`read` stands alone or behind a character that continues no identifier, as in `(read`; an
+underscore continues one, so `sys_read` opens no declaration. Each code
 span behind those words is a declaration: a second one, and a sole one that is no full commit
-id, leave `pinned` with no verdict.
+id, leave `pinned` with no verdict. A line's fault ends the words a declaration can follow: an
+unclosed span ends them at its line's end and a stray closing mark where it stands.
 
 A quotation stands on a line of its path's text where the line holds the quotation's bytes in
 one run. A quotation that stands on two lines or more stands, and the report names its lines.
 
 `pinned` holds each record to its own rule of resolution. A quotation of `docs/DECISIONS.md`
-or of one of the two records is read in the working tree, the tree that holds the citing text.
+or of the other record is read in the working tree, the tree that holds the citing text.
 Each other quotation is read in the tree of the commit the record names, from Git's object
-store, with replacement objects and lazy fetches off and with the repository found from the
-checkout's top level, whatever `GIT_DIR` or object directory the caller's environment names. `moved` reads every quotation in the
-working tree and reports each place that tree no longer holds.
+store, with replacement objects and lazy fetches off. Git reads the repository whose `.git`
+entry stands at the checkout's top level: its search ends there, whatever `GIT_DIR`, object
+directory or alternate object directory the caller's environment names, and a top level with no
+repository of its own has no verdict. Each Git child starts without the caller's variables
+whose names begin `GIT_TRACE`, so no trace line enters the bytes the tool reads. `moved` reads
+every quotation in the working tree and reports each one that stands on no line of its path
+there.
 
 A working-tree file is opened one part of its path at a time, each without following a link,
-so a path that leads through a symbolic link names no file. A path with a part `.git`, in either
-case, a socket, another special file and a name longer than the file system takes name no file
-of the working tree. A link, a submodule and a file with a NUL byte in its first 8,000 bytes are
-no text file in either tree, and no more is an entry of the commit's tree whose object is no blob.
+so a path that leads through a symbolic link names no file. The tool reads the kind of the last
+part ahead of its open and opens a regular file alone. A path with a part that reads `.git`, in
+either case, once its trailing dots and spaces are taken off, a socket, a FIFO, another special
+file and a name longer than the file system takes name no file of the working tree. A link, a
+submodule and a file with a NUL byte in its first 8,000 bytes are no text file in either tree,
+and no more is an entry of the commit's tree whose object is a tag, a tree or a commit.
+
+The tool holds the bytes of the two records and of one cited file at a time, each of at most
+134,217,728 bytes. It reads a working-tree file up to that bound, and it takes a committed
+file's size from Git and refuses a larger file ahead of the read of its bytes.
+
+A reading holds for a tree that no other process changes while it runs: the tool reads each
+file once, at its own moment, and takes no lock.
 
 Standard output holds, for each record, one line for each fault and each quotation on several
 lines, in the order of the record's lines, and then the record's count line:
@@ -44,6 +62,7 @@ lines, in the order of the record's lines, and then the record's count line:
   RECORD:LINE: PATH in the tree holds "WORDS" on lines 13 and 201
   RECORD:LINE: PATH is no text file at the commit: "WORDS"
   RECORD:LINE: "WORDS" follows no path in its section
+  RECORD:LINE: "WORDS" follows the record's own path
   RECORD:LINE: a quotation holds no words
   RECORD:LINE: the line ends inside a quotation
   RECORD:LINE: the line ends inside a code span
@@ -56,7 +75,8 @@ nonprintable character of a line is written as its escape.
 Exit 0 where no line states a fault. Exit 1 with the report on standard output and one line on
 standard error where a line states a fault. Exit 2 with one line on standard error where a
 reading has no verdict: a record that is no UTF-8 text file of the tree, under `pinned` a
-record that names no commit, a second one or a span that is no full commit id, a commit that Git's object store lacks, a Git
+record that names no commit, a second one or a span that is no full commit id, a commit that
+Git's object store lacks, a commit whose tree names a path twice or out of Git's order, a Git
 command that fails or answers in another form than the tool reads, a file that cannot be
 read or holds more than 134,217,728 bytes, and on Linux a start of `pinned` with SIGCHLD ignored or
 under `SA_NOCLDWAIT`, where a child's exit cannot be read; `moved` starts no child. Exit 2 with the usage line and the refusal where the
@@ -66,6 +86,7 @@ A pass of `pinned` shows that each quotation stands on a line of its path where 
 it was read. It compares the words inside the quotation marks alone: whether a row restates its
 places rightly, whether the item a row names holds the quoted line, and whether two quotations
 side by side are consecutive lines stay with the reader. A pass of `moved` shows the same of
-the working tree, and a fault of `moved` says that a cited line changed after the record's
-commit, not that the row is wrong. `pinned` needs the record's commit in the repository's
+the working tree. A fault of `moved` says that the working tree's file holds the quoted words
+on no line. Its cause stays with the reader: a change of the cited line after the record's
+commit, or a row that misquotes it. `pinned` needs the record's commit in the repository's
 object store, so it has no verdict in a shallow clone that lacks it.

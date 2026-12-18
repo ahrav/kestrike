@@ -1,6 +1,12 @@
-use super::{Place, Record, is_path, read};
+use super::{Place, Record, is_path};
 
 const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+
+const OWN: &str = "docs/record.md";
+
+fn read(text: &str) -> Record {
+    super::read(OWN, text)
+}
 
 fn place(line: usize, path: &str, words: &str) -> Place {
     Place {
@@ -110,6 +116,60 @@ fn a_line_that_breaks_the_form_is_a_fault_with_its_number() {
     let empty = "a quotation holds no words".to_owned();
     assert_eq!(faults("`src/a.rs` \"\"\n"), [(1, empty)]);
     assert_eq!(read(""), Record::default());
+}
+
+#[test]
+fn a_word_that_ends_in_read_opens_no_commit_declaration() {
+    let commits = |text: &str| read(text).commits;
+    for other in [
+        format!("sys_read at commit `{ID}`\n"),
+        format!("a _read at commit `{ID}`\n"),
+        format!("unread at commit `{ID}`\n"),
+    ] {
+        assert_eq!(commits(&other), [], "{other}");
+    }
+    for declared in [
+        format!("(read at commit `{ID}`)\n"),
+        format!("rows:read at commit `{ID}`\n"),
+    ] {
+        assert_eq!(commits(&declared), [(1, ID.to_owned())], "{declared}");
+    }
+}
+
+#[test]
+fn a_faulted_mark_ends_the_words_a_commit_declaration_follows() {
+    let inside = |span: &str| format!("the line ends inside {span}");
+    let stray = "a closing quotation mark stands outside a quotation".to_owned();
+    let kept = [place(2, "src/a.rs", "one")];
+    for (opening, fault) in [
+        (
+            "These were read at commit \"unfinished",
+            inside("a quotation"),
+        ),
+        (
+            "These were read at commit `unfinished",
+            inside("a code span"),
+        ),
+        ("These were read at commit ”", stray.clone()),
+    ] {
+        let record = read(&format!("{opening}\n`src/a.rs` \"one\"\n"));
+        assert_eq!(record.commits, [], "{opening}");
+        assert_eq!(record.faults, [(1, fault)], "{opening}");
+        assert_eq!(record.places, kept, "{opening}");
+    }
+    let record = read(&format!("read at commit ” `{ID}`\n"));
+    assert_eq!(record.commits, []);
+    assert_eq!(record.faults, [(1, stray)]);
+}
+
+#[test]
+fn a_quotation_behind_the_record_s_own_path_is_a_fault() {
+    let text = format!("`{OWN}`: \"its own words\" \"not stated\"\n`src/a.rs`: \"kept\"\n");
+    let record = read(&text);
+    let fault = "\"its own words\" follows the record's own path".to_owned();
+    assert_eq!(record.faults, [(1, fault)]);
+    assert_eq!(record.places, [place(2, "src/a.rs", "kept")]);
+    assert_eq!(record.cells, 1);
 }
 
 #[test]

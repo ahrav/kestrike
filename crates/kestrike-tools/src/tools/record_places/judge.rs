@@ -1,12 +1,12 @@
 //! `pinned` fetches committed content only for paths outside [`IN_TREE`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use super::record::{CELL, Place, read};
 use super::source::{commit, committed, in_tree, standing};
 use crate::text::escaped;
-use crate::tools::no_python::{Start, is_object_id};
+use crate::tools::no_python::{Start, Tree, entered, is_object_id};
 
 /// `RECORDS` holds paths relative to the tree root.
 pub const RECORDS: [&str; 2] = [
@@ -37,33 +37,12 @@ fn listed(lines: &[usize]) -> String {
     }
 }
 
-struct Tree<'a> {
-    top: &'a Path,
-    held: HashMap<String, Option<Vec<u8>>>,
-}
-
-impl Tree<'_> {
-    fn text(&mut self, path: &str) -> Result<Option<&[u8]>, String> {
-        if !self.held.contains_key(path) {
-            let read = in_tree(self.top, path)?;
-            self.held.insert(path.to_owned(), read);
-        }
-        Ok(self.held.get(path).and_then(|held| held.as_deref()))
-    }
-}
-
-type Texts<'p> = HashMap<&'p str, Option<Vec<u8>>>;
-
+/// `named` returns the lowercase ID of the commit that the record `name` declares.
+///
 /// # Errors
 ///
-/// `pinned` requires exactly one commit ID and propagates errors from [`commit`] and
-/// [`committed`].
-fn pinned<'p>(
-    start: Start<'_>,
-    name: &str,
-    commits: &[(usize, String)],
-    places: &'p [Place],
-) -> Result<(String, Texts<'p>), String> {
+/// `named` requires exactly one declared commit with a full ID that [`commit`] accepts.
+fn named(start: Start<'_>, name: &str, commits: &[(usize, String)]) -> Result<String, String> {
     let (line, id) = match commits {
         [(line, id)] => (line, id.to_ascii_lowercase()),
         [] => {
@@ -83,12 +62,39 @@ fn pinned<'p>(
         ));
     }
     commit(start, &id).map_err(|said| format!("{name}: {said}"))?;
-    let mut paths: Vec<&str> = places.iter().map(|place| place.path.as_str()).collect();
-    paths.retain(|path| !IN_TREE.contains(path));
-    paths.sort_unstable();
-    paths.dedup();
-    let texts = committed(start, &id, &paths)?;
-    Ok((id, paths.into_iter().zip(texts).collect()))
+    Ok(id)
+}
+
+/// A source is a commit ID and a path of that commit's tree, or `None` and a path of the
+/// working tree.
+type Source<'a> = (Option<&'a str>, &'a str);
+
+/// Paths in [`IN_TREE`] resolve against the working tree even when the record declares a commit.
+fn source<'a>(commit: Option<&'a str>, path: &'a str) -> Source<'a> {
+    (commit.filter(|_| !IN_TREE.contains(&path)), path)
+}
+
+fn blobs<'a>(
+    start: Start<'_>,
+    cited: &[Source<'a>],
+) -> Result<HashMap<Source<'a>, String>, String> {
+    let mut ids = HashMap::new();
+    for run in cited.chunk_by(|one, next| one.0 == next.0) {
+        let Some(commit) = run.first().and_then(|source| source.0) else {
+            continue;
+        };
+        let listed = entered(start, Tree::Commit(commit))?;
+        let listed: HashMap<&[u8], &[u8]> = listed
+            .iter()
+            .filter_map(|(path, id)| Some((path.as_slice(), id.as_deref()?)))
+            .collect();
+        for source in run {
+            if let Some(id) = listed.get(source.1.as_bytes()) {
+                ids.insert(*source, String::from_utf8_lossy(id).into_owned());
+            }
+        }
+    }
+    Ok(ids)
 }
 
 /// Under [`Reading::Moved`], each place resolves in the working tree below `top`. Report lines
@@ -96,38 +102,72 @@ fn pinned<'p>(
 ///
 /// # Errors
 ///
-/// `judged` requires each record to be a UTF-8 text file below `top` and propagates errors from
-/// `pinned` and `Tree::text`.
-pub(super) fn judged(start: Start<'_>, top: &Path, reading: Reading) -> Result<Verdict, String> {
-    let mut tree = Tree {
-        top,
-        held: HashMap::new(),
-    };
-    let mut verdict = Verdict::default();
+/// `judged` requires each record to be a UTF-8 text file below `top` of at most `most` bytes,
+/// and returns the errors of `named`, `blobs`, [`in_tree`] and [`committed`].
+pub(super) fn judged(
+    start: Start<'_>,
+    top: &Path,
+    reading: Reading,
+    most: u64,
+) -> Result<Verdict, String> {
+    let (mut bodies, mut records) = (Vec::new(), Vec::new());
     for name in RECORDS {
-        let text = tree.text(name)?.map(<[u8]>::to_vec);
-        let text = text.ok_or_else(|| format!("{name} is no text file of the tree"))?;
-        let text = String::from_utf8(text).map_err(|_| format!("{name} is no UTF-8 text"))?;
-        let record = read(&text);
-        let read_at = match reading {
-            Reading::Pinned => Some(pinned(start, name, &record.commits, &record.places)?),
-            Reading::Moved => None,
+        let body = in_tree(top, name, most)?;
+        let body = body.ok_or_else(|| format!("{name} is no text file of the tree"))?;
+        let text = std::str::from_utf8(&body).map_err(|_| format!("{name} is no UTF-8 text"))?;
+        records.push(read(name, text));
+        bodies.push(body);
+    }
+    let mut commits = vec![None; RECORDS.len()];
+    if reading == Reading::Pinned {
+        for ((name, record), commit) in RECORDS.iter().zip(&records).zip(&mut commits) {
+            *commit = Some(named(start, name, &record.commits)?);
+        }
+    }
+    let mut cited: BTreeMap<Source<'_>, Vec<(usize, usize)>> = BTreeMap::new();
+    for (at, record) in records.iter().enumerate() {
+        for (slot, place) in record.places.iter().enumerate() {
+            let source = source(commits[at].as_deref(), &place.path);
+            cited.entry(source).or_default().push((at, slot));
+        }
+    }
+    let ids = blobs(start, &cited.keys().copied().collect::<Vec<_>>())?;
+    let mut found: Vec<Vec<Option<Vec<usize>>>> = records
+        .iter()
+        .map(|record| vec![None; record.places.len()])
+        .collect();
+    for (source, places) in &cited {
+        let (commit, path) = *source;
+        let record = RECORDS.iter().position(|name| *name == path);
+        let read = match (commit, record, ids.get(source)) {
+            (None, Some(_), _) | (Some(_), _, None) => None,
+            (None, None, _) => in_tree(top, path, most)?,
+            (Some(_), _, Some(id)) => committed(start, id, path, most)?,
         };
+        let text = match (commit, record) {
+            (None, Some(at)) => Some(&*bodies[at]),
+            _ => read.as_deref(),
+        };
+        for &(at, slot) in places {
+            let words = &records[at].places[slot].words;
+            found[at][slot] = text.map(|text| standing(text, words));
+        }
+    }
+    let mut verdict = Verdict::default();
+    for (((name, record), commit), found) in RECORDS.iter().zip(&records).zip(&commits).zip(&found)
+    {
         let mut lines = record.faults.clone();
         let mut faults = lines.len();
         // For each source, the pair counts (places read, quotations that stand).
         let (mut at_commit, mut in_place) = ((0_usize, 0_usize), (0_usize, 0_usize));
         let mut several = 0_usize;
-        for Place { line, path, words } in &record.places {
-            let committed = read_at
-                .as_ref()
-                .and_then(|(_, texts)| texts.get(path.as_str()));
-            let (text, place, counts) = match committed {
-                Some(text) => (text.as_deref(), "at the commit", &mut at_commit),
-                None => (tree.text(path)?, "in the tree", &mut in_place),
+        for (Place { line, path, words }, found) in record.places.iter().zip(found) {
+            let (place, counts) = match source(commit.as_deref(), path).0 {
+                Some(_) => ("at the commit", &mut at_commit),
+                None => ("in the tree", &mut in_place),
             };
             counts.0 += 1;
-            let sentence = match text.map(|text| standing(text, words)).as_deref() {
+            let sentence = match found.as_deref() {
                 None => format!("{path} is no text file {place}: \"{words}\""),
                 Some([]) => format!("{path} {place} holds \"{words}\" on no line"),
                 Some(found) => {
@@ -149,8 +189,8 @@ pub(super) fn judged(start: Start<'_>, top: &Path, reading: Reading) -> Result<V
             .iter()
             .map(|(line, text)| format!("{name}:{line}: {text}"));
         verdict.lines.extend(shown.map(|line| escaped(&line)));
-        let stand = match &read_at {
-            Some((id, _)) => format!(
+        let stand = match commit {
+            Some(id) => format!(
                 "{} of {} quotations stand at commit {id} and {} of {} in the tree",
                 at_commit.1, at_commit.0, in_place.1, in_place.0
             ),
@@ -169,13 +209,5 @@ pub(super) fn judged(start: Start<'_>, top: &Path, reading: Reading) -> Result<V
 }
 
 #[cfg(test)]
-mod tests {
-    use super::listed;
-
-    #[test]
-    fn line_numbers_join_with_commas_and_a_last_and() {
-        assert_eq!(listed(&[13]), "13");
-        assert_eq!(listed(&[13, 201]), "13 and 201");
-        assert_eq!(listed(&[43, 44, 45]), "43, 44 and 45");
-    }
-}
+#[path = "judge_tests.rs"]
+mod tests;

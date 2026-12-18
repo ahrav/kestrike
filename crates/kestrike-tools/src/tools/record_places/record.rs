@@ -14,7 +14,8 @@ const READ_AT: [&str; 3] = ["read", "at", "commit"];
 fn marked(before: &str) -> bool {
     let mut words = before.split_whitespace().rev();
     let [commit, at, read] = [words.next(), words.next(), words.next()];
-    let read = read.and_then(|word| word.rsplit(|code: char| !code.is_alphanumeric()).next());
+    let inside = |code: char| code.is_alphanumeric() || code == '_';
+    let read = read.and_then(|word| word.rsplit(|code: char| !inside(code)).next());
     [read, at, commit] == READ_AT.map(Some)
 }
 
@@ -36,12 +37,13 @@ enum Token<'a> {
     Plain(&'a str),
     Code(&'a str),
     Quoted(&'a str),
+    Fault(&'static str),
 }
 
 /// `tokens` reports a `”` that stands outside a quotation and continues behind it. When a span
 /// lacks a closing mark, `tokens` reports the error and returns the tokens preceding the span.
-fn tokens(line: &str) -> (Vec<Token<'_>>, Vec<&'static str>) {
-    let (mut found, mut broken) = (Vec::new(), Vec::new());
+fn tokens(line: &str) -> Vec<Token<'_>> {
+    let mut found = Vec::new();
     let mut rest = line;
     while let Some(at) = rest.find(['`', '"', '“', '”']) {
         if at > 0 {
@@ -54,18 +56,20 @@ fn tokens(line: &str) -> (Vec<Token<'_>>, Vec<&'static str>) {
             '"' => ('"', false),
             '“' => ('”', false),
             _ => {
-                broken.push("a closing quotation mark stands outside a quotation");
+                found.push(Token::Fault(
+                    "a closing quotation mark stands outside a quotation",
+                ));
                 rest = inner;
                 continue;
             }
         };
         let Some(end) = inner.find(close) else {
-            broken.push(if code {
+            found.push(Token::Fault(if code {
                 "the line ends inside a code span"
             } else {
                 "the line ends inside a quotation"
-            });
-            return (found, broken);
+            }));
+            return found;
         };
         let text = &inner[..end];
         found.push(if code {
@@ -78,10 +82,11 @@ fn tokens(line: &str) -> (Vec<Token<'_>>, Vec<&'static str>) {
     if !rest.is_empty() {
         found.push(Token::Plain(rest));
     }
-    (found, broken)
+    found
 }
 
-/// `path` satisfies [`is_path`], and `words` is nonempty and differs from [`CELL`].
+/// `path` satisfies [`is_path`] and differs from the record's own path, and `words` is nonempty
+/// and differs from [`CELL`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Place {
     /// The record's line that holds the quotation, counted from 1.
@@ -103,8 +108,9 @@ pub(super) struct Record {
 }
 
 /// A heading line starts with `#` and clears the path. Commit-prefix matching uses plain text
-/// since the last code span or quotation, across line breaks.
-pub(super) fn read(text: &str) -> Record {
+/// since the last code span or quotation, across line breaks. A quotation whose path equals
+/// `own`, the record's own path, is a fault.
+pub(super) fn read(own: &str, text: &str) -> Record {
     let mut record = Record::default();
     let mut path: Option<&str> = None;
     let mut before = String::new();
@@ -113,8 +119,7 @@ pub(super) fn read(text: &str) -> Record {
         if line.starts_with('#') {
             path = None;
         }
-        let (found, broken) = tokens(line);
-        for token in found {
+        for token in tokens(line) {
             match token {
                 Token::Plain(words) => {
                     before.push_str(words);
@@ -128,12 +133,17 @@ pub(super) fn read(text: &str) -> Record {
                         path = Some(span);
                     }
                 }
+                Token::Fault(fault) => record.faults.push((number, fault.to_owned())),
                 Token::Quoted(CELL) => record.cells += 1,
                 Token::Quoted("") => {
                     let fault = "a quotation holds no words".to_owned();
                     record.faults.push((number, fault));
                 }
                 Token::Quoted(words) => match path {
+                    Some(path) if path == own => {
+                        let fault = format!("\"{words}\" follows the record's own path");
+                        record.faults.push((number, fault));
+                    }
                     Some(path) => record.places.push(Place {
                         line: number,
                         path: path.to_owned(),
@@ -148,8 +158,6 @@ pub(super) fn read(text: &str) -> Record {
             before.clear();
         }
         before.push(' ');
-        let broken = broken.into_iter().map(str::to_owned);
-        record.faults.extend(broken.map(|fault| (number, fault)));
     }
     record
 }

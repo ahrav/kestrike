@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -11,11 +12,12 @@ use super::NAME;
 use super::judge::{Reading, judged};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word};
 use crate::git::{REPOSITORY_VARIABLES, caller_environ, git_spawned};
+use crate::kani::top::{CEILING, ceiling};
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::escaped;
-use crate::tools::no_python::{SETS, STORED};
+use crate::tools::no_python::{SETS, STORED, WHOLE};
 
 const USAGE: &str = "usage: record-places [-h] {pinned,moved} ...";
 const PINNED_USAGE: &str = "usage: record-places pinned [-h]";
@@ -37,8 +39,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     }
     let help = format!(
         "{USAGE}\n\n{}\npositional arguments:\n  {{pinned,moved}}\n    pinned    hold each \
-         place to the commit its record names\n    moved     report each place that the \
-         working tree no longer holds\n{OPTIONS}",
+         place to the commit its record names\n    moved     report each quotation that stands \
+         on no line of its path in the working tree\n{OPTIONS}",
         include_str!("help.md")
     );
     let (pinned_help, moved_help) = (
@@ -71,7 +73,15 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     {
         return refused(&sentence);
     }
-    let environ = caller_environ();
+    let mut environ = caller_environ();
+    environ.retain(|(name, _)| !name.as_bytes().starts_with(b"GIT_TRACE"));
+    let ceiling = match reading {
+        Reading::Pinned => match ceiling(top, &environ) {
+            Ok(ceiling) => ceiling,
+            Err(sentence) => return refused(&sentence),
+        },
+        Reading::Moved => None,
+    };
     let start = |args: &[&str], piped: bool| {
         git_spawned(&environ, |git| {
             let input = if piped { Stdio::piped() } else { Stdio::null() };
@@ -86,10 +96,13 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
                 git.env_remove(name);
             }
             git.env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+            if let Some(ceiling) = &ceiling {
+                git.env(CEILING, ceiling);
+            }
             Ok(())
         })
     };
-    let verdict = match judged(&start, top, reading) {
+    let verdict = match judged(&start, top, reading, WHOLE) {
         Ok(verdict) => verdict,
         Err(sentence) => return refused(&sentence),
     };
