@@ -6427,6 +6427,10 @@ fn a_retired_replacement_holds_no_handoff_of_another_shard() {
         };
         records.spare = records.replacement.take();
         records.record.spare = Some((replacement, attacher));
+        let view = named.edit().observation.zone.as_mut().unwrap();
+        let rows = view.volumes.as_mut().unwrap().iter_mut();
+        rows.filter(|row| row.volume == lost.active)
+            .for_each(|row| row.attachments.clear());
         assert_eq!(
             cell.zone.designates(&named),
             !retired,

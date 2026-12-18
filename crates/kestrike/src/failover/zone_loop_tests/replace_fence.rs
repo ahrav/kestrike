@@ -985,3 +985,42 @@ fn a_directory_that_omits_the_shard_drops_its_fence() {
     assert!(turns.len() > 1, "the returning shard keeps a new pair");
     generation_once(&cell, &lost);
 }
+
+#[test]
+fn a_fence_designates_only_on_a_tick_whose_survey_lists_the_displaced_volume_clean() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let survey = cell.survey();
+    assert!(!listed(&cell, lost.active).is_empty());
+    assert!(!cell.zone.designates(&survey), "a listed bound instance");
+    cell.actuate(&survey);
+    cell.after_actuate();
+    let world = &mut cell.fixture.world;
+    let row = world
+        .volumes
+        .iter_mut()
+        .find(|row| row.volume == lost.active);
+    row.unwrap().attachments.push(String::new());
+    let unreadable = cell.survey();
+    assert!(!cell.zone.designates(&unreadable), "an unreadable entry");
+    cell.actuate(&unreadable);
+    cell.after_actuate();
+    let world = &mut cell.fixture.world;
+    let row = world
+        .volumes
+        .iter_mut()
+        .find(|row| row.volume == lost.active);
+    row.unwrap().attachments.clear();
+    let mut designated = false;
+    for _ in 0..FLIP_TICKS {
+        let survey = cell.survey();
+        let designates = cell.zone.designates(&survey);
+        cell.actuate(&survey);
+        cell.after_actuate();
+        if flipped(&cell, &lost) {
+            designated = designates;
+            break;
+        }
+    }
+    assert!(designated, "the flip's own tick designates");
+    generation_once(&cell, &lost);
+}

@@ -74,6 +74,10 @@ fn a_refused_named_spare_s_step_counts_as_a_designation() {
     cell.fixture.world.attach(spare, foreign_instance());
     assert_eq!(step_of(&mut cell, 1), REFUSED);
     queue_handoff(&mut cell);
+    let active = cell.shard(1).active;
+    let rows = cell.fixture.world.volumes.iter_mut();
+    rows.filter(|row| row.volume == active)
+        .for_each(|row| row.attachments.clear());
     let survey = surveyed_as(&mut cell, |_| {});
     assert!(cell.zone.designates(&survey));
     records_stand(&cell, spare, slot);
