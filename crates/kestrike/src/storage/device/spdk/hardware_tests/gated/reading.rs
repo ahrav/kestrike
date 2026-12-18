@@ -98,8 +98,10 @@
 //!   whole as it stood and a landed one whole as its write's ([`Report::unit`]): a torn unit, a mix of the
 //!   two images and the other image read `check:held-unit`, and so does a cycle that held no unit. The trip
 //!   record is taken only as the hold of the tenure the writes record states, and only beside that record's
-//!   last line, which states the same hold ([`tripped`]). The check derives the classes again, from the
-//!   reads the report keeps of the unit and the trip record it finds, and takes the line's word for none.
+//!   last line, which states the same hold ([`tripped`]); a record whose last line states a hold beside no
+//!   trip record is no cycle that held none, and reads `check:reading`. The check derives the classes
+//!   again, from the reads the report keeps of the unit and the trip record it finds, and takes the line's
+//!   word for none.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -1328,16 +1330,24 @@ fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static st
 }
 
 /// `tripped` is the trip record of `dir` as a reading and a check take it beside `replay`, their replay of
-/// the writes record, or `None` where no trip record stands: the cycle's first tenure held no unit.
+/// the writes record, or `None` where no trip record stands and the writes record states no hold: the
+/// cycle's first tenure held no unit.
 ///
 /// # Errors
 ///
 /// The reason, as [`Trip::standing`], for a trip record of another tenure than the writes record's header
-/// states, by its run, cycle, start, start record and instant, and for one that states another hold than
-/// the writes record's last line, which the wrapper appends ahead of the trip record.
+/// states, by its run, cycle, start, start record and instant, for one that states another hold than
+/// the writes record's last line, which the wrapper appends ahead of the trip record, and where no trip
+/// record stands beside a writes record whose last line states a hold: that hold's trip record did not
+/// publish or is gone, and the cycle is none that held no unit.
 pub(crate) fn tripped(dir: &Path, replay: &Replay) -> Result<Option<Trip>, String> {
     let Some(trip) = Trip::standing(dir)? else {
-        return Ok(None);
+        return match replay.parked {
+            Some(_) => Err(format!(
+                "no {TRIP} stands beside the hold that the last line of {WRITES} states"
+            )),
+            None => Ok(None),
+        };
     };
     if trip.of != replay.header {
         return Err(format!("{TRIP} is of another tenure than {WRITES} states"));
@@ -1883,9 +1893,10 @@ impl Report {
     /// `unit` is the fact of the held unit that fails this report, beside `replay`, the check's own replay
     /// of the writes record, and the trip record of `dir`, with the unit's bytes on the device where a trip
     /// record stands. The check asks it of a report that [`Report::judged`] passes, and to tell whether a
-    /// piece that failed there is the held unit's. [`UNHELD`] where no trip record stands and the report
-    /// states no unit: the cycle held none. [`UNREAD`] where the trip record is none the check takes
-    /// ([`tripped`]), where the report states a unit and no trip record stands or the reverse, and where
+    /// piece that failed there is the held unit's. [`UNHELD`] where no trip record stands, the writes
+    /// record states no hold and the report states no unit: the cycle held none. [`UNREAD`] where the
+    /// trip record is none the check takes ([`tripped`]), a hold's line beside no trip record among it,
+    /// where the report states a unit and no trip record stands or the reverse, and where
     /// the report's unit is not of that trip record, by its line's digest and its hold, or states other
     /// classes than its kept reads give against the record's digests ([`Unit::read`]): the line's word is
     /// taken for no class. Then [`UNHELD`] for a kept unit that did not read whole as it stood, for a

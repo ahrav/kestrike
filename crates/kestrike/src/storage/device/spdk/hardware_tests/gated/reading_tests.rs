@@ -8942,3 +8942,45 @@ fn the_line_of_an_arming_that_ended_past_the_exercise_s_bytes_refuses_the_record
         assert_eq!(verdict(&result), (false, read), "{what}");
     }
 }
+
+/// The wrapper appends a hold's line ahead of the trip record of that hold. A writes record that ends in
+/// a hold's line beside no trip record is so a hold whose trip record did not publish or is gone, and no
+/// cycle that held no unit: the reading states the reason and no unit, and the check reads
+/// `check:reading`, whether the trip record went behind the reading or was gone ahead of it. The
+/// completed write reads whole in both, and with the trip record back the cycle passes.
+#[test]
+fn a_hold_s_line_beside_no_trip_record_reads_check_reading() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let medium = [piece(3), piece(4)].concat();
+    let lines = [write(0, 0, &piece(3)), completed(0, true)];
+    std::fs::write(dir.join(WRITES), record(&lines)).unwrap();
+    let trip = kept_beside(dir, &medium, UNIT);
+    let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+    let read = || taken(dir, &start(2), Road::Kernel, stored).unwrap();
+    let printed = || {
+        let (result, _) = checked(dir, None, &passing_cell());
+        let (ok, code) = verdict(&result);
+        (ok, code.to_owned())
+    };
+    read();
+    assert_eq!(printed(), (true, "Warm".to_owned()));
+    std::fs::remove_file(dir.join(TRIP)).unwrap();
+    let gone = (false, UNREAD.to_owned());
+    assert_eq!(printed(), gone, "gone behind the reading");
+    let unmade = read();
+    let why = unmade.observed.unread.clone().unwrap_or_default();
+    assert_eq!(printed(), gone, "gone ahead of the reading: {why}");
+    assert!(unmade.held.is_none() && why.contains(TRIP), "{why}");
+    let completed = (unmade.observed.read, unmade.observed.failed.clone());
+    assert_eq!(completed, (1, None), "the completed write reads whole");
+    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    read();
+    assert_eq!(
+        printed(),
+        (true, "Warm".to_owned()),
+        "the trip record again"
+    );
+}
