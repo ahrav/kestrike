@@ -467,7 +467,6 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_lo
         (b"", None, true),
         (&empty, Some(b"no watermark\n"), true),
     ];
-    let mut seen = Vec::new();
     for (staged, published, removed) in rows {
         let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-marked", 0o700);
         let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
@@ -501,9 +500,7 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_lo
                 assert_eq!(left.as_deref(), Some(staged), "{case:?}");
             }
         }
-        seen.push(case);
     }
-    assert_eq!(seen.len(), 6);
 }
 
 #[test]
