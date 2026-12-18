@@ -728,8 +728,9 @@ What the read does not see:
   `mappings` and the driver of the controller at step 1's address also unchanged, or whether another
   bind, release or start of a client of that directory ran in that time or another command touched one
   of the three in that time, release nothing and escalate the same way.
-  A release that prints anything else follows the Rollback, and where the Rollback states no path for
-  what it printed, escalate to `{escalation_owner}` with the output. Where a count reports an error or prints no number, or one of the four counts is not `1`, as for a
+  A release that ends any other way, with another print or another exit status, follows the Rollback,
+  and where the Rollback states no path for that result, or the result is not known, run no release
+  again, start no bind in that directory, and escalate to `{escalation_owner}` with the output. Where a count reports an error or prints no number, or one of the four counts is not `1`, as for a
   record that names another volume or another address, that names one twice, or that holds no `nvme.`
   line, as the record of an ENI alone does; where the record holds `eni.` lines but does not show a
   single `eni.id=` naming the ENI this command named, or the record cannot be read; or where the
