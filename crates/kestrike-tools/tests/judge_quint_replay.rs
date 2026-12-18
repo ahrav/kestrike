@@ -27,10 +27,10 @@
 //! text on both sides. Digest records compare the length and SHA-256 of normalized text before
 //! the incidental step.
 //!
-//! Each word's replay, and the control that alters a verdict, runs in a process of its own through
-//! [`apart`]: a start of this executable with the case's exact name. That process holds the
-//! document, each case's input texts and the threads that start the rows, at most [`STARTS`] at one
-//! time.
+//! Nine cases run in a process of their own through [`apart`], a start of this executable with the
+//! case's exact name: each word's replay, the replay of the departed rows, and three cases of one
+//! row, the control that alters a verdict among them. That process holds the document, each case's
+//! input texts and the threads that start the rows, at most [`STARTS`] at one time.
 //!
 //! [`RETIRED`] lists the row names that [`replayed`] skips. Retire a row when `judge-quint`
 //! intentionally changes its expected result, and document why.
@@ -38,8 +38,9 @@
 //! [`DEPARTED`] lists the rows whose frozen evidence the tool refuses at a reach twin's four-state log,
 //! where the script credited that log.
 //!
-//! Where the checkout's registry declares a case that the recorded fixture lacks, [`started`]
-//! makes each row's files from the fixture as [`completed`]: with a made result of that case,
+//! Where the checkout's registry declares a case that neither the recorded fixture nor a listed
+//! family holds, [`started`] makes each row's files from the enlarged fixture as [`completed`]: with
+//! a made result of that case,
 //! which this module builds from the runner's declaration of the case. No start recorded a made
 //! result, the document holds nothing of one, and it is no evidence of a model run or of a lane.
 //! [`started`] returns the tool's end without what the made cases add to it
@@ -1807,8 +1808,9 @@ fn made_cases() -> &'static [String] {
     })
 }
 
-/// `rostered` holds `fixture` to the declared cases of the recorded families in order: name, shard,
-/// outcome, port, command and pinned count.
+/// `rostered` holds `fixture`, the recorded fixture, to the checkout's declared cases in order, the
+/// cases of the listed families and the made cases left out: name, shard, outcome, port, command and
+/// pinned count.
 fn rostered(fixture: &Fixture) -> Result<(), String> {
     let families = crate::quint_starts::born_in_rust();
     let loaded = DISPATCH.load_cases(&top().join("quint"));
@@ -2089,12 +2091,15 @@ struct Completed<'a> {
     shards: Vec<[(String, usize); 2]>,
 }
 
-/// `completed` returns `fixture`, the fixture of `document`, with a made result of each case that
-/// the registry declares and `fixture` lacks, for the row `row`. A file of the row then holds the
-/// made case wherever it holds the cases of its selection: the case's result in a results
-/// record, its directory with its log and its input texts, and its name in a shard's command.
-/// What a row omits or replaces stays as the row states it, and a `first` that a row states
-/// keeps the recorded cases it held, as [`counted`] has it.
+/// `completed` returns `fixture` with a made result of each case that the registry declares and
+/// `fixture` lacks, for the row `row`. `fixture` is the fixture the row's start reads its cases
+/// from, and `document` gives the row's files: [`started`] passes the document's recorded fixture
+/// enlarged by the listed cases ([`enlarged`]), and not the recorded fixture itself. A file of the
+/// row then holds the made case wherever it holds the cases of its selection: the case's result in
+/// a results record, its directory with its log and its input texts, and its name in a shard's
+/// command. What a row omits or replaces stays as the row states it, and a `first` that a row
+/// states keeps the cases of `fixture` it held, as [`counted`] has it; those are the recorded cases
+/// while each listed case sorts behind them, which [`started`] asserts ([`behind_cutoffs`]).
 ///
 /// A made result states by value what the checkout declares of the case: its name, its command
 /// from the runner's argv, its shard from the judge's selection, its outcome and exit status from
@@ -2241,8 +2246,12 @@ fn completed<'a>(fixture: &Fixture, row: &'a Row, document: &Document) -> Comple
 
 /// `counted` returns `files`, the files of the row `row`, with the `first` of each `cases` entry
 /// that states one of at least one grown by the made cases that sort into it. `given` is the
-/// recorded fixture and `whole` the completed one. The recorded start made the directories of
-/// the entry's first `first` cases, of every case or of one shard's, in name order. The count
+/// fixture [`completed`] was given and `whole` the completed one; from [`started`], `given` is the
+/// recorded fixture enlarged by the listed cases, so the names this function calls recorded are the
+/// first `first` of that roster. They are the recorded start's while each listed case sorts behind
+/// the last of them, which [`started`] asserts ahead of this count ([`behind_cutoffs`]). The
+/// recorded start made the directories of the entry's first `first` cases, of every case or of one
+/// shard's, in name order. The count
 /// that `counted` gives is the number of cases of the completed selection that sort at or ahead
 /// of the last of those recorded cases, so [`cases`] makes the same recorded cases and each made
 /// case that sorts ahead of the last of them, and no made case takes the place of a case the
@@ -2804,7 +2813,9 @@ fn behind_cutoffs(files: &[Value], frozen: &Fixture, listed: &Fixture) -> Result
 
 /// Runs `judge-quint` with the row's files, arguments and environment.
 ///
-/// `started` builds the row's files from the fixture returned by [`completed`]. It holds each raw output
+/// `started` builds the row's files from the fixture returned by [`completed`], which it gives the
+/// fixture of `prepared`, the document's recorded fixture enlarged by the listed cases, and the row's
+/// files of `document`. It holds each raw output
 /// to name order ([`in_name_order`]) ahead of the two removals, and records a fault of that read.
 /// Each output behind [`Completed::taken_out`] takes the document's form by [`recorded_form`], whose
 /// fault `started` records.
