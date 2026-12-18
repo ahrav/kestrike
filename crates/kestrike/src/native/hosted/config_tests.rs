@@ -234,7 +234,7 @@ pub(super) const ROWS: &[Row] = &[
 ];
 
 /// The bytes of the completion table's buffers under `config`, by the case's own arithmetic.
-fn entry_bytes(config: &Config) -> usize {
+pub(super) fn entry_bytes(config: &Config) -> usize {
     config.entries as usize * (config.metadata_cap as usize + config.body_cap as usize)
 }
 
@@ -249,7 +249,7 @@ pub(super) fn resize(config: &mut Config, kind: PoolKind, buffer_len: u32) {
 }
 
 /// The fixed bytes of the completion table's entries under `config`, a record in the table and a waiter in its lock for each, from the sizes the two modules state.
-fn fixed_bytes(config: &Config) -> usize {
+pub(super) fn fixed_bytes(config: &Config) -> usize {
     config.entries as usize * (RECORD_BYTES + WAITER_BYTES)
 }
 
