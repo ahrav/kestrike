@@ -28,6 +28,9 @@
 //! that name, so it reads no session or label that a client wrote to a directory renamed away from it, and a
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
+//!
+//! `Mappings::write_bytes` stages each store record in an `O_TMPFILE` file and links it via `/proc/thread-self/fd`.
+//! The store directory's file system must support `O_TMPFILE`, and `/proc/thread-self/fd` must be accessible.
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;

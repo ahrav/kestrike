@@ -15,8 +15,9 @@ pub const EXIT_CONFIG: u8 = 2;
 /// The store client withdrew under its alarm: `Regression`, `Checkpoint`, `Log` or `Namespace`
 /// (`storage::store::Alarm`).
 pub const EXIT_WITHDRAWN: u8 = 3;
-/// The state directory failed a check or another process holds its lock. For `init`, it already holds a watermark,
-/// or holds none and an entry other than `watermark.tmp`. For `run`, it holds no watermark, its watermark failed to
+/// The state directory failed a check or another process holds its lock. For `init` and `run`, `State::open` kept
+/// an entry at `watermark.tmp` (`StateError::Staging`). For `init`, the state directory already holds a watermark,
+/// or holds none and another entry. For `run`, the state directory holds no watermark, its watermark failed to
 /// load or reload, or a status failed to publish into it on a tick after which the store client reads admitted; a
 /// publish that fails on the withdrawing tick exits [`EXIT_WITHDRAWN`].
 pub const EXIT_STATE: u8 = 4;

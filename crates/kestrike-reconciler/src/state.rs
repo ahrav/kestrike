@@ -7,8 +7,9 @@
 //! configured path is renamed or rebound. `State` keeps the configured path for messages. [`State::log`] consumes
 //! the `State` into the [`Watermarks`] that hold the log, so the lock and the descriptor last as long as the log.
 //!
-//! WATERMARK: [`State::init`] keeps an existing watermark. When `watermark` is missing, it records the empty one
-//! only in a directory whose one possible entry is a leftover `watermark.tmp`; any other entry causes it to refuse.
+//! WATERMARK: [`State::open`] answers [`StateError::Staging`] where [`FileLog::swept`] keeps an entry at
+//! `watermark.tmp`. [`State::init`] keeps an existing watermark and answers [`StateError::Used`] for a
+//! directory that lists another entry: it records `Watermark::default` only in an empty directory.
 //! [`State::log`] requires a recorded watermark, since a client that opened over a lost log would accept a
 //! regressed store as current.
 
@@ -39,9 +40,10 @@ pub enum StateError {
     Initialized,
     /// The watermark entry is a regular file with more than one hard link.
     Linked,
-    /// `init` found no `watermark` and an entry other than `watermark.tmp`. A file of an earlier run and an entry
-    /// that preceded the service, such as a file system root's `lost+found`, look alike, and an empty watermark
-    /// could reset the one an earlier run raised.
+    /// `init` found no `watermark` and an entry other than `watermark.tmp`.
+    /// If `FileLog::swept` keeps any `watermark.tmp` entries, `State::open` returns `StateError::Staging(kept)` before
+    /// `init` runs. A file of an earlier run and an entry that preceded the service, such as a file system root's
+    /// `lost+found`, look alike, and an empty watermark could reset the one an earlier run raised.
     Used,
     /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails.
     Staging(Vec<kestrike::bind::KeptStaging>),
@@ -62,9 +64,9 @@ impl fmt::Display for StateError {
             Self::Initialized => f.write_str("a watermark is already recorded"),
             Self::Linked => f.write_str("the watermark file has more than one hard link"),
             Self::Used => f.write_str(
-                "the directory holds no watermark and an entry other than `watermark.tmp`, and `init` records the \
-                 empty watermark only in a directory without such an entry; restore the watermark of a directory \
-                 that has run before, and give a first initialization an empty directory",
+                "the directory holds no watermark and holds another entry, and `init` records the empty watermark \
+                 only in an empty directory; restore the watermark of a directory that has run before, and give a \
+                 first initialization an empty directory",
             ),
             Self::Staging(kept) => {
                 let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
