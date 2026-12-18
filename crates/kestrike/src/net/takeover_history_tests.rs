@@ -442,20 +442,28 @@ struct World {
     /// tenure behind the one whose bootstrap took a lie, and [`World::history`] a world that still lists one.
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
-    /// device, and the unit's bytes on the media at the arming ([`World::lies_spent`]).
-    lied: Vec<(u32, u64, Vec<u8>)>,
+    /// device, and the bytes its arming kept ([`Kept`]), which [`World::lies_spent`] holds to the media.
+    lied: Vec<(u32, u64, Kept)>,
     /// The tenure whose bootstrap took a listed lie.
     lie_taken: Option<Tenure>,
     /// Each load [`activate`] recorded, in activation order, noted with its report for the legs of
     /// [`report_match`].
     loads: Vec<report_match::Load>,
     /// Each repair the harness made: a unit that a landing of [`World::land_again`], or a flip of
-    /// [`World::corrupt`] that put the first bytes back, left with the bytes A's writes left, and the number of
+    /// [`World::corrupt`] that put the first bytes back, left with the bytes of the world's image
+    /// ([`World::image`]), and the number of
     /// damage rows of that unit the history held then, so the repair stands behind that many of the unit's damage
-    /// rows wherever a history sets a row later. A's writes are those of the seeded checkpoint, whose cut is
-    /// [`CUT`], and of A's payloads. [`activate`] copies the repairs that stand ahead of a load's activation into
-    /// the load's note.
+    /// rows wherever a history sets a row later. The image holds the seeded checkpoint and A's
+    /// payloads, so a repair counts for a load whose warm source carried that checkpoint and for no other,
+    /// whatever number the history gave the checkpoint's cut. A tenure takes a copy of the repairs where its
+    /// bootstrap starts ([`Serving::started`]), and [`activate`] notes the tenure's load with that copy.
     repairs: Vec<(u32, usize)>,
+    /// The media as the world's build found them ([`World::assemble`]): one copy of every byte, taken once, behind
+    /// every write of A's volume and ahead of every flip, tear, lie and landing the world makes. A unit is
+    /// repaired where its bytes on the media equal the image's whole ([`World::as_written`]), so an attempt that
+    /// a history adds to A's list is no reference for its own bytes. A block that a suffix history lands behind
+    /// the build stands on a delta unit and is not in the image.
+    image: Vec<u8>,
     /// The bound a history lowers the capture of each later successor's device to, ahead of the successor's
     /// bootstrap ([`open`]); `None` leaves each device its own bound.
     capture_bound: Option<usize>,
@@ -474,6 +482,10 @@ enum Lie {
     /// range.
     Misdirected { from: u32 },
 }
+
+/// The bytes that stood on the media where a lie was armed, each with its device unit: the lied unit's and, for a
+/// misdirected read, those of the copy's unit, which the read delivers ([`World::arm_lies`]).
+type Kept = Vec<(u32, Vec<u8>)>;
 
 /// When each checkpoint slot of a volume's media last took new bytes, on the clock of the shard record's store
 /// versions: the measure of a capture's time. A sample compares the slots' bytes with the bytes of the sample before
@@ -666,7 +678,8 @@ impl World {
     /// clients share `routes`. Its history starts with a publication of each object of `a`'s checkpoint under the
     /// object's first label, the cut record of the seeded cut and that cut's capture of each object; `later` gives
     /// an object its later label and that label's payload
-    /// unit. The caller seeds the records and fences the shard's coverage. `invalidate`, `designate_fresh`, `host`,
+    /// unit. The world takes its image of the media here ([`World::image`]). The caller seeds the records and
+    /// fences the shard's coverage. `invalidate`, `designate_fresh`, `host`,
     /// `takeover`, `restart_of_a` and `evidence` serve only a world `over` built.
     fn assemble(
         a: TenureA,
@@ -708,6 +721,7 @@ impl World {
         let cuts = vec![(a.named, CUT)];
         let named = RefCell::new(cuts.clone());
         let landed = Rc::new(RefCell::new(Landed::over(&a.media)));
+        let image = a.media.borrow().clone();
         Self {
             shard,
             fixture: false,
@@ -736,6 +750,7 @@ impl World {
             lie_taken: None,
             loads: Vec::new(),
             repairs: Vec::new(),
+            image,
             capture_bound: None,
         }
     }
@@ -749,6 +764,7 @@ impl World {
     }
 
     /// Gives the world the media `media` in place of its own, as a replacement volume: no slot of it has landed.
+    /// The world's image stays that of the first volume.
     fn replace_media(&mut self, media: crate::storage::device::sim::Media) {
         self.landed = Rc::new(RefCell::new(Landed::over(&media)));
         self.a.media = media;
@@ -890,8 +906,9 @@ impl World {
             .collect()
     }
 
-    /// Flips every byte of device unit `unit` and records the damage. A flip that puts back the bytes A's writes
-    /// left, as the second of two flips of one unit does, leaves the unit whole behind its damage row, and the
+    /// Flips every byte of device unit `unit` and records the damage. A flip that leaves the unit with the bytes
+    /// of the world's image, as the second of two flips of a unit that held them does, leaves the unit whole
+    /// behind its damage row, and the
     /// world records that as a repair ([`World::repairs`]).
     fn corrupt(&mut self, unit: u32) {
         self.flip(unit);
@@ -903,8 +920,15 @@ impl World {
 
     /// The number of damage rows of device unit `unit` the history holds.
     fn damage_rows(&self, unit: u32) -> usize {
-        let of = |event: &&Event| matches!(event, Event::Damaged { unit: named } if *named == unit);
-        self.events.iter().filter(of).count()
+        self.damaged().filter(|named| *named == unit).count()
+    }
+
+    /// The units the history's damage rows name, in row order.
+    fn damaged(&self) -> impl Iterator<Item = u32> + '_ {
+        self.events.iter().filter_map(|event| match event {
+            Event::Damaged { unit } => Some(*unit),
+            _ => None,
+        })
     }
 
     /// Tears checkpoint row unit `unit` at rest and records the damage. In the one counted row whose key field holds
@@ -1023,7 +1047,10 @@ impl World {
     }
 
     /// Arms each listed lie whose unit a read that waits on `serving`'s device covers, and keeps the arming's
-    /// witness for [`World::lies_spent`]. The lie's damage row is [`activate`]'s to record, once the lie is checked
+    /// witness for [`World::lies_spent`]: the bytes of the lied unit and, for a misdirected read, the bytes of the
+    /// copy's unit, which are the ones the read delivers. Those must fail the lied unit's chunk checksum: the
+    /// history counts the lied unit as failed whatever else its rows show, and a read that delivered whole bytes
+    /// would fail no unit. The lie's damage row is [`activate`]'s to record, once the lie is checked
     /// spent, behind the activation of the tenure that took it.
     /// [`serve`] calls it ahead of each round of a bootstrap, when the reads the owner submitted in the round before
     /// wait unexecuted.
@@ -1031,8 +1058,9 @@ impl World {
     /// # Panics
     ///
     /// When the read does not start at the listed unit or is not one unit long, when a tenure other than the one
-    /// that took a lie takes another, when a misdirected read's copy equals the unit, and when the device refuses
-    /// the fault.
+    /// that took a lie takes another, when `claim_header` rejects the lied unit's header or the bytes on a
+    /// misdirected read's copy unit pass the lied unit's chunk checksum, as the unit's own bytes put there behind
+    /// the copy's preparation do, and when the device refuses the fault.
     fn arm_lies(&mut self, serving: &Serving<'_>) {
         if self.lies.is_empty() {
             return;
@@ -1063,24 +1091,33 @@ impl World {
                 "a lie is listed for a history's last successor alone"
             );
             self.lie_taken = Some(serving.tenure);
+            let mut kept = vec![(unit, self.unit(unit))];
             let fault = match lie {
                 Lie::Corrupt => Fault::CorruptSuccess,
                 Lie::Misdirected { from } => {
-                    let differs = self.unit(from) != self.unit(unit);
-                    assert!(differs, "the copy of unit {unit} on unit {from} equals it");
+                    let copy = self.unit(from);
+                    let (header, chunk_crc) = checked_unit(unit, &kept[0].1);
+                    let fails = Crc32c::detect().checksum(&copy[header..]) != chunk_crc;
+                    assert!(
+                        fails,
+                        "the copy of unit {unit} on unit {from} fails the unit's chunk checksum"
+                    );
+                    kept.push((from, copy));
                     let source = u64::from(from) * IO_UNIT as u64;
                     Fault::MisdirectedRead { source }
                 }
             };
             serving.control.fault(token, fault);
-            self.lied.push((unit, ordinal, self.unit(unit)));
+            self.lied.push((unit, ordinal, kept));
         }
     }
 
     /// Asserts behind `serving`'s bootstrap that no lie is left listed, as one is that no read of the bootstrap
     /// took armed, and that each armed lie is spent, with the lie's witness: the device delivered the armed read
-    /// with success, which it does only for a read that executed and so took its fault, and the unit's bytes on the
-    /// media are the ones the arming found. The delivery is read from the device's capture, so it is asked for
+    /// with success, which it does only for a read that executed and so took its fault, and the bytes on the
+    /// media of the lied unit and, for a misdirected read, of the copy's unit are the ones the arming found. So the
+    /// bytes a misdirected read delivered are the ones the arming held to fail the lied unit's chunk checksum. The
+    /// delivery is read from the device's capture, so it is asked for
     /// only of a capture that held every event: one that passed its bound shows no delivery behind the bound, and
     /// the lie is then held by its bytes on the media alone. Returns the units of the lies it checked, in arming
     /// order, for the damage rows that [`activate`] records; a lie whose check fails stays armed in the world.
@@ -1095,7 +1132,7 @@ impl World {
         }
         let capture = serving.control.capture();
         let delivered = successes(&capture);
-        for (unit, ordinal, media) in &self.lied {
+        for (unit, ordinal, kept) in &self.lied {
             // A capture that passed its bound shows no delivery behind the bound, so it is no witness of the
             // lie's read. `activate` sampled the overflow ahead of this check, and the world's verdict reads
             // `Truncated`.
@@ -1104,10 +1141,12 @@ impl World {
                 succeeded,
                 "the lied read of unit {unit} was delivered with success"
             );
-            assert!(
-                self.unit(*unit) == *media,
-                "unit {unit} keeps its bytes on the media"
-            );
+            for (of, bytes) in kept {
+                assert!(
+                    self.unit(*of) == *bytes,
+                    "unit {of} keeps its bytes on the media"
+                );
+            }
         }
         let checked = std::mem::take(&mut self.lied).into_iter();
         checked.map(|(unit, ..)| unit).collect()
@@ -1115,8 +1154,10 @@ impl World {
 
     /// Lands again every write attempt of A that wrote device unit `unit`, in A's order, and returns their number.
     /// An attempt lands whole, on each unit it covers. The world records a repair, with the number of the unit's
-    /// damage rows the history holds, for each unit the landing covered that holds the bytes A's writes left
-    /// ([`World::as_written`], [`World::repairs`]). A covered unit that held those bytes ahead of the landing and
+    /// damage rows the history holds, for each unit the landing covered that holds the bytes of the world's image
+    /// whole ([`World::as_written`], [`World::repairs`]). The attempts are what lands and no reference: a unit
+    /// that an attempt a history added to A's list leaves with other bytes than the image's is not repaired. A
+    /// covered unit that held the image's bytes ahead of the landing and
     /// holds other bytes behind it, as a unit does whose own later write the landing left out, is left stale: the
     /// world records a damage row for it, which also stands behind each earlier repair of the unit.
     fn land_again(&mut self, unit: u32) -> usize {
@@ -1145,21 +1186,17 @@ impl World {
         landed
     }
 
-    /// Whether device unit `unit` holds the bytes A's writes left: A's write attempts cover every byte of the
-    /// unit, and each byte on the media is the one the last attempt that covers it wrote.
+    /// Whether device unit `unit` holds the bytes A's tenure left: its bytes on the media equal the unit's bytes
+    /// of the world's image whole ([`World::image`]). The unit is read by a bounded read, and a unit that the
+    /// media or the image do not hold whole holds none of them.
     fn as_written(&self, unit: u64) -> bool {
-        let size = IO_UNIT as u64;
-        let first = unit * size;
-        let mut left = vec![None; IO_UNIT];
-        for attempt in &self.a.attempts {
-            let end = attempt.start + attempt.bytes.len() as u64;
-            for at in attempt.start.max(first)..end.min(first + size) {
-                left[(at - first) as usize] = Some(attempt.bytes[(at - attempt.start) as usize]);
-            }
-        }
+        let first = usize::try_from(unit).ok();
+        let first = first.and_then(|unit| unit.checked_mul(IO_UNIT));
+        let bytes = first.and_then(|first| Some(first..first.checked_add(IO_UNIT)?));
         let media = self.a.media.borrow();
-        let now = &media[first as usize..(first + size) as usize];
-        left.iter().zip(now).all(|(left, now)| *left == Some(*now))
+        let held =
+            bytes.and_then(|bytes| Some((media.get(bytes.clone())?, self.image.get(bytes)?)));
+        held.is_some_and(|(now, left)| now == left)
     }
 
     /// A's acknowledged INVALIDATE of object `n`: its coverage page write and its row.
@@ -1513,11 +1550,13 @@ impl World {
     ///
     /// In the order the checks run:
     ///
-    /// - Ahead of every verdict, as [`World::judged_history`] panics while it builds and groups the history. Its
+    /// - Ahead of every verdict, as [`World::judged_history`] panics while it builds the history. Its
     ///   checks include a damage row between two reads of one tenure, or one behind a tenure's read where that
-    ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); a lie the world
-    ///   still lists, or an armed lie that no activation checked spent ([`World::history`]); and two groups'
-    ///   accounts of one activation that name different tenures.
+    ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); and a lie the world
+    ///   still lists, or an armed lie that no activation checked spent ([`World::history`]).
+    /// - Behind the client judgment and every group's verdict, each of which returns first where it fails: when
+    ///   two groups' accounts of one activation name different tenures, as [`World::judged_history`] sums the
+    ///   groups' accounts.
     /// - Behind the verdicts of the oracle and of the ownership monitor, when a noted load lacks what the legs
     ///   judge it by, with the sentence that names the lack ([`report_match::judge`]).
     /// - Once every verdict passes, and no earlier: when a tenure's guard is still armed, and when the guard
@@ -2185,6 +2224,13 @@ struct Serving<'w> {
     members: Rc<RefCell<Members>>,
     /// The world's record of when each checkpoint slot of the media last took new bytes ([`Serving::note_units`]).
     landed: Rc<RefCell<Landed>>,
+    /// The world's repairs as they stood when the tenure's bootstrap started ([`World::repairs`]), each ahead of
+    /// every read of the tenure's load. [`activate`] notes the load with these, so a landing made while the
+    /// bootstrap is open, or behind its end and ahead of the activation, is no repair of that load's note.
+    repairs: Vec<(u32, usize)>,
+    /// The number of unit damage rows the world's history held when the tenure's bootstrap started. [`activate`]
+    /// stops a tenure whose history gained one since.
+    damaged: usize,
 }
 
 impl<'w> Serving<'w> {
@@ -2992,7 +3038,9 @@ fn boot_nonce(
 impl<'w> Serving<'w> {
     /// The tenure of `owner`, started over `grounds` with its coverage installed, with one client on the link whose
     /// other end the owner serves. Its round counter and true-time cell start at round `turn`. The client takes its
-    /// boot nonce from the world's count of successors served, which the caller has counted.
+    /// boot nonce from the world's count of successors served, which the caller has counted. The tenure's bootstrap
+    /// starts here: the tenure takes its copy of the world's repairs and its count of the history's unit damage
+    /// rows as they stand.
     ///
     /// # Panics
     ///
@@ -3057,6 +3105,8 @@ impl<'w> Serving<'w> {
             recovery_line: None,
             members: Rc::clone(&world.members),
             landed: Rc::clone(&world.landed),
+            repairs: world.repairs.clone(),
+            damaged: world.damaged().count(),
         }
     }
 }
@@ -3069,8 +3119,8 @@ impl<'w> Serving<'w> {
 /// attach that refused before its first device write restored nothing. An opened load that names a cut also records
 /// a restore from that cut for every resident slot, and the objects of those slots are the entries the tenure
 /// starts with in the world's record ([`Members`]); an opened load that names no cut starts with none.
-/// Every load, a refused one included, is noted with a copy of the owner's recovery report and of the repairs the
-/// world made ahead of it ([`World::repairs`]), for the legs of
+/// Every load, a refused one included, is noted with a copy of the owner's recovery report and with the repairs
+/// the world had made when the tenure's bootstrap started ([`Serving::repairs`]), for the legs of
 /// [`report_match`], which `World::judged` runs; the note judges nothing here. The overflow of the tenure's
 /// capture is sampled as the load is noted, so the world's ownership verdict reads `Truncated` from the
 /// activation on.
@@ -3089,10 +3139,14 @@ impl<'w> Serving<'w> {
 ///
 /// # Panics
 ///
-/// When a tenure activates behind another whose bootstrap took a lie, when the bootstrap left a lie listed or an
-/// armed lie unspent, and when the device's write count contradicts `source`. An armed lie is unspent where the
-/// device's capture held every event and shows no delivery of the lied read with success, or where the unit's
-/// bytes on the media changed. The overflow of the capture is sampled ahead of that check: under a capture that
+/// When a tenure activates behind another whose bootstrap took a lie, when the history gained a unit damage row
+/// while the tenure's bootstrap was open, when the bootstrap left a lie listed or an
+/// armed lie unspent, and when the device's write count contradicts `source`. A damage row written between the
+/// bootstrap's start and this call stands ahead of the `Activate` row, where the legs read it as damage the load
+/// found, and the rows do not tell whether the load read the unit ahead of it. An armed lie is unspent where the
+/// device's capture held every event and shows no delivery of the lied read with success, or where the bytes on
+/// the media of the lied unit or of a misdirected read's copy changed. The overflow of the capture is sampled
+/// ahead of that check: under a capture that
 /// passed its bound the delivery is not asked for, nothing panics for want of it, and the world's verdict reads
 /// `Truncated`. A warm bootstrap commits with
 /// no root write, so an attach
@@ -3105,6 +3159,11 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     assert!(
         world.lie_taken.is_none_or(|taken| taken == tenure),
         "tenure {tenure:?} activates behind a lie its predecessor's bootstrap took"
+    );
+    let late: Vec<u32> = world.damaged().skip(serving.damaged).collect();
+    assert!(
+        late.is_empty(),
+        "the history gained damage rows of the units {late:?} while the bootstrap of tenure {tenure:?} was open"
     );
     // A capture that passed its bound shows no delivery behind the bound. The world's flag takes the overflow
     // here, ahead of the check of the lies, which reads their deliveries from the capture: a judgment made while
@@ -3129,7 +3188,9 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
     let retired = 0;
     let rows = (world.events.len(), lied.as_slice());
-    let note = report_match::Load::noted(serving, cut, rows, retired, &world.repairs);
+    // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
+    let seeded = serving.restores == Some(world.a.named);
+    let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
     world.loads.push(note);
     world.events.push(Event::Activate { tenure, cut });
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
@@ -3327,6 +3388,10 @@ fn a_warm_load_activates_the_cut_of_its_warm_source_whatever_the_record_names_la
 /// observation). C's load opens with no device write and serves every object; its `Recovered` step and each
 /// `Restore` row name the second cut, as its `Fenced` step does; the ownership monitor passes and the history
 /// accounts the four retained members served.
+///
+/// The seeded slot's first unit is flipped and landed again behind the cut's record. The load reads the unit whole
+/// and counts no failed unit, and the history passes the legs of [`report_match`]: the world's repair counts for
+/// the load of the seeded checkpoint under the second cut's number.
 #[test]
 fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
     let mut world = World::new(4, false);
@@ -3359,6 +3424,13 @@ fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
     }
     world.record_cut(seeded, second);
     world.events.extend(captures);
+    let first_unit = row_unit(world.a.named, 0) - 1;
+    world.corrupt(first_unit);
+    assert!(
+        world.land_again(first_unit) > 0,
+        "A wrote unit {first_unit}"
+    );
+    assert_eq!(world.repairs, [(first_unit, 1)], "the landing's repair");
     serve(
         &mut world,
         taken,
@@ -3367,6 +3439,8 @@ fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
             assert_eq!(outcome, MetadataOutcome::Open);
             assert_eq!(serving.read_all(world), [1, 2, 3, 4]);
             assert_eq!(serving.control.accepted(Operation::Write), 0);
+            let failed_units = serving.owner.recovery_report().warm.failed_units;
+            assert_eq!(failed_units, 0, "the landed unit reads whole");
         },
     );
     let cut = Some(second);
@@ -5969,7 +6043,7 @@ fn a_world_that_holds_an_armed_lie_no_activation_checked_is_not_judged() {
     let mut world = World::new(4, false);
     let _ = world.judged_history();
     let unit = row_unit(world.a.named, 0);
-    world.lied.push((unit, 7, world.unit(unit)));
+    world.lied.push((unit, 7, vec![(unit, world.unit(unit))]));
     let stopped = refusal(|| {
         let _ = world.judged_history();
     });
@@ -6033,28 +6107,44 @@ fn a_later_tenure_takes_no_lie_behind_a_lie_an_earlier_bootstrap_took() {
 /// No tenure activates over a lie that its bootstrap left listed or over an armed lie that is not spent, whichever
 /// driver ran the bootstrap: `attached_from` arms no lie and runs C's bootstrap with every read honest. With a lie
 /// listed on the checkpoint data unit, which that bootstrap reads, the activation stops, so the lie waits for no
-/// later successor. With an arming's witness whose read the device never accepted, it stops at the witness.
+/// later successor. With an arming's witness whose read the device never accepted, it stops at the witness. With
+/// a witness whose read the device delivered and whose kept bytes of a copy's unit are not the ones on the media,
+/// it stops at the copy's unit.
 #[test]
 fn a_tenure_does_not_activate_over_a_lie_left_listed_or_an_armed_lie_unspent() {
-    for armed in [false, true] {
+    for arm in ["listed", "undelivered", "changed"] {
         let mut world = World::new(4, false);
         let unit = row_unit(world.a.named, 0);
-        if armed {
-            world.lied.push((unit, u64::MAX, world.unit(unit)));
-        } else {
-            world.lies.push((unit, Lie::Corrupt));
+        let kept = (unit, world.unit(unit));
+        match arm {
+            "listed" => world.lies.push((unit, Lie::Corrupt)),
+            "undelivered" => world.lied.push((unit, u64::MAX, vec![kept.clone()])),
+            _ => {}
         }
         let grounds = Grounds::over(storage(1));
         let pools = Pools::new(&grounds);
         let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Named);
+        let copy = unit + 1;
+        if arm == "changed" {
+            // The first command the device delivered with success stands for the lie's read, and the kept bytes
+            // of the copy's unit differ from the media's in their first byte.
+            let delivered = successes(&serving.control.capture())[0];
+            let mut other = world.unit(copy);
+            other[0] ^= 0xFF;
+            world
+                .lied
+                .push((unit, delivered, vec![kept, (copy, other)]));
+        }
         let stopped = refusal(|| {
             activate(&mut world, &mut serving, Source::Named);
         });
-        let expected = if armed {
-            format!("the lied read of unit {unit} was delivered with success")
-        } else {
-            format!("the bootstrap read no unit of [({unit}, Corrupt)] with its lie armed")
+        let expected = match arm {
+            "listed" => {
+                format!("the bootstrap read no unit of [({unit}, Corrupt)] with its lie armed")
+            }
+            "undelivered" => format!("the lied read of unit {unit} was delivered with success"),
+            _ => format!("unit {copy} keeps its bytes on the media"),
         };
-        assert!(stopped.contains(&expected), "armed {armed}: {stopped}");
+        assert!(stopped.contains(&expected), "{arm}: {stopped}");
     }
 }
