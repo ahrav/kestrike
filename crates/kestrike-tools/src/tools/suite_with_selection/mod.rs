@@ -115,9 +115,14 @@
 //! appends to the judge's text each line of the standard-error sections it printed that the selector's
 //! reader of a run refuses, alone, as such a marker. It reads the sections for this as the judge reads
 //! its input, through the selector's own reader of an input: a carriage return ends a line, and a
-//! control sequence of the form that reader takes out, `ESC [` with digits, `;` and `?` and one final
-//! byte, as Cargo's colors are, is taken out ahead of the parser; a marker behind other terminal
-//! formatting is found by neither the tool nor the judge. A line is
+//! control sequence of the form that reader takes out, the form of Cargo's colors, is taken out
+//! ahead of the parser. Other terminal formatting stays in the line, for the tool and for the judge
+//! alike: it hides a marker that has to start its line or to be the whole line, as `##[error]`,
+//! `Killed` and `Terminated` have to, and a line that holds `(signal: N, SIGKILL` or
+//! `(signal: N, SIGTERM` behind it is still found. Ahead of that reader the tool does one thing that
+//! the judge does not do for a run's text: it reads each byte sequence of a standard-error line
+//! that is no UTF-8 text as the replacement character, where the judge refuses a text that holds
+//! such bytes. A line is
 //! cut at the line breaks that reader
 //! knows and stands in the judge's text as a line of its own, without its control sequences and without
 //! the space around it, and with the replacement character in the place of an escape character that

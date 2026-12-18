@@ -593,8 +593,13 @@ judge reads a run's text: a carriage return ends a line and a control
 sequence of the form that reader takes out, the form of Cargo's colors, is
 taken out ahead of the parser, so a marker inside a color sequence
 is found, and it stands in the judged text as a whole line of its own without
-the sequence; a marker behind other terminal formatting is found by neither
-the tool nor the judge. No other line of a test program's standard error enters the
+the sequence. Other terminal formatting stays in the line, for the tool and
+for the judge alike: it hides a marker that has to start its line or to be
+the whole line, as `##[error]`, `Killed` and `Terminated` have to, and a line
+that holds `(signal: N, SIGKILL` or `(signal: N, SIGTERM` behind it is still
+found. Ahead of that reader the tool reads each byte sequence of a
+standard-error line that is no UTF-8 text as the replacement character, where
+the judge refuses a run's text that holds such bytes. No other line of a test program's standard error enters the
 judged text. A marker is carried where a line of the standard-error file
 matches the marker rule by itself, cut at that file's own line ends: the tool
 keeps no order between a test program's writes to its two streams, and that
