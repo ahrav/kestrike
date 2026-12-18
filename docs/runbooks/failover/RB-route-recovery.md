@@ -75,16 +75,17 @@ recorded as unread.
   names all three is not uncorrelated: where the report its writer host, writer boot and sequence name cannot be
   read, or holds no entry of the series that reads the value the firing names, take no field from a report and
   record the field and the value the firing names, the writer host, writer boot and sequence, and the other three
-  of the four fields as unread; an entry of the series that reads another value is recorded beside them as it
-  reads.
+  of the four fields as unread. Where a report read under those three holds no such entry, record beside them that
+  report's writer boot and sequence, the value its entry of the series reads where it holds one, and the words
+  that the report read is not shown to be the firing report.
 - **Retry or reconcile:** read the next report. For a `load-refused` or `load-refused-clock` alarm a later report is
   a separate observation, recorded apart under its own sequence: it gives no field of the firing entry.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the field and the record's sequence; for a `load-refused` or `load-refused-clock` alarm, the word
   uncorrelated, or the field and the value its firing names with the writer host, writer boot and sequence of the
   firing report and, beside them, one of three: the four fields read from that report's entry; the words that the
-  report is unread; or the words that the report holds no entry of the series that reads the value, with the entry
-  that reads another value as it reads.
+  report is unread; or the words that the report read is not shown to be the firing report, with that report's
+  writer boot and sequence and the value its entry of the series reads where it holds one.
 
 ### Step G2: Open the procedure
 
@@ -107,15 +108,15 @@ recorded as unread.
   firing names all three values of step G1 and from whose firing report step G1 took no field gives one field of
   its firing entry, the one its firing names: the label routes a `load-refused` alarm and the cause `clock` a
   `load-refused-clock` alarm, and the writer host, writer boot and sequence name a report and are no key of step
-  C1, since `entries.tenure` is unread. Where such an alarm goes to step C1, it is an entry that gives no key
-  there: its escalation carries the alarm record, the three values and the words that step G1 took no field from
-  the firing report, and two such alarms that name one report are not joined. An alarm that step G1 recorded as
-  uncorrelated takes no route and no key from a later report. Read the label of its row first, the one label such
-  an alarm gives: the row `load-refused-clock` fires on the cause `clock` alone, so a `load-refused-clock` alarm
-  names that cause, and the row `load-refused` fires on each of its labels, so a `load-refused` alarm names its
-  label only by the value its firing names, and an uncorrelated one names none. The firing entry's own label and
-  cause stay unread and rule out no clock refusal, so an uncorrelated alarm of either row goes to step C1's branch
-  for an uncorrelated alarm, joined to no C1 record, with the row's label recorded.
+  C1, since `entries.tenure` is unread. Whichever route it takes, its escalation carries the alarm record and the
+  Evidence of step G1 for it: the three values and what step G1 recorded of the firing report. Where such an alarm
+  goes to step C1, it is an entry that gives no key there, and two such alarms that name one report are not joined.
+  An alarm that step G1 recorded as uncorrelated takes no route and no key from a later report. Read the label of
+  its row first, the one label such an alarm gives: the row `load-refused-clock` fires on the cause `clock` alone,
+  so a `load-refused-clock` alarm names that cause, and the row `load-refused` fires on each of its labels, so a
+  `load-refused` alarm names its label only by the value its firing names, and an uncorrelated one names none. The
+  firing entry's own label and cause stay unread and rule out no clock refusal, so an uncorrelated alarm of either
+  row goes to step C1's branch for an uncorrelated alarm, joined to no C1 record, with the row's label recorded.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the procedure opened; where the row reads "Observation" and no procedure opens, the reading and

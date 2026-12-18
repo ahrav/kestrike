@@ -114,9 +114,9 @@ fn a_firing_of_an_in_row_over_one_report_names_its_signal_each_listed_value_and_
 
 /// A report with no refusal, then one report of two entries: a bystander on another shard and volume that reads no
 /// refusal, and behind it the entry that reads the refusal `unrestorable` with the cause `clock`. `load-refused`
-/// and `load-refused-clock` each fire once, on the second entry's series, each names its own field and the value
-/// that entry reads there, and both name one record: the writer boot's second report, by its host, its boot nonce
-/// and the sequence 2.
+/// and `load-refused-clock` each fire once, on the second entry's series. Each firing names its row's field, the
+/// value that entry reads there and one record, the writer boot's second report: host 1, the boot's nonce and the
+/// sequence 2.
 #[test]
 fn two_rows_that_fire_on_one_record_name_two_fields_and_one_reference() {
     let catalog = catalog();
@@ -137,29 +137,26 @@ fn two_rows_that_fire_on_one_record_name_two_fields_and_one_reference() {
         boot: format!("\"{}\"", "01".repeat(16)),
         sequence: 2,
     };
-    let names = |id: &str| {
+    let on = |id: &str, field: &str, value: Value| {
         let row = row(&catalog, id);
         let fired = evaluate(&row, &inputs, Deltas::ResetAware);
         assert_eq!(fired.len(), 1, "{id} fires once");
-        let matched = names_its_record(&row, &inputs, &fired[0]);
-        assert_eq!(matched.reference, second, "{id}");
-        (
-            fired[0].series.clone(),
-            matched.field.clone(),
-            matched.value.clone(),
-        )
+        let expected = Matched {
+            field: field.to_owned(),
+            value,
+            reference: second.clone(),
+        };
+        assert_eq!(fired[0].matched.as_ref(), Some(&expected), "{id}");
+        names_its_record(&row, &inputs, &fired[0]);
+        fired[0].series.clone()
     };
-    let (on_refusal, refusal, label) = names("load-refused");
-    let (on_cause, cause, clock) = names("load-refused-clock");
+    let on_refusal = on(
+        "load-refused",
+        "entries.load_refusal",
+        json!("unrestorable"),
+    );
+    let on_cause = on("load-refused-clock", "entries.load_cause", json!("clock"));
     assert_eq!(on_refusal, on_cause, "one entry");
-    assert_eq!(
-        (refusal.as_str(), label),
-        ("entries.load_refusal", json!("unrestorable"))
-    );
-    assert_eq!(
-        (cause.as_str(), clock),
-        ("entries.load_cause", json!("clock"))
-    );
 }
 
 /// Two writer boots of one host each seal a first report, sequence 1, that reads a refusal on the same entry, and

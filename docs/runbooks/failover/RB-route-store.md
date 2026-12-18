@@ -46,7 +46,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `regression`, `checkpoint` or `log`; and the writer host, writer boot and sequence of the accepted record that
   raised it. What a deployed pager shows is unconfirmed. Where the alarm names all three, record them and take the
   label from the value: it is the label the row fired on, also when a later read shows `clear`. Where a later read
-  names another of the three labels, record both: for `store-regression` open the procedure of each label, and for
+  names another of the three labels, record both, each with the read that gave it (the firing, a later report or
+  status with its sequence, or the journal line): for `store-regression` open the procedure of each label, and for
   `store-regression-reconciler` the journal line decides, as the Deviation states. The three say which label
   matched and which record, and nothing else of the entry or the zone. Where the alarm does not name all three,
   take the label from the field read first.
