@@ -539,6 +539,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     if listed.iter().any(|id| id == instance.as_str()) {
                         self.survey.debts.sighted(volume);
                     }
+                    self.saw(&mut tick.fresh, volume, &listed);
                     check(&listed, &instance, [])
                 }
                 Err(Unlisted) => {
