@@ -3671,7 +3671,10 @@ fn inventory_row(lane: &str, id: &str) -> serde_json::Value {
 
 /// The members of row `id` of qualified lane `lane` in the test inventory, in their order; a missing row, a missing
 /// member list or a member that is not a string panics.
-pub(super) fn inventory_members(lane: &str, id: &str) -> Vec<String> {
+pub(in crate::net::takeover_history_tests) fn inventory_members(
+    lane: &str,
+    id: &str,
+) -> Vec<String> {
     let row = inventory_row(lane, id);
     let members = row["members"].as_array();
     (members.expect("the row's members").iter())
@@ -4978,7 +4981,8 @@ fn the_delay_row_draws_the_drawn_kinds_with_a_link_delay_on_roots_1_to_4() {
         };
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&config.shape, &mut draws).expect("a placement");
-        let of = (&topology, config.shape.reconcilers);
+        let roster = super::roster::Roster::of(&config);
+        let of = (&topology, &roster);
         let (_, rounds) =
             super::cycles::draw(of, &mut draws, config.drawn).expect("a drawn script");
         let drew = |kind: Kind| rounds.iter().any(|(of, _)| *of == kind);

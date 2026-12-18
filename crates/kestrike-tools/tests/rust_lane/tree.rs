@@ -2,7 +2,8 @@
 //! it beneath the held directory; resolution fails at a symbolic link and at a mount boundary. A
 //! `Tree` makes, replaces and removes an entry by one name in its held directory. A read returns
 //! the bytes of a regular file up to the caller's limit and rejects a longer file;
-//! [`EVIDENCE_LIMIT`] is the limit of [`Lane`](super::Lane)'s reads.
+//! [`EVIDENCE_LIMIT`] is the limit of [`Lane`](super::Lane)'s reads. An executable read also
+//! rejects a file whose owner may not execute it.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -194,13 +195,38 @@ impl Tree {
         std::os::unix::fs::symlink(source, self.path().join(dest))
     }
 
+    fn held(&self, path: &Path) -> io::Result<Option<File>> {
+        match self.open(path, libc::O_PATH as u64) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn optional(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
-        let held = match self.open(path, libc::O_PATH as u64) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        self.held(path)?
+            .map(|held| bounded(&held, limit))
+            .transpose()
+    }
+
+    /// `optional_executable` reads `path` as [`Tree::optional`] does, with its refusals first, and
+    /// then refuses, through the descriptor of that read, a file whose mode gives its owner no
+    /// execute permission.
+    pub(crate) fn optional_executable(
+        &self,
+        path: &Path,
+        limit: u64,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let Some(held) = self.held(path)? else {
+            return Ok(None);
         };
-        bounded(&held, limit).map(Some)
+        let bytes = bounded(&held, limit)?;
+        if held.metadata()?.mode() & 0o100 == 0 {
+            return Err(io::Error::other(
+                "the file gives its owner no execute permission",
+            ));
+        }
+        Ok(Some(bytes))
     }
 
     /// # Panics
@@ -290,7 +316,6 @@ fn validate(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::rust_lane::Lane;
-    use std::time::Duration;
 
     #[test]
     fn a_lock_file_is_planted_only_where_no_name_stands() {
@@ -430,6 +455,44 @@ mod tests {
     }
 
     #[test]
+    fn an_executable_read_refuses_a_file_its_owner_may_not_execute_behind_the_read_s_refusals() {
+        use std::os::unix::fs::PermissionsExt;
+        let lane = Lane::new();
+        let tree = lane.tree();
+        let read = |name: &str| {
+            tree.optional_executable(Path::new(name), 4)
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(read("missing"), Ok(None));
+        let unexecutable = "the file gives its owner no execute permission";
+        let made = |name: &str, bytes: &[u8], mode: u32| {
+            let file = tree.create_held(Path::new(name), bytes).unwrap();
+            file.set_permissions(fs::Permissions::from_mode(mode))
+                .unwrap();
+        };
+        for (mode, expected) in [
+            (0o644, Err(unexecutable.to_owned())),
+            (0o655, Err(unexecutable.to_owned())),
+            (0o500, Ok(Some(b"1234".to_vec()))),
+            (0o700, Ok(Some(b"1234".to_vec()))),
+            (0o755, Ok(Some(b"1234".to_vec()))),
+        ] {
+            let name = format!("mode-{mode:o}");
+            made(&name, b"1234", mode);
+            assert_eq!(read(&name), expected, "{mode:o}");
+        }
+        made("long", b"12345", 0o644);
+        assert_eq!(
+            read("long"),
+            Err("expected a bounded regular file".to_owned())
+        );
+        tree.symlink(&lane.path("mode-644"), Path::new("linked"))
+            .unwrap();
+        let linked = read("linked").expect_err("a link is refused");
+        assert!(linked.contains("(os error 40)"), "{linked}");
+    }
+
+    #[test]
     fn evidence_reads_refuse_links_fifos_and_values_over_the_cap() {
         if let Some(root) = std::env::var_os("STUB_READ_TREE") {
             let identity = std::env::var_os("STUB_READ_TREE_ID").expect("the tree's identity");
@@ -458,7 +521,10 @@ mod tests {
             ])
             .env("STUB_READ_TREE", tree.for_child())
             .env("STUB_READ_TREE_ID", tree.identity().unwrap());
-        let run = lane.run_within(child, Duration::from_secs(5));
+        // `lane.run` bounds the restart by `LIMIT`, 60 seconds on the monotonic clock from a reading
+        // taken ahead of the start. The wait ends once the restart has exited and both of its streams
+        // have ended; at the bound the run sends the restart's process group SIGKILL and panics.
+        let run = lane.run(child);
         assert_eq!(run.code, Some(0), "{run:?}");
         assert!(run.stdout.contains("1 passed"), "{run:?}");
     }
