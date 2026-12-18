@@ -2615,7 +2615,7 @@ fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
             let count = self.0.read(buf)?;
             if count != 0 {
                 self.2.send(()).unwrap();
-                let _ = self.1.recv_timeout(Duration::from_secs(8));
+                let _ = self.1.recv_timeout(Duration::from_secs(60));
             }
             Ok(count)
         }
@@ -2624,7 +2624,7 @@ fn a_stalled_capture_read_cannot_delay_timeout_and_reap() {
     let scratch = Scratch::new("tlc-stalled-capture");
     let env = java(
         &scratch.0,
-        "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid; printf first; exec /usr/bin/sleep 12\n",
+        "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid; printf first; exec /usr/bin/sleep 120\n",
     );
     let job = Java {
         args: &[],
@@ -2662,7 +2662,7 @@ fn the_supervisor_returns_while_capture_writer_close_is_held() {
         let env = if launches {
             java(
                 &scratch.0,
-                "#!/bin/sh\nexec >/dev/null 2>&1\nset -C; printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 10\n",
+                "#!/bin/sh\nexec >/dev/null 2>&1\nset -C; printf '%s\\n' \"$$\" > java.pid; exec /usr/bin/sleep 120\n",
             )
         } else {
             vec![("PATH".into(), scratch.0.as_os_str().to_owned())]
@@ -2689,7 +2689,7 @@ fn the_supervisor_returns_while_capture_writer_close_is_held() {
                     assert!(java_pid(&ready).is_some());
                 }
                 entered.send(()).unwrap();
-                let _ = gate.recv_timeout(Duration::from_secs(5));
+                let _ = gate.recv_timeout(Duration::from_secs(60));
                 drop(writer);
             });
         assert_eq!(closing.try_recv(), Ok(()));

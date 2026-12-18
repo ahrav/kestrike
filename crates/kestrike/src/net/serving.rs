@@ -14,7 +14,8 @@ use std::time::Instant;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a [`Serving`] holds the SIGTERM disposition; at most one does.
+/// Whether a [`Serving`] holds the SIGTERM disposition, or a [`Claim`] holds it ahead of one; at most one
+/// of either does.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn request_close(_: libc::c_int) {
@@ -70,7 +71,36 @@ pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
     }
 }
 
+/// The refusal of a second holder of `ACTIVE`.
+fn held() -> std::io::Error {
+    std::io::Error::other("one serving loop owns SIGTERM at a time")
+}
+
+/// The hold of `ACTIVE` with no handler installed. While it lives no [`Serving`] stands and none installs,
+/// so its holder sets the signal's action for the process and takes no live guard's handler away. Its drop
+/// gives the hold back.
+pub(crate) struct Claim(());
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::Relaxed);
+    }
+}
+
 impl Serving {
+    /// Takes `ACTIVE` and installs nothing.
+    ///
+    /// # Errors
+    ///
+    /// `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while a guard or
+    /// another claim holds `ACTIVE`, which stays with its holder.
+    pub(crate) fn claimed() -> std::io::Result<Claim> {
+        if ACTIVE.swap(true, Ordering::Relaxed) {
+            return Err(held());
+        }
+        Ok(Claim(()))
+    }
+
     pub(crate) fn start(limit: Duration) -> Self {
         #[cfg_attr(
             not(test),
@@ -112,7 +142,7 @@ impl Serving {
     /// # Errors
     ///
     /// - `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while
-    ///   another guard holds `ACTIVE`; `ACTIVE` stays with that guard.
+    ///   another guard, or a [`Claim`], holds `ACTIVE`; `ACTIVE` stays with that holder.
     /// - The installer returns the `sigaction` error number and releases `ACTIVE`.
     /// - The error number of a refused `pthread_sigmask`; the guard's drop attempts to restore the
     ///   saved action and releases `ACTIVE`.
@@ -120,9 +150,7 @@ impl Serving {
         #[cfg(test)]
         let start = Instant::now();
         if ACTIVE.swap(true, Ordering::Relaxed) {
-            return Err(std::io::Error::other(
-                "one serving loop owns SIGTERM at a time",
-            ));
+            return Err(held());
         }
         REQUESTED.store(false, Ordering::Relaxed);
         let mut previous = MaybeUninit::<libc::sigaction>::zeroed();

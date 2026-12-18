@@ -172,7 +172,10 @@ pub enum Done {
     /// wrote nothing, and whether this call opened the suffix log. `false` follows a record that names no checkpoint,
     /// an unsettled floor, a busy or poisoned capture mutex, closed storage, invalid bounds, or a log already open or
     /// used. Where the returned read holds a suffix of the tenure's session, an Open over that read and set with no
-    /// `ends` reuses it with no store request; where the read holds none, that Open sends the reservation's write.
+    /// `ends` reuses that suffix with no store request. Where the read holds none, that Open sends the reservation's
+    /// write when `SuffixLog::place` returns `Ok(true)` under the storage's capture mutex; if the placement returns
+    /// `Ok(false)` or the capture mutex try fails, that Open returns the read with `false` ahead of every store
+    /// request.
     /// An error can follow writes that committed. `false` also follows a storage that returns `None` for its
     /// block-write verdict.
     Open {
@@ -534,7 +537,7 @@ enum Mode<'scope, S, L, P: Platform> {
         done: mpsc::Receiver<Handed>,
         /// The count of completions the owner took from `done`.
         adopted: u64,
-        handle: Option<ScopedJoinHandle<'scope, Client<S, L>>>,
+        handle: Option<ScopedJoinHandle<'scope, Option<Client<S, L>>>>,
         storage: &'scope Storage<P>,
     },
     #[cfg(test)]
@@ -571,28 +574,38 @@ where
     L: WatermarkLog + Send + 'scope,
     P: Platform,
 {
-    /// Starts the lane thread in `scope` over `client` and `storage`, placed on `cpus`, the recovery helpers' CPU set.
+    /// Starts the lane thread in `scope` over the client `client` holds and `storage`, placed on `cpus`, the
+    /// recovery helpers' CPU set. The client leaves `client` for the thread once the thread stands on `cpus`.
     /// Under `INLINE_RECOVERY`, a test build returns an inline lane that runs each job on the submitting thread.
     ///
     /// # Errors
     ///
-    /// If the thread's start or its placement on `cpus` fails, `start` drops `client` and returns the error.
+    /// If the thread's start or its placement on `cpus` fails, `start` returns the error and the client stays in
+    /// `client`: the thread that failed never held it.
+    ///
+    /// # Panics
+    ///
+    /// When `client` holds no client.
     pub fn start<'env>(
         _gate: &HostGate,
         scope: &'scope Scope<'scope, 'env>,
-        mut client: Client<S, L>,
+        client: &mut Option<Client<S, L>>,
         storage: &'scope Storage<P>,
         cpus: CpuSet,
     ) -> std::io::Result<Self> {
+        // The client is read in its place here and leaves it at one of the two takes below.
+        const OFFERED: &str = "a client to start the lane over";
+        let started = client.as_ref().expect(OFFERED).outcomes();
         #[cfg(test)]
         if crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get) {
-            return Ok(Self::inline(client, storage));
+            return Ok(Self::inline(client.take().expect(OFFERED), storage));
         }
-        let started = client.outcomes();
         let waiting = Arc::new(Waiting::new());
         // At most `DEPTH` completions wait for adoption (BOUNDED), so a send never waits.
         let (sender, done) = mpsc::sync_channel(DEPTH);
         let (placed, placement) = mpsc::sync_channel(1);
+        // The client crosses to the thread on this channel, behind a placement that held.
+        let (handing, handed) = mpsc::sync_channel(1);
         let queue = Arc::clone(&waiting);
         let builder = std::thread::Builder::new().name("store-lane".to_owned());
         #[expect(
@@ -611,23 +624,34 @@ where
             if !placed_on_cpus {
                 tests::refused_placement_sent();
             }
-            if placed_on_cpus {
-                while let Some(job) = queue.next() {
-                    let kind = std::mem::discriminant(&job);
-                    let done = ran(job, &mut client, storage);
-                    if sender.send((kind, done, Monitors::of(&client))).is_err() {
-                        break;
-                    }
-                    queue.landed.fetch_add(1, Ordering::Release);
-                }
+            // A thread whose placement failed is handed no client, and neither is one whose owner hung up: each
+            // ends with none.
+            if !placed_on_cpus {
+                return None;
             }
-            client
+            let mut client: Client<S, L> = handed.recv().ok()?;
+            while let Some(job) = queue.next() {
+                let kind = std::mem::discriminant(&job);
+                let done = ran(job, &mut client, storage);
+                if sender.send((kind, done, Monitors::of(&client))).is_err() {
+                    break;
+                }
+                queue.landed.fetch_add(1, Ordering::Release);
+            }
+            Some(client)
         })?;
         let applied = (placement.recv())
             .unwrap_or_else(|_| Err(std::io::Error::other("the lane ended before its placement")));
         if let Err(error) = applied {
             let _ = handle.join();
             return Err(error);
+        }
+        // The channel holds one client, so the send waits for nothing. It fails only where the thread ended, and
+        // returns the client, which goes back to its place.
+        if let Err(mpsc::SendError(unsent)) = handing.send(client.take().expect(OFFERED)) {
+            *client = Some(unsent);
+            let _ = handle.join();
+            return Err(std::io::Error::other("the lane ended before its client"));
         }
         Ok(Self {
             mode: Mode::Thread {
@@ -775,6 +799,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 handle
                     .join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    .expect("the thread of a started lane was handed the client")
             }
             #[cfg(test)]
             Mode::Inline(inline) => inline.client.take().expect("a live lane holds its client"),

@@ -57,8 +57,12 @@ static OUTPUT: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?m)^Output: ({NONSPACE}+)$")));
 
 /// A line of the controlled native build's lineage in an install record.
-static LINEAGE_LINE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"(?m)^(Source|Patches|Build inputs|Compilers|Configure|Archive): "));
+pub(super) static LINEAGE_LINE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^(Source|Patches): (.*)$"));
+
+/// Each matching line measures a single build.
+static MEASUREMENT_LINE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^(Build inputs|Compilers|Configure|Archive): "));
 
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 const OUTPUTS: &str = "crates/spdk-sys/src/generated/outputs";
@@ -387,12 +391,54 @@ pub(super) fn recorded(record: &Text, bindings: &Text) -> Result<Recorded, Refus
 }
 
 /// `lineage` returns `identity` if it matches the install record's lineage identity: the SHA-256 of
-/// the record's bytes if its text matches [`LINEAGE_LINE`], or `unrecorded` otherwise. On a match,
-/// `lineage` reads the record again to compute the digest.
+/// the record's bytes if its text matches [`LINEAGE_LINE`], or `unrecorded` otherwise.
+/// `lineage` rejects [`MEASUREMENT_LINE`] lines because they measure a single build. A record with a
+/// lineage line must hold `Source` and `Patches` once each, with a value other than `unrecorded` or
+/// `stale`.
 pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
-    let read = read_record(record, "record")?;
-    let expected = if LINEAGE_LINE.is_match(&read) {
-        sha256(record)?
+    let bytes = read_bytes(record).map_err(|unread| unread.refusal(record, Some("record")))?;
+    let digest = hexdigest(&bytes);
+    let Ok(read) = String::from_utf8(bytes).map(newlines) else {
+        return Err(WriterFault::Undecoded {
+            path: record.clone(),
+        }
+        .into());
+    };
+    if let Some(found) = MEASUREMENT_LINE.captures(&read) {
+        let kind: &str = &found[1];
+        return Err(Refusal::Sentence(text!(
+            record,
+            " holds a line that starts with ",
+            kind,
+            ", which measures one build; a record's lineage holds Source and Patches alone"
+        )));
+    }
+    let mut held = [(0_usize, ""); 2];
+    for found in LINEAGE_LINE.captures_iter(&read) {
+        let (_, [kind, value]) = found.extract();
+        let (count, first) = &mut held[usize::from(kind == "Patches")];
+        if *count == 0 {
+            *first = value;
+        }
+        *count = count.saturating_add(1);
+    }
+    let recorded = held.iter().any(|(count, _)| *count > 0);
+    for (kind, (count, first)) in ["Source", "Patches"].iter().zip(held) {
+        let held = match (count, first) {
+            _ if !recorded => break,
+            (1, "" | "unrecorded" | "stale") => text!("a ", *kind, " line that names no value"),
+            (1, _) => continue,
+            _ => text!(count.to_string(), " lines that start with ", *kind),
+        };
+        return Err(Refusal::Sentence(text!(
+            record,
+            " holds ",
+            held,
+            "; a record's lineage holds Source and Patches once each"
+        )));
+    }
+    let expected = if recorded {
+        Text::from(digest)
     } else {
         Text::from("unrecorded")
     };

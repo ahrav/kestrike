@@ -1,6 +1,15 @@
 //! The device kind `io2`: one Multi-Attach io2 volume on its owner host, bound as the binder's kind `ebs`. This module holds the capture tenure of the kind's measure, a tenure of its own whose hits run with a stepped capture pass in flight, and that pass. Every item of the cell is called through its `pub(crate)` surface.
+//!
+//! The module's files are laid over the tree of the start commit that the baseline's executor is built from, so they call only items of the cell that both that tree and this one hold with one signature. One file is the exception and has two forms: `cell_form.rs` holds each call of a cell item whose form differs between the two cells, in the form this tree's cell takes, and `cell_form.start.rs`, which no `mod` line names, holds the same functions in the form the start commit's cell takes. The recipe of the baseline's executor copies the second over the first, and every other file is laid unchanged. The tenure's setup and the capture tenure's zeroing and open call the cell's steps that take a directory and hand them the held form of the owner lock's directory (`tenure::held_form`), a path through the lock's own descriptor: each step acts in the locked directory, whatever its name leads to by then, through items that both cells hold.
 
-mod pass;
+pub(super) mod admission;
+mod admission_tests;
+pub(super) mod cell_form;
+pub(super) mod pass;
 mod pass_tests;
-mod tenure;
-mod tenure_tests;
+pub(super) mod relay;
+mod relay_tests;
+pub(super) mod stand;
+mod stand_tests;
+pub(super) mod tenure;
+pub(super) mod tenure_tests;
