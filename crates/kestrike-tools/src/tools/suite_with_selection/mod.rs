@@ -187,7 +187,10 @@
 //! descriptor's entry under `/proc/thread-self/fd` and not by the
 //! name; the judge reads its three files by their names. It takes a relative `TMPDIR` from its working
 //! directory and resolves the links of the parent's path, since
-//! the runner word names a file there to programs that Cargo starts in another directory. It makes each
+//! the runner word names a file there to programs that Cargo starts in another directory. A parent
+//! whose path does not resolve, and one whose resolved path a lookup finds to be another directory
+//! than a lookup of the spelling finds, by device and inode, is refused with one line and exit 1,
+//! having started no command. It makes each
 //! stream's standard-error file before it starts a stream, and removes the directory before it ends. A
 //! removal that fails ends the tool 1 behind a line that names the directory and the error. That line
 //! stands behind the line of the four statuses, which the tool wrote ahead of the removal, so a run
@@ -1218,15 +1221,51 @@ mod linux {
     /// `TMPDIR` where it is set and not empty, else `/tmp`. A relative `TMPDIR` is taken from the tool's
     /// working directory: the runner word names a file under it to a test program, which Cargo starts
     /// in its package's directory. The links are resolved in this process, so a component that names
-    /// another directory in another process, as `/proc/self` does, names this process's in the word. A
-    /// path that does not resolve stays as it is absolute, for the refusal that names it.
-    fn parent(tmpdir: Option<&OsStr>) -> io::Result<PathBuf> {
+    /// another directory in another process, as `/proc/self` does, names this process's in the word.
+    ///
+    /// The error is the tool's line without its name. A path that does not resolve is refused: the
+    /// spelling goes into no runner word. The links are resolved by their text, and a link of a
+    /// process file system, as `/proc/PID/root` is, can read as a path that names another directory
+    /// than a lookup of the spelling reaches. So the resolved path is taken only where a lookup of
+    /// it and a lookup of the spelling find one device and inode. That holds the two lookups to
+    /// one directory when they are made; it holds no mount, and no later lookup.
+    fn parent(tmpdir: Option<&OsStr>) -> Result<PathBuf, String> {
+        parent_by(tmpdir, |named| fs::canonicalize(named))
+    }
+
+    /// [`parent`] with `resolved` as the resolution of the links of a path.
+    pub(super) fn parent_by(
+        tmpdir: Option<&OsStr>,
+        resolved: impl FnOnce(&Path) -> io::Result<PathBuf>,
+    ) -> Result<PathBuf, String> {
         let named = std::path::absolute(
             tmpdir
                 .filter(|path| !path.is_empty())
                 .unwrap_or(OsStr::new("/tmp")),
-        )?;
-        Ok(fs::canonicalize(&named).unwrap_or(named))
+        )
+        .map_err(|error| {
+            format!("cannot name the work directory's parent from the working directory: {error}")
+        })?;
+        let shown = named.display();
+        let real = resolved(&named).map_err(|error| {
+            format!("the work directory's parent {shown} cannot be resolved: {error}")
+        })?;
+        let found = |path: &Path| {
+            fs::metadata(path)
+                .map(|entry| (entry.dev(), entry.ino()))
+                .map_err(|error| {
+                    let shown = path.display();
+                    format!("the work directory's parent {shown} cannot be read: {error}")
+                })
+        };
+        if found(&named)? != found(&real)? {
+            return Err(format!(
+                "the work directory's parent {shown} names another directory than {}, the path \
+                 its links resolve to by their text",
+                real.display()
+            ));
+        }
+        Ok(real)
     }
 
     /// The tool's exit code for the status `code`: a status is 0 to 255, and any other reads 1.
@@ -1251,10 +1290,8 @@ mod linux {
         }
         let parent = match parent(tmpdir) {
             Ok(parent) => parent,
-            Err(error) => {
-                say(&format!(
-                    "{NAME}: cannot name the work directory's parent from the working directory: {error}\n"
-                ));
+            Err(refusal) => {
+                say(&format!("{NAME}: {refusal}\n"));
                 return 1;
             }
         };

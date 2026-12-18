@@ -15,7 +15,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Command;
 
-use super::linux::{End, Markers, ended, pieces, read_of, send};
+use super::linux::{End, Markers, ended, parent_by, pieces, read_of, send};
 use super::runner::{appended, entered};
 use crate::paths::tests::Scratch;
 use crate::selector;
@@ -379,6 +379,53 @@ fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
         (waited, io::Error::last_os_error().raw_os_error()),
         (-1, Some(libc::ECHILD)),
         "the command {pid} is still a child of the case"
+    );
+}
+
+/// The work directory's parent is the resolved path of `TMPDIR` only where that path resolves and a
+/// lookup of it reaches the directory that a lookup of the spelling reaches. A link to a directory
+/// resolves to that directory's own path. A spelling that names no entry is refused with its
+/// name, and so is a spelling of a directory that stands where the resolution fails: a `parent`
+/// that falls back to the spelling returns it for both. A resolution that returns the path of
+/// another directory is refused with both paths, where a `parent` that trusts the resolved text
+/// returns that other directory.
+#[test]
+fn a_parent_that_does_not_resolve_or_resolves_to_another_directory_is_refused() {
+    let scratch = Scratch::new("suite-parent");
+    let [named, other, link, absent] =
+        ["named", "other", "link", "absent"].map(|name| scratch.0.join(name));
+    fs::create_dir(&named).unwrap();
+    fs::create_dir(&other).unwrap();
+    symlink(&named, &link).unwrap();
+    let real = |path: &Path| fs::canonicalize(path);
+    assert_eq!(
+        parent_by(Some(link.as_os_str()), real),
+        Ok(real(&named).unwrap())
+    );
+    let unresolved = parent_by(Some(absent.as_os_str()), real).unwrap_err();
+    let lead = format!(
+        "the work directory's parent {} cannot be resolved: ",
+        absent.display()
+    );
+    assert!(unresolved.starts_with(&lead), "{unresolved}");
+    assert_eq!(
+        parent_by(Some(named.as_os_str()), |_| Err(io::Error::other(
+            "no resolution"
+        ))),
+        Err(format!(
+            "the work directory's parent {} cannot be resolved: no resolution",
+            named.display()
+        ))
+    );
+    let elsewhere = other.clone();
+    assert_eq!(
+        parent_by(Some(named.as_os_str()), move |_| Ok(elsewhere)),
+        Err(format!(
+            "the work directory's parent {} names another directory than {}, the path its links \
+             resolve to by their text",
+            named.display(),
+            other.display()
+        ))
     );
 }
 
