@@ -118,6 +118,9 @@ The lines that the arm none relays beside its rows in a run with no targets file
 its targets. arms states
 what the run's end selected ahead of the final seal: a record whose unsynced or undelivered is not null, or
 whose exit is not 0, delivered no whole output, whatever arms reads.
+A run that ends with no lock to seal under, a standing mappings record behind a failed release among its
+causes, prints unsynced as WouldBlock and publishes no record, so unsynced there names no holder of the lock;
+the release's own failure stands under release.
 RECORD's undelivered is null where the run's lines and RECORD were written to standard output. Where a write of
 a line or of RECORD failed behind the record's publication, the command's status is 1 and the run replaces the
 published record by one with exit 1, a measures of 0, a verdict of null and, under undelivered, the kind of
