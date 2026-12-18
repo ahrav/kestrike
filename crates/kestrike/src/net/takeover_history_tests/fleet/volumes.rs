@@ -1175,6 +1175,7 @@ impl Fleet<'_> {
         {
             live.push(Some(deposed));
             self.deposed.push((at, holder));
+            self.depose_child(holder, at);
         }
     }
 
@@ -1344,6 +1345,8 @@ impl Fleet<'_> {
         if let Some(serving) = live[at].take() {
             let ended = super::awaits_teardown(&serving);
             if ended && self.stepping(at) {
+                // The supervisor of the replaced tenure's process reads its end under the label of that exit.
+                self.note_torn(self.cells[at].holder, at, serving.duty_exit.as_ref());
                 self.tear_down(at, serving);
             } else {
                 let counted = !self.rising_at(at);
@@ -1398,6 +1401,8 @@ impl Fleet<'_> {
                 (cell.cold, cell.cold_start_due) = (true, true);
                 // The cell's queue ends with its holds.
                 self.end_displaced(at);
+                // The displaced volume's supervisors end with it: the replacement's first start reads no end.
+                self.retire_supervisors(at);
                 let cell = &mut self.cells[at];
                 let fresh =
                     crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);

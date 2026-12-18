@@ -357,8 +357,7 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
 /// `recorded_shard` returns the SHA-256 of the standard output that the replay document's row
 /// `shard_0_lists_its_cases` holds for `shard --shard 0`.
 fn recorded_shard() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/judge_quint_replay_recorded.json");
-    let text = fs::read_to_string(&path).expect("the replay document reads");
+    let text = crate::judge_quint_replay::text();
     let Ok(Value::Object(document)) = json::parse_unique(&text) else {
         panic!("the replay document is no JSON object");
     };
@@ -389,6 +388,21 @@ fn recorded_shard() -> String {
         );
     };
     digest.clone()
+}
+
+/// `recorded_names` removes from `listing` each line that holds one name of `listed` and a line
+/// feed, and returns every other byte in place. Each name must stand on exactly one such line;
+/// otherwise `recorded_names` returns that name.
+fn recorded_names<'a>(listing: &str, listed: &[&'a str]) -> Result<String, &'a str> {
+    let lines: Vec<&str> = listing.split_inclusive('\n').collect();
+    let named = |line: &str, name: &str| line.strip_suffix('\n') == Some(name);
+    for name in listed {
+        if lines.iter().filter(|line| named(line, name)).count() != 1 {
+            return Err(name);
+        }
+    }
+    let listed = |line: &&str| listed.iter().any(|name| named(line, name));
+    Ok(lines.into_iter().filter(|line| !listed(line)).collect())
 }
 
 #[test]
@@ -430,10 +444,28 @@ fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_record
 
     let ended = ran_at(&scratch.0, &["shard", "--shard", "0"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
-    assert_eq!(
-        kestrike_tools::python::hexdigest(ended.out.as_bytes()),
-        recorded_shard()
-    );
+    let hexdigest = kestrike_tools::python::hexdigest;
+    let born = crate::quint_starts::born_in_rust();
+    let born = born.iter().flat_map(|family| &family.names);
+    let born: Vec<&str> = born
+        .filter(|name| crate::judge_quint_replay::shard_of(name) == 0)
+        .map(String::as_str)
+        .collect();
+    let digest = |listing: &str| {
+        recorded_names(listing, &born).map(|recorded| hexdigest(recorded.as_bytes()))
+    };
+    let recorded = recorded_shard();
+    assert_eq!(digest(&ended.out), Ok(recorded.clone()));
+    let each = ended.out.replace('\n', "\r\n");
+    let first = ended.out.replacen('\n', "\r\n", 1);
+    let open = ended.out.strip_suffix('\n').expect("a final line feed");
+    for (form, other) in [
+        ("CR LF behind each name", each.as_str()),
+        ("CR LF behind the first name", first.as_str()),
+        ("no final line feed", open),
+    ] {
+        assert_ne!(digest(other), Ok(recorded.clone()), "{form}");
+    }
 }
 
 #[test]

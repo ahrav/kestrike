@@ -1,0 +1,187 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::tools::starting_fixtures::{RECIPE_SEED, RECIPES, SEEDS, STEPS};
+
+const STATE: &str = "startingCase::starting::st";
+const COMMITTED: &str = "crates/kestrike/src/host/starting_replay_fixtures";
+
+fn top() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn committed() -> Vec<(String, Object)> {
+    read(&top().join(COMMITTED))
+}
+
+fn declared() -> Vec<String> {
+    let names = RECIPES.iter().map(|row| row.0);
+    let names = names.chain(SEEDS.iter().map(|row| row.0));
+    let mut declared: Vec<String> = names.map(|name| format!("{name}.itf.json")).collect();
+    declared.sort();
+    declared
+}
+
+fn read(directory: &Path) -> Vec<(String, Object)> {
+    let declared = declared();
+    let mut found: Vec<String> = fs::read_dir(directory)
+        .expect("the fixture directory lists")
+        .map(|entry| {
+            let file = entry.expect("the fixture directory lists").file_name();
+            file.into_string().expect("a fixture is named in UTF-8")
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found, declared,
+        "the fixture names differ from the declared names"
+    );
+    let mut traces: Vec<(String, Object)> = declared
+        .iter()
+        .map(|file| {
+            let path = directory.join(file);
+            let kind = fs::symlink_metadata(&path).expect("a fixture's type reads");
+            assert!(kind.is_file(), "{file} is a regular file");
+            let name = file
+                .strip_suffix(".itf.json")
+                .expect("a fixture ends in .itf.json");
+            let text = fs::read_to_string(&path).expect("a committed trace reads");
+            let Ok(Value::Object(trace)) = json::parse(&text) else {
+                panic!("{file} holds no JSON object");
+            };
+            (name.to_owned(), trace)
+        })
+        .collect();
+    traces.sort_by(|left, right| left.0.cmp(&right.0));
+    traces
+}
+
+fn member<'a>(object: &'a Object, key: &str) -> &'a Object {
+    match object.get(key) {
+        Some(Value::Object(member)) => member,
+        _ => panic!("{key} is a JSON object"),
+    }
+}
+
+fn events(trace: &Object) -> Vec<(String, String)> {
+    let Some(Value::Array(states)) = trace.get("states") else {
+        panic!("a trace holds its states");
+    };
+    let text = |event: &Object, key: &str| match event.get(key) {
+        Some(Value::String(text)) => text.to_string(),
+        _ => panic!("an event holds {key}"),
+    };
+    states
+        .iter()
+        .map(|state| {
+            let Value::Object(state) = state else {
+                panic!("a state is a JSON object");
+            };
+            let event = member(member(state, STATE), "ev");
+            (text(event, "act"), text(event, "res"))
+        })
+        .collect()
+}
+
+#[test]
+fn the_committed_traces_are_the_writer_s_own_under_the_model_s_digest() {
+    let model = fs::read(top().join("quint/starting.qnt")).expect("the model reads");
+    let digest = kestrike_tools::python::hexdigest(&model);
+    let directed = RECIPES
+        .iter()
+        .map(|&(name, recipe)| (name, recipe.to_vec(), format!("{RECIPE_SEED:#x}")));
+    let seeded = SEEDS
+        .iter()
+        .map(|&(name, seed)| (name, Vec::new(), format!("{seed:#x}")));
+    let mut declared: Vec<_> = directed.chain(seeded).collect();
+    declared.sort_by(|left, right| left.0.cmp(right.0));
+    let traces = committed();
+    assert_eq!(traces.len(), RECIPES.len() + SEEDS.len());
+    let names: Vec<&str> = traces.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, declared.iter().map(|row| row.0).collect::<Vec<_>>());
+    for ((name, trace), (_, recipe, seed)) in traces.iter().zip(&declared) {
+        let record = member(member(trace, "#meta"), "starting");
+        let steps = if recipe.is_empty() {
+            STEPS
+        } else {
+            recipe.len()
+        };
+        let wanted = format!(
+            r#"{{"recipe":{},"seed":"{seed}","steps":{steps},"model_sha256":"{digest}"}}"#,
+            json::text(&Value::Array(
+                recipe
+                    .iter()
+                    .map(|&action| Value::String(action.into()))
+                    .collect()
+            ))
+        );
+        assert_eq!(json::text(&Value::Object(record.clone())), wanted, "{name}");
+        assert_eq!(events(trace).len(), steps + 1, "{name}");
+    }
+}
+
+#[test]
+fn each_seeded_trace_starts_an_incarnation_ahead_of_its_first_stop_request() {
+    let traces = committed();
+    for (name, _) in SEEDS {
+        let (_, trace) = traces
+            .iter()
+            .find(|(trace, _)| trace == name)
+            .expect("the seeded trace is committed");
+        let events = events(trace);
+        let start = events
+            .iter()
+            .position(|(act, res)| act == "tick" && res == "Start");
+        let stop = events.iter().position(|(act, _)| act == "stop");
+        assert!(
+            start.is_some_and(|start| stop.is_none_or(|stop| start < stop)),
+            "{name}: {events:?}"
+        );
+    }
+}
+
+fn refusal(directory: &Path) -> String {
+    let caught = std::panic::catch_unwind(|| read(directory));
+    let caught = caught.expect_err("the reader refuses the directory");
+    match caught.downcast::<String>() {
+        Ok(message) => *message,
+        Err(other) => (*other.downcast::<&str>().expect("a panic message")).to_owned(),
+    }
+}
+
+/// Parsing an empty fixture would fail; opening the dangling stray link would also fail. The
+/// name-mismatch panic distinguishes name validation from both failures. Following the declared link
+/// would read its committed trace, and the reader would then fail on the next entry, an empty fixture.
+#[cfg(unix)]
+#[test]
+fn an_undeclared_entry_and_a_declared_link_are_refused_ahead_of_every_open() {
+    use std::os::unix::fs::symlink;
+
+    use crate::pre_push_checks::push::fresh;
+
+    let declared = declared();
+    let scratch = |linked: Option<&str>| {
+        let scratch = fresh(&std::env::temp_dir(), "starting-fixtures-");
+        for file in declared.iter().filter(|file| Some(file.as_str()) != linked) {
+            fs::write(scratch.join(file), "").expect("a scratch entry is written");
+        }
+        scratch
+    };
+    let extra = scratch(None);
+    symlink("absent", extra.join("stray.itf.json")).expect("the stray link is made");
+    let names = refusal(&extra);
+    fs::remove_dir_all(&extra).expect("the scratch directory is removed");
+    let first = declared[0].as_str();
+    let link = scratch(Some(first));
+    let target = top().join(COMMITTED).join(first);
+    symlink(target, link.join(first)).expect("the declared link is made");
+    let kind = refusal(&link);
+    fs::remove_dir_all(&link).expect("the scratch directory is removed");
+    assert!(
+        names.contains("the fixture names differ from the declared names"),
+        "{names}"
+    );
+    assert!(names.contains("stray.itf.json"), "{names}");
+    assert_eq!(kind, format!("{first} is a regular file"));
+}

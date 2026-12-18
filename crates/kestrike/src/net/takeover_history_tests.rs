@@ -1865,10 +1865,11 @@ impl<'w> Serving<'w> {
         let writing = (&mut recorded, &mut line as &mut dyn std::io::Write);
         let exit =
             crate::host::incarnation::turn(&gate, &mut self.owner, &stop, now, &mut duty, writing);
-        if let Ok(line) = String::from_utf8(line)
-            && let Some(line) = line.strip_suffix('\n')
+        if let Ok(mut line) = String::from_utf8(line)
+            && line.ends_with('\n')
         {
-            self.recovery_line = Some(line.to_owned());
+            line.pop();
+            self.recovery_line = Some(line);
         }
         exit
     }

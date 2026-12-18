@@ -2,23 +2,70 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::LazyLock;
 
-use super::case_tests::{array, object, text};
+use super::case_tests::{array, count, object, text, texts};
 use super::dispatch::{ORDER, family_names};
 use super::*;
 use crate::json::{self, Object, Value};
 
+/// The digest covers the whole text of the names recording, its JSON whitespace included.
+const NAMES_SHA256: &str = "ecb435b31da1eaa92a1914c340cbca98f2c0b5f1251c990bb6437ac2d92b02b0";
+
+fn pinned(text: &str) -> Result<&str, String> {
+    let whole = crate::python::hexdigest(text.as_bytes());
+    if whole == NAMES_SHA256 {
+        Ok(text)
+    } else {
+        Err(format!("the names recording changed: {whole}"))
+    }
+}
+
+/// `rows` panics on a digest mismatch before parsing the recording.
 pub(super) fn rows(member: &str) -> Vec<Value> {
-    recorded_tests::rows(include_str!("names_recorded.json"), member).unwrap()
+    let text = pinned(include_str!("names_recorded.json")).unwrap();
+    recorded_tests::rows(text, member).unwrap()
+}
+
+/// `Born` represents one `families` entry in `tests/quint_starts/born_in_rust.json`, the list of the
+/// families with no row recorded from the Python runner. `cases` is the count the entry states, which
+/// the cases of this module hold to the runner's declarations; `tests/quint_starts/mod.rs` states what a
+/// listed family owes.
+pub(crate) struct Born {
+    pub(crate) family: String,
+    pub(crate) cases: usize,
+    pub(crate) models: Vec<String>,
+}
+
+pub(crate) fn born() -> Vec<Born> {
+    let list = include_str!("../../tests/quint_starts/born_in_rust.json");
+    let list = json::parse_unique(list).unwrap();
+    let row = |row: &Value| {
+        let member = |key| object(row).get(key).unwrap();
+        let cases = count(member("cases")).unwrap().to_string();
+        Born {
+            family: text(member("family")).into(),
+            cases: cases.parse().unwrap(),
+            models: texts(member("models")),
+        }
+    };
+    let families = object(&list).get("families").unwrap();
+    array(families).iter().map(row).collect()
+}
+
+/// `recorded` preserves input order for items from families outside `born`.
+pub(super) fn recorded<T>(items: Vec<T>, family: impl Fn(&T) -> &str) -> Vec<T> {
+    let born = born();
+    let listed = |item: &T| born.iter().any(|b| b.family == family(item));
+    items.into_iter().filter(|item| !listed(item)).collect()
 }
 
 static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
     let rows = rows("names");
     assert_eq!(
         rows.len(),
-        2721,
+        2722,
         "recorded name count differs from the reviewed count"
     );
     let mut seen = BTreeSet::new();
@@ -38,6 +85,21 @@ fn source() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
 }
 
+/// Appending a newline preserves the parsed rows but changes the digest.
+#[test]
+fn a_changed_names_recording_is_refused_ahead_of_its_rows() {
+    let text = include_str!("names_recorded.json");
+    assert_eq!(pinned(text), Ok(text));
+    let changed = format!("{text}\n");
+    let same = recorded_tests::rows(&changed, "names").unwrap();
+    assert_eq!(same, recorded_tests::rows(text, "names").unwrap());
+    let refusal = pinned(&changed).unwrap_err();
+    assert!(
+        refusal.starts_with("the names recording changed: "),
+        "{refusal}"
+    );
+}
+
 #[test]
 fn module_order_and_registered_cases_follow_recorded_names() {
     let mut modules = Vec::new();
@@ -46,26 +108,157 @@ fn module_order_and_registered_cases_follow_recorded_names() {
         modules.push(module);
     }
     modules.dedup();
-    assert_eq!(modules, ORDER.iter().map(|g| g[0]).collect::<Vec<_>>());
+    let born = born();
+    let listed = |family: &str| born.iter().any(|b| b.family == family);
+    let order = ORDER.iter().map(|g| g[0]).filter(|module| !listed(module));
+    assert_eq!(modules, order.collect::<Vec<_>>());
     let recorded: BTreeSet<_> = NAMES.iter().map(|(f, _)| f.as_str()).collect();
-    assert_eq!(family_names().count(), recorded.len());
-    assert_eq!(family_names().collect::<BTreeSet<_>>(), recorded);
-    let registered: BTreeSet<_> = DISPATCH.0.iter().map(|r| r.0).collect();
-    assert!(registered.is_subset(&recorded));
+    assert_eq!(recorded.len(), 45);
+    let mut wanted: Vec<_> = recorded.iter().copied().collect();
+    wanted.extend(born.iter().map(|b| b.family.as_str()));
+    wanted.sort_unstable();
+    assert!(
+        wanted.windows(2).all(|pair| pair[0] < pair[1]),
+        "{wanted:?}"
+    );
+    let tables = [
+        ("DISPATCH", DISPATCH.0.iter().map(|r| r.0).collect()),
+        ("ORDER", family_names().collect()),
+        ("RUN_TABLE", RUN_TABLE.to_vec()),
+    ];
+    for (table, mut names) in tables as [(&str, Vec<&str>); 3] {
+        names.sort_unstable();
+        assert_eq!(names, wanted, "{table}");
+    }
     assert!(DISPATCH.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
-    let expected: Vec<_> = NAMES
-        .iter()
-        .filter(|(f, _)| registered.contains(f.as_str()))
-        .cloned()
-        .collect();
     let generated = DISPATCH.cases(&source()).unwrap();
+    for family in &born {
+        let own = generated.iter().map(Case::fields);
+        let own = own.filter(|f| f.family == family.family).count();
+        assert!(own > 0 && own == family.cases, "{}: {own}", family.family);
+    }
+    let generated = self::recorded(generated, |case| &case.fields().family);
     assert_eq!(
         generated
             .iter()
             .map(|c| (c.fields().family.clone(), c.fields().name.clone()))
             .collect::<Vec<_>>(),
-        expected
+        *NAMES
     );
+}
+
+#[test]
+fn the_registry_and_the_models_on_disk_hold_each_listed_count_and_file() {
+    let pin =
+        json::parse_unique(include_str!("../../../../verification/quint/expected.json")).unwrap();
+    let member = |key| object(&pin).get(key).unwrap();
+    let mut tests: Vec<&str> = array(member("tests")).iter().map(text).collect();
+    let cases = object(member("cases")).iter();
+    let mut cases: Vec<&str> = cases.map(|(name, _)| name.to_str().unwrap()).collect();
+    let generated = DISPATCH.cases(&source()).unwrap();
+    let mut names: Vec<&str> = generated.iter().map(|c| c.fields().name.as_str()).collect();
+    for held in [&mut tests, &mut cases, &mut names] {
+        held.sort_unstable();
+    }
+    assert_eq!(tests, names);
+    assert_eq!(cases, names);
+    let mut models = Vec::new();
+    for family in born() {
+        let prefix = format!("{}-", family.family);
+        let own = generated.iter().map(Case::fields);
+        let own = own.filter(|f| f.family == family.family);
+        assert!(own.clone().all(|f| f.name.starts_with(&prefix)), "{prefix}");
+        let prefixed = names.iter().filter(|name| name.starts_with(&prefix));
+        assert_eq!(
+            (own.count(), prefixed.count()),
+            (family.cases, family.cases)
+        );
+        for model in &family.models {
+            assert!(source().join(model).is_file(), "{model}");
+        }
+        let read = read_models(&generated, &family.family);
+        models.push((family.family, family.models, read));
+    }
+    assert_eq!(own_models(&models), Ok(()));
+}
+
+/// A family's name, the `models` its list entry names and the model files its cases read.
+type Models = (String, Vec<String>, BTreeSet<String>);
+
+/// The model files of a case are its input texts named `*.qnt` other than the generated `case.qnt`.
+fn read_models(cases: &[Case], family: &str) -> BTreeSet<String> {
+    let own = cases.iter().filter(|case| case.fields().family == family);
+    let texts = own.flat_map(|case| DISPATCH.inputs(case, &source()).unwrap());
+    let names = texts.map(|(name, _)| name);
+    names
+        .filter(|name| name != "case.qnt" && name.ends_with(".qnt"))
+        .collect()
+}
+
+/// `own_models` accepts families whose listed models are `.qnt` file names of one path component, each
+/// listed once across all families, and whose listed set equals the set the family's cases read.
+fn own_models(families: &[Models]) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for (family, listed, read) in families {
+        for model in listed {
+            let mut parts = Path::new(model).components();
+            let parts = (parts.next(), parts.next());
+            let single =
+                matches!(parts, (Some(Component::Normal(part)), None) if part == model.as_str());
+            if !single || !model.ends_with(".qnt") {
+                return Err(format!("{family}: {model} is no model file name"));
+            }
+            if !seen.insert(model) {
+                return Err(format!("{family}: {model} is listed twice"));
+            }
+        }
+        let listed: BTreeSet<&String> = listed.iter().collect();
+        if listed != read.iter().collect() {
+            return Err(format!(
+                "{family}: the list names {listed:?} and the cases read {read:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_listed_model_other_than_the_one_its_family_reads_is_refused() {
+    fn row(family: &str, listed: &[&str], read: &[&str]) -> Models {
+        let owned = |name: &&str| (*name).to_owned();
+        let listed = listed.iter().map(owned).collect();
+        (family.into(), listed, read.iter().map(owned).collect())
+    }
+    let own = ["starting.qnt"];
+    let starting = |listed: &[&str]| row("starting", listed, &own);
+    assert_eq!(own_models(&[]), Ok(()));
+    assert_eq!(own_models(&[starting(&own)]), Ok(()));
+    let pair = row("pair", &["b.qnt", "a.qnt"], &["a.qnt", "b.qnt"]);
+    assert_eq!(own_models(&[starting(&own), pair]), Ok(()));
+    let refused = |families: &[Models], words: &str| {
+        let fault = own_models(families).unwrap_err();
+        assert!(fault.contains(words), "{fault}");
+    };
+    let read = "starting: the list names";
+    refused(&[starting(&["session.qnt"])], read);
+    refused(&[starting(&[])], read);
+    refused(&[starting(&["starting.qnt", "session.qnt"])], read);
+    let twice = "starting.qnt is listed twice";
+    refused(&[starting(&["starting.qnt", "starting.qnt"])], twice);
+    let later = row("later", &own, &own);
+    refused(&[starting(&own), later], &format!("later: {twice}"));
+    for name in [
+        "../quint/starting.qnt",
+        "sub/starting.qnt",
+        "/starting.qnt",
+        "./starting.qnt",
+        "starting.qnt/",
+        "..",
+        "starting",
+    ] {
+        let words = format!("starting: {name} is no model file name");
+        refused(&[starting(&[name])], &words);
+    }
 }
 
 fn outcome(case: &Case) -> String {

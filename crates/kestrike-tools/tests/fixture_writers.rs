@@ -74,7 +74,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 23] = [
+const WRITERS: [Writer; 25] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -773,6 +773,59 @@ const WRITERS: [Writer; 23] = [
         seeded: Some((
             "step_2185",
             "module creationCase {\n  import creation(BOUND = 24).* from \"./creation\"\n}\n",
+        )),
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "capture_fixtures",
+        style: Style::Record,
+        count: 4,
+        recipes: &["reuse", "boundExcluded", "overflow", "visited"],
+        model: "capture",
+        fixtures: "crates/kestrike/src/storage/capture_replay_fixtures",
+        directed: (
+            "visited",
+            concat!(
+                "module captureCase {\n  import capture(BOUND = 11).* from \"./capture\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), bind(0,0) },\n",
+                "    all { Set(1).contains(turn), publish(0) },\n    all { Set(2).contains(turn), start },\n",
+                "    all { Set(3, 6, 7).contains(turn), scan },\n    all { Set(4).contains(turn), remove(0) },\n",
+                "    all { Set(5).contains(turn), release(0) },\n    all { Set(8).contains(turn), complete },\n",
+                "    all { Set(9).contains(turn), crash },\n    all { Set(10).contains(turn), load },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "starting_fixtures",
+        style: Style::Record,
+        count: 14,
+        recipes: &[
+            "kill_restart",
+            "hand_over_then_start",
+            "abandoned_hand_over",
+            "stop_forwarded",
+            "stop_in_hand_over",
+            "published_leave",
+            "stop_at_once",
+            "stop_published_leave",
+        ],
+        model: "starting",
+        fixtures: "crates/kestrike/src/host/starting_replay_fixtures",
+        directed: (
+            "kill_restart",
+            "module startingCase {\n  import starting(BOUND = 9).* from \"./starting\"\n  action \
+             recipe = any {\n    all { Set(0, 6).contains(turn), tick(1) },\n    all { Set(1, \
+             7).contains(turn), announce },\n    all { Set(2, 8).contains(turn), take },\n    all \
+             { Set(3).contains(turn), serve },\n    all { Set(4).contains(turn), kill },\n    all \
+             { Set(5).contains(turn), tick(0) },\n  }\n}\n",
+        ),
+        seeded: Some((
+            "step_a",
+            "module startingCase {\n  import starting(BOUND = 16).* from \"./starting\"\n}\n",
         )),
         seed: None,
         extra: None,

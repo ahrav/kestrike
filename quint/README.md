@@ -7,7 +7,7 @@ active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
 environment sets `stable`. The tool `quint-check` runs every case and refuses
 any outcome other than the one the case declares. The scheduled and manual
-`quint` lane runs all 45 families through the Rust runner. The `judge-quint`
+`quint` lane runs all 46 families through the Rust runner. The `judge-quint`
 tool evaluates the evidence against those same declarations.
 
 ## Handlers and the client rule
@@ -135,7 +135,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,721 cases from all 45
+pinned Rust toolchain. `quint-check cases` lists the 2,756 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -146,12 +146,13 @@ for the runner and judge contracts.
 
 ### Writing replay traces
 
-The trace writers `binder_fixtures`, `burst_fixtures`, `creation_fixtures`,
-`detect_route_fixtures`, `detect_witness_fixtures`, `escrow_fixtures`,
-`extent_fixtures`, `fill_fixtures`, `gate_fixtures`, `grace_fixtures`,
-`keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`, `pool_fixtures`,
-`put_fixtures`, `read_fixtures`, `reclaim_fixtures`, `register_fixtures`,
-`settle_fixtures`, `visit_fixtures` and `watchdog_fixtures` share the
+The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
+`creation_fixtures`, `detect_route_fixtures`, `detect_witness_fixtures`,
+`escrow_fixtures`, `extent_fixtures`, `fill_fixtures`, `gate_fixtures`,
+`grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
+`pool_fixtures`, `put_fixtures`, `read_fixtures`, `reclaim_fixtures`,
+`register_fixtures`, `settle_fixtures`, `starting_fixtures`,
+`visit_fixtures` and `watchdog_fixtures` share the
 sequential writer of `crates/kestrike-tools/src/fixtures/write.rs`. For each
 trace it makes the work directory `DIR/<name>/`, which must be new, writes
 the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
@@ -207,7 +208,11 @@ checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map, over parsed values, to rows recorded from the judge, and
 require the committed entry of each control an obligation record of the Quint
 job cites to equal the text that `control_text` of the receipt verifier gave
-for that control when the rows were recorded. The rows that the member
+for that control when the rows were recorded. A control of a family that
+`crates/kestrike-tools/tests/quint_starts/born_in_rust.json` lists is left
+out of that comparison: no row was recorded for such a family, and its own
+`tests/quint_<family>_cli.rs` of the tools crate holds its registry entries
+to the tool's listing. The rows that the member
 `written` of `crates/kestrike-tools/src/judge_quint/registry_recorded.json`
 lists were written by hand: for each of them the cases require the row's
 `control_text` to equal the committed entry and what `outcome` of
@@ -2308,6 +2313,126 @@ the cursor already passed, releasing a live entry before the hook, and, on
 that installs each entry under another incarnation (both judged by
 `LoadRetains`). These are finite checks at the stated bounds.
 
+### Replay against a live storage
+
+`crates/kestrike/src/storage/capture_replay_fixtures` holds four directed
+traces of the unchanged model, 43 steps together, one for each recipe the
+unchanged model takes in the capture family's declaration: `reuse` (13 steps,
+the recipe of `cxT1`), `boundExcluded` (9, `capture-bind-start-publish-scan`),
+`overflow` (10, `capture-overflow`) and `visited` (11, the schedule of the
+cursor mutant).
+Each carries its recipe, its step count and the model's SHA-256, and none is
+seeded. `capture_fixtures` writes them.
+
+`crates/kestrike/src/storage/capture_replay_tests.rs` drives a heap `Storage`
+of the model's shape, three slots over four payload units with the one-unit
+reserve, and its capture pass through every recorded step. `bind` points the
+claim cursor at the slot and completes a reservation, `publish` publishes the
+bound owner, `start` starts a pass with a side list of two entries, `remove`
+is the exact removal, `release` certifies once and services until the slot
+returns, `scan` visits one slot, `complete` takes the side list and finishes
+the pass, `crash` keeps the checkpoint's entries through an encode and a
+decode and drops the storage, and `load` is the batch guard, `guarded_load`,
+over those entries. `bind`, `remove`, `release` and `complete` are several
+calls where the model takes one step: a `bind` points the claim cursor,
+reserves, marks the write and completes, and the test removal makes the exact
+removal and records the retirement. The replay makes them back to back, no
+trace places another step between them, and the comparison follows the last
+call. `crash`
+runs no cache code: the encoding is the test build's JSON of the entries, and
+the checkpoint image's own encoding lies outside the replay.
+
+While the storage stands, at the initial state and after each of the 37 steps
+that are neither a `crash` nor a `load`, the replay compares the live, bound
+and retiring entries by slot, the free units through a map from each model
+unit to the extent its reservation took, the free and owned counts of the raw
+ledger, the insert clock, `t0`, the cursor and the side list's length while a
+pass is in flight and not abandoned, the entries emitted so far, at `complete`
+the side list's entries, the abandonment and the checkpoint. An abandoned pass
+refuses the replay's reads of its cursor and side list. Its finish returns the
+entries it still holds, but no committed trace finishes an abandoned pass: at
+the one abandoned state, state 10 of `overflow`, the model's cursor value,
+side-list length and two side entries are not compared. The slots, free units,
+ledger counts, insert clock, abandonment, emitted entries and checkpoint are
+compared there, and `t0` is compared with the start's reading. The storage
+holds no checkpoint:
+the model's stands against the
+entries the scans emitted joined by the replay with the side list `complete`
+took, and the host's own join of a cut lies outside the replay. At the three
+`crash` and three `load` steps no storage stands: the replay compares the
+decoded checkpoint, and at `load` the guard's verdict and the entries it
+admits. A mismatch names the trace, the state's index and the component.
+Wherever the replay compares an entry by value, its insertion step stands
+against the slot word read just after publication for that model id, or
+against zero where no word is recorded. A
+resident slot's tables must hold the entry its reservation took. A value
+outside the model's own domains agrees with nothing: an entry of the live,
+bound and retiring sets whose slot is none of the three or which a second of
+those entries also names, a free unit that is none of the four, a key that
+does not fit the storage key's byte, and a recipe entry that names a slot or
+a unit outside them. A reservation or a completion the storage refuses at a
+`bind` is that state's mismatch. The
+pass itself gives `t0` while it is in flight and not abandoned; at every other
+state while the storage stands the replay uses its reading of the insert clock
+at the `start`, or zero before the first `start`, since `batch(1)` gives no
+`t0` when the pass is abandoned or no pass is in flight. The model's `phase` is read
+through the cursor alone, which no pass gives outside `capture`, its `alarm`
+at `load` alone, and its `snapshot`, `loaded`, `loadTurn` and `turn` nowhere.
+Two mappings stand between the model's sets and a slot's words: a completed
+owner's slot reads resident with a zero step word ahead of its publication,
+and a removal clears the step word where the model's retiring entry keeps its
+insertion step, which stands against the step word its publication gave. A slot's incarnation is compared with the one its reservation
+took, which the model does not name. No step of the four traces disagrees.
+
+Together the traces take each of the nine choices of `step`: `bind` 7 times,
+`publish` 7, `start` 4, `remove` 5, `release` 2, `scan` 9, `complete` 3,
+`crash` 3 and `load` 3. Of the removes three save, one overflows the side
+list and one is of a slot the cursor passed. They do not reach the install of
+a load, so the model's `bound`, `free` and ledger after `load` stand against
+no storage, as its sets, `free` and ledger after `crash` do; a step after
+`load`; or a `remove` with no pass in flight, of a member published after the
+start, or after the abandonment. One scan of the nine emits, from slot 0; no
+emitted set, no side list compared by its entries and no checkpoint holds two
+entries, so the guard judges no pair and its refusal is not reached; and no
+slot is bound twice. No trace completes a pass the storage would publish: on
+each of the three that complete, the membership changes behind the start with
+no suffix record, by a removal of a member of the snapshot on `reuse` and
+`visited` and by a publication on `boundExcluded`, so the storage holds the
+pass released and refuses a unit of its cut, which the replay requires ahead
+of each `complete`. The publication proof, which refuses a cut across a
+change the suffix did not record, a stage's unit writes and the journal lie
+outside the model and the replay.
+
+A driver that drops a `scan` or a `release` fails at that state, each of
+thirty-two edits to a recorded state, made alone, fails its trace at the state
+it changes (among them an entry moved from the bound set to the live set and
+from the live set to the bound set, a side entry at `complete` replaced by the
+state's live entry, an insertion step changed in a retiring, an emitted, a
+saved, a checkpoint and an admitted entry, a slot that the live and the
+retiring set both name, and a slot, a free unit and a key outside the
+model's),
+two recipe entries of `reuse` that name their recorded action with another
+slot or unit each fail at the driver's reading that refuses it (`release(1)`
+at entry 4 by the release's returned-slot check and `bind(1,1)` at entry 5 by
+the unit map's guard at `bind`), a recipe entry that names a slot or a unit
+outside the model's is refused as `recipe`, a trace of another model text is
+refused as
+`fixture model digest`, and a trace whose recorded step count is not its
+recipe's length, or whose state count is not one more than that length, as
+`fixture steps`. Which of the two readings of `t0` the comparison takes
+while a pass is in flight has no committed control: the two are equal on
+every committed trace, and one mutant run, committed nowhere, failed by
+`reuse: state 3: t0`. Two more readings rest on a mutant run each, committed
+nowhere, since only a fault of the storage separates them: the entry a
+resident slot's tables hold, which a key stored one slot low failed by
+`reuse: state 6: slot 1`, and a reservation the storage refuses at a `bind`,
+which a reservation refused two units short of the longest free run failed by
+`overflow: state 5: bind reserve PayloadFull`. The `capture-replay` case
+makes the traces again with `capture_fixtures`, requires each to equal its
+committed fixture byte for byte and replays them, so a changed model fails
+it. The replay is a simulation result: it shows agreement on these four
+schedules and is exhaustive over no bound of the model or of the code.
+
 ## Preservation model
 
 [preserve.qnt](preserve.qnt) models one shard's volume across host losses
@@ -3437,7 +3562,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
 | 1. A removed entry's unit stays held until its REMOVE's block is durable | `suffix-run-tombLost`, `suffix-mutant-release-before-durable` | suffix alone, no allocator |
 | 1. The published cut's membership is the multi-step capture's checkpoint, and the allocator frees no unit the suffix holds | `join-capture-suffix-safety` (`CutIsCapture`, `AllocatorHonorsHold`), mutants `release-ignores-hold`, `pass-published-at-completion` | new: capture with suffix |
 | 1. A recovery from the pass's cut loads every eligible member of S, with abort, refusal and host loss between the boundaries | `join-capture-suffix-safety` (`CheckpointRecovered`); reach `witnessSavedExcluded`, `witnessSavedKept`, `witnessReuseAfterDurable`, `witnessLostMidPass`, `witnessAbandonedRecovered`, `witnessRefusedInPass` | new: capture with suffix |
-| 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked |
+| 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked. `coverage-safety` and the family's other free searches run to `BOUND = 9` steps, and a FILL that tenure 2 decides beside an acknowledgment of tenure 1 takes at least ten steps: from a start with tenure 1 fenced, tenure 2 needs submission, commit and successful reply for each of its two fences, its FILL takes one step, and tenure 1's INVALIDATE needs submission, commit and successful reply. An unfenced start also requires tenure 1 to fence both pages, raising the minimum by six steps to sixteen. At `BOUND = 9` the family's free searches of the unmutated model cannot reach such a FILL. The following seven directed runs schedule one and check safety at each reached turn, with the stated outcome required if the recipe reaches its last turn: `successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`, `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill` |
 | 2. Recovery excludes an acknowledged invalidation it reads from the ghost set `acked` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation |
 | 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition or committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyRetained`; mutants `recover-before-page-fence`, `exclusion-at-submission` | new: coverage with preservation |
 | 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (catalog entry G3 of the cold fallback's specification) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
@@ -3883,7 +4008,13 @@ steps inside one record write, the content of the two captures, which a
 `bindPreflight` or `secondCapture` input accepts or refuses whole, and the
 kernel's handling of each write, which the replay's fixture stands in for.
 The ENI's network state is one bit for each of its MTU, link state, address
-and route and one for its resolved next hops.
+and route and one for its resolved next hops. A restore's route read between
+its addresses and its routes is no step of the model, and neither are its
+outcomes: a failed or unreadable read, a recorded route that is appended and
+one that already stands and gets no command. The replay's fixture lists no
+route under a recorded key, so every replayed restore writes its route with
+`route replace`, and the cases of `bind::release_same_key_tests` hold the
+other paths.
 
 ## Fill authority model
 
@@ -9196,9 +9327,12 @@ Abstractions:
 [The marklog family](../crates/kestrike-tools/src/quint_check/marklog.rs) checks `safety`, the conjunction of the
 four, and each invariant alone, with the free scheduler at `BOUND = 6`
 steps. Fourteen reachability witnesses, each checked as the inverted
-invariant `not(witness)`, reach every step choice and every outcome of the
-unmutated model: a first mark, an in-place raise that leaves a mark above version 1 and one
-that leaves two, a whole replacement, a batch that raises nothing, slots out of key
+invariant `not(witness)`, reach every step choice and the outcomes this
+sentence lists: a read that raises a mark in place and leaves
+the first slot occupied and the second free, an in-place raise
+that leaves a mark above version 1 and one that leaves at least
+two such marks, a whole replacement, a read of a batch that
+raises nothing, the first two slots occupied and out of key
 order, a crash of an in-place raise that lands nothing, part and all of it,
 one that loses a new mark, a crash of a whole replacement that leaves the
 previous file and one that leaves the new one, the other writer's write, and
@@ -9224,16 +9358,24 @@ its arguments. They are committed under
 `crates/kestrike/src/storage/marklog_replay_fixtures`, each naming the
 model's sha256 and its number of steps; the replay refuses a trace of
 another model text, or one whose state count differs from its named steps
-plus one, before any state replays.
+plus one, before any state replays. It fails a first state whose event is
+not `init`, an `init` at a later state, a state whose call names another
+action than its event's, a state after the first that holds no call, a
+`read` or a `crash` whose batch is empty, and a page that is none of the
+model's pages 1 to 3, in a batch, among a crash's landed pages or named by
+a `write`, each at its state.
 `storage::store_crash_tests::marklog_replay` replays
-them against `Client::read_all` over the simulated store and a `FileLog` on
-a file of the replay's own directory, each replay on one thread. A `read` is one
+the traces against `Client::read_all` over the simulated store and a `FileLog` on
+a file of the replay's own directory, which the replay creates and whose
+low nine mode bits it checks against the requested mode `0o700`, each
+replay on one thread. A `read` is one
 `read_all` of the batch's pages. A `crash` makes the same call and then
 writes the file a crash in its log write leaves, composed from the file's
 bytes before and after the call: the landed pages' slots new and the others
 previous for an in-place raise, and the previous or the new file for a whole
 replacement. The next client opens on that file. After every action the
-replay compares the file's slots with the model's, requires the client's
+replay compares the file's slots with the model's, requires each page slot
+to hold the replay's own shard, requires the client's
 watermark to equal the one the file loads, and requires each page's version
 in the store to equal the model's `store`; after a `read` and a `crash` it
 tells an in-place raise from a whole replacement by the file's inode. The crash images are the ones the
@@ -9710,3 +9852,150 @@ JDK Temurin 21.0.12.1+1 and Node v24.22.3, from the archives
 kernel lock, since the incarnations overlap. Conformance to the code, a
 replay against the sequences and a run on a real device are outside this
 check.
+
+## Starting order model
+
+[starting.qnt](starting.qnt) models the Starting order of one volume's owner
+incarnations, STARTING-ORDER of `crates/kestrike/src/host/mod.rs`: one
+supervisor, the incarnations it starts, the volume's one status cell and the
+host agent that takes from it. The supervisor steps as the core of
+`crates/kestrike/src/host/supervise.rs` does under a policy of two publish
+tries and a backoff of one tick at every end. It restates the clause that a
+hand-over is finished or abandoned before the next `Starting` status, so a
+final status never replaces a successor's untaken one in the cell, and
+claims nothing of the backoff's length or of the restart grace.
+
+The finite instance has one volume and clock advances of 0 or 1 tick.
+`tick` advances the clock and gives the supervisor its reading: an idle
+supervisor and one whose backoff has ended start the next incarnation,
+numbered by the reading, and a reading of zero numbers nothing. `announce`
+and `serve` are the running incarnation's `Starting` and `Serving`
+publications, each of which replaces an untaken status in the cell. `take`
+is the agent's take of the cell's status, which it keeps as the volume's row
+unless the row holds a later incarnation's. `kill` ends the running
+incarnation by a signal, with no final status. `leave` ends it by its own
+exit, with its final status published by itself or returned unpublished.
+`handOver` is one publish try of an unpublished final status, which the cell
+takes or refuses; the try the cell takes and the second refused try close
+the hand-over into the backoff. `stop` is a stop request: forwarded to a
+running incarnation, whose end then exits the supervisor, and an exit at
+once where none runs.
+
+Abstractions:
+
+- An incarnation's end and the supervisor's read of it are one step, and so
+  are a publication and the supervisor's note of it. The model holds no end
+  that arrives late or twice and no status of another incarnation.
+- Every backoff is one tick, so a start's number is the tick's reading. The
+  doubling of the backoff, its cap and the streak are outside the model.
+- A status is its incarnation and its phase. The `Starting` publication
+  always succeeds; an incarnation whose `Starting` status the cell refuses
+  ends with nothing published, which `kill` covers.
+- The agent is its row of the volume. Its latch, its health bit and its
+  reports are outside the model.
+- `replaced`, `early` and `late` are history the invariants read, `handed`
+  and `covered` are history two witnesses read, and `ev` records the last
+  action with its outcome; production keeps none of them.
+
+| Property | Guarantee |
+|---|---|
+| `finalNeverReplacesSuccessor` | No publish try the cell takes stores a final status over an untaken status of a later incarnation. |
+| `oneAtATime` | At most one incarnation runs. |
+| `startingFirst` | No incarnation publishes a `Serving` status, or leaves with a final status, ahead of its `Starting` one. |
+| `takenInOrder` | The agent takes no status of an incarnation below the one its row holds, so its order rule has nothing to drop. |
+
+The starting cases, which
+[the starting family](../crates/kestrike-tools/src/quint_check/starting.rs)
+declares, check `safety`, the conjunction of the four, with the free
+scheduler at `BOUND = 16` steps: 1,552,604 distinct states. Twenty-one
+witnesses, each checked as the inverted invariant `not(witness)`, reach
+every outcome of every action but the agent's drop, which `takenInOrder`
+excludes, and four further states: a restart behind a kill whose `Starting`
+status the agent took (`witnessRestartBehindKill`); the `Starting` status of
+the direct successor of an incarnation whose final status an accepted
+publish try stored, published while the agent's row holds that final status
+(`witnessStartingBehindHandOver`, which reads `handed`, the incarnation of
+the last accepted publish try); a `Starting` status that replaces an earlier
+incarnation's untaken status in the cell (`witnessUntakenReplaced`, which
+reads `covered`, the incarnation of the untaken status the last `announce`
+replaced); and a tick that keeps during a hand-over.
+Three directed runs are checked with `BOUND` set to the recipe's length,
+each with its reachability case: `starting-run-kill-restart`,
+`starting-run-hand-over-then-start` and `starting-run-abandoned-hand-over`.
+Five mutations each break one property. A supervisor that starts on a due
+tick while a publish try is with its caller breaks
+`finalNeverReplacesSuccessor` (`starting-mutant-hand-over-after-start`) and,
+on a longer recipe, `takenInOrder`
+(`starting-mutant-final-status-taken-late`); one that starts over a running
+incarnation breaks `oneAtATime`; an incarnation that serves ahead of its
+`Starting` status breaks `startingFirst`
+(`starting-mutant-serve-before-starting`), and so does one that leaves with
+a published final status ahead of it
+(`starting-mutant-leave-before-starting`): `serve` and `leave` each record
+that history, so the property fails where either guard is gone. The family
+declares the depth of the safety search, 17, and holds each witness's trace
+to at most 17 states, so the judge refuses a completed log of another depth
+and a longer trace. These are finite checks at the stated bounds.
+
+### Replay against the supervisor core
+
+`bash scripts/tool.sh starting_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes
+fourteen traces with `quint run --mbt`: eight directed recipes
+(`kill_restart`, `hand_over_then_start`, `abandoned_hand_over`,
+`stop_forwarded`, `stop_in_hand_over`, `published_leave`, `stop_at_once`,
+`stop_published_leave`) and six traces of sixteen steps of
+the model's own `step` under pinned seeds, each of which starts an
+incarnation ahead of its first stop request. `stop_at_once` stops an idle
+supervisor, `stop_published_leave` ends an incarnation behind a forwarded
+stop request with its final status published, and `stop_in_hand_over` takes
+the cell's status while a hand-over is pending. They are committed under
+`crates/kestrike/src/host/starting_replay_fixtures`, each naming the model's
+sha256, its recipe, its seed and its step count, and
+`each_committed_trace_is_written_byte_for_byte` of
+`crates/kestrike-tools/tests/fixture_writers.rs` holds them to the tool's
+tables. No case of the family regenerates them.
+
+`host::starting_replay_tests` of `crates/kestrike` replays them against
+`supervise::Core`, the keeper `supervise::Unpublished`, `link::StatusCell`
+and `Agent::turn`, under a policy of the model's two tries and a backoff of
+one microsecond. A `tick` is `Event::Tick` at the model's clock. A
+publication is `StatusCell::publish` with `Event::status`. A `take` is
+`StatusCell::take` and one agent turn over the taken status. An end goes to
+the core through `Unpublished::end` with the incarnation of the stand-in
+that ended. A publish try publishes the status the keeper hands out for the
+incarnation the core's `Publish` named, and answers with `Event::Published`.
+Where the model's try is refused, the replay holds the cell's lock across
+the try: an injected refusal that stands for no take of the agent. The
+model refuses a try wherever its scheduler chooses to, so in
+`abandoned_hand_over` both tries are refused while the predecessor's
+`Starting` status stays untaken, which a take in progress would not leave.
+After every step the replay compares the core's answer with the model's
+outcome, and the answer's payload with the model's state: a start's
+incarnation and exit label, a publish try's incarnation and a wake's time.
+It compares the core's state with the fields the model holds for it, its
+last incarnation, its exit label, the clock, the count of incarnations that
+run, the running incarnation's number and whether it published `Starting`,
+the publish try with the caller, the cell's untaken status, the agent's
+row, the three history flags and the two history incarnations with the
+model's state. It reads no `turn`, tells no `kill` from `none` in `behind`,
+and reads `served`, `triesLeft` and `until` only in the states that hold
+them; `early` and `late` are its own bookkeeping of what the stand-ins
+published and of what the agent's turn kept. Together the traces reach
+every action of `step` and every outcome the model reaches.
+
+The first control plants a driver that answers a due tick during a
+hand-over with a start and steps no core: the replay of
+`abandoned_hand_over` fails at that tick, its fourth step, with
+`tick at 4: Start, recorded None`, ahead of the state comparison. A second
+planted driver steps the core and changes one payload on its way to the
+caller, and the replay fails at the step that gives it, a wake one
+microsecond late with `wake at 3 at 5`. A third control drives the recipes
+of the model's two early-start mutants on the planted start with no trace
+beside them: the cell takes the predecessor's accepted final status over the
+successor's untaken `Starting` status, and the agent, whose row holds the
+successor, drops a final status taken later. A trace with a changed
+compared field, a trace that lacks or mistypes a field the replay reads, a
+trace off its recipe and a trace of another model text fail at that place.
+The replay covers these traces with stand-in incarnations on one thread; it
+is evidence for them and for no other schedule, and it runs no process and
+no device.

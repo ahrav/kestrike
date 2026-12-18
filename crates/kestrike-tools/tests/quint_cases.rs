@@ -1,6 +1,8 @@
 #![cfg(target_os = "linux")]
 //! These tests compare `quint-check cases` with the listing that `quint/check.py` gave at the commit
 //! `sweep_listing_recorded.json` names: each case's name in order and the SHA-256 of its JSON text.
+//! One row is the tool's own: the capture family declares its replay case, `capture-replay`, which
+//! the script never listed, and the positions of the join cases behind it count that row.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +16,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
+const RECORD_SHA256: &str = "076f5a24fe2a3acbb1fbb313da152bd006a39dc8becaeb5fcb0b46cc848105f3";
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -67,6 +70,7 @@ fn cases(top: &Path, operands: &[&str]) -> Output {
 }
 
 fn rows(member: &str) -> Vec<Value> {
+    assert_eq!(hexdigest(RECORD.as_bytes()), RECORD_SHA256);
     let Ok(Value::Object(document)) = json::parse_unique(RECORD) else {
         panic!("the recording is a JSON object");
     };
@@ -133,8 +137,9 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     let Ok(Value::Array(listed)) = json::parse_unique(text) else {
         panic!("the listing is an array");
     };
+    let listed = recorded_only(listed);
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2721);
+    assert_eq!(recorded.len(), 2722);
     assert_eq!(listed.len(), recorded.len());
     let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
     let mut departed = 0;
@@ -254,13 +259,22 @@ fn member<'a>(case: &'a Value, name: &str) -> &'a Value {
     }
 }
 
+fn recorded_only(listed: Vec<Value>) -> Vec<Value> {
+    let born = crate::quint_starts::born_in_rust();
+    let own = |case: &Value| {
+        born.iter()
+            .any(|b| b.family == text(member(case, "family")))
+    };
+    listed.into_iter().filter(|case| !own(case)).collect()
+}
+
 /// `cases --fields` lists every case of the frozen listing in its order, each with empty inputs
 /// and a null module. `cases --case NAME` pairs list the named cases alone, in the runner's order,
 /// each as the frozen listing records it.
 #[test]
 fn the_fields_and_the_named_cases_hold_the_frozen_listing_s_cases() {
     let recorded = rows("rows");
-    let fields = listed(&cases(&tree(), &["--fields"]));
+    let fields = recorded_only(listed(&cases(&tree(), &["--fields"])));
     assert_eq!(fields.len(), recorded.len());
     for (case, row) in fields.iter().zip(&recorded) {
         let (name, _) = pair(row);
@@ -311,7 +325,7 @@ fn a_listing_reads_the_input_texts_of_the_cases_it_holds_alone() {
     let top = copied("tenure.qnt");
     let place = top.0.to_str().expect("the scratch path is text");
     let sentence = "{top}/quint/tenure.qnt: No such file or directory (os error 2)\n";
-    let fields = listed(&cases(&top.0, &["--fields"]));
+    let fields = recorded_only(listed(&cases(&top.0, &["--fields"])));
     assert_eq!(fields.len(), rows("rows").len());
     let tenure = fields
         .iter()

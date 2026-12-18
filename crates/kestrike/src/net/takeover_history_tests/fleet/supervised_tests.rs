@@ -1,8 +1,9 @@
 //! The supervised restart under the fleet (P10, P11, P4): a killed owner's next incarnation starts with the next
 //! number once the hand-over of its final status is over, the two planted controls that fail the Starting-order
 //! oracle each by its own rule, the oracle's own cases over an edited log, a hand-over the cell refuses on every
-//! try, which is abandoned ahead of the next start, and the case that holds ONE-CORE-A-VOLUME: an end and a final
-//! status of one volume leave the core and the keeper of another volume on the same host as they stood. Every
+//! try, which is abandoned ahead of the next start, the case that holds ONE-CORE-A-VOLUME: an end and a final
+//! status of one volume leave the core and the keeper of another volume on the same host as they stood, and the
+//! agent's read of the later publication of a final status and its successor's. Every
 //! run is virtual time on one thread over device doubles.
 
 use super::super::tests::passing;
@@ -209,10 +210,11 @@ fn control_a_rerun_that_keeps_its_predecessor_s_incarnation_fails_incarnations_i
         crate::host::link::Incarnation::new(runs[0].1.get() + 1).expect("a number above zero");
     let repaired = edited(&report, |log| {
         let own = |entry: &Supervised| entry.host().get() == H0;
-        let rerun = |entry: &Supervised| own(entry) && matches!(entry, Supervised::Starting { .. });
-        let from = log.iter().rposition(rerun).expect("the rerun's status");
+        let rerun = |entry: &Supervised| own(entry) && matches!(entry, Supervised::Start { .. });
+        let from = log.iter().rposition(rerun).expect("the rerun's start");
         for entry in log[from..].iter_mut().filter(|entry| own(entry)) {
             match entry {
+                Supervised::Start { incarnation, .. } => *incarnation = later,
                 Supervised::Starting { run, .. } | Supervised::Recovered { run, .. } => {
                     run.1 = later;
                 }
@@ -232,9 +234,11 @@ fn edited(report: &Report, edit: impl FnOnce(&mut Vec<Supervised>)) -> Option<&'
 
 /// The oracle's three rules, each over the legal log of root 1 with one edit: a recovery with no `Starting`
 /// status of its run ahead of it, a `Starting` status that a store request or a reservation command of the
-/// incarnation preceded, or one in another phase, fails "Starting precedes the recovery"; a hand-over that
-/// closes behind the successor's `Starting` status fails "hand-over precedes Starting"; and a second `Starting`
-/// status of the first run fails "incarnations increase". The unedited log passes.
+/// incarnation preceded, or one in another phase, fails "Starting precedes recovery"; a hand-over that
+/// closes behind the successor's `Starting` status, or whose close names another incarnation, fails "hand-over
+/// precedes Starting", while a close that abandoned its hand-over ends it as a published one does; and a second `Starting`
+/// status of the first run, a `Starting` status under another number than its start gave, and a start under no
+/// greater number than the start ahead of it fail "incarnations increase". The unedited log passes.
 #[test]
 fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
     let report = passing(&Config::supervised_kill(1));
@@ -280,6 +284,25 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
         log.push(handed);
     });
     assert_eq!(open, Some(HAND_OVER_FIRST));
+    // A close ends its hand-over whether or not the cell took the status, and a close that names another
+    // incarnation ends none.
+    let abandoned = edited(&report, |log| {
+        let at = place(log, 0, closed);
+        let Supervised::HandedOver { published, .. } = &mut log[at] else {
+            unreachable!("a HandedOver entry");
+        };
+        *published = false;
+    });
+    assert_eq!(abandoned, None);
+    let foreign = edited(&report, |log| {
+        let at = place(log, 0, closed);
+        let Supervised::HandedOver { incarnation, .. } = &mut log[at] else {
+            unreachable!("a HandedOver entry");
+        };
+        let other = crate::host::link::Incarnation::new(incarnation.get() + 1);
+        *incarnation = other.expect("a number above zero");
+    });
+    assert_eq!(foreign, Some(HAND_OVER_FIRST));
     let reused = edited(&report, |log| {
         let (first, second) = (place(log, 0, starting), place(log, 1, starting));
         log[second] = log[first];
@@ -313,7 +336,38 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
         *run = boot;
     });
     assert_eq!(another, Some(STARTING_FIRST));
-    assert!(report.shards[KILLED].supervised.iter().any(own));
+    // A `Starting` status and its recovery under a greater number than the start ahead of them gave, and a start
+    // under the number of the start ahead of it.
+    let ungranted = edited(&report, |log| {
+        let second = place(log, 1, starting);
+        let Supervised::Starting { run: given, .. } = log[second] else {
+            unreachable!("a Starting entry");
+        };
+        let above = crate::host::link::Incarnation::new(given.1.get() + 1);
+        let above = above.expect("a number above zero");
+        for entry in log[second..].iter_mut().filter(|entry| own(entry)) {
+            if let Supervised::Starting { run, .. } | Supervised::Recovered { run, .. } = entry {
+                run.1 = above;
+            }
+        }
+    });
+    assert_eq!(ungranted, Some(INCARNATIONS_INCREASE));
+    let start =
+        |entry: &Supervised| matches!(entry, Supervised::Start { host, .. } if host.get() == H0);
+    let restarted = edited(&report, |log| {
+        let (first, second) = (place(log, 0, start), place(log, 1, start));
+        let Supervised::Start {
+            incarnation: boot, ..
+        } = log[first]
+        else {
+            unreachable!("a Start entry");
+        };
+        let Supervised::Start { incarnation, .. } = &mut log[second] else {
+            unreachable!("a Start entry");
+        };
+        *incarnation = boot;
+    });
+    assert_eq!(restarted, Some(INCARNATIONS_INCREASE));
 }
 
 /// A hand-over the volume's cell refuses on every try, on a seeded fleet. The link side holds s1's cell on H0
@@ -330,7 +384,8 @@ fn a_hand_over_the_cell_refuses_on_every_try_is_abandoned_ahead_of_the_next_star
     let first = fleet.start_run(0, 0);
     let placement = fleet.cells[0].placement;
     let last = Status::idle(placement.shard, placement.volume, first, Phase::Serving);
-    let cell = Rc::clone(&fleet.supervisors.borrow()[&(0, 0)].cell);
+    let wire = Rc::clone(&fleet.supervisors.borrow()[&(0, 0)].wire);
+    let cell = &wire.link.status;
     {
         let held = cell.hold();
         fleet.end_child(0, 0, Some(Box::new(last)));
@@ -389,7 +444,12 @@ fn an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_
         let supervisors = fleet.supervisors.borrow();
         let of = &supervisors[&(0, 1)];
         let child = of.child.as_ref().map(|child| child.incarnation);
-        (of.core.clone(), of.keeper.clone(), child, of.cell.waiting())
+        (
+            of.core.clone(),
+            of.keeper.clone(),
+            child,
+            of.wire.link.status.waiting(),
+        )
     };
     let (before, logged) = (other(), fleet.cells[1].supervised.borrow().clone());
     let last = Status::idle(
@@ -409,7 +469,7 @@ fn an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_
         );
         assert!(of.child.is_none());
         assert_eq!(of.keeper.status(first.1), Some(&last));
-        assert_eq!(*of.cell.hold(), Some(last));
+        assert_eq!(*of.wire.link.status.hold(), Some(last));
     }
     assert_eq!(other(), before);
     assert!(matches!(before.0.state(), State::Running { .. }));
@@ -422,4 +482,370 @@ fn an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_
         supervisors[&(0, 1)].core.state(),
         State::Backoff { .. }
     ));
+}
+
+/// A process whose tenure the fleet tears down with no next incarnation queued ends for its supervisor at once,
+/// and the process its host next runs for the cell takes a start of its own from the core. Two runs of root 1
+/// hold it: the ended handoff, where H4 hands s6 over and later takes it back, and the planned handoff to a
+/// target whose attach ends, where H0 hands s3 over and later takes it back. In each the outgoing owner's exit
+/// is `Stopped`: its supervisor reads the end under that label with no final status left, and the host's next
+/// entry of the shard's log is a start under a greater incarnation that carries the label. The host's tenure
+/// behind its takeover therefore runs under another run than the tenure the transfer stopped.
+#[test]
+fn an_owner_a_committed_transfer_stopped_ends_at_once_and_its_host_s_next_process_takes_a_new_start()
+ {
+    let runs = [
+        (Config::handoff_ended(1), hosts::HANDOFF_CELL, 1005),
+        (Config::planned_handoff_ended(1), hosts::HANDED, H0),
+    ];
+    for (config, cell, host) in runs {
+        let report = run_shared(&config).expect("a run inside the limits");
+        assert_eq!(starting_order(&report), None, "{}", report.summary());
+        let shard = &report.shards[cell];
+        let own: Vec<Supervised> = (shard.supervised.iter())
+            .filter(|entry| entry.host().get() == host)
+            .copied()
+            .collect();
+        let stopped = |entry: &Supervised| {
+            matches!(
+                entry,
+                Supervised::End {
+                    label: Some(Ended::Stopped),
+                    unpublished: false,
+                    ..
+                }
+            )
+        };
+        let at = own.iter().position(stopped);
+        let at = at.unwrap_or_else(|| panic!("no end under Stopped: {own:?}"));
+        let [
+            Supervised::End {
+                incarnation: ended, ..
+            },
+            Supervised::Start {
+                incarnation: next,
+                ended: Some(Ended::Stopped),
+                ..
+            },
+            ..,
+        ] = own[at..]
+        else {
+            panic!("{own:?}");
+        };
+        assert!(next > ended, "{next:?} follows {ended:?}");
+        let hosts: Vec<u64> = (shard.activated.iter())
+            .map(|(_, host)| host.get())
+            .collect();
+        assert_eq!(hosts, [host, host], "the boot's tenure and the takeover's");
+    }
+}
+
+/// ONE-CORE-A-VOLUME across a replacement. On a seeded fleet H0's supervisors start a child for s1 and for s2,
+/// and s1's child exits `Rerun`. The cell's supervisors then end with its volume
+/// ([`Fleet::retire_supervisors`]): s1's holds an idle core that assigned no incarnation, an empty keeper, an
+/// empty cell and no child, and s2's stands as it stood. The next start for s1 reads no end: the log gains one
+/// start under no label, with a greater incarnation. In the lone-loss run of root 1 H0 takes the shard of the
+/// lost volume over, holds, and activates the replacement by the fresh path: the start ahead of that activation's
+/// `Starting` status carries no label, and the entry ahead of it is no end, where the displaced volume's
+/// supervisor read its held child's end there and gave the replacement's first start that child's label.
+#[test]
+fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end() {
+    let config = Config::supervised_kill(1);
+    let fleet = hosted(&config);
+    let (first, beside) = (fleet.start_run(0, KILLED), fleet.start_run(0, 1));
+    fleet.note_exit(0, KILLED, &Exit::Rerun(crate::host::Rerun::Records));
+    let logged = fleet.cells[KILLED].supervised.borrow().len();
+    fleet.retire_supervisors(KILLED);
+    {
+        let supervisors = fleet.supervisors.borrow();
+        let of = &supervisors[&(0, KILLED)];
+        assert!(
+            matches!(of.core.state(), State::Idle),
+            "{:?}",
+            of.core.state()
+        );
+        assert_eq!(of.core.last(), None);
+        assert!(of.child.is_none());
+        assert_eq!(of.keeper, Unpublished::new());
+        assert!(!of.wire.link.status.waiting());
+        let other = supervisors[&(0, 1)].child.as_ref();
+        assert_eq!(other.map(|child| child.incarnation), Some(beside.1));
+    }
+    let next = fleet.start_run(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    let started = Supervised::Start {
+        host: fleet.topology.members[0].host,
+        incarnation: next.1,
+        ended: None,
+    };
+    assert_eq!(fleet.cells[KILLED].supervised.borrow()[logged..], [started]);
+
+    let report = run_shared(&Config::lost_alone(1)).expect("a run inside the limits");
+    assert_eq!(starting_order(&report), None, "{}", report.summary());
+    let shard = &report.shards[hosts::FAULTED];
+    let own: Vec<Supervised> = (shard.supervised.iter())
+        .filter(|entry| entry.host().get() == H0)
+        .copied()
+        .collect();
+    let starting = |entry: &Supervised| matches!(entry, Supervised::Starting { .. });
+    let fresh = own.iter().rposition(starting);
+    let fresh = fresh.unwrap_or_else(|| panic!("no Starting status of H0: {own:?}"));
+    assert!(fresh >= 2, "{own:?}");
+    assert!(
+        matches!(own[fresh - 1], Supervised::Start { ended: None, .. }),
+        "{own:?}"
+    );
+    assert!(!matches!(own[fresh - 2], Supervised::End { .. }), "{own:?}");
+}
+
+/// Control: the no-crash plant removes the kill from the scenario's script, as it removes a crash. The legal
+/// script holds the kill. Under the plant the script holds none, the run counts no crash, the killed cell's log
+/// holds its boot start and no end, both witnesses of the scenario are missing, and the volume check reads
+/// unrun under "no crash episode ran".
+#[test]
+fn control_the_no_crash_plant_runs_no_kill_and_no_supervised_restart() {
+    let kills = |config: &Config| {
+        let (script, _) = config.script();
+        let kill = |episode: &faults::Episode| matches!(episode.action, faults::Action::Kill(_));
+        script.iter().filter(|episode| kill(episode)).count()
+    };
+    let legal = Config::supervised_kill(1);
+    assert_eq!(kills(&legal), 1);
+    let config = legal.hostile(Plant::NoCrashEpisode, 0);
+    assert_eq!(kills(&config), 0);
+    let report = run(&config).expect("a run inside the limits");
+    assert_eq!(report.crashes, 0, "{}", report.summary());
+    let log = killed_log(&report);
+    assert!(
+        matches!(
+            log[..],
+            [
+                Supervised::Start { .. },
+                Supervised::Starting { .. },
+                Supervised::Recovered { .. }
+            ]
+        ),
+        "{log:?}"
+    );
+    assert_eq!(
+        kill_witnesses(&report),
+        [(false, FINAL_HANDED_OVER), (false, SUPERVISED_RESTART)]
+    );
+    assert_eq!(
+        report.verdicts.keeps_volume,
+        Verdict::Unrun(oracles::NO_CRASH)
+    );
+}
+
+/// A park's end leaves the exit of the incarnation that parked as the label of its end. In the ended handoff of
+/// root 1 the target H1 restarts s6 over its ended attach, is refused and parks; the park's last view period
+/// ends `Rerun(RoleChanged)`, and the process reruns. The supervisor reads the parked incarnation's end under
+/// the label of the refusal that parked it, the label the next start carries, and not under the label of the
+/// period that ended the park.
+#[test]
+fn a_park_s_end_keeps_the_parking_exit_as_the_label_of_the_incarnation_s_end() {
+    const H1: u64 = 1002;
+    let report = run_shared(&Config::handoff_ended(1)).expect("a run inside the limits");
+    let [park] = &report.hosts.parks[..] else {
+        panic!("one park: {:?}", report.hosts.parks);
+    };
+    assert_eq!(park.host, H1);
+    let (_, left) = park.left.clone().expect("the park ends");
+    let left = left.expect("the park's last period ended with an exit");
+    let (parking, leaving) = (Ended::from(&park.exit), Ended::from(&left));
+    assert_ne!(parking, leaving, "{park:?}");
+    let shard = &report.shards[hosts::HANDOFF_CELL];
+    let own: Vec<Supervised> = (shard.supervised.iter())
+        .filter(|entry| entry.host().get() == H1)
+        .copied()
+        .collect();
+    let ended = |entry: &Supervised| matches!(entry, Supervised::End { .. });
+    let last = own.iter().rposition(ended);
+    let last = last.unwrap_or_else(|| panic!("no end of H1: {own:?}"));
+    let [
+        Supervised::End { label, .. },
+        Supervised::Start { ended: behind, .. },
+        ..,
+    ] = own[last..]
+    else {
+        panic!("{own:?}");
+    };
+    assert_eq!((label, behind), (Some(parking), Some(parking)), "{own:?}");
+}
+
+/// ONE-CORE-A-VOLUME, the refusal of another volume's final status. H0's supervisors for s1 and s2 start a child
+/// each in one round, so both children carry one incarnation, and the end of s2's child comes with a final
+/// status of s1's volume. The keeper and the core tell the two by incarnation alone and would hand that status
+/// over into s2's cell: the fleet's one end site refuses it.
+#[test]
+#[should_panic(expected = "a final status of another volume reached the supervisor of cell 1")]
+fn the_supervisor_of_a_cell_refuses_a_final_status_of_another_volume() {
+    let config = Config::supervised_kill(1);
+    let fleet = hosted(&config);
+    let (first, second) = (fleet.start_run(0, 0), fleet.start_run(0, 1));
+    assert_eq!(first.1, second.1, "one incarnation on both volumes");
+    let placement = fleet.cells[0].placement;
+    let last = Status::idle(placement.shard, placement.volume, first, Phase::Serving);
+    fleet.end_child(0, 1, Some(Box::new(last)));
+}
+
+/// The refusal of another run's final status. H0's and H1's supervisors for s1 start a child each in one round:
+/// the two processes of one volume carry one incarnation and two process ids. The end of H0's child comes with
+/// a final status of H1's run, which names the cell's volume and the child's incarnation: the fleet's one end
+/// site refuses it by its run.
+#[test]
+#[should_panic(expected = "a final status of another run reached the supervisor of cell 0")]
+fn the_supervisor_of_a_cell_refuses_a_final_status_of_another_run() {
+    let config = Config::supervised_kill(1);
+    let fleet = hosted(&config);
+    let (own, other) = (fleet.start_run(0, 0), fleet.start_run(1, 0));
+    assert_eq!(own.1, other.1, "one incarnation on both hosts");
+    assert_ne!(own.0, other.0, "two processes");
+    let placement = fleet.cells[0].placement;
+    let last = Status::idle(placement.shard, placement.volume, other, Phase::Serving);
+    fleet.end_child(0, 0, Some(Box::new(last)));
+}
+
+/// The witness of the supervised restart is the killed run's successor serving on the killed owner's host. The
+/// legal report of root 1 reaches both witnesses. Each of four edits of it leaves the restart's witness missing:
+/// the swept recovery behind the kill on another host, as a standby's takeover records one; a tenure of the
+/// shard activated on another host; the successor's start under an exit label; and the successor's `Starting`
+/// status under another number than its start gave.
+#[test]
+fn the_restart_witness_needs_the_killed_run_s_successor_to_serve_on_its_own_host() {
+    let report = passing(&Config::supervised_kill(1));
+    assert_eq!(
+        kill_witnesses(&report),
+        [(true, FINAL_HANDED_OVER), (true, SUPERVISED_RESTART)]
+    );
+    let missing = |edit: &dyn Fn(&mut ShardReport)| {
+        let mut report = report.clone();
+        edit(&mut report.shards[KILLED]);
+        kill_witnesses(&report).contains(&(false, SUPERVISED_RESTART))
+    };
+    let other = Host::new(1002).expect("H1");
+    assert!(missing(&|shard| {
+        let behind = shard.recoveries.iter_mut().find(|r| r.after_crash);
+        behind.expect("the restart's recovery").host = other;
+    }));
+    assert!(missing(&|shard| {
+        let (tenure, _) = *shard.activated.last().expect("the restart's tenure");
+        shard.activated.push((tenure, other));
+    }));
+    let own = |entry: &&mut Supervised| entry.host().get() == H0;
+    assert!(missing(&|shard| {
+        let log = shard.supervised.iter_mut().rev();
+        let start = log.filter(own).find_map(|entry| match entry {
+            Supervised::Start { ended, .. } => Some(ended),
+            _ => None,
+        });
+        *start.expect("the successor's start") = Some(Ended::Rerun);
+    }));
+    assert!(missing(&|shard| {
+        let log = shard.supervised.iter_mut().rev();
+        let run = log.filter(own).find_map(|entry| match entry {
+            Supervised::Starting { run, .. } => Some(run),
+            _ => None,
+        });
+        let run = run.expect("the successor's status");
+        let above = crate::host::link::Incarnation::new(run.1.get() + 1);
+        run.1 = above.expect("a number above zero");
+    }));
+}
+
+/// `config`'s seeded fleet with its hosts started.
+fn hosted(config: &Config) -> Fleet<'_> {
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.start_hosts();
+    fleet
+}
+
+/// The statuses of `volume` among those `member`'s agent takes this turn from a fleet with no tenure, as run and
+/// phase.
+fn taken(
+    fleet: &mut Fleet<'_>,
+    member: usize,
+    volume: crate::failover::records::VolumeId,
+) -> Vec<(Run, Phase)> {
+    let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let now = fleet.detector_now();
+    let statuses = fleet.statuses(&live, member, now);
+    let of = statuses.iter().filter(|status| status.volume == volume);
+    of.map(|status| (status.run(), status.phase)).collect()
+}
+
+/// A volume's status cell keeps the later publication, and the agent's turn reads it, on a seeded fleet. H0's
+/// supervisor for s1 hands a final status over. With no start behind it, the agent's turn takes that status, the
+/// one status of the volume, and the cell is empty behind the take. With the successor's start behind the
+/// hand-over's close and ahead of the agent's turn, the successor's publication replaced the untaken final
+/// status: the cell is empty at the start, and the agent's turn reads the successor's held status under the
+/// successor's run and no status of the predecessor's run. Under the planted early start the hand-over's publish
+/// try follows the successor's start, and the agent's turn reads the predecessor's final status in place of the
+/// successor's.
+#[test]
+fn the_agent_reads_the_later_publication_of_a_final_status_and_its_successor_s() {
+    let held = || volumes::Held::of_restart(None);
+    let legal = Config::supervised_kill(1);
+    let ended = |fleet: &Fleet<'_>| {
+        let first = fleet.start_run(0, KILLED);
+        let placement = fleet.cells[KILLED].placement;
+        let last = Status::idle(placement.shard, placement.volume, first, Phase::Serving);
+        fleet.end_child(0, KILLED, Some(Box::new(last)));
+        (first, placement.volume)
+    };
+    let mut fleet = hosted(&legal);
+    let (first, volume) = ended(&fleet);
+    assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);
+    assert!(fleet.handed_over(0).is_empty(), "the take emptied the cell");
+
+    let mut fleet = hosted(&legal);
+    let (first, volume) = ended(&fleet);
+    let wire = Rc::clone(&fleet.supervisors.borrow()[&(0, KILLED)].wire);
+    let cell = &wire.link.status;
+    assert!(cell.waiting(), "the final status stands untaken");
+    let next = fleet.start_run(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    assert!(!cell.waiting(), "the successor's publication replaced it");
+    fleet.held(KILLED, 0, held());
+    assert_eq!(taken(&mut fleet, 0, volume), [(next, Phase::Held)]);
+
+    let early = legal.hostile(Plant::EarlyStart, KILLED as u32);
+    let mut fleet = hosted(&early);
+    let (first, volume) = ended(&fleet);
+    let next = fleet.start_run(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    fleet.held(KILLED, 0, held());
+    assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);
+}
+
+/// A newer run's `Starting` status reaches the agent behind the `Withdrawn` status of the run ahead of it, on a
+/// seeded fleet. H0's process for s1 holds, and the agent's turn receives its `Held` status. The hold ends and
+/// the process's next incarnation starts: it publishes `Starting` to the volume's cell, and the link side takes
+/// it ahead of the agent's turn. The fleet builds no status for the volume in that turn, so it makes the
+/// `Withdrawn` status of the older run, whose publication stopped. The turn hands the agent both, in the order
+/// the volume published them: the older run's `Withdrawn`, then the newer run's `Starting`.
+#[test]
+fn a_newer_run_s_starting_status_follows_the_withdrawn_status_of_the_run_ahead_of_it() {
+    let config = Config::supervised_kill(1);
+    let mut fleet = hosted(&config);
+    let first = fleet.start_run(0, KILLED);
+    let placement = fleet.cells[KILLED].placement;
+    let volume = placement.volume;
+    fleet.held(KILLED, 0, volumes::Held::of_restart(None));
+    assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Held)]);
+    fleet.cells[KILLED].held.clear();
+    let (_, next, ended, wire) = fleet.start(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    let starting = Status {
+        ended,
+        ..Status::idle(placement.shard, volume, next, Phase::Starting)
+    };
+    assert!(wire.link.status.publish(starting));
+    assert_eq!(wire.take(), Some(starting));
+    assert_eq!(
+        taken(&mut fleet, 0, volume),
+        [(first, Phase::Withdrawn), (next, Phase::Starting)]
+    );
 }

@@ -2431,8 +2431,18 @@ fn a_cycles_shape_admits_two_reconcilers_a_zone_and_its_faults_name_one() {
         let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
         let members = topology.members.len();
         let drawn = Kinds::DRAWN.with(Kind::ReconcilerCrash);
-        let (episodes, rounds) =
-            super::cycles::draw((&topology, 2), &mut draws, drawn).expect("a drawn script");
+        let (episodes, rounds) = super::cycles::draw(
+            (
+                &topology,
+                &super::roster::Roster::shaped(&super::Shape {
+                    reconcilers: 2,
+                    ..Config::large(root).shape
+                }),
+            ),
+            &mut draws,
+            drawn,
+        )
+        .expect("a drawn script");
         let mut at = 0;
         for &(kind, target) in &rounds {
             let of = &episodes[at];
@@ -2454,6 +2464,58 @@ fn a_cycles_shape_admits_two_reconcilers_a_zone_and_its_faults_name_one() {
         }
     }
     assert_eq!(named, BTreeSet::from([1, 2, 3, 4]));
+}
+
+#[test]
+fn a_drawn_cycle_under_the_wide_cap_plant_targets_and_judges_the_extra_loop() {
+    use super::cycles::{Kind, Kinds, Reconciled};
+    use super::roster::Roster;
+    use super::topology::Topology;
+    let planted = |root: u64| {
+        Config {
+            drawn: Kinds::DRAWN.without(Kind::ReconcilerCrash),
+            ..Config::large(root)
+        }
+        .hostile(Plant::WideCap, 0)
+    };
+    let roster = Roster::of(&planted(1));
+    assert_eq!(roster.len(), 3);
+    assert_eq!(roster.entries()[2].zone, 1);
+    let extra = roster.actor(2).expect("the extra loop's actor");
+    assert_eq!(oracles::loop_zone(&roster, extra), Some(1));
+    assert_eq!(oracles::loop_zone(&roster, extra + 1), None);
+    let fault = |kind: Kind| matches!(kind, Kind::ReconcilerOutage | Kind::ReconcilerLatency);
+    let named = (1..=64).find(|&root| {
+        let config = planted(root);
+        let mut draws = Draws::record(root);
+        let topology = Topology::draw(&config.shape, &mut draws).expect("a placement");
+        let roster = Roster::of(&config);
+        let (_, rounds) = super::cycles::draw((&topology, &roster), &mut draws, config.drawn)
+            .expect("a drawn script");
+        let mut aimed = rounds.iter().filter(|(kind, _)| fault(*kind));
+        aimed.any(|&(_, target)| target == 3)
+    });
+    let root = named.expect("a root of 1 to 64 draws a store fault of the extra loop");
+    let config = planted(root);
+    let roster = Roster::of(&config);
+    let report = run(&config).expect("the planted cycle runs");
+    let ticked = |actor: u32| {
+        (report.degraded.ticks.iter()).any(|tick| tick.actor == actor && tick.zone == 1)
+    };
+    assert!(ticked(extra), "root {root}: the extra loop ticks in zone 1");
+    let stray = (report.degraded.ticks.iter())
+        .find(|tick| oracles::loop_zone(&roster, tick.actor).is_none());
+    assert_eq!(stray, None, "root {root}");
+    let reconciled = Reconciled::of(&report.degraded, &report.cycles.kinds, &roster);
+    let aimed = (report.cycles.kinds.iter()).filter(|&&(kind, target)| fault(kind) && target == 3);
+    assert!(aimed.count() > 0, "root {root}: {:?}", report.cycles.kinds);
+    assert_eq!(reconciled.ticking, 3, "root {root}: {reconciled:?}");
+    assert!(reconciled.faults > 0, "root {root}: {reconciled:?}");
+    assert_eq!(
+        reconciled.reached, reconciled.faults,
+        "root {root}: {reconciled:?}"
+    );
+    assert!(reconciled.complete(&roster), "root {root}: {reconciled:?}");
 }
 
 /// The drawn cycles on two reconcilers a zone run the large layout with two reconcilers a zone and draw every kind
@@ -2480,9 +2542,9 @@ fn the_two_reconciler_row_draws_every_drawn_kind_but_the_reconciler_crash() {
         }
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&config.shape, &mut draws).expect("a placement");
-        let of = (&topology, config.shape.reconcilers);
-        let (_, rounds) =
-            super::cycles::draw(of, &mut draws, config.drawn).expect("a drawn script");
+        let roster = super::roster::Roster::of(&config);
+        let (_, rounds) = super::cycles::draw((&topology, &roster), &mut draws, config.drawn)
+            .expect("a drawn script");
         let crashes = (rounds.iter()).filter(|(kind, _)| *kind == Kind::ReconcilerCrash);
         assert_eq!(crashes.count(), 0, "root {root}: {rounds:?}");
         let fault = |kind: Kind| matches!(kind, Kind::ReconcilerOutage | Kind::ReconcilerLatency);
@@ -3266,6 +3328,112 @@ fn a_rerun_at_a_tenure_the_record_no_longer_names_is_dropped_and_runs_no_incarna
     );
     let recoveries = &report.shards[at].recoveries;
     assert_eq!(recoveries.len(), 1, "{}", report.summary());
+}
+
+/// A tenure that names a rerun exit under a record that names another owner ends its process for its supervisor
+/// at the teardown. On the host-loss layout with no fault scripted, the store commits s4's record under its
+/// standby as owner, with H2 the standby, as a takeover's write leaves it, and s4's boot tenure on H2 then names
+/// `Rerun(Withdrawn)`. The teardown queues no next incarnation, since the record names another owner, and the
+/// supervisor of H2's process for s4 reads that child's end there, once, under the label `Rerun` and with no
+/// final status. H2's next process for the cell, the wait of the standby the record names, takes a start of its
+/// own from the core, with a greater incarnation and that label, and runs under no child that ended. Under a
+/// record that still names H2 owner the same exit queues the rerun, and the supervisor reads no end at the
+/// teardown: it reads it at the rerun's start.
+#[test]
+fn a_tenure_that_names_a_rerun_under_a_record_that_names_another_owner_ends_its_child_at_the_teardown()
+ {
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
+    use crate::host::{Exit, Rerun};
+    let torn = |moved: bool| {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let at = hosts::DUTY_CELL;
+        let mut read = None;
+        let _ = fleet.play_script_with(draws, |fleet, live, _slots| {
+            for _ in 0..hosts::TAIL_ROUNDS {
+                fleet.turn(live);
+            }
+            let member = fleet.cells[at].holder;
+            let host = fleet.topology.members[member].host;
+            let before = supervised_on(fleet, at, member);
+            let record = fleet.record_now(at);
+            let taker = record.standby.expect("s4's standby");
+            if moved {
+                let taken = ShardRecord {
+                    owner: taker,
+                    standby: Some(host),
+                    attempts: record.attempts + 1,
+                    ..record
+                };
+                commit_shard(fleet, &taken);
+            }
+            let serving = live[at].as_mut().expect("the boot tenure");
+            serving.duty_exit = Some(Exit::Rerun(Rerun::Withdrawn));
+            fleet.tear_down_ended(live);
+            assert!(live[at].is_none(), "the teardown took the tenure");
+            let torn = supervised_on(fleet, at, member);
+            let queued = fleet.reruns.contains_key(&at);
+            // The takeover that writes such a record holds the cell from its commit, and the record's standby
+            // then runs its wait's period.
+            if moved {
+                fleet.cells[at].holder = fleet.member_of(taker).expect("the taker's member");
+            }
+            fleet.standby_waits();
+            let waited = supervised_on(fleet, at, member);
+            read = Some((host, before, torn, queued, waited));
+            Ok(())
+        });
+        read.expect("the script ran")
+    };
+    let (host, before, torn_at, queued, waited) = torn(true);
+    let Some(&Supervised::Start {
+        incarnation: first, ..
+    }) = (before.iter().rev()).find(|entry| matches!(entry, Supervised::Start { .. }))
+    else {
+        panic!("the boot child's start: {before:?}");
+    };
+    assert!(!queued, "a record that names another owner queues no rerun");
+    let end = Supervised::End {
+        host,
+        incarnation: first,
+        label: Some(Ended::Rerun),
+        unpublished: false,
+    };
+    let mut ended = before.clone();
+    ended.push(end);
+    assert_eq!(
+        torn_at, ended,
+        "the teardown gives the supervisor its child's one end"
+    );
+    let [
+        Supervised::Start {
+            incarnation: next,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+    ] = waited[ended.len()..]
+    else {
+        panic!(
+            "one start behind the end, for the wait of the standby the record names: {waited:?}"
+        );
+    };
+    assert!(next > first, "{next:?} follows {first:?}");
+    let (_, before, torn_at, queued, waited) = torn(false);
+    assert!(
+        queued,
+        "a record that names the host owner queues the rerun"
+    );
+    assert_eq!(torn_at, before, "the rerun's start reads the end");
+    assert_eq!(
+        waited, before,
+        "the owner's host waits for no shard of its own"
+    );
 }
 
 /// A tenure that names its exit on a host that then pauses waits for the resume to be torn down, as its rerun
@@ -7343,8 +7511,15 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
         let drawn = super::cycles::Kinds::DRAWN;
-        let (_, rounds) =
-            super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+        let (_, rounds) = super::cycles::draw(
+            (
+                &topology,
+                &super::roster::Roster::shaped(&Config::large(root).shape),
+            ),
+            &mut draws,
+            drawn,
+        )
+        .expect("a drawn script");
         let handed = |kind: Kind| matches!(kind, Kind::Loss | Kind::Pause | Kind::Isolation);
         let Some(first) = rounds.iter().position(|(kind, _)| handed(*kind)) else {
             continue;
@@ -7383,8 +7558,15 @@ fn a_drawn_volume_loss_leaves_its_zone_hosts_and_volumes_out_of_every_later_roun
             let mut draws = Draws::record(root);
             let topology =
                 Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
-            let (_, rounds) =
-                super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+            let (_, rounds) = super::cycles::draw(
+                (
+                    &topology,
+                    &super::roster::Roster::shaped(&Config::large(root).shape),
+                ),
+                &mut draws,
+                drawn,
+            )
+            .expect("a drawn script");
             let Some(at) = rounds
                 .iter()
                 .position(|(kind, _)| *kind == Kind::VolumeLoss)
@@ -7469,8 +7651,15 @@ fn the_link_and_volume_kinds_act_on_their_targets() {
     for root in 1..=64 {
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
-        let (episodes, rounds) =
-            super::cycles::draw((&topology, 1), &mut draws, DELAY_KINDS).expect("a drawn script");
+        let (episodes, rounds) = super::cycles::draw(
+            (
+                &topology,
+                &super::roster::Roster::shaped(&Config::large(root).shape),
+            ),
+            &mut draws,
+            DELAY_KINDS,
+        )
+        .expect("a drawn script");
         let mut at = 0;
         for (round, &(kind, target)) in rounds.iter().enumerate() {
             let of = &episodes[at..at + kind.episodes()];
@@ -7598,8 +7787,15 @@ fn each_composed_kind_draws_a_crash_and_its_store_fault_at_one_time() {
             let topology =
                 Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
             let drawn = Kinds::DRAWN.with(composed);
-            let (episodes, rounds) =
-                super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+            let (episodes, rounds) = super::cycles::draw(
+                (
+                    &topology,
+                    &super::roster::Roster::shaped(&Config::large(root).shape),
+                ),
+                &mut draws,
+                drawn,
+            )
+            .expect("a drawn script");
             let fired = |rounds: &[(Kind, u64)]| -> usize {
                 rounds.iter().map(|(kind, _)| kind.episodes()).sum()
             };
@@ -7695,8 +7891,15 @@ fn the_reconciler_crash_and_each_held_out_standalone_kind_draw_one_episode() {
             let topology =
                 Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
             let drawn = Kinds::DRAWN.with(kind);
-            let (episodes, rounds) =
-                super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+            let (episodes, rounds) = super::cycles::draw(
+                (
+                    &topology,
+                    &super::roster::Roster::shaped(&Config::large(root).shape),
+                ),
+                &mut draws,
+                drawn,
+            )
+            .expect("a drawn script");
             let firsts: Vec<usize> = (rounds.iter())
                 .scan(0, |next, (of, _)| {
                     let first = *next;
@@ -7803,8 +8006,15 @@ fn a_composed_restart_targets_a_host_that_owns_a_shard() {
             let topology =
                 Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
             let drawn = Kinds::DRAWN.with(composed);
-            let (_, rounds) =
-                super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+            let (_, rounds) = super::cycles::draw(
+                (
+                    &topology,
+                    &super::roster::Roster::shaped(&Config::large(root).shape),
+                ),
+                &mut draws,
+                drawn,
+            )
+            .expect("a drawn script");
             let boot = owners_after(&topology, &[]);
             for (round, &(kind, target)) in rounds.iter().enumerate() {
                 if kind != composed {
@@ -7844,8 +8054,15 @@ fn a_restart_beside_a_store_outage_targets_no_host_an_unknown_bump_reply_left_un
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
         let drawn = Kinds::DRAWN.with(Kind::RestartOutage);
-        let (_, rounds) =
-            super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+        let (_, rounds) = super::cycles::draw(
+            (
+                &topology,
+                &super::roster::Roster::shaped(&Config::large(root).shape),
+            ),
+            &mut draws,
+            drawn,
+        )
+        .expect("a drawn script");
         let mut uncertain = BTreeSet::new();
         for (round, &(kind, target)) in rounds.iter().enumerate() {
             let target = target as usize;
@@ -8685,6 +8902,105 @@ fn a_wait_that_ends_at_a_rerun_exit_no_handoff_scripts_fails_the_credit_by_name(
         let place = format!("shard 1 host {H3} round 0 exit Rerun({rerun:?})");
         assert_eq!(edited.credit(), Verdict::Fail(hosts::WAIT_EXIT, place));
     }
+}
+
+/// The entries of cell `at`'s supervision log that are of `member`'s host, in order.
+fn supervised_on(fleet: &Fleet<'_>, at: usize, member: usize) -> Vec<supervised::Supervised> {
+    let host = fleet.topology.members[member].host;
+    let log = fleet.cells[at].supervised.borrow();
+    let own = log.iter().filter(|entry| entry.host() == host);
+    own.copied().collect()
+}
+
+/// An idle period of a standby's wait that ends with another exit than `Stopped` ends its process, and the
+/// supervisor reads that end once, where the wait next runs; a period that ends `Stopped` keeps its child. On
+/// the host-loss layout s0's standby, H3,
+/// runs two idle periods that end `Stopped`: its supervisor for s0 started one child at the first, and the
+/// second runs under the same child, with no end and no second start. The store then commits a bump of s0's
+/// record, the wait reads it, and the next period's shard read returns the version before it: the regression
+/// withdraws the wait's store client and the period ends `Rerun(Records)`. The wait's next period does not run
+/// under the child that ended: the supervisor reads that child's end there, under the label `Rerun` and with
+/// no final status, and the period takes a start of its own from the core, with a greater incarnation and
+/// that label. The period behind it, which ends `Stopped`, runs under the same child.
+#[test]
+fn an_idle_standby_period_that_ends_at_another_exit_than_stopped_ends_its_child_once_and_the_next_wait_starts_a_newer_one()
+ {
+    use super::owners::WaitExit;
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
+    use crate::host::{Exit, Rerun};
+    let config = Config::host_loss(1);
+    let at = 0;
+    let (mut fleet, _draws) = hosted(&config);
+    let read = fleet.record_now(at);
+    let standby = (read.standby)
+        .and_then(|host| fleet.member_of(host))
+        .expect("s0's standby");
+    let host = fleet.topology.members[standby].host;
+    assert_eq!(supervised_on(&fleet, at, standby), []);
+    fleet.standby_waits();
+    let [
+        Supervised::Start {
+            incarnation: first,
+            ended: None,
+            ..
+        },
+    ] = supervised_on(&fleet, at, standby)[..]
+    else {
+        panic!("one start: {:?}", supervised_on(&fleet, at, standby));
+    };
+    let started = supervised_on(&fleet, at, standby);
+    fleet.standby_waits();
+    assert!(fleet.cells[at].wait_exits.is_empty());
+    assert_eq!(
+        supervised_on(&fleet, at, standby),
+        started,
+        "a period that ended `Stopped` keeps its child"
+    );
+    let bumped = ShardRecord {
+        attempts: read.attempts + 1,
+        ..read
+    };
+    commit_shard(&fleet, &bumped);
+    fleet.standby_waits();
+    assert_eq!(supervised_on(&fleet, at, standby), started);
+    // The period's volume read passes and its shard read returns the version before the bump.
+    for arm in [Arm::Pass, Arm::StaleRead] {
+        fleet.faults.store.borrow_mut().arm(standby as u32, arm);
+    }
+    fleet.standby_waits();
+    let ended = WaitExit {
+        round: 0,
+        host: host.get(),
+        exit: Exit::Rerun(Rerun::Records),
+    };
+    assert_eq!(fleet.cells[at].wait_exits, [ended]);
+    let end = Supervised::End {
+        host,
+        incarnation: first,
+        label: Some(Ended::Rerun),
+        unpublished: false,
+    };
+    fleet.standby_waits();
+    let restarted = supervised_on(&fleet, at, standby);
+    let [
+        _,
+        read,
+        Supervised::Start {
+            incarnation: next,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+    ] = restarted[..]
+    else {
+        panic!(
+            "one end and one start behind the period that ended `Rerun(Records)`: {restarted:?}"
+        );
+    };
+    assert_eq!(read, end, "the period's exit is its child's one end");
+    assert!(next > first, "{next:?} follows {first:?}");
+    fleet.standby_waits();
+    assert_eq!(supervised_on(&fleet, at, standby), restarted);
 }
 
 /// The exit and phase table: a waiting phase holds no device. In the host-loss case every view period of
@@ -10429,6 +10745,74 @@ fn a_stale_role_read_after_a_published_status_regresses_and_ends_the_status() {
     assert!(fleet.refused.contains_key(&(at, member)));
     assert_eq!(fleet.cells[at].waiting, None);
     assert_eq!(slots.used, [false]);
+}
+
+/// The fleet's role read names a record below the checkpoint its host adopted by the regression its alarm was
+/// raised for: `Incarnation::Unread` carries `Regression::Checkpoint` of the shard, which the restart lists as
+/// its check. H3's restart of s3 bumps the record, which names the seeded checkpoint: the bump is H3's own
+/// write, so H3's watermark adopts that checkpoint at the record's generation. The tenure the restart acquired
+/// is torn down. The store then commits the record under another owner, with H3 its standby and the same
+/// checkpoint under another unit count, which is no clear of it. The role read of H3's next incarnation fails
+/// on that record with its client's `Checkpoint` alarm raised: `begin` ends `Rerun(Records)` with no value of
+/// the error, and the fleet rebuilds it from the alarm (`owners::unread`).
+#[test]
+fn a_role_read_below_the_checkpoint_its_host_adopted_reads_unread_with_the_checkpoint_regression() {
+    use super::volumes::Restarted;
+    use crate::failover::records::NamedCheckpoint;
+    use crate::storage::store::{Regression, StoreError};
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let _inline = Inline::set();
+    let (at, member) = (3, 3);
+    assert_eq!(fleet.cells[at].placement.owner, member);
+    fleet.hosts[member].up = hosts::Up::Running;
+    let members = &fleet.topology.members;
+    let (host, successor) = (members[member].host, members[member + 1].host);
+    let seeded = fleet.record_now(at);
+    assert_eq!(seeded.owner, host);
+    let adopted = seeded.checkpoint.expect("the seeded checkpoint");
+    // Two slots of H3: the restart's tenure takes one and keeps it past its teardown.
+    let grounds = [0, 1].map(|_| Grounds::over(storage_shared(1, fleet.share(at))));
+    let pools = [Pools::new(&grounds[0]), Pools::new(&grounds[1])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member, member],
+        used: vec![false, false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let restarted = fleet.restart_by(&mut live, &mut slots, (at, true, false), member);
+    restarted.expect("a restart that stops on no wait");
+    let bumped = fleet.record_now(at);
+    assert_eq!(
+        (bumped.owner, bumped.attempts, bumped.checkpoint),
+        (host, seeded.attempts + 1, Some(adopted)),
+        "the restart's bump names the seeded checkpoint"
+    );
+    let serving = live[at].take().expect("the restart's tenure");
+    assert!(fleet.tear_down(at, serving), "the owner shut down");
+
+    let renamed = NamedCheckpoint {
+        units: adopted.units + 1,
+        ..adopted
+    };
+    let taken = ShardRecord {
+        owner: successor,
+        standby: Some(host),
+        attempts: bumped.attempts + 1,
+        checkpoint: Some(renamed),
+        ..bumped
+    };
+    commit_shard(&fleet, &taken);
+    let restarted = fleet.restart_by(&mut live, &mut slots, (at, true, false), member);
+    let check = match restarted.expect("a restart that stops on no wait") {
+        Restarted::Deposed { check, .. } => check,
+        _ => panic!("the record names another owner"),
+    };
+    let unread = StoreError::Regression(Regression::Checkpoint(seeded.shard));
+    assert_eq!(check, Some(format!("{unread:?}")));
+    assert!(fleet.refused.contains_key(&(at, member)));
+    assert_eq!(fleet.cells[at].waiting, None);
 }
 
 /// An incarnation whose role read returns a role other than standby ends the `Standby` status its process published
@@ -13008,6 +13392,96 @@ fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_
     assert_eq!(store.deferred(&key).collect::<Vec<_>>(), [&rewrite]);
 }
 
+/// A view period of an unnamed host's wait that ends with another exit than `Stopped` ends its process, and
+/// the supervisor reads that end once, where the wait next runs; a period that ends `Stopped` keeps its child.
+/// On the settle fleet host 3 is unenrolled
+/// from s0's volume record. Two of its view periods lose their enrollment write and end `Stopped` with the host
+/// unenrolled: its supervisor for s0 started one child at the first, and the second runs under the same child.
+/// The store then commits a version of s0's record that names host 3 owner: the next period's role read reads
+/// the restart role and the period ends `Rerun(RoleChanged)`. The host's next period does not run under the
+/// child that ended: the supervisor reads that child's end there, under the label `Rerun` and with no final
+/// status, and the period takes a start of its own from the core, with a greater incarnation and that label.
+/// That period ends the same way, and the one behind it reads its child's end and starts a third.
+#[test]
+fn an_unnamed_host_s_period_that_ends_at_another_exit_than_stopped_ends_its_child_once_and_the_next_wait_starts_a_newer_one()
+ {
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    let (at, member) = (0, 3);
+    let host = fleet.topology.members[member].host;
+    let lost = Arm::Timeout { commit: false };
+    assert_eq!(supervised_on(&fleet, at, member), []);
+    fleet.faults.store.borrow_mut().arm_write(3, lost);
+    fleet.unnamed_waits();
+    let [
+        Supervised::Start {
+            incarnation: first,
+            ended: None,
+            ..
+        },
+    ] = supervised_on(&fleet, at, member)[..]
+    else {
+        panic!("one start: {:?}", supervised_on(&fleet, at, member));
+    };
+    let started = supervised_on(&fleet, at, member);
+    fleet.faults.store.borrow_mut().arm_write(3, lost);
+    fleet.unnamed_waits();
+    assert_eq!(fleet.volume_now(at).enrolled(host), None);
+    assert_eq!(
+        supervised_on(&fleet, at, member),
+        started,
+        "a period that ended `Stopped` keeps its child"
+    );
+    let read = fleet.record_now(at);
+    let named = ShardRecord {
+        owner: host,
+        standby: None,
+        attempts: read.attempts + 1,
+        ..read
+    };
+    commit_shard(&fleet, &named);
+    fleet.unnamed_waits();
+    let end = |incarnation| Supervised::End {
+        host,
+        incarnation,
+        label: Some(Ended::Rerun),
+        unpublished: false,
+    };
+    fleet.unnamed_waits();
+    let log = supervised_on(&fleet, at, member);
+    let [
+        _,
+        read,
+        Supervised::Start {
+            incarnation: next,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+    ] = log[..]
+    else {
+        panic!("one end and one start behind the period that ended `Rerun(RoleChanged)`: {log:?}");
+    };
+    assert_eq!(read, end(first), "the period's exit is its child's one end");
+    assert!(next > first, "{next:?} follows {first:?}");
+    fleet.unnamed_waits();
+    let log = supervised_on(&fleet, at, member);
+    let [
+        read,
+        Supervised::Start {
+            incarnation: third,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+    ] = log[3..]
+    else {
+        panic!("one end and one start behind the second such period: {log:?}");
+    };
+    assert_eq!(read, end(next));
+    assert!(third > next, "{third:?} follows {next:?}");
+}
+
 /// A reconciler's parked designation is the one write of the shard's record its tick sends, and the loop takes the
 /// write's effect from the records its next survey reads. On the standby-loss fleet the designation of s2's
 /// replacement standby takes `Arm::Hold` on the reconciler's actor: the store parks the exact-version write on the
@@ -13855,8 +14329,15 @@ fn a_drawn_loss_release_is_due_on_the_loss_clock_and_never_on_an_impairments() {
     let drawn = (1..=64).find_map(|root| {
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
-        let (episodes, _) =
-            super::cycles::draw((&topology, 1), &mut draws, Kinds::DRAWN).expect("a drawn script");
+        let (episodes, _) = super::cycles::draw(
+            (
+                &topology,
+                &super::roster::Roster::shaped(&Config::large(root).shape),
+            ),
+            &mut draws,
+            Kinds::DRAWN,
+        )
+        .expect("a drawn script");
         (episodes.iter()).find_map(|episode| match (&episode.action, episode.trigger) {
             (Action::Release(_), Trigger::When(due)) => Some(due),
             _ => None,
@@ -13932,6 +14413,7 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
         ..Config::large(1).shape
     };
     assert_eq!(shape.members(), MEMBERS);
+    let shape = super::roster::Roster::shaped(&shape);
     let tick = |actor: u32, zone: u16, round: u64| Tick {
         round,
         actor,

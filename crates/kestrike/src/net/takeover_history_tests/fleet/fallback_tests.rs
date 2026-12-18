@@ -450,6 +450,42 @@ fn a_recording_of_the_damaged_fallback_under_the_earlier_tag_is_refused_and_its_
     assert_eq!(replays(), before + 1, "the tape ran once");
 }
 
+/// A recording made under the tag the fleet's reports carried ahead of the supervised runs is refused. Those
+/// reports hold each shard's supervision log and statuses that carry the run a supervisor core gave, and a host's
+/// agent receives the statuses an incarnation publishes, so a legal run's report under the earlier tag is not
+/// this build's. The damaged fallback's configuration is older than that change. Its recording under the
+/// earlier tag is refused by its identity ahead of the tape: with the tape the run recorded and with a tape no
+/// run could read, and no replay ran a tape for either. The run's own recording replays to an equal report,
+/// once.
+#[test]
+fn a_recording_under_the_tag_ahead_of_the_supervised_runs_is_refused_ahead_of_its_tape() {
+    let config = Config::cold_fallback(1, true);
+    let report = run_shared(&config).expect("a run that ends");
+    let recording = report.recording();
+    assert_eq!(recording.identity, config.identity());
+    let earlier = config.identity_tagged(
+        b"fleet-v107-a-transfer-s-row-holds-the-directory-state-of-its-target-and-a-tenure-with-a-recorded-drop-owes-no-sweep",
+    );
+    assert_ne!(earlier, config.identity());
+    let before = replays();
+    for tape in [recording.tape.clone(), vec![0xff; 3]] {
+        let recorded = Recording {
+            identity: earlier.clone(),
+            tape,
+        };
+        assert_eq!(
+            replay(&config, &recorded),
+            Err(Stopped::Identity {
+                recorded: earlier.clone(),
+                replayed: config.identity(),
+            })
+        );
+    }
+    assert_eq!(replays(), before, "a refused recording runs no tape");
+    assert_eq!(replay(&config, &recording), Ok(report));
+    assert_eq!(replays(), before + 1, "the tape ran once");
+}
+
 #[test]
 fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses_its_witness() {
     let legal = run_shared(&Config::cold_fallback(1, true)).expect("a run that ends");
@@ -2390,6 +2426,8 @@ enum Then {
     Altered,
     Rival,
     ArmKept,
+    /// As `ArmKept`, with the cold tenure's device armed to unwind its next pick, which the release's drain makes.
+    Unreleased,
 }
 
 const TWIN: u32 = (FAULTED as u32 + 1) % 6;
@@ -2593,13 +2631,17 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             return Ok(());
         }
         assert_eq!(drop_steps(fleet), 1, "the drop's step");
-        if matches!(then, Then::ArmKept) {
+        if matches!(then, Then::ArmKept | Then::Unreleased) {
             let member = fleet.cells[FAULTED].holder;
             fleet.faults.restart_arms.insert(member, UNCOMMITTED);
             let kept = crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn);
             let key = Key::Shard(fleet.cells[FAULTED].placement.shard);
             let requests = fleet.store.0.borrow().requests(&key);
             let serving = live[FAULTED].take().expect("the cold tenure");
+            if matches!(then, Then::Unreleased) {
+                let pick = crate::storage::device::sim::Unwind::Pick;
+                serving.control.unwind_next(Some(pick));
+            }
             fleet.fall_back(FAULTED, serving, kept);
             assert_eq!(fleet.store.0.borrow().requests(&key), requests);
             let pending = fleet.faults.restart_arms.remove(&member);
@@ -2627,6 +2669,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
             | Then::Altered
             | Then::Rival
             | Then::ArmKept
+            | Then::Unreleased
             | Then::Recut => {}
         }
         if matches!(then, Then::Captured(..) | Then::Recut) {
@@ -2871,6 +2914,18 @@ fn a_fallback_that_keeps_the_checkpoint_leaves_the_members_restart_arm_pending()
     let (passes, _) = drop_write();
     let report = hosted_drop(COMMITTED, Then::ArmKept, passes);
     assert_eq!(report.evidence.drops.len(), 1);
+}
+
+/// A bring-up short of `Live` whose release does not reach the driver fails its run. The cold tenure's device
+/// unwinds the next pick, which the release's drain makes inside `settle`: `settle` contains the unwind and
+/// returns a custody short of the driver, or the exit `Rerun(Unwound)`, with the fallback's result. The fleet
+/// reads the settled exit and custody and fails the settlement, where reading the fallback's result alone passed
+/// it and left the supervisor the bring-up's own exit.
+#[test]
+#[should_panic(expected = "the settlement of a bring-up short of `Live`")]
+fn a_settlement_whose_release_unwinds_fails_the_run() {
+    let (passes, _) = drop_write();
+    let _ = hosted_drop(COMMITTED, Then::Unreleased, passes);
 }
 
 #[test]
@@ -3176,4 +3231,95 @@ fn control_a_clear_committed_behind_a_load_refused_for_the_clock_fails_the_monit
         };
         assert_eq!(judge(&counted), Ok(()), "{cause:?}");
     }
+}
+
+/// What an incarnation publishes to its volume's status cell reaches its host's agent, in the order the volume
+/// published it. On the cold-fallback fleet the owner of the faulted cell reruns behind a tenure that withdrew,
+/// and the rerun's warm load is refused for the clock: its bring-up ends short of `Live` and held, and
+/// `serve::ended_short` hands the held final status over to the volume's cell on the owner's host. The agent of
+/// that host receives, of the volume and in this order: the boot tenure's statuses; the rerun's `Starting`
+/// status, which `begin` published and the link side took inside its wait, with the exit label of the run ahead
+/// of it, in the turn of the first status the fleet built for the rising tenure and ahead of it; the fleet's
+/// statuses of the bring-up; the held final status, with the target of the tenure the rerun acquired and the
+/// held-load entry, in the turn of the `Withdrawn` status the fleet makes for the publication that stopped and
+/// ahead of it; and then the `Starting` status and the statuses of the next incarnation, which serves cold.
+#[test]
+fn the_agent_receives_a_starting_status_and_a_short_bring_up_s_held_final_status_in_their_volume_s_order()
+ {
+    use crate::failover::report::{Ended, Phase};
+    let config = Config::cold_fallback(1, false);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut watched = Vec::new();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let fill = fleet.config.shape.objects + 1;
+        fleet.send(live, FAULTED, fill, Purpose::Sweep);
+        fleet.drain(live)?;
+        fleet.clock_clear = Some(FAULTED);
+        let member = fleet.cells[FAULTED].holder;
+        fleet.hosts[member].watch = Some(fleet.cells[FAULTED].placement.volume);
+        let serving = live[FAULTED].as_mut().expect("the boot tenure");
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        fleet.run_hosts(live, slots)?;
+        watched.clone_from(&fleet.hosts[member].watched);
+        Ok(())
+    });
+    let report = ran.expect("a run that ends");
+    let shard = &report.shards[FAULTED];
+    assert_eq!(shard.blockers, ["Unloadable(Unrestorable)"]);
+    // Each run's phases at the agent, in the order it received them, a phase once for the turns that repeat it.
+    let mut order: Vec<_> = (watched.iter())
+        .map(|(_, status)| (status.run(), status.phase))
+        .collect();
+    order.dedup();
+    let phases: Vec<Phase> = order.iter().map(|(_, phase)| *phase).collect();
+    let expected = [
+        Phase::Serving,
+        Phase::Starting,
+        Phase::Recovering,
+        Phase::Held,
+        Phase::Withdrawn,
+        Phase::Starting,
+        Phase::Recovering,
+        Phase::Serving,
+    ];
+    assert_eq!(phases, expected, "{order:?}");
+    let (boot, rerun, cold) = (order[0].0, order[1].0, order[5].0);
+    assert!(boot.1 < rerun.1 && rerun.1 < cold.1, "{order:?}");
+    assert!(order[1..5].iter().all(|(run, _)| *run == rerun));
+    assert!(order[5..].iter().all(|(run, _)| *run == cold));
+    let first = |run, phase: Phase| {
+        let found =
+            (watched.iter()).find(|(_, status)| (status.run(), status.phase) == (run, phase));
+        *found.expect("a status the order holds")
+    };
+    // The `Starting` status is the one `begin` published: no tenure, no entry and the label of the run ahead.
+    let (announced_at, starting) = first(rerun, Phase::Starting);
+    assert_eq!(
+        (starting.tenure, starting.target, starting.entry),
+        (None, None, None)
+    );
+    assert_eq!(starting.ended, Some(Ended::Rerun));
+    let (rising_at, rising) = first(rerun, Phase::Recovering);
+    assert_eq!(announced_at, rising_at, "one turn holds both");
+    // The held final status is the one the bring-up's end handed over, of the tenure the rerun acquired.
+    let (held_at, held) = first(rerun, Phase::Held);
+    let target = held.target.expect("a held final status names its target");
+    let refusing = owners::tenure_at(target);
+    assert!(shard.activated.contains(&(refusing, shard.owner)));
+    assert_eq!(
+        rising.tenure.map(|(_, epoch)| u64::from(epoch.get())),
+        Some(refusing.a)
+    );
+    assert_eq!((held.tenure, held.ended), (None, Some(Ended::Held)));
+    assert!(held.entry.is_some_and(|entry| entry.held_load()));
+    let (stopped_at, _) = first(rerun, Phase::Withdrawn);
+    assert_eq!(held_at, stopped_at, "one turn holds both");
+    assert!(rising_at < held_at);
 }
