@@ -4787,6 +4787,91 @@
         }
       ],
       "reference": "the reader's outcome, terminal and bytes against the object the uploading client holds; the frames on the reader's link, read after each poll of either end and apart from both cores: the CANCEL frames the reader queued and each PARKED frame the owner sent, once by its session sequence; the owner's and the reader's counters, compared with the frames the case injected or the ladder's arithmetic as the case states it; and, on the fetch core, the times at which the core resent the GET, read at a clock step of 250 microseconds. Each control plants one break on its thread (an owner that queues no answer, an owner that answers every duplicate of a live request, a reader that restarts every waiting GET's count on any PARKED frame of its session, an owner that leaves a GET frame that found its answer queued out of its counts, an owner that queues an answer for each GET frame) and its case fails with the stated words; the owner that queues no answer also fails the case of the full share, since its parked GETs end as silent and give up their places. The runs are over the simulated link and owner with the scene's fixed timing; no device, no hosted client and no request driver takes part"
+    },
+    {
+      "id": "a-power-cut-at-a-round-boundary-restarts-on-a-durable-prefix-of-the-ledger",
+      "property": "I4; I6; POWER-CUT-PREFIX",
+      "transition": "one serving tenure of the composed host (host::recover, bring_up, serve and the capture duties) over the simulated device and the store double, with power cut at the start of a round: each qualified write that waits on the device lands whole or keeps the old bytes of its range, as the cut's seed draws, an unqualified write is torn by sector, and every command is dropped; then a same-host restart, or the named standby's takeover, over copies of the media and of the store's records as the cut left them, and a GET of each of the twelve keys through the owner's endpoint. The sweeps cut at every round of a warm tenure behind zero, one and two earlier tenures, of a tenure over a metadata area of one-sector atomic writes, of a tenure whose FILL bodies span two units, of a tenure whose INVALIDATEs hold a coverage entry, of a cold tenure behind a dropped checkpoint, of a tenure the standby takes over behind the cut, of a tenure whose store answers with unknown replies, refusals and held writes, and of a warm restart and a cold open themselves; chains of eight tenures are each cut at a drawn round; and a tenure grown past one delta block, with FILLs over held objects beside its INVALIDATEs, is cut at the rounds around the write of the full block, where one record's first part stands in that block and its second part in the open block behind it",
+      "invariant": "I4, a restart exposes only objects whose bytes and metadata agree: behind every cut the restart serves exactly the objects that stand after some prefix of the tenure's ledger of acknowledged mutations, that prefix is at least as long as the ledger was at the last turn that found the suffix log idle under a store record that holds the tenure's suffix, each served object holds the bytes its FILL wrote, each GET completes or answers missing with no byte, the served set holds only FILLs published by the cut, and an object whose INVALIDATE the tenure acknowledged behind its coverage page reads missing; behind a cut between the two blocks of one record the served prefix ends ahead of that record. I6, a restart needs no operator and opens warm where the store's record names a checkpoint and cold otherwise: the restart behind every cut reaches Live, a cut of the cold tenure ahead of its first named checkpoint restarts cold and serves nothing, a later cut of it restarts on a durable prefix, a cut of a warm restart finds no write waiting, and a cut of a cold open leaves a volume whose next restart serves nothing",
+      "job": "workspace",
+      "tests": [
+        "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_a_warm_tenure_restarts_on_a_durable_prefix_of_the_ledger",
+        "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_over_a_sealed_metadata_area_restarts_on_a_durable_prefix_of_the_ledger",
+        "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_a_tenure_of_two_unit_bodies_restarts_on_a_durable_prefix_of_the_ledger",
+        "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_keeps_each_acknowledged_covered_invalidate",
+        "host::duties::step_tests::power_cut_tests::a_cut_before_a_cold_tenure_s_first_named_checkpoint_restarts_cold_and_a_later_cut_on_a_durable_prefix",
+        "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_taken_over_by_the_standby_serves_a_durable_prefix_of_the_ledger",
+        "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_under_store_faults_restarts_on_a_durable_prefix_of_the_ledger",
+        "host::duties::step_tests::power_cut_tests::a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_that_opens",
+        "host::duties::step_tests::power_cut_tests::chains_of_cut_tenures_restart_on_a_durable_prefix_of_each_ledger",
+        "host::duties::step_tests::power_cut_tests::a_cut_between_the_two_blocks_of_a_record_restarts_on_a_prefix_that_ends_ahead_of_the_record"
+      ],
+      "controls": [
+        {
+          "test": "host::duties::step_tests::power_cut_tests::control_a_replay_that_drops_every_insert_fails_the_warm_sweep_at_every_cut",
+          "violation": "PREFIX: the served set equals no prefix"
+        },
+        {
+          "test": "host::duties::step_tests::power_cut_tests::control_a_replay_that_excludes_nothing_fails_the_warm_sweep",
+          "violation": "DURABLE: the served prefix"
+        },
+        {
+          "test": "host::duties::step_tests::power_cut_tests::control_a_replay_that_drops_intact_inserts_fails_the_warm_sweep",
+          "violation": "PREFIX: the served set equals no prefix"
+        },
+        {
+          "test": "host::duties::step_tests::power_cut_tests::control_a_lost_durable_delta_block_fails_the_warm_sweep",
+          "violation": "OPENS: the restart ended short of Live"
+        },
+        {
+          "test": "host::duties::step_tests::power_cut_tests::control_flipped_payload_bytes_fail_the_warm_sweep_at_every_cut",
+          "violation": "GET: object"
+        },
+        {
+          "test": "host::duties::step_tests::power_cut_tests::control_coverage_pages_rolled_back_behind_a_cut_fail_the_covered_sweep",
+          "violation": "COVERED: object"
+        },
+        {
+          "test": "host::duties::step_tests::power_cut_tests::control_a_replace_excluded_by_its_first_block_alone_fails_the_grown_sweep",
+          "violation": "PREFIX: the served set equals no prefix"
+        }
+      ],
+      "reference": "the tenure's ledger of acknowledged mutations, which the case keeps in acknowledgment order beside the owner: the served set against the state after each prefix of the ledger, the bytes of each served object against the bytes the case's FILL wrote, the ledger's length at the last idle turn, and the regions of the writes that waited at the cut and of the units the cut changed, read from the device double. OUTCOME: no cut of the committed sweeps is marked; the warm load's suffix replay (storage::recovery::delta_replay) decides the served set, the read of a restored entry decides its bytes by the header identity and the chunk checksums, and the checkpoint name in the store's shard record decides between a warm and a cold open. CONTROLS: each planted defect fails the judgment its sweep ends on, with the stated mark: a replay that drops every insert and one that drops the intact inserts of even slots (PREFIX, the first at every cut), a replay that excludes nothing (PREFIX and DURABLE, and BYTES behind one earlier tenure), the last durable delta block zeroed in the cut's copy of the media (DURABLE and OPENS), the first sector of every payload unit flipped (GET, at every cut), each coverage page held at its first version in the cut's copy of the store (COVERED), and, over the grown tenure, a replay that excludes the old identity of a REPLACE from the record's first block alone (PREFIX). UNREACHED: two further planted replay defects change no restart of these sweeps and are no controls: a replay that applies the inserts behind a hole of their suffix, and a replay that keeps a checkpoint entry that shares only payload units with a suffix entry; no cut leaves a whole record behind a hole of its own suffix, or such an entry that no record excludes, and the case the_grown_sweep_reaches_no_state_the_hole_skipping_or_the_span_blind_replay_changes holds the grown sweep to no mark under either. The PENDING, HELD and PANIC marks have no control. CLASS: a simulation result over the committed seeds, of the production source as test builds compose it; it rests on the external assumptions DEPLOYED-COMPOSITION and STORE-CONTRACT and on DURABLE and S2, which the device double supplies as its cut models them: a completed write stays on the media, and a qualified write lands whole or keeps its old bytes; the takeover sweep rests on SAME-VOLUME, END-foreign and NEW-EXCLUSION as well. LIMITS: the simulated device and the store double; a workload of twelve keys; cuts at round boundaries alone, where the writes of one turn wait on the device; the committed seeds, which run in seconds; and a simulated medium that starts zeroed, which the work atomic-area-cases-over-non-zero-never-written-blocks carries to non-zero media"
+    },
+    {
+      "id": "a-displaced-owner-s-restart-behind-a-takeover-ends-deposed-and-writes-nothing",
+      "property": "I3; DISPLACED-RESTART-WRITES-NOTHING",
+      "transition": "behind each power cut of a warm serving tenure of the composed host, over the simulated device and the store double: the named standby's takeover of the volume and a tenure of it that answers a GET of each of the twelve keys; then a same-host restart of the displaced owner (host::recover in the restart role) over the same store, media and reservation table; then a restart of the standby and a second GET of each key",
+      "invariant": "I3, a displaced owner's restart writes nothing: behind the takeover the displaced owner's restart ends Deposed at every cut, short of Live, commits no store write and changes no byte of the media, and the standby's second tenure serves the set its first served, a durable prefix of the displaced owner's ledger",
+      "job": "workspace",
+      "tests": [
+        "host::duties::step_tests::power_cut_tests::a_displaced_owner_s_restart_behind_a_takeover_behind_each_cut_ends_deposed_and_writes_nothing"
+      ],
+      "controls": [
+        {
+          "test": "host::duties::step_tests::power_cut_tests::control_a_restart_that_accepts_another_owner_s_record_fails_the_displaced_owner_s_sweep_at_every_cut",
+          "violation": "RETURNED: the displaced owner reached Live"
+        }
+      ],
+      "reference": "the end of the displaced owner's restart as the recovery fixture reports it, the versions the store double holds, summed over its keys, and the media bytes, both read ahead of that restart and behind it, and the standby's two served sets. OUTCOME: no cut of the committed sweeps is marked; step 1 of the restart sequence (failover::restart), the read of the shard record that names the standby, decides it ahead of every device command, and the restart ends Deposed. CONTROL: the restart plant NoDeposition, under which step 1 accepts a shard record that names another owner, takes the displaced owner to Live at every cut, and the judgment its sweep ends on fails at every cut with RETURNED and with WROTE for the store writes the restart commits; no restart of the control ends Deposed. The SECOND mark and the WROTE mark's reading of the media have no control. CLASS: a simulation result over the committed seeds, of the production source as test builds compose it; it rests on the external assumptions DEPLOYED-COMPOSITION and STORE-CONTRACT and, for the takeover that precedes the restart, on SAME-VOLUME, END-foreign and NEW-EXCLUSION. LIMITS: a record of Shared reach and a takeover that completed ahead of the restart; the simulated device and the store double; a workload of twelve keys; cuts at round boundaries alone, where the writes of one turn wait on the device; the committed seeds, which run in seconds; and a simulated medium that starts zeroed, which the work atomic-area-cases-over-non-zero-never-written-blocks carries to non-zero media"
+    },
+    {
+      "id": "a-restart-over-an-older-image-under-a-newer-record-serves-a-certified-prefix-or-opens-cold",
+      "property": "I4; I6; STALE-IMAGE",
+      "transition": "a same-host restart of the composed host over a pair the cases build from the power cuts of one warm serving tenure, over the simulated device and the store double: the store's records as a cut left them with the media copy of the cut one, three, eight or twenty-one rounds earlier, for each pair whose media differ; and the store's records at each cut of a tenure behind two earlier tenures with the media as each of the three tenures found them at its start; behind a restart short of Live, the fallback (host::fallback::fall_back) and a further restart, three restarts at most; and a GET of each of the twelve keys behind each restart that reaches Live",
+      "invariant": "I4, a restart exposes only objects whose bytes and metadata agree: a restart that reaches Live at once over an older image serves exactly the objects that stand after a prefix of the cut tenure's ledger, at least the certified prefix, the ledger's length at the last idle turn whose store record certified the log's durable end, each object with the bytes its FILL wrote. I6, a restart needs no operator and opens warm where the store's record names a checkpoint it can load and cold otherwise: a restart whose warm load is refused ends short of Live, the fallback drops the checkpoint behind the refusal StaleWrite, and the next restart opens cold and answers every GET missing; both ends occur in each seed of the older-image case, and a restart over the image an earlier tenure found at its start ends in the drop and the cold open at every cut",
+      "job": "workspace",
+      "tests": [
+        "host::duties::step_tests::power_cut_tests::a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_or_drops_and_opens_cold",
+        "host::duties::step_tests::power_cut_tests::a_restart_over_an_earlier_tenure_s_image_under_a_later_record_drops_and_opens_cold"
+      ],
+      "controls": [
+        {
+          "test": "host::duties::step_tests::power_cut_tests::control_a_replay_that_drops_every_insert_fails_the_older_image_sweep",
+          "violation": "PREFIX: the served set equals no prefix"
+        }
+      ],
+      "reference": "the cut tenure's ledger of acknowledged mutations and its certified length, the states the earlier tenures' ledgers passed through, the fallback's answer with the refusal it names, and the served set of each restart. OUTCOME: no pair of the committed sweeps is marked; the warm load decides each pair: it installs the checkpoint with the suffix the image holds, or refuses the load as StaleWrite, behind which the bring-up holds, the fallback drops the checkpoint and the next restart opens cold. CONTROL: a replay that drops every insert fails the judgment the older-image sweep ends on, with PREFIX. The STALE mark has no control: no planted defect of these cases makes a restart serve a prefix below the certified one. The COLD, OLDER and HELD marks have no control either. CLASS: a simulation result over the committed seeds, of the production source as test builds compose it; it rests on the external assumptions DEPLOYED-COMPOSITION and STORE-CONTRACT; each pair breaks DURABLE by construction, since its media hold an earlier instant than its store records. LIMITS: an older image is a whole copy of the media of an earlier instant of the same volume; the simulated device and the store double; a workload of twelve keys; cuts at round boundaries alone, where the writes of one turn wait on the device; the committed seeds, which run in seconds; and a simulated medium that starts zeroed, which the work atomic-area-cases-over-non-zero-never-written-blocks carries to non-zero media"
     }
   ]
 }
