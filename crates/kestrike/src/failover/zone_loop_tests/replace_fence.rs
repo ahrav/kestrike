@@ -882,6 +882,21 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
         ambiguous.bound(other.as_str()).is_none(),
         "two instances of one host"
     );
+    doubled.rotate_right(1);
+    let reversed = peer.displacement(&gate, shard(1), target, named, &doubled);
+    let reversed = reversed.unwrap();
+    assert!(reversed.bound(owner.as_str()).is_none(), "the other order");
+    assert!(reversed.bound(other.as_str()).is_none(), "the other order");
+    let mut repeated = peers.clone();
+    repeated.push(Peer {
+        host,
+        instance: owner,
+    });
+    let same = peer.displacement(&gate, shard(1), target, named, &repeated);
+    assert!(
+        same.unwrap().bound(owner.as_str()).is_some(),
+        "one instance twice"
+    );
     let mut zone = cell.zone;
     let returned = cell.now_us + 7 * S;
     let sent = Sent {
@@ -1181,6 +1196,17 @@ fn an_observation_alone_or_a_listing_the_survey_rejects_drops_the_first_listing(
     let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
     assert!(observed.zone.is_ok_and(|view| view.volumes.is_ok()));
     assert_eq!(cell.zone.fence_kept(shard(1)), None, "an observation alone");
+    let dropped = cell.now_us;
+    let world = &mut cell.fixture.world;
+    let row = world
+        .volumes
+        .iter_mut()
+        .find(|row| row.volume == lost.active);
+    row.unwrap().attachments.clear();
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at >= dropped + SETTLE_US, "{flip_at} {dropped}");
+    generation_once(&cell, &lost);
     let Fenced { mut cell, lost, .. } = fenced_zone();
     kept(&mut cell);
     let world = &mut cell.fixture.world;
@@ -1195,6 +1221,12 @@ fn an_observation_alone_or_a_listing_the_survey_rejects_drops_the_first_listing(
         "two forms of one volume"
     );
     assert_eq!(cell.zone.fence_kept(shard(1)), None, "a rejected listing");
+    let dropped = cell.now_us;
+    cell.fixture.world.volumes.pop();
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at >= dropped + SETTLE_US, "{flip_at} {dropped}");
+    generation_once(&cell, &lost);
 }
 
 fn moved_attempt(store: Shared) -> Box<dyn FnOnce()> {
