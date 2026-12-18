@@ -142,7 +142,8 @@ take more than the 268435456 bytes of an attach's budget, a
 table_depth below 8 or above the 192 commands that the driver's default I/O queue of 256 entries holds,
 read_commands of 0, read_commands, metadata_commands and the rig's 2 reservation commands that together reach
 table_depth, a read_ahead above the build's limit, a buffer_bytes that is no power of two from 8192 to
-2097152, or a write_join that is no multiple of 4096 or above buffer_bytes; a samples file longer than 8 GiB; a
+2097152, or a write_join stated as 0, no multiple of 4096, or above buffer_bytes or 262144; a samples file longer
+than 8 GiB; a
 samples file whose SHA-256 is not its record's samples_sha256, or that lacks its record's header or the five
 phases in order, or holds a line above 4096 bytes, a get under load or refill, a fill under load that is not
 acknowledged, a load with no fill or a row of more than 536870912 bytes, the object limit; a generator of null,
@@ -602,7 +603,7 @@ pub(crate) struct Shaped {
     table_depth: u16,
     metadata_commands: u32,
     #[serde(default)]
-    write_join: u32,
+    write_join: Option<u32>,
     sha256: String,
 }
 
@@ -1135,7 +1136,7 @@ impl Shaped {
             buffer_bytes: self.buffer_bytes,
             table_depth: self.table_depth,
             metadata_commands: self.metadata_commands,
-            write_join: self.write_join,
+            write_join: self.write_join.unwrap_or(0),
         }
     }
 
@@ -1147,7 +1148,10 @@ impl Shaped {
         let values = self.values();
         let depth = u32::from(self.table_depth);
         let pooled = values.pools().is_some_and(|pools| pools.is_ok());
-        let table = granted(IO_UNIT as u64, &values).is_ok_and(|granted| depth <= granted.depth);
+        let granted = granted(IO_UNIT as u64, &values);
+        let table = granted.as_ref().is_ok_and(|granted| depth <= granted.depth);
+        let join = values.write_join;
+        let joined = granted.is_ok_and(|granted| join <= granted.transfer);
         let shares = limits().is_ok_and(|limits| {
             let taken = [
                 self.read_commands,
@@ -1164,8 +1168,9 @@ impl Shaped {
             && table
             && shares
             && self.read_ahead <= MAX_READ_AHEAD
-            && self.write_join.is_multiple_of(IO_UNIT as u32)
-            && self.write_join <= self.buffer_bytes
+            && self.write_join != Some(0)
+            && join.is_multiple_of(IO_UNIT as u32)
+            && joined
     }
 
     pub(crate) fn charged(&self) -> Result<u64, String> {

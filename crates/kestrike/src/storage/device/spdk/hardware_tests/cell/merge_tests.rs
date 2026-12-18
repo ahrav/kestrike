@@ -1178,7 +1178,7 @@ fn shape(digest: &str, read_ahead: u64) -> Value {
 }
 
 #[test]
-fn units_compare_by_the_six_members_of_their_shape_and_each_keeps_its_file_s_digest() {
+fn units_compare_by_the_members_of_their_shape_and_each_keeps_its_file_s_digest() {
     let mut pair = Pair::golden();
     set(&mut pair, 0, "shape", shape("a", 0));
     set(&mut pair, 1, "shape", shape("b", 0));
@@ -1197,6 +1197,16 @@ fn units_compare_by_the_six_members_of_their_shape_and_each_keeps_its_file_s_dig
         refusal.ends_with("differs from unit 1 in shape"),
         "{refusal}"
     );
+    let mut joined = shape("a", 0);
+    joined["write_join"] = 16_384.into();
+    set(&mut pair, 0, "shape", shape("a", 0));
+    set(&mut pair, 1, "shape", joined.clone());
+    let refusal = refused(&pair, None);
+    let named = refusal.starts_with("unit 2 ") && refusal.ends_with("differs from unit 1 in shape");
+    assert!(named, "{refusal}");
+    set(&mut pair, 0, "shape", joined.clone());
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["shape"]), (0, &joined), "{record}");
 }
 
 #[test]
@@ -3168,24 +3178,33 @@ super::binding::head_form! {
     fn a_write_join_the_input_check_refuses_is_refused_by_the_merge_and_one_of_four_units_merges() {
         let other = "cell-record is not of the form the measure command writes";
         let unit = IO_UNIT as u64;
-        let changed = |join: u64| {
+        let changed = |join: u64, buffer: u64| {
             let mut shape = shape("a", 0);
             shape["write_join"] = join.into();
+            shape["buffer_bytes"] = buffer.into();
             shape
         };
-        for join in [unit + unit / 2, 5 * unit] {
-            let shape = changed(join);
+        let (small, large) = (4 * unit, 1 << 21);
+        let transfer = u64::from(crate::storage::device::spdk::MAX_COMMAND);
+        for (join, buffer) in [(unit + unit / 2, small), (5 * unit, small), (transfer + unit, large)] {
+            let shape = changed(join, buffer);
             let checked = input_refusal(&shape);
             let agreed = checked.as_ref().is_some_and(|why| why.starts_with("shape-record: WriteJoin"));
             assert!(agreed, "{join}: {checked:?}");
             let refusal = form_refused("shape", shape);
             assert!(refusal.ends_with(other), "{join}: {refusal}");
         }
-        let shape = changed(4 * unit);
-        assert_eq!(input_refusal(&shape), None);
-        let mut pair = Pair::golden();
-        reshaped(&mut pair, &shape);
-        shape_admitted(&pair, &shape);
+        let zero = changed(0, small);
+        assert_eq!(input_refusal(&zero), None);
+        let refusal = form_refused("shape", zero);
+        assert!(refusal.ends_with(other), "a stated zero join: {refusal}");
+        for (join, buffer) in [(4 * unit, small), (transfer, large)] {
+            let shape = changed(join, buffer);
+            assert_eq!(input_refusal(&shape), None, "{join}");
+            let mut pair = Pair::golden();
+            reshaped(&mut pair, &shape);
+            shape_admitted(&pair, &shape);
+        }
     }
 }
 
