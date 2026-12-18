@@ -685,3 +685,44 @@ fn a_catalog_whose_form_passes_the_reader_s_bound_gets_no_line_of_the_cure() {
     }
     assert_eq!(judged(&formed, 0), None);
 }
+
+/// The places, in a guide's text with its white space read as single blanks, of the sentence
+/// that has `check` run on the changed file first, of the line of `jq`, and of the sentence that
+/// binds the line to the refusal of that same file. Each stands in the text once.
+fn order_of_work(guide: &str) -> [usize; 3] {
+    let words = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    [
+        "run `check` on the changed file first.",
+        REWRITE,
+        "Run that line only where the refusal of that same file prints it",
+    ]
+    .map(|sentence| {
+        let mut found = words.match_indices(sentence);
+        let (at, _) = found
+            .next()
+            .unwrap_or_else(|| panic!("the guide holds `{sentence}`"));
+        assert!(found.next().is_none(), "the guide holds `{sentence}` once");
+        at
+    })
+}
+
+/// The guide has a writer run `check` on the changed file first and run the line of `jq` only
+/// where the refusal of that same file prints it: run ahead of any check, the line keeps the
+/// last of two members of one name and leaves a file the rule passes. `AGENTS.md` holds the three
+/// in that order of work: the sentence of the first check, the line, and behind it the sentence
+/// that binds the line to the refusal. A passage with the binding sentence ahead of the line, and
+/// one with the first check behind the line, are both out of that order.
+#[test]
+fn the_guide_has_check_run_first_and_the_line_only_behind_its_refusal() {
+    let ordered = |guide: &str| order_of_work(guide).is_sorted();
+    let guide =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../AGENTS.md"))
+            .expect("the guide reads");
+    assert!(ordered(&guide), "{:?}", order_of_work(&guide));
+    let first = "After a change, run `check` on the changed file first.";
+    let line = format!("Its refusal prints `{REWRITE}`.");
+    let only = "Run that line only where the refusal of that same file prints it.";
+    assert!(ordered(&[first, &line, only].join(" ")));
+    assert!(!ordered(&[first, only, &line].join(" ")));
+    assert!(!ordered(&[line.as_str(), only, first].join(" ")));
+}
