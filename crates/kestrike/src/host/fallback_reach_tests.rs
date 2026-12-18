@@ -158,8 +158,8 @@ impl<'w> Host<'w> {
     ///
     /// # Panics
     ///
-    /// When the restart acquires no tenure, as it does over a `store` whose volume record neither records C's pair
-    /// nor ended an attach under its key, since the restart refuses such a registrant. When the bring-up reaches
+    /// When the restart acquires no tenure, as it does over a `store` whose volume record does not record C's exact
+    /// pair: the restart refuses C's registration unless the record holds that pair. When the bring-up reaches
     /// `Live`, since a fallback runs only over a bring-up that ended short of it, or ends with no owner in custody,
     /// as it does over a storage that a volume was attached over before.
     pub(crate) fn fallen(

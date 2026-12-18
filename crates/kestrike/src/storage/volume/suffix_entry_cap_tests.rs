@@ -608,8 +608,9 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
 /// A tenure with a step opens its own suffix first.
 #[derive(Clone, Copy, Default)]
 struct Warm {
-    /// The slot count of the tenure's pool and the keys each of its two index shards holds; the fixture's 64
-    /// slots of two 32-key shards when `None`.
+    /// The storage [`warm_tenure`] builds: a pool of this slot count whose two index shards hold these keys, or
+    /// the fixture's 64 slots of two 32-key shards when `None`. The field chooses the storage in `warm_tenure`
+    /// alone: [`warm_tenure_on`] runs its caller's storage, whatever its pool, under a plan that names none.
     slots: Option<(usize, [usize; 2])>,
     /// The warm load misreads this many blocks from the first block of the first tenure's suffix: the first read
     /// command that covers the device unit of each gets the simulator's `Fault::CorruptSuccess`, so the command
@@ -628,8 +629,9 @@ struct Warm {
     alone: Option<u8>,
     /// The suffix damage holes the tenure's load reports.
     damaged: u32,
-    /// The tenure runs the storage with a sequence arena of `sequence_storage`, whose pool is fixed, in place of the
-    /// fixture's storage; a plan that sets it names no `slots`.
+    /// [`warm_tenure`] builds the storage with a sequence arena of `sequence_storage`, whose pool is fixed, in place
+    /// of the fixture's storage; a plan that sets it names no `slots`. Like `slots`, the field chooses the storage
+    /// in `warm_tenure` alone.
     arena: bool,
 }
 
@@ -651,10 +653,11 @@ fn first_block() -> u32 {
     crate::failover::records::FIRST_SLOT_UNIT as u32 + layout().slots * layout().slot_units
 }
 
-/// A warm tenure of session `(3, e)`, whose fenced coverage holds version 0 of each key of `covered`: it bumps `E`
-/// and attaches a fresh storage over `medium` with the warm source of the stored record, under the read fault of
-/// `plan`. The storage is the fixture's, or the one `plan` names by its `slots` or its `arena`. `lost` is each of
-/// `keys` that misses or serves other bytes than its fill published when the load ended
+/// A warm tenure whose fenced coverage holds version 0 of each key of `covered`. `e` is the attempt count ahead of
+/// the tenure's bump of `E`, and the tenure's session is that of the bump from `e` to `e + 1` at generation 3. The
+/// tenure bumps `E` and attaches a fresh storage over `medium` with the warm source of the stored record, under
+/// the read fault of `plan`. The storage is the fixture's, or the one `plan` names by its `slots` or its `arena`.
+/// `lost` is each of `keys` that misses or serves other bytes than its fill published when the load ended
 /// `Open`, every key otherwise, and `missing` is each key of `lost` that no lookup found: one whose lookup ended
 /// `Missing`, and every key of a load that did not end `Open`. A tenure whose load ended `Open` then runs the steps
 /// of `plan` in the order of its fields and lets every write land.
