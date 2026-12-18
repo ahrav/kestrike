@@ -688,11 +688,17 @@ pub(crate) enum Request {
     Device(&'static str),
 }
 
+/// A [`Recorder`]'s step: it takes a request's one-based number and the request.
+pub(crate) type Step = Box<dyn FnMut(u64, &Request)>;
+
 /// A store over [`Shared`] that records every request it passes on, in order, with each write's whole value.
 #[derive(Clone)]
 pub(crate) struct Recorder {
     inner: Shared,
     requests: Rc<RefCell<Vec<Request>>>,
+    /// The recorder calls `ahead`, when set, with the one-based request number before it forwards each request.
+    ahead: Rc<RefCell<Option<Step>>>,
+    passed: Rc<Cell<u64>>,
 }
 
 impl Recorder {
@@ -700,12 +706,30 @@ impl Recorder {
         Self {
             inner: inner.clone(),
             requests: Rc::default(),
+            ahead: Rc::default(),
+            passed: Rc::default(),
         }
     }
 
     /// The requests recorded so far, which leaves the record empty.
     pub(crate) fn take(&self) -> Vec<Request> {
         self.requests.take()
+    }
+
+    /// `ahead_of_each` sets the step the recorder calls before it forwards each later request, with the request's
+    /// one-based number over the recorder's life. The recorder holds the step outside its cell while the step runs,
+    /// so requests the step makes through the recorder bypass the running step.
+    pub(crate) fn ahead_of_each(&self, step: Step) {
+        *self.ahead.borrow_mut() = Some(step);
+    }
+
+    fn count(&self, request: &Request) {
+        self.passed.set(self.passed.get() + 1);
+        let taken = self.ahead.borrow_mut().take();
+        if let Some(mut step) = taken {
+            step(self.passed.get(), request);
+            *self.ahead.borrow_mut() = Some(step);
+        }
     }
 
     /// Traces the device command `name` in order with the store requests.
@@ -716,14 +740,16 @@ impl Recorder {
 
 impl Store for Recorder {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.requests.borrow_mut().push(Request::Read(*key));
+        let request = Request::Read(*key);
+        self.count(&request);
+        self.requests.borrow_mut().push(request);
         self.inner.read(key)
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        self.requests
-            .borrow_mut()
-            .push(Request::Write(*key, write.clone()));
+        let request = Request::Write(*key, write.clone());
+        self.count(&request);
+        self.requests.borrow_mut().push(request);
         self.inner.write(key, write)
     }
 

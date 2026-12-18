@@ -286,6 +286,9 @@ struct Drive<'d> {
     ended: Option<Label>,
     /// The run the incarnation publishes as ([`Announce::run`]).
     run: Run,
+    /// The recorder calls `requesting`, when set, with the one-based request number before forwarding each store
+    /// request from the incarnation's client.
+    requesting: Option<crate::storage::store::sim::Step>,
 }
 
 impl Drive<'_> {
@@ -327,6 +330,7 @@ impl Drive<'_> {
             clock: Box::new(ZeroClock),
             ended: None,
             run: run(2),
+            requesting: None,
         }
     }
 }
@@ -430,6 +434,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         clock,
         ended,
         run: publishes,
+        requesting,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -439,6 +444,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         None => Box::new(Driving::new(&control, [])),
     };
     let recorder = Recorder::new(&world.store);
+    if let Some(step) = requesting {
+        recorder.ahead_of_each(step);
+    }
     let client = Client::open(recorder.clone(), log).unwrap();
     let (mut local, mut plane) = (world.local(), fresh_tests::plane());
     let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);

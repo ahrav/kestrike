@@ -143,7 +143,7 @@ fn deliver(out: &Outputs, link: &Link) -> usize {
 pub(super) struct Standby {
     pub(super) agent: Agent,
     link: &'static Link,
-    now: Cell<u64>,
+    pub(super) now: Cell<u64>,
     pub(super) inbound: RefCell<Vec<Vec<u8>>>,
     pub(super) nominations: Cell<usize>,
     /// The probers' DEAD reading of a suspect.
@@ -152,7 +152,7 @@ pub(super) struct Standby {
     pub(super) read: RefCell<Vec<Failure>>,
     /// Whether C's standby wait runs. Before it does, C's agent turns over a fixed standby status in its place; while
     /// it runs, over the statuses the wait publishes to C's link.
-    waiting: Cell<bool>,
+    pub(super) waiting: Cell<bool>,
 }
 
 impl Standby {
@@ -276,12 +276,12 @@ pub(super) fn succeed(
 
 /// C's takeover and tenure as in [`succeed`], with `beside` called at each of C's standby periods before C's agent
 /// turns, with the period's time and C, for the hosts that go on running beside it.
-fn succeed_beside(
+pub(super) fn succeed_beside(
     store: &Shared,
     media: &Media,
     registry: &Control,
     standby: &mut Standby,
-    beside: &mut dyn FnMut(u64, &Standby),
+    beside: &mut dyn FnMut(u64, &mut Standby),
 ) -> Succeeded {
     let stop = AtomicBool::new(false);
     let periods = Cell::new(0);
@@ -310,7 +310,7 @@ fn succeed_beside(
                         assert!(periods.get() < 50, "no takeover");
                         let mut standby = standby.borrow_mut();
                         let now = standby.now.get() + H;
-                        beside(now, &standby);
+                        beside(now, &mut standby);
                         standby.turn(now);
                         true
                     },

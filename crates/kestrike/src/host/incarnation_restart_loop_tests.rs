@@ -17,6 +17,9 @@ use crate::host::supervise::{
 };
 use crate::storage::store::sim::Arm;
 
+#[path = "incarnation_loop_takeover_tests.rs"]
+mod takeover;
+
 const REPORT_US: u64 = 1_000_000;
 const PID: u32 = 7;
 const SERVING_TURNS: u32 = 3_500;
@@ -62,6 +65,8 @@ struct Read {
     reports_missing_producer: u64,
     reports_unhealthy: u64,
     phases: Vec<Phase>,
+    bumps_us: Vec<u64>,
+    nominations_us: Vec<u64>,
 }
 
 struct Hosting {
@@ -75,6 +80,8 @@ struct Hosting {
     now: u64,
     read: Read,
     sealed: Vec<(HostState, Vec<VolumeEntry>)>,
+    /// The loop starts incarnations only while the agents' clock is below `until_us`.
+    until_us: u64,
 }
 
 impl Hosting {
@@ -102,6 +109,7 @@ impl Hosting {
             now: 0,
             read: Read::default(),
             sealed: Vec::new(),
+            until_us: GRACES * RESTART_GRACE_US,
         }
     }
 
@@ -111,6 +119,9 @@ impl Hosting {
         let statuses: Vec<Status> = self.link.status.take().into_iter().collect();
         if !self.frozen {
             let record = shard_now(&self.store);
+            if record.attempts != self.record.attempts {
+                self.read.bumps_us.push(self.now);
+            }
             if record != self.record {
                 composed::resync(&mut self.standby.agent, &self.store, self.now);
             }
@@ -153,7 +164,11 @@ impl Hosting {
         }
         let beats = composed::beats_to(&out, c_host());
         self.standby.inbound.borrow_mut().extend(beats);
+        let sent = self.standby.nominations.get();
         self.standby.turn(self.now);
+        if self.standby.nominations.get() > sent {
+            read.nominations_us.push(self.now);
+        }
         if self.standby.nominations.get() > 0 {
             read.nominated_us.get_or_insert(self.now);
         }
@@ -201,14 +216,32 @@ struct Looped {
     kinds: Vec<Failure>,
     /// The report rows of the shipped catalog that fire over the sealed reports, each with its count.
     firing: Vec<(String, usize)>,
+    /// `waits` records the final incarnation's `ran.waits` when `ran.ending` is `None`.
+    waits: Option<Role>,
 }
 
-fn watching(hosting: &Rc<RefCell<Hosting>>, core: &Rc<RefCell<Core>>, unwinds: bool) -> Reading {
+#[derive(Default)]
+struct Laid {
+    requesting: Option<crate::storage::store::sim::Step>,
+    reading: Option<Box<dyn FnMut(u32)>>,
+}
+
+type Lay<'l> = dyn FnMut(&World, &Rc<RefCell<Hosting>>, usize) -> Laid + 'l;
+
+fn watching(
+    hosting: &Rc<RefCell<Hosting>>,
+    core: &Rc<RefCell<Core>>,
+    unwinds: bool,
+    mut laid: Option<Box<dyn FnMut(u32)>>,
+) -> Reading {
     let (hosting, core) = (Rc::clone(hosting), Rc::clone(core));
     Box::new(move |reading, _, _| {
         let statuses = hosting.borrow_mut().turn();
         for status in statuses {
             let _ = core.borrow_mut().step(Supervised::status(&status));
+        }
+        if let Some(laid) = laid.as_mut() {
+            laid(reading);
         }
         if unwinds && reading == 2 {
             std::panic::resume_unwind(Box::new("the turn clock unwound"));
@@ -249,6 +282,18 @@ fn looping_then<R>(
     vote: Vote,
     then: impl FnOnce(&World, &mut Hosting) -> R,
 ) -> (Looped, R) {
+    looping_under(fault, policy, vote, &mut |_, _, _| Laid::default(), then)
+}
+
+/// `looping_under` calls `lay` before each incarnation starts, with the world, the agents and the incarnation's
+/// zero-based place among the run's starts.
+fn looping_under<R>(
+    fault: Fault,
+    policy: Policy,
+    vote: Vote,
+    lay: &mut Lay<'_>,
+    then: impl FnOnce(&World, &mut Hosting) -> R,
+) -> (Looped, R) {
     let mut world = World::warm(false);
     if fault == Fault::ReservationUnheld {
         let unheld = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
@@ -264,10 +309,13 @@ fn looping_then<R>(
     let core = Rc::new(RefCell::new(Core::new(policy, Incarnation::new(1))));
     let mut keeper = Unpublished::new();
     hosting.borrow_mut().turn();
-    let until_us = GRACES * RESTART_GRACE_US;
     let mut starts = Vec::new();
-    while hosting.borrow().now < until_us {
-        let now_us = hosting.borrow().now;
+    let mut waits = None;
+    loop {
+        let (now_us, until_us) = (hosting.borrow().now, hosting.borrow().until_us);
+        if now_us >= until_us {
+            break;
+        }
         let out = core.borrow_mut().step(Supervised::Tick { now_us });
         let Some(Output::Start { incarnation, ended }) = out else {
             panic!("the core answered a due tick with {out:?}");
@@ -281,10 +329,12 @@ fn looping_then<R>(
             }
         };
         let unwinds = matches!(fault, Fault::TurnUnwinds | Fault::Signal);
+        let laid = lay(&world, &hosting, starts.len());
         let plain = Drive {
             run: (PID, incarnation),
             ended,
-            reading: watching(&hosting, &core, unwinds),
+            reading: watching(&hosting, &core, unwinds, laid.reading),
+            requesting: laid.requesting,
             ..Drive::plain()
         };
         let acting = match fault {
@@ -349,7 +399,10 @@ fn looping_then<R>(
         }
         let ran = super::incarnation(&world, link, drive);
         hosting.borrow_mut().frozen = false;
-        let ending = ran.ending.expect("a restart role runs its sequence");
+        let Some(ending) = ran.ending else {
+            waits = ran.waits;
+            break;
+        };
         let (label, unpublished) = match fault {
             Fault::Signal => (None, None),
             _ => (Some(Label::from(&ending.exit)), ending.unpublished.clone()),
@@ -402,6 +455,7 @@ fn looping_then<R>(
         commands,
         kinds: hosting.kinds(),
         firing: firing(&hosting.sealed),
+        waits,
     };
     let then = then(&world, &mut hosting);
     (looped, then)
