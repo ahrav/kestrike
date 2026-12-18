@@ -10,6 +10,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -239,7 +240,16 @@ fn quoted(path: &Path) -> String {
     match path.to_str() {
         Some(text) if plain(text) => text.to_owned(),
         Some(text) => format!("'{}'", text.replace('\'', r"'\''")),
-        None => format!("{path:?}"),
+        None => {
+            let escaped: String = (path.as_os_str().as_bytes().iter())
+                .map(|&byte| match byte {
+                    b'\'' | b'\\' => format!("\\{}", byte as char),
+                    0x20..=0x7e => (byte as char).to_string(),
+                    _ => format!("\\x{byte:02x}"),
+                })
+                .collect();
+            format!("$'{escaped}'")
+        }
     }
 }
 
@@ -529,7 +539,8 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
                 "the command gives --serial, and under --kind {kind} the controller's serial is \
                  its volume ID"
             ),
-            "drop --serial, or give the --kind of the instance storage disk meant, nvme or hdd",
+            "where --volume names the volume meant, drop --serial; for an instance storage disk, \
+             give its --kind, nvme or hdd, with the serial that disk reports",
         ),
         IdentityError::SerialMissing { kind } => Slip::of(
             format!(
@@ -606,7 +617,8 @@ fn bind_slip(
                  its devices; the bind reads neither its contents nor its boot"
             ),
             format!(
-                "where it records a binding of this boot, release it with kestrike-bind \
+                "where it records this boot's binding of the device meant and that binding's \
+                 dataplane has stopped, release it with kestrike-bind \
                  --release --state-dir {}{}; where this bind belongs to another directory, give \
                  that one as --state-dir; where that release refuses it as Mappings(Boot), a \
                  record of an earlier boot, escalate with this output to the owner of the host's \
@@ -792,7 +804,8 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
                         line.srcversion
                     ),
                     format!(
-                        "load the approved {name} module from {}, the file its line names",
+                        "load the approved {name} module from the approving deployment's file, \
+                         whose SHA-256 and srcversion match the line for {}",
                         line.file.display()
                     ),
                 );
@@ -824,8 +837,9 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
     let whose = arguments.whose();
     let remedy = match arguments.manifest() {
         Some(_) => format!(
-            "load the approved {name} module from the file its line names, unload a VFIO module \
-             the manifest approves on no line, or {approving} for the loaded modules"
+            "load the approved {name} module from the approving deployment's file, whose SHA-256 \
+             and srcversion match its line, unload a VFIO module the manifest approves on no line, \
+             or {approving} for the loaded modules"
         ),
         None => "load the modules that manifest approves, at their recorded srcversion, unload \
                  every other of vfio, vfio_pci_core and vfio_pci, and run the release again"
@@ -1712,6 +1726,12 @@ mod tests {
     }
 
     #[test]
+    fn a_path_outside_utf_8_is_quoted_byte_for_byte() {
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/run/a\xffb'c\\d"));
+        assert_eq!(quoted(path), r"$'/run/a\xffb\'c\\d'");
+    }
+
+    #[test]
     fn an_empty_other_state_dir_counts_as_given() {
         let absent = BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into()));
         let lines = bind_lines(&absent, &release_request(&["--other-state-dir", ""]), None);
@@ -1763,7 +1783,8 @@ mod tests {
                     "is read beside an unreadable mount table) or another",
                 ],
                 &[&format!(
-                    "load the approved {name} module from {file}, the file its line names"
+                    "load the approved {name} module from the approving deployment's file, whose \
+                     SHA-256 and srcversion match the line for {file}"
                 )],
             );
             assert!(!listed[1].contains("with no module="), "{listed:#?}");
@@ -1885,7 +1906,7 @@ mod tests {
                 "neither its contents nor its boot",
             ],
             &[
-                "where it records a binding of this boot, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b;",
+                "where it records this boot's binding of the device meant and that binding's dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b;",
                 "where this bind belongs to another directory, give that one as --state-dir",
                 "refuses it as Mappings(Boot), a record of an earlier boot, escalate",
             ],
@@ -2024,7 +2045,10 @@ mod tests {
                 &stated,
                 "kestrike-bind: identity: serial-stated kind=ebs",
                 &["gives --serial", "--kind ebs", "volume ID"],
-                &["drop --serial"],
+                &[
+                    "where --volume names the volume meant, drop --serial",
+                    "with the serial that disk reports",
+                ],
             ),
             (
                 IdentityError::SerialMissing {
