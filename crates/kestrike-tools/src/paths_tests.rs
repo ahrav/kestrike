@@ -1617,8 +1617,11 @@ fn a_process_whose_real_and_effective_user_ids_differ_is_refused() {
 /// user's above it where the temporary directory lies in one, or the first directory that reads as
 /// the overflow id in a user namespace that leaves the root unmapped. Which of them it is depends
 /// on the host's temporary directory and on its id map, so the case names the member by its place
-/// in the lineage and by its owner, and not by a path. Where this user is 0 the lineage can be the
-/// root's own throughout, and the case asserts nothing of the walk for another user.
+/// in the lineage and by its owner, and not by a path. A leaf, a directory of this user's made
+/// inside the scratch, shows that the walk reads the members above the last one: on the leaf it
+/// names a member that is not the leaf and that the leaf's path starts with. Where this user is 0
+/// the lineage can be the root's own throughout, and the case asserts nothing of the walk for
+/// another user.
 #[test]
 fn the_walk_names_a_member_that_another_account_owns() {
     let scratch = Scratch::new("paths-walk-owner");
@@ -1634,6 +1637,14 @@ fn the_walk_names_a_member_that_another_account_owns() {
     let owner = fs::symlink_metadata(&member).map(|status| status.uid());
     let owner = owner.expect("the member reads");
     assert!(![other, 0].contains(&owner), "{}", member.display());
+    let leaf = scratch.0.join("leaf");
+    private(&leaf);
+    let above = exposed(&leaf, other, other).expect("the walk names a member above the leaf");
+    assert!(
+        above != leaf && leaf.starts_with(&above),
+        "{}",
+        above.display()
+    );
 }
 
 /// The further root id comes from a file that the kernel serves and from no other. An ordinary
