@@ -992,8 +992,11 @@ fn the_commands_of_one_probe_share_its_deadline() {
         );
         let short = causes(limit.as_secs());
         assert!(short.contains(&cut), "{cut}");
-        let (pid, _) = written(turn).filter(|(_, at)| *at < wall + left)?;
-        assert_eq!(cut, short[0], "gh wrote its ID ahead of the cut");
+        let (pid, at) = written(turn)?;
+        assert_eq!(cut, short[0], "gh wrote its ID");
+        if at >= wall + left {
+            return None;
+        }
         assert!(
             waited < left.saturating_add(slack),
             "the second command ended {waited:?} after the probe had {left:?} left"
@@ -1003,10 +1006,10 @@ fn the_commands_of_one_probe_share_its_deadline() {
     let pid = (0..TURNS).find_map(&mut cut_behind);
     let pid = pid.expect("the stand-in writes its ID inside 32 s of the probe's time");
     assert!(absent(&pid), "the command was reaped");
-    let hold = Duration::from_millis(1600);
+    let hold = Duration::from_secs(2);
     let cut_at = |turn: u32| {
         use std::os::unix::fs::OpenOptionsExt as _;
-        let seconds = 2 << (turn - TURNS);
+        let seconds = 3 << (turn - TURNS);
         let limit = Duration::from_secs(seconds);
         stand_in(turn);
         let (held, gate) = (format!("held.{turn}"), format!("gate.{turn}"));
@@ -1017,8 +1020,7 @@ fn the_commands_of_one_probe_share_its_deadline() {
         stand.program("id", &body);
         let ended = std::sync::atomic::AtomicBool::new(false);
         let over = || ended.load(std::sync::atomic::Ordering::SeqCst);
-        let (started, wall) = (std::time::Instant::now(), std::time::SystemTime::now());
-        let (code, out, err) = std::thread::scope(|scope| {
+        let ((code, out, err), elapsed, wall) = std::thread::scope(|scope| {
             scope.spawn(|| {
                 let pause = || std::thread::sleep(Duration::from_millis(2));
                 while !held.exists() && !over() {
@@ -1032,27 +1034,35 @@ fn the_commands_of_one_probe_share_its_deadline() {
                 opening.write(true).custom_flags(libc::O_NONBLOCK);
                 while !over() {
                     if let Ok(mut writer) = opening.open(&gate) {
-                        return writer.write_all(b"\n").expect("the gate takes its line");
+                        let wrote = writer.write_all(b"\n");
+                        let cut = |error: &io::Error| error.kind() == io::ErrorKind::BrokenPipe;
+                        assert!(wrote.is_ok() || wrote.as_ref().is_err_and(cut), "{wrote:?}");
+                        return;
                     }
                     pause();
                 }
             });
+            let (started, wall) = (std::time::Instant::now(), std::time::SystemTime::now());
             let answered = stand.probe_in(&["identity"], &[], limit);
+            let elapsed = started.elapsed();
             ended.store(true, std::sync::atomic::Ordering::SeqCst);
-            answered
+            (answered, elapsed, wall)
         });
-        let elapsed = started.elapsed();
         let lines = causes(seconds).map(|cause| format!("reach: {cause}\n"));
         assert!(
             code == 2 && out.is_empty() && lines.contains(&err) && elapsed >= limit,
             "the probe of {seconds} s ended {elapsed:?} after its start: {code} {out:?} {err:?}"
         );
-        let (pid, at) = written(turn).filter(|(_, at)| *at < wall + limit)?;
-        assert_eq!(err, lines[0], "gh wrote its ID ahead of the cut");
+        let (pid, at) = written(turn)?;
+        assert_eq!(err, lines[0], "gh wrote its ID");
+        if at >= wall + limit {
+            return None;
+        }
         let marked = fs::metadata(&held).and_then(|file| file.modified());
         let ran = at.duration_since(marked.expect("id's stand-in wrote its marker"));
         assert!(
-            ran.as_ref().is_ok_and(|ran| *ran > slack),
+            ran.as_ref()
+                .is_ok_and(|ran| *ran + Duration::from_millis(50) >= hold),
             "id ran {ran:?} of the probe's time ahead of gh"
         );
         assert!(
@@ -1062,7 +1072,7 @@ fn the_commands_of_one_probe_share_its_deadline() {
         Some(pid)
     };
     let pid = (TURNS..TURNS + 5).find_map(cut_at);
-    let pid = pid.expect("the stand-in writes its ID inside a probe of 32 s");
+    let pid = pid.expect("the stand-in writes its ID inside a probe of 48 s");
     assert!(absent(&pid), "the command was reaped");
     for (pid, _) in (0..TURNS + 5).filter_map(written) {
         assert!(absent(&pid), "the command of a share was reaped");
@@ -1085,18 +1095,25 @@ fn a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline() {
     let stand = Stand::new();
     let killed = |seconds: u64| {
         let body = format!(
-            r#"exec > /dev/null 2>&1; echo "$$" > "$STAND/pid.{seconds}"; exec /usr/bin/sleep 600"#
+            r#"echo "$$" > "$STAND/pid.{seconds}"; exec > /dev/null 2>&1; : > "$STAND/closed.{seconds}"; exec /usr/bin/sleep 600"#
         );
         stand.program("id", &body);
         let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(seconds));
         let cause = format!("reach: id ran past the probe's {seconds} s\n");
         assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause.as_str()));
         let pid = fs::read_to_string(stand.0.0.join(format!("pid.{seconds}")));
-        pid.ok().filter(|pid| pid.ends_with('\n'))
+        let pid = pid.ok().filter(|pid| pid.ends_with('\n'));
+        assert!(
+            pid.as_deref().is_none_or(absent),
+            "the command was killed and reaped"
+        );
+        pid.filter(|_| stand.0.0.join(format!("closed.{seconds}")).exists())
     };
-    let pid = [2, 4, 8, 16, 32].into_iter().find_map(killed);
-    let pid = pid.expect("the stand-in writes its ID inside a probe of 32 s");
-    assert!(absent(&pid), "the command was killed and reaped");
+    let closed = [2, 4, 8, 16, 32].into_iter().find_map(killed);
+    assert!(
+        closed.is_some(),
+        "the stand-in closes its streams inside a probe of 32 s"
+    );
 }
 
 const REDACTED: &str = ": User: arn:aws:sts::<account>:assumed-role/<role>/<instance> \

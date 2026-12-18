@@ -76,18 +76,25 @@ fn cut_unready(
     );
     let deadline = Duration::from_secs(deadline_s);
     let terms = bench.file("terms");
+    let sleeper = bench.file("sleeper");
     let unready = !bench.path("ready").exists() && terms.is_empty();
+    let unstarted = sleeper.is_empty() && !bench.path("member").exists();
     let explained = match exit {
-        Ok(None | Some(-15)) => unready && ran >= deadline,
+        Ok(None) => unready && unstarted && ran >= deadline,
+        Ok(Some(-15)) => unready && ran >= deadline,
         Ok(Some(-9)) => terms == "term\n" && ran >= deadline + wait,
         _ => false,
     };
     assert!(
         explained,
-        "{exit:?} came {ran:?} behind the start with the trap lines {terms:?}, under a deadline \
-         of {deadline_s} s and a stop wait of {wait:?}"
+        "{exit:?} came {ran:?} behind the start with the trap lines {terms:?} and the member \
+         {sleeper:?}, under a deadline of {deadline_s} s and a stop wait of {wait:?}"
     );
-    let sleeper = bench.file("sleeper");
+    assert_eq!(
+        bench.file("group-terms"),
+        "",
+        "SIGTERM goes to the command, not to its group"
+    );
     assert!(
         sleeper.is_empty() || wait_gone(&sleeper),
         "the group of a run its deadline ended got SIGKILL"
