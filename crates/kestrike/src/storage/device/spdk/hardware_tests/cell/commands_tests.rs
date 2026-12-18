@@ -18156,7 +18156,7 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
 #[test]
 fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
     let source = include_str!("commands.rs");
-    let stop = &source[source.find("\nfn stop_command(").unwrap()..];
+    let stop = &source[source.find("\npub(crate) fn stop_command(").unwrap()..];
     let stop = crate::oracle::guard_tests::tokens(&stop[..stop.find("\n}\n").unwrap()]).concat();
     assert!(
         stop.ends_with("{stop_of(var,&|binder,_|ebs_stop(var,binder))"),

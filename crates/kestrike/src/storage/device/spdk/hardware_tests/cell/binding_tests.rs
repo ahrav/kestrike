@@ -785,7 +785,22 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
             "    NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
         ),
     ),
-    (ADAPTER, "mod kinds;\n\n", ""),
+    (
+        ADAPTER,
+        concat!(
+            "mod kinds;\n",
+            "pub(crate) use kinds::kinds_subcommand;\n",
+            "\n",
+        ),
+        concat!(
+            "pub(crate) fn kinds_subcommand(_: super::subcommands::Kinds) -> ! {\n",
+            "    super::said::entered();\n",
+            "    super::said::written(&super::subcommands::list());\n",
+            "    std::process::exit(super::subcommands::LISTED)\n",
+            "}\n",
+            "\n",
+        ),
+    ),
     (
         ADAPTER,
         "pub(crate) struct Recorded(NvmeBinding, Mappings);\n",
@@ -799,7 +814,7 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         ADAPTER,
-        "        (self.0.resolve(&DeviceRequest::ebs(serial)))\n",
+        "        (self.0.resolve(&DeviceRequest::stated(None, serial, None)))\n",
         "        (self.0.resolve(serial))\n",
     ),
     (
@@ -811,7 +826,7 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
             "\n",
             "    pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {\n",
             "        self.0\n",
-            "            .resolve(&DeviceRequest::ebs(serial))\n",
+            "            .resolve(&DeviceRequest::stated(None, serial, None))\n",
             "            .map(Resolved)\n",
             "            .map_err(unlocated)\n",
             "    }\n",
@@ -843,7 +858,7 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         ADAPTER,
-        "        match self.0.resolve(&DeviceRequest::ebs(serial)) {\n",
+        "        match self.0.resolve(&DeviceRequest::stated(None, serial, None)) {\n",
         "        match self.0.resolve(serial) {\n",
     ),
     (
@@ -901,6 +916,7 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
         VERDICT,
         concat!(
             "\n",
+            "#[cfg(test)]\n",
             "mod verdict_tests {\n",
             "    use super::super::ops::{Op, Outcome};\n",
             "    use super::super::owner::{CellRig, Opened, Storages, stop};\n",
@@ -1006,6 +1022,7 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
         FORWARD,
         concat!(
             "\n",
+            "#[cfg(test)]\n",
             "mod reach_tests {\n",
             "    use super::super::cap::Capped;\n",
             "    use crate::storage::volume_fixture::{attached, config_for};\n",
@@ -1355,7 +1372,7 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         ADAPTER,
-        "        device: Some(DeviceRequest::ebs(serial)),\n",
+        "        device: Some(DeviceRequest::stated(None, serial, None)),\n",
         "        volume: Some(serial),\n",
     ),
     (
@@ -1546,6 +1563,7 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     (
         SOAK,
         concat!(
+            "#[cfg(test)]\n",
             "pub(crate) use crate::failover::records::Reach;\n",
             "use crate::",
             "soak::{CLOSED_READS, SoakFailure, Step};\n",
@@ -1708,7 +1726,7 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_method_and_four_functions()
         }
     }
     let sizes: Vec<usize> = hunks.iter().map(Vec::len).collect();
-    assert_eq!(sizes, [4, 70], "{hunks:#?}");
+    assert_eq!(sizes, [4, 71], "{hunks:#?}");
     let starts: [&[&str]; 2] = [
         &["    fn read_failure(&self) -> Option<String> {"],
         &[
@@ -12307,7 +12325,7 @@ fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
     named
 }
 
-/// `binding/kinds.rs` and `binding/kinds_tests.rs` may use `kinds` freely. Across the remaining sources, the case requires exactly one `kinds` token (`mod kinds;` in `binding.rs`) when `binding.rs` differs from `binding_start.rs`, and zero when the files match.
+/// `binding/kinds.rs` and `binding/kinds_tests.rs` may use `kinds` freely. Elsewhere in the cell sources, the test expects zero `kinds` tokens when `binding.rs` matches `binding_start.rs`. When the files differ, it expects exactly two, both in `binding.rs`: one in `mod kinds;` and one in `use kinds::`.
 #[test]
 fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -12319,7 +12337,11 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
     let cases = ("binding/held_log.rs".to_owned(), "#[path".to_owned());
     let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
         true => vec![cases],
-        false => vec![("binding.rs".to_owned(), "modkinds;".to_owned()), cases],
+        false => vec![
+            ("binding.rs".to_owned(), "modkinds;".to_owned()),
+            ("binding.rs".to_owned(), "usekinds::".to_owned()),
+            cases,
+        ],
     };
     assert_eq!(kinds_named(&tree), expected);
 

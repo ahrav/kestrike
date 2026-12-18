@@ -18,6 +18,7 @@ use super::super::measure::{
     marked, unlisted,
 };
 use super::super::owner::{Cpus, Refused};
+use super::super::subcommands::Kinds;
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
     Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, discarded,
@@ -1003,11 +1004,11 @@ fn measure_command(var: Var<'_>) -> i32 {
     command(var, &|binder| measuring(var, binder))
 }
 
-pub(crate) fn owner_command(var: Var<'_>) -> i32 {
+fn owner_command(var: Var<'_>) -> i32 {
     owner_of(var, &|binder, word| owned(var, binder, word))
 }
 
-pub(crate) fn start_command(var: Var<'_>) -> i32 {
+fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &|binder, word| owned(var, binder, word))
 }
 
@@ -1030,7 +1031,7 @@ fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     Ok(Box::new(local))
 }
 
-pub(crate) fn stop_command(var: Var<'_>) -> i32 {
+fn stop_command(var: Var<'_>) -> i32 {
     stop_of(var, &|binder, _| stopping(var, binder))
 }
 
@@ -1091,7 +1092,7 @@ fn labelled(var: Var<'_>) -> Option<Assumed> {
     Some(assume_label(stated.kind))
 }
 
-pub(crate) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
+fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
@@ -1104,13 +1105,22 @@ pub(crate) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     std::process::exit(noted(status, case))
 }
 
+pub(crate) fn kinds_subcommand(kinds: Kinds) -> ! {
+    match kinds {
+        Kinds::Measure => measured(),
+        Kinds::Owner => run("owner", owner_command),
+        Kinds::Start => run("start", start_command),
+        Kinds::Stop => run("stop", stop_command),
+    }
+}
+
 #[test]
 #[ignore = "needs a cell: root, a disposable local NVMe disk, directly attached HDD or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
 fn measure() {
     measured();
 }
 
-pub(crate) fn measured() -> ! {
+fn measured() -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
     let status = measure_command(&|name| std::env::var_os(name));

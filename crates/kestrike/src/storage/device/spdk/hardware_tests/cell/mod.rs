@@ -59,6 +59,8 @@ pub(super) mod state;
 #[cfg(test)]
 mod state_tests;
 pub(super) mod subcommands;
+#[cfg(test)]
+mod subcommands_tests;
 pub(super) mod tape;
 #[cfg(test)]
 mod tape_tests;

@@ -1,8 +1,7 @@
 use std::ffi::OsString;
 
-use super::super::binding::kinds;
-use super::super::units;
-use super::{LISTED, Started, Subcommand, chosen, lane, list};
+use super::subcommands::{LISTED, Started, Subcommand, chosen, lane, list, started};
+use super::units;
 
 const WORDS: [&str; 11] = [
     "measure",
@@ -45,7 +44,6 @@ fn each_word_names_its_subcommand_and_that_subcommand_names_the_case_of_its_comm
         assert_eq!(sub.case_name(), full, "{}", sub.word());
     }
     assert_eq!(Subcommand::Owner.case_name(), units::OWNER_CASE);
-    assert_eq!(Subcommand::KindsOwner.case_name(), kinds::OWNER_CASE);
 }
 
 #[test]
@@ -74,7 +72,7 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
     let launch = (&[][..], &[][..]);
     for (owner, word) in [
         (units::OWNER_CASE, "owner"),
-        (kinds::OWNER_CASE, "kinds-owner"),
+        (Subcommand::KindsOwner.case_name().as_str(), "kinds-owner"),
     ] {
         let binary = units::cased_words(
             "unit",
@@ -112,5 +110,5 @@ fn an_owner_unit_runs_the_subcommand_in_the_binary_s_form_and_the_exact_case_in_
     let unnamed = "storage::device::spdk::hardware_tests::cell::commands::paired";
     assert_eq!(lane(unnamed, Started::Binary), [unnamed.to_owned()]);
     assert!(chosen(&words(&[unnamed])).is_err());
-    assert_eq!(super::started(), Started::Case);
+    assert_eq!(started(), Started::Case);
 }

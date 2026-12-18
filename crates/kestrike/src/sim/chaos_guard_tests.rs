@@ -423,12 +423,10 @@ fn home_violations(tokens: &[&str], functions: &[Function<'_>]) -> Vec<String> {
 }
 
 /// Whether the `cfg` predicate `predicate`, the tokens inside `cfg(..)`,
-/// is false in every build without `test`: `test` itself, an `all` with
-/// such an argument, or an `any` whose every argument is one, `any()`
-/// included.
+/// is false when the build disables both `test` and the feature named `""`.
 fn excludes_non_test(predicate: &[&str]) -> bool {
     match predicate {
-        ["test"] => true,
+        ["test"] | ["feature", "=", "\"\""] => true,
         ["all", "(", inner @ .., ")"] => arguments(inner).into_iter().any(excludes_non_test),
         ["any", "(", inner @ .., ")"] => arguments(inner).into_iter().all(excludes_non_test),
         _ => false,

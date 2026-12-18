@@ -6,8 +6,7 @@
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::binding::kinds;
-use super::{commands, measure, merge, units};
+use super::{binding, commands, measure, merge, units};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Subcommand {
@@ -87,15 +86,23 @@ impl Subcommand {
             Self::Stop => commands::run(commands::stop_command),
             Self::Fill => commands::run(commands::fill_command),
             Self::Check => commands::run(commands::check_command),
-            Self::KindsMeasure => kinds::measured(),
-            Self::KindsOwner => kinds::run("owner", kinds::owner_command),
-            Self::KindsStart => kinds::run("start", kinds::start_command),
-            Self::KindsStop => kinds::run("stop", kinds::stop_command),
+            Self::KindsMeasure => binding::kinds_subcommand(Kinds::Measure),
+            Self::KindsOwner => binding::kinds_subcommand(Kinds::Owner),
+            Self::KindsStart => binding::kinds_subcommand(Kinds::Start),
+            Self::KindsStop => binding::kinds_subcommand(Kinds::Stop),
         }
     }
 }
 
 pub(crate) const LISTED: i32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kinds {
+    Measure,
+    Owner,
+    Start,
+    Stop,
+}
 
 pub(crate) fn list() -> String {
     let words: Vec<&str> = Subcommand::ALL.iter().map(|sub| sub.word()).collect();
@@ -152,7 +159,3 @@ pub fn main() -> ! {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "subcommands_tests.rs"]
-mod tests;

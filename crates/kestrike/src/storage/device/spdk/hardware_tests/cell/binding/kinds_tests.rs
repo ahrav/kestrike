@@ -4764,7 +4764,8 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
         assert!(body(&format!("\nfn {case}() {{")).contains(&call), "{case}");
         assert_eq!(kinds.matches(&call).count(), 1, "{case}");
     }
-    assert!(body("\nfn measure() {").contains(&format!("measure_{read}")));
+    assert!(body("\nfn measure() {").contains("    measured();"));
+    assert!(body("\nfn measured() -> ! {").contains(&format!("measure_{read}")));
     assert_eq!(kinds.matches("measure_command(").count(), 2);
     let calls = [
         (
@@ -5979,7 +5980,7 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
     let run = body("\nfn run(");
     let command = run.find("command(&|name| std::env::var_os(name))").unwrap();
     assert!(run.find(hold).unwrap() < command, "{run}");
-    let measure = body("\nfn measure() {");
+    let measure = body("\nfn measured() -> ! {");
     let command = measure.find("measure_command(").unwrap();
     assert!(measure.find(hold).unwrap() < command, "{measure}");
     assert_eq!(kinds.matches(hold).count(), 2);

@@ -1201,7 +1201,7 @@ fn units_compare_by_the_six_members_of_their_shape_and_each_keeps_its_file_s_dig
 
 #[test]
 fn the_merge_s_entry_turns_the_file_size_signal_into_an_error_ahead_of_the_command() {
-    let entry = "fn merge() {\n    super::said::entered();\n    let ready = \
+    let entry = "fn merge() {\n    run();\n}\n\npub(crate) fn run() -> ! {\n    super::said::entered();\n    let ready = \
                  super::tools::limits_as_errors().and_then(|()| \
                  writable(libc::STDOUT_FILENO));\n    if let Err(why) = ready {\n        \
                  std::process::exit(usage(&why));\n    }\n    std::process::exit(command(";
