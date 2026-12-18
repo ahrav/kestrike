@@ -232,13 +232,13 @@ fn phase(name: &str) -> Option<Phase> {
     }
 }
 
-/// Turns each `{"#bigint": "<digits>"}` of the trace into its number.
+/// Turns each `{"#bigint": "<digits>"}` under `v` into its number. `field` names the member that holds `v`.
 ///
 /// # Errors
 ///
-/// `plain` refuses an object that holds `#bigint` beside another member, or whose `#bigint` is no text of an
-/// unsigned 64-bit number.
-fn plain(v: &mut Value) -> Result<(), String> {
+/// `plain` refuses, with the name of the member that holds it, an object that holds `#bigint` beside
+/// another member, or whose `#bigint` is no text of an unsigned 64-bit number.
+fn plain(v: &mut Value, field: &str) -> Result<(), String> {
     match v {
         Value::Object(map) if map.contains_key("#bigint") => {
             let number = map["#bigint"]
@@ -246,12 +246,31 @@ fn plain(v: &mut Value) -> Result<(), String> {
                 .and_then(|text| text.parse::<u64>().ok());
             match number {
                 Some(number) if map.len() == 1 => *v = number.into(),
-                _ => return Err("fixture bigint".into()),
+                _ => return Err(format!("fixture bigint {field}")),
             }
         }
-        Value::Object(map) => map.values_mut().try_for_each(plain)?,
-        Value::Array(list) => list.iter_mut().try_for_each(plain)?,
+        Value::Object(map) => map
+            .iter_mut()
+            .try_for_each(|(key, member)| plain(member, key))?,
+        Value::Array(list) => list.iter_mut().try_for_each(|item| plain(item, field))?,
         _ => {}
+    }
+    Ok(())
+}
+
+/// Turns the `#bigint` objects of the trace's record and of each of its states into their numbers
+/// ([`plain`]), which is every number the replay reads.
+///
+/// # Errors
+///
+/// `plained` returns the refusal of [`plain`], with the state's index behind it for a state.
+fn plained(trace: &mut Value) -> Result<(), String> {
+    if let Some(record) = trace.get_mut("#meta") {
+        plain(record, "#meta")?;
+    }
+    let states = trace.get_mut("states").and_then(Value::as_array_mut);
+    for (i, state) in states.into_iter().flatten().enumerate() {
+        plain(state, "states").map_err(|error| format!("{error} at {i}"))?;
     }
     Ok(())
 }
@@ -593,7 +612,9 @@ impl World {
 ///
 /// # Errors
 ///
-/// `replay` first checks the model digest, the trace's numbers, its length and the recipe length. If those
+/// `replay` first checks the model digest, the trace's numbers, its length and the recipe length; a number
+/// that is no `#bigint` of the form the trace writes is refused with its field's name, and with its state's
+/// index where a state holds it. If those
 /// checks pass, it reports the index of the first step with a mismatch: an action other than its recipe
 /// entry, an outcome other than the model's, a field the step needs that is absent or of another type, or a
 /// state or an answer's payload [`World::check`] refuses.
@@ -606,7 +627,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     if trace["#meta"]["starting"]["model_sha256"] != digest {
         return Err("fixture model digest".into());
     }
-    plain(&mut trace)?;
+    plained(&mut trace)?;
     let states = trace["states"].as_array().ok_or("fixture states")?;
     let steps = n(&trace["#meta"]["starting"], "steps")?;
     if steps.checked_add(1) != Some(states.len() as u64) {
@@ -901,7 +922,7 @@ fn each_history_witness_is_false_on_the_states_its_earlier_text_held_on() {
     let mut earlier = [Vec::new(), Vec::new()];
     for (name, json) in FIXTURES {
         let mut trace: Value = serde_json::from_str(json).unwrap();
-        plain(&mut trace).unwrap();
+        plained(&mut trace).unwrap();
         for (at, state) in trace["states"].as_array().unwrap().iter().enumerate() {
             let model = &state[STATE];
             let holds = witnessed(model).unwrap();
@@ -1160,10 +1181,17 @@ fn control_a_trace_that_lacks_or_mistypes_a_field_fails_with_that_field_s_name()
     ] {
         assert_eq!(
             broken("kill_restart", &with(1, "child", bigint.clone())),
-            "fixture bigint",
+            "fixture bigint child at 1",
             "{bigint}"
         );
     }
+    assert_eq!(
+        broken("kill_restart", &|trace| {
+            let cell = &mut trace["states"][2][STATE]["cell"];
+            cell["inc"] = serde_json::json!({"#bigint": "-1"});
+        }),
+        "fixture bigint inc at 2"
+    );
     let ticked = |at: usize, dt: u64| {
         move |trace: &mut Value| {
             let big = |value: u64| serde_json::json!({"#bigint": value.to_string()});
