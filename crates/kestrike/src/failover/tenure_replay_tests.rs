@@ -1741,23 +1741,23 @@ fn negative_control_a_restart_that_starts_before_its_records_fails_the_tenure_re
     );
 }
 
-/// A lineage arm that rereads its shard record before its volume record, the exchange planted inside
-/// `Restart::run`, fails where its sequence first waits at a read, the stand the model's phase admits: the read
-/// names the shard record where the volume the stored record holds as active is due. On the trace whose Report #1
-/// listed the own key that is the bump's reply, in the model's `bumped`; on the trace that issues a Register it
-/// is the Register's step, in the model's `registered`.
+/// A lineage arm that rereads its shard record before its volume record, by the shard reread planted inside
+/// `Restart::run` ahead of the volume reread, fails where its sequence first waits at a read, the stand the model's
+/// phase admits: the read names the shard record where the volume the stored record holds as active is due. On the
+/// trace whose Report #1 listed the own key that is the bump's reply, in the model's `bumped`; on the trace that
+/// issues a Register it is the Register's step, in the model's `registered`.
 #[test]
 fn negative_control_an_arm_that_rereads_its_shard_record_first_fails_the_tenure_replay() {
-    let exchanged = |name| replay(fixture(name), Driver::RereadsShardBeforeVolume).unwrap_err();
+    let shard_first = |name| replay(fixture(name), Driver::RereadsShardBeforeVolume).unwrap_err();
     assert_eq!(
-        exchanged("takeover_crash_registered_then_arm"),
+        shard_first("takeover_crash_registered_then_arm"),
         format!(
             "reply at 11: attempt 3 stands at read in the model's bumped and the operation reads Shard(Shard(7)), the stored record names Volume({:?})",
             restart_tests::volume_id()
         )
     );
     assert_eq!(
-        exchanged("takeover_crash_then_arm"),
+        shard_first("takeover_crash_then_arm"),
         format!(
             "restartRegister at 11: attempt 3 stands at read in the model's registered and the operation reads Shard(Shard(7)), the stored record names Volume({:?})",
             restart_tests::volume_id()
