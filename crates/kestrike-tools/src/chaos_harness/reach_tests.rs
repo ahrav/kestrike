@@ -956,20 +956,32 @@ fn a_command_reads_the_null_device_and_a_variable_name_the_start_refuses_stops_t
 #[test]
 fn the_commands_of_one_probe_share_its_deadline() {
     const TURNS: u32 = 8;
-    const GH_CUT: &str = "gh ran past the probe's 120 s";
     let stand = Stand::new();
     let limit = Duration::from_secs(120);
-    let slack = Duration::from_secs(30);
+    let slack = Duration::from_millis(1500);
     let mut probe = Probe::new(&stand.environ(&[]), limit);
     let written = |turn: u32| {
-        let pid = fs::read_to_string(stand.0.0.join(format!("pid.{turn}")));
-        pid.ok().filter(|pid| pid.ends_with('\n'))
+        let file = stand.0.0.join(format!("pid.{turn}"));
+        let pid = fs::read_to_string(&file).ok()?;
+        let at = fs::metadata(&file).and_then(|file| file.modified()).ok()?;
+        pid.ends_with('\n').then_some((pid, at))
+    };
+    let stand_in = |turn: u32| {
+        let body = format!(r#"echo "$$" > "$STAND/pid.{turn}"; exec /usr/bin/sleep 600"#);
+        stand.program("gh", &body);
+    };
+    let causes = |seconds: u64| {
+        [
+            format!("gh ran past the probe's {seconds} s"),
+            format!("id ran past the probe's {seconds} s"),
+            format!("the probe's {seconds} s ran out before id"),
+            format!("the probe's {seconds} s ran out before gh"),
+        ]
     };
     let mut cut_behind = |turn: u32| {
         let left = Duration::from_millis(250 << turn);
-        let body = format!(r#"echo "$$" > "$STAND/pid.{turn}"; exec /usr/bin/sleep 600"#);
-        stand.program("gh", &body);
-        let now = std::time::Instant::now();
+        stand_in(turn);
+        let (now, wall) = (std::time::Instant::now(), std::time::SystemTime::now());
         let start = now.checked_sub(limit.saturating_sub(left));
         probe.start = start.expect("the clock holds the probe's start");
         let cut = probe.identity().expect_err("the probe's time runs out");
@@ -978,14 +990,10 @@ fn the_commands_of_one_probe_share_its_deadline() {
             waited >= left && waited < limit,
             "the probe ended {waited:?} after it had {left:?} left: {cut}"
         );
-        let short = [
-            GH_CUT,
-            "id ran past the probe's 120 s",
-            "the probe's 120 s ran out before id",
-            "the probe's 120 s ran out before gh",
-        ];
-        assert!(short.contains(&cut.as_str()), "{cut}");
-        let pid = written(turn).filter(|_| cut == GH_CUT)?;
+        let short = causes(limit.as_secs());
+        assert!(short.contains(&cut), "{cut}");
+        let ready = |(_, at): &(String, _)| cut == short[0] && *at < wall + left;
+        let (pid, _) = written(turn).filter(ready)?;
         assert!(
             waited < left.saturating_add(slack),
             "the second command ended {waited:?} after the probe had {left:?} left"
@@ -995,7 +1003,30 @@ fn the_commands_of_one_probe_share_its_deadline() {
     let pid = (0..TURNS).find_map(&mut cut_behind);
     let pid = pid.expect("the stand-in writes its ID inside 32 s of the probe's time");
     assert!(absent(&pid), "the command was reaped");
-    for pid in (0..TURNS).filter_map(written) {
+    let cut_at = |turn: u32| {
+        let seconds = 1 << (turn - TURNS);
+        let limit = Duration::from_secs(seconds);
+        stand_in(turn);
+        let (started, wall) = (std::time::Instant::now(), std::time::SystemTime::now());
+        let (code, out, err) = stand.probe_in(&["identity"], &[], limit);
+        let elapsed = started.elapsed();
+        let lines = causes(seconds).map(|cause| format!("reach: {cause}\n"));
+        assert!(
+            code == 2 && out.is_empty() && lines.contains(&err) && elapsed >= limit,
+            "the probe of {seconds} s ended {elapsed:?} after its start: {code} {out:?} {err:?}"
+        );
+        let ready = |(_, at): &(String, _)| err == lines[0] && *at < wall + limit;
+        let (pid, _) = written(turn).filter(ready)?;
+        assert!(
+            elapsed < limit.saturating_add(slack),
+            "the second command ended {elapsed:?} after the start of a probe of {seconds} s"
+        );
+        Some(pid)
+    };
+    let pid = (TURNS..TURNS + 6).find_map(cut_at);
+    let pid = pid.expect("the stand-in writes its ID inside a probe of 32 s");
+    assert!(absent(&pid), "the command was reaped");
+    for (pid, _) in (0..TURNS + 6).filter_map(written) {
         assert!(absent(&pid), "the command of a share was reaped");
     }
     let probe = Probe::new(&stand.environ(&[]), Duration::from_millis(50));
@@ -1014,17 +1045,20 @@ fn the_commands_of_one_probe_share_its_deadline() {
 #[test]
 fn a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline() {
     let stand = Stand::new();
-    stand.program(
-        "id",
-        r#"echo "$$" > "$STAND/pid"; exec > /dev/null 2>&1; exec /usr/bin/sleep 600"#,
-    );
-    let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
-    let cause = "reach: id ran past the probe's 2 s\n";
-    assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause));
-    assert!(
-        absent(&stand.file("pid")),
-        "the command was killed and reaped"
-    );
+    let killed = |seconds: u64| {
+        let body = format!(
+            r#"exec > /dev/null 2>&1; echo "$$" > "$STAND/pid.{seconds}"; exec /usr/bin/sleep 600"#
+        );
+        stand.program("id", &body);
+        let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(seconds));
+        let cause = format!("reach: id ran past the probe's {seconds} s\n");
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause.as_str()));
+        let pid = fs::read_to_string(stand.0.0.join(format!("pid.{seconds}")));
+        pid.ok().filter(|pid| pid.ends_with('\n'))
+    };
+    let pid = [2, 4, 8, 16, 32].into_iter().find_map(killed);
+    let pid = pid.expect("the stand-in writes its ID inside a probe of 32 s");
+    assert!(absent(&pid), "the command was killed and reaped");
 }
 
 const REDACTED: &str = ": User: arn:aws:sts::<account>:assumed-role/<role>/<instance> \
