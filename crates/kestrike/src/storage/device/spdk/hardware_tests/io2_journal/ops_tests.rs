@@ -924,7 +924,7 @@ fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
     let classes = &plan.shape.classes;
     over(&plan, |rig, tenure| {
         let mut ops = Journaled::new(rig, tenure, SEED, classes).unwrap();
-        ops.keep_hits = true;
+        assert!(ops.keeping(true));
         let both = sent(&mut ops, &[fill(0, 1), fill(1, 1)]);
         assert_eq!(both, [Outcome::Acked; 2]);
         assert_eq!(sent(&mut ops, &[fill(1, 2)]), [Outcome::Acked]);
@@ -968,6 +968,61 @@ fn a_get_whose_first_two_chunks_change_places_reads_error() {
     );
     let swapped = Some(false);
     assert_eq!((ended.exit(), ended.cut, ended.ran), (0, None, swapped));
+}
+
+/// The retention of a hit's bytes is set between gets alone. A get of an object of the second class starts with the retention off. Its read has handed a chunk on, with more to come, when the case asks for the retention: the change is refused, and the get reads `Hit` and leaves nothing for `verified`, where a change taken there would hand back the object's tail as the verified bytes of a hit. Asked ahead of a second get of that object, the retention is taken, and that get hands back the version and every byte of the pattern.
+#[test]
+fn the_kept_hits_are_set_between_gets_alone() {
+    let plan = plan(RECORDS);
+    let classes = &plan.shape.classes;
+    let (dir, arena) = (Dir::new(), plan.shape.arena(TestPlatform::heap(4096)));
+    let mut sim = Sim::new(&arena, plan.shape.bytes);
+    let mut rig = Latching::<0>::over(&mut sim);
+    let chunks = Rc::clone(&rig.chunks);
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        &plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            let mut ops = Journaled::new(rig, tenure, SEED, classes).unwrap();
+            assert_eq!(sent(&mut ops, &[fill(1, 1)]), [Outcome::Acked]);
+            let (id, before) = (IDS.fetch_add(1, Ordering::Relaxed), chunks.get());
+            let mut ended = Vec::new();
+            assert_eq!(ops.start(id, get(1)), None);
+            for _ in 0..4096 {
+                if chunks.get() > before {
+                    break;
+                }
+                ops.step(&mut ended);
+            }
+            let handed = chunks.get() - before;
+            assert!(handed > 0 && ended.is_empty(), "premise: {ended:?}");
+            let taken = ops.keeping(true);
+            for _ in 0..4096 {
+                if !ended.is_empty() {
+                    break;
+                }
+                ops.step(&mut ended);
+            }
+            let later = chunks.get() - before - handed;
+            assert!(
+                later > 0,
+                "premise: a chunk behind the change the case asked"
+            );
+            assert_eq!(ended, [(id, Outcome::Hit)]);
+            let kept = ops.verified.take().map(|verified| verified.bytes.len());
+            assert_eq!((taken, kept), (false, None), "a change while the get reads");
+            assert!(ops.keeping(true), "between gets");
+            assert_eq!(sent(&mut ops, &[get(1)]), [Outcome::Hit]);
+            let bytes = content(SEED, 1, 1, classes[1].staged());
+            assert!(ops.verified.take() == Some(Verified { version: 1, bytes }));
+            drop(ops);
+            Ok(())
+        },
+    );
+    assert_eq!((ended.exit(), ended.cut), (0, None));
 }
 
 /// [`shape`] with a pool of two hundred keys, for the cases that fill more new keys than its twenty-four.
@@ -1071,7 +1126,7 @@ fn a_fill_the_log_refuses_reads_refused_and_changes_no_membership() {
     let plan = Planned::new(&shape, 1).unwrap();
     over(&plan, |rig, tenure| {
         let mut ops = Journaled::new(rig, tenure, SEED, &shape.classes).unwrap();
-        ops.keep_hits = true;
+        assert!(ops.keeping(true));
         let refused =
             (0..shape.keys).find(|&nth| sent(&mut ops, &[fresh(nth)]) != [Outcome::Acked]);
         let refused = refused.expect("the log's blocks run out ahead of the pool's slots");

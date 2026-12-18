@@ -85,7 +85,7 @@ fn admitted() -> Result<(), Cut> {
     Ok(())
 }
 
-/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is its read failure, which its step `latch_at` sets. While `held` its steps step no device, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives.
+/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is its read failure, which its step `latch_at` sets. While `held` its steps step no device, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives. `chunks` counts the chunks the simulated rig's steps gave it, for a case that holds the count beside its operations.
 pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) sim: &'r mut Sim<'a>,
     pub(super) steps: usize,
@@ -95,6 +95,7 @@ pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) failed: Option<String>,
     pub(super) seen: Option<Logged>,
     pub(super) swaps: bool,
+    pub(super) chunks: Rc<Cell<usize>>,
     late: Option<ReadEvent<'a>>,
 }
 
@@ -110,6 +111,7 @@ impl<'r, 'a, const POLLS: usize> Latching<'r, 'a, POLLS> {
             failed: None,
             seen: None,
             swaps: false,
+            chunks: Rc::default(),
             late: None,
         }
     }
@@ -154,7 +156,11 @@ impl<'a, const POLLS: usize> Rig<'a> for Latching<'_, 'a, POLLS> {
         }
         self.held &= self.steps != self.free_at;
         if !self.held {
+            let before = out.len();
             self.sim.step(volume, out);
+            let chunk = |event: &&ReadEvent<'a>| matches!(event, ReadEvent::Chunk { .. });
+            let given = out[before..].iter().filter(chunk).count();
+            self.chunks.set(self.chunks.get() + given);
         }
         if self.swaps {
             self.swapped(out);

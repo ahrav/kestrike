@@ -109,8 +109,8 @@ pub(crate) struct Journaled<'t, 's, 'a, R: Rig<'a>> {
     departed: bool,
     staged: usize,
     prepared: Option<Prepared>,
-    /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested class's record length; exceeding that length discards the entire retained buffer. With `keep_hits`, `get` panics if another get is reading or draining.
-    pub(crate) keep_hits: bool,
+    /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested class's record length; exceeding that length discards the entire retained buffer. With `keep_hits`, `get` panics if another get is reading or draining. [`keeping`](Self::keeping) sets it, between gets alone.
+    keep_hits: bool,
     /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key, with an empty buffer where its metadata or body length differs from the requested class's, and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get.
     pub(crate) verified: Option<Verified>,
 }
@@ -166,6 +166,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
     /// The reading of the tenure's suffix log, as [`logged`] reads it: `None` where the log is not open, the storage is no longer live or one try of the capture mutex does not take it.
     pub(crate) fn logged(&self) -> Option<Logged> {
         logged(self.storage)
+    }
+
+    /// Sets `keep_hits` to `hits` and returns whether the setting was taken. It is refused, with `keep_hits` as it stood, while a get is reading or draining: one setting holds for a get from its start to the `settle` that reports it, so a get keeps every byte its read delivers or none.
+    pub(crate) fn keeping(&mut self, hits: bool) -> bool {
+        let idle = self.reads.is_empty() && self.draining.is_empty();
+        if idle {
+            self.keep_hits = hits;
+        }
+        idle
     }
 
     /// With `keep_hits`, `get` panics if another get is reading or draining: `verified` holds one get's bytes from its read's `Done` until the `settle` that reports it.
