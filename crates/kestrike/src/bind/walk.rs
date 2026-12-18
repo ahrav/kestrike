@@ -1215,6 +1215,14 @@ pub(super) fn entry_guard(
 /// sleep, or that writes a span the sleep did not leave, is one this wait
 /// cannot tell from the kernel without a clock.
 ///
+/// Neither the bound of a closing reading ([`CLOSINGS`]) nor this wait
+/// reads a clock: the bound counts windows, and the wait takes its span
+/// from the kernel's sleep alone. `tool::idle`, which holds an interval
+/// against the monotonic clock, is therefore not this wait, and the two
+/// differ where a host's policy refuses the system call of one: this wait
+/// fails where the policy refuses `nanosleep`, `idle` where it refuses
+/// `poll`.
+///
 /// # Errors
 ///
 /// The error of a `nanosleep` that failed for a reason other than a
