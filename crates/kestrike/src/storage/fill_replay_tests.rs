@@ -109,10 +109,23 @@ fn n(v: &Value, key: &str) -> u64 {
 }
 
 fn stored_keys(storage: &Storage<TestPlatform>) -> Vec<Key> {
-    let table = storage.root_image.fills[0].as_ref().unwrap();
-    // SAFETY: the mapping is live and this single-threaded replay holds no
-    // fill gate while it copies the keys.
+    let table = storage
+        .fill_table(crate::index::ShardIndex(0))
+        .expect("a live storage whose shard has a fill table");
+    // SAFETY: `fill_table` returned, so the storage is live and its root mapping is owned and initialized; the
+    // shared borrow of the storage keeps the mapping owned. This single-threaded replay copies the keys with
+    // the fill gate free, when every key write has ended.
     unsafe { table.keys.as_slice(&storage.root) }.to_vec()
+}
+
+/// `stored_keys` panics at its `fill_table` lookup before it borrows keys from a drained storage's root mapping.
+#[test]
+fn the_stored_key_reader_refuses_a_drained_storage_ahead_of_its_root_mapping() {
+    let storage = super::attempt_tests::drained(2);
+    assert_eq!(
+        super::attempt_tests::refusal(|| stored_keys(&storage)),
+        "a live storage whose shard has a fill table"
+    );
 }
 
 /// The record table the model's state names, with model serial `s` as

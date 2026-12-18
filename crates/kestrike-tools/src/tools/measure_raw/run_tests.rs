@@ -212,10 +212,19 @@ fn unread() -> io::Result<OwnedFd> {
 
 #[test]
 fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnostic() {
+    static STATE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    static STOOD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    fn asked() -> io::Result<OwnedFd> {
+        STOOD.get_or_init(|| STATE.get().is_some_and(|state| state.join(RECORD).exists()));
+        unread()
+    }
     let scratch = Scratch::new("measure-raw-run-superseded");
-    let (reads, last) = (Duration::from_millis(200), Duration::from_millis(600));
+    STATE
+        .set(scratch.0.join("state"))
+        .expect("the case runs once in its process");
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
     let mut run = admitted_in(&scratch, reads, last);
-    run.err = unread;
+    run.err = asked;
     let pair = Arc::new(Pair {
         samples: Err("the samples were not given".to_owned()),
         receipt: Err("the receipt was not given".to_owned()),
@@ -224,8 +233,13 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
     let code = run.superseded("signal 15 arrived", Collected::default(), pair);
     assert_eq!(code, 1);
     assert!(
-        begun.elapsed() >= last,
+        begun.elapsed() >= SAID,
         "the diagnostic took the time a standard error that takes no byte leaves it"
+    );
+    assert_eq!(
+        STOOD.get(),
+        Some(&true),
+        "the record of exit 1 stands when the first diagnostic asks for standard error"
     );
     let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
         .expect("the record of exit 1 is published");
@@ -235,10 +249,10 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
 #[test]
 fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
     let scratch = Scratch::new("measure-raw-run-reads");
-    let (reads, last) = (Duration::from_millis(200), Duration::from_millis(1_200));
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
     let run = admitted_in(&scratch, reads, last);
     let held = |_: &Admitted, _: &Inputs, _: &Watch| {
-        std::thread::sleep(Duration::from_secs(4));
+        std::thread::sleep(Duration::from_secs(60));
         Collected::default()
     };
     let begun = Instant::now();
@@ -557,6 +571,10 @@ fn a_write_whose_watch_refuses_between_two_writes_leaves_the_rest_unwritten() {
     assert_eq!(read, b"first\n");
 }
 
+/// The command leaves the read once the read has made its seventh reading, the one ahead of
+/// its sync, and the read goes on once the case has sent its word, behind the return of
+/// `within`. So the sync returns behind the command's leaving, whenever the read's thread
+/// starts, and the watch then refuses as it does behind the judge's bound.
 #[test]
 fn a_read_for_the_judge_that_returns_behind_its_bound_makes_no_memory_file() {
     let scratch = Scratch::new("measure-raw-run-sealed");
@@ -565,16 +583,21 @@ fn a_read_for_the_judge_that_returns_behind_its_bound_makes_no_memory_file() {
     let samples = scratch.0.join("state").join(SAMPLES);
     fs::write(&samples, b"{\"jobs\": []}\n").expect("the samples are written");
     let admitted = Arc::clone(&run.admitted);
+    use std::sync::atomic::{AtomicBool, Ordering};
     let (told, heard) = std::sync::mpsc::channel();
-    let judge = Instant::now() + Duration::from_millis(500);
-    let read = within(judge, &|| false, None, move |watch| {
+    let (word, returned) = std::sync::mpsc::channel::<()>();
+    let seventh = Arc::new(AtomicBool::new(false));
+    let made_seventh = Arc::clone(&seventh);
+    let (judge, patient) = (Instant::now() + far, Duration::from_secs(30));
+    let stop = || seventh.load(Ordering::Acquire);
+    let read = within(judge, &stop, None, move |watch| {
         let (readings, made) = (std::cell::Cell::new(0_u32), std::cell::Cell::new(0_u32));
         let go = || {
             readings.set(readings.get() + 1);
             let open = watch.open();
             if readings.get() == 7 {
-                let left = judge.saturating_duration_since(Instant::now());
-                std::thread::sleep(left + Duration::from_millis(50));
+                made_seventh.store(true, Ordering::Release);
+                let _ = returned.recv_timeout(patient);
             }
             open
         };
@@ -586,10 +609,9 @@ fn a_read_for_the_judge_that_returns_behind_its_bound_makes_no_memory_file() {
         let sealed = sealed.map(|taken| taken.bytes().len());
         let _ = told.send((sealed, readings.get(), made.get()));
     });
-    assert!(matches!(read, Err(Unfinished::Late)), "{read:?}");
-    let (sealed, readings, made) = heard
-        .recv_timeout(Duration::from_secs(30))
-        .expect("the worker answers");
+    assert!(matches!(read, Err(Unfinished::Stopped)), "{read:?}");
+    word.send(()).expect("the read waits for the word");
+    let (sealed, readings, made) = heard.recv_timeout(patient).expect("the worker answers");
     assert_eq!(made, 0, "a memory file was made behind the judge's bound");
     assert_eq!(
         sealed,

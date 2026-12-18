@@ -21,12 +21,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use super::bringup::{ReleaseStage, Stage};
+use super::bringup::{Native, ReleaseStage, Stage};
 use super::bringup_tests::{self, Plant, Process};
 use super::dataplane_tests::mappings;
 use super::hosted::{
     Free, Given, Kind, Locked, START_WORDS, Start, Step, Stream, Streams, check, free_hugepages,
-    native, notified, parse,
+    native, native_stages, notified, parse, run_client, served_run,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -40,6 +40,7 @@ const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const UNGUARDED: &str =
     "native::hosted_tests::a_start_the_signal_guard_refuses_gives_its_locks_back";
+const SECOND: &str = "native::hosted_tests::a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s_handler";
 const STALLED: &str = "native::hosted_tests::a_ready_line_its_stream_does_not_take_leaves_ready_unreported_and_the_start_releases";
 const UNFLUSHED: &str = "native::hosted_tests::a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_start_releases";
 const UNSAID: &str =
@@ -642,6 +643,44 @@ fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
     // The cases' pools back the arena with one page of the words' size, which the arena's stage took.
     assert_eq!(["page", "backing"].map(read), ["2048kB", "1"]);
     let _ = std::fs::remove_dir_all(&state);
+}
+
+/// The ready record names its run to a `stop` only as the `serve` published it. The record of a scripted
+/// `serve` that came up names the start's run; its last pair is the time of the bring-up's last stage. The
+/// same record cut at the end of any of its pairs but the last, and cut inside its last pair, by its last
+/// line feed alone or by one byte more, names no run.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_ready_record_names_its_run_only_whole_as_the_serve_published_it() {
+    let state = scratch("ready-whole");
+    let counts = no_share(free(10), free(6), free(10));
+    let shown = run_start("serve", &state, ROUTED, (None, None), &counts, true);
+    assert!(shown.ok && shown.reported);
+    let whole = std::fs::read_to_string(state.join("ready")).unwrap();
+    let named = |text: &str| {
+        std::fs::write(state.join("ready"), text).unwrap();
+        served_run(&held(&state), trusted())
+    };
+    let published = named(&whole);
+    let pairs: Vec<&str> = whole.lines().collect();
+    let ends = (0..pairs.len()).map(|kept| pairs[..kept].join("\n") + "\n");
+    let ends: Vec<_> = ends.map(|cut| named(&cut)).collect();
+    let inside = [1, 2].map(|bytes| named(&whole[..whole.len() - bytes]));
+    let _ = std::fs::remove_dir_all(&state);
+    assert_eq!(published.as_deref(), Some(RUN), "the record as published");
+    let last = pairs.last().expect("the record holds pairs");
+    assert!(
+        last.starts_with("us.Burst="),
+        "the last stage's time: {last}"
+    );
+    for (kept, named) in ends.into_iter().enumerate() {
+        let cut = format!("cut behind {kept} of its {} pairs", pairs.len());
+        assert_eq!(named, None, "a ready record {cut}");
+    }
+    assert_eq!(inside, [None, None], "cut inside its last pair");
 }
 
 /// A `serve` ends otherwise than at 0 where a count did not return, rose
@@ -1373,18 +1412,24 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         let line = line(&served, free(10));
         assert_eq!(line, result(false, "\"check:record\""), "{what}");
     }
-    // A record cut short reads as no record. The verdict is the writer's last pair, so no cut at a line's end keeps it, and a cut inside it leaves no verdict.
+    // A record cut short reads as no record. The verdict is the writer's last pair, so no cut at a line's end keeps it, a cut inside it leaves no verdict, and a cut of the record's last line feed alone leaves a record that does not end as the writer ends it.
     let pairs: Vec<&str> = whole.lines().collect();
     let last = pairs.last().expect("the record holds pairs");
     assert!(last.starts_with("ok="), "the verdict is the last pair");
+    assert!(
+        whole.ends_with("ok=true\n"),
+        "the writer ends its last pair"
+    );
     let cuts = (0..pairs.len()).map(|kept| pairs[..kept].join("\n") + "\n");
-    for (kept, cut) in cuts
-        .chain([whole[..whole.len() - 2].to_owned()])
-        .enumerate()
-    {
-        std::fs::write(served.join("end"), cut).unwrap();
+    let inside = [2, 1].map(|bytes| whole[..whole.len() - bytes].to_owned());
+    for (kept, cut) in cuts.chain(inside).enumerate() {
+        std::fs::write(served.join("end"), &cut).unwrap();
         let line = line(&served, free(10));
-        let cut = format!("a record cut behind {kept} of its {} pairs", pairs.len());
+        let cut = format!(
+            "cut {kept} of a record of {} pairs: {:?}",
+            pairs.len(),
+            cut.lines().last()
+        );
         assert_eq!(line, result(false, "\"check:record\""), "{cut}");
     }
     // A reader takes a record that root or this user owns only where no other user can write it.
@@ -1469,6 +1514,40 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         assert_eq!(line, result(false, "\"check:start\""), "{step} {peer}");
         let _ = std::fs::remove_dir_all(&unmet);
     }
+}
+
+/// An end record whose backing passes the largest extent the arena's validator takes is no record. The
+/// record names 1 GiB pages, and its counts give its backing, so its verdict agrees with its facts and the
+/// host's count equals its first. With 2 to the 33rd pages less one, the largest count whose bytes stay
+/// within `isize::MAX`, `check` reads `ok` true; with one page more, 2 to the 63rd bytes, it reads no record.
+#[test]
+fn an_end_record_whose_backing_passes_the_arena_s_largest_extent_is_no_record() {
+    let state = scratch("backing-extent");
+    let end = state.join("end");
+    let line = |pages: u64| {
+        let first = Free::from([(2048, 10), (1_048_576, pages + 1)]);
+        let (whole, kept, none) = (
+            format!("2048kB:10,1048576kB:{}", pages + 1),
+            "2048kB:10,1048576kB:1",
+            "2048kB:0,1048576kB:0",
+        );
+        let text = format!(
+            "format=1\nword=serve\nrun={RUN}\nready=true\nfailed=none\nheld=none\npage=1048576kB\nbacking={pages}\nfirst={whole}\narena={kept}\nenvironment={kept}\nshare={none}\nsecond={kept}\nthird={whole}\nstayed={none}\nok=true\n"
+        );
+        std::fs::write(&end, text).unwrap();
+        std::fs::set_permissions(&end, Permissions::from_mode(0o600)).unwrap();
+        check(Ok((&held(&state), trusted())), &mut || Some(first.clone()))
+    };
+    let largest = (1_u64 << 33) - 1;
+    let (fits, passes) = (line(largest), line(largest + 1));
+    let _ = std::fs::remove_dir_all(&state);
+    let result = |ok: bool, reason: &str| {
+        format!(
+            "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}\n"
+        )
+    };
+    assert_eq!(fits, result(true, "null"), "the control: 2^33 - 1 pages");
+    assert_eq!(passes, result(false, "\"check:record\""), "2^33 pages");
 }
 
 /// The free hugepages are read for each page size of the kernel's
@@ -1976,6 +2055,52 @@ fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
     );
 }
 
+/// A start refuses a mappings file whose own entry is a proc mount of the host's mount table, ahead of both
+/// locks. The file is a whole inventory that the rule of owner admits, and the stand-in table names its
+/// entry, `mappings` in the admitted mappings' directory, and nothing else of the client as a proc mount:
+/// the start ends with the proc refusal, takes neither lock, and the records an earlier start left stand
+/// byte for byte. The control, the same client under a table that does not name the entry, starts: it takes
+/// both locks, removes the earlier records under them and is given the inventory.
+#[test]
+fn a_start_refuses_a_mappings_entry_that_is_a_proc_mount_ahead_of_both_locks() {
+    let client = Client::new("serve", false);
+    let entry = client.bound.join("mappings");
+    let inventory = mappings(false);
+    inventory.write(&entry).unwrap();
+    let host = |name: &str, mount: Option<&Path>| {
+        let proc = client.root.join(name);
+        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
+        let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
+        let mount = mount.map(|at| {
+            let at = at.to_str().expect("a scratch path of plain text");
+            assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
+            format!("26 25 0:25 / {at} rw,relatime - proc proc rw\n")
+        });
+        let table = format!("{own}{}", mount.unwrap_or_default());
+        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
+        Host {
+            proc,
+            ..Host::system()
+        }
+    };
+    let admit = |host: &Host| super::hosted::admitted_on(host, &client.start, Duration::ZERO);
+    let stood = files(&client.state);
+    let refused = admit(&host("proc-entry", Some(&entry))).map(drop);
+    let left = (files(&client.state), names(&client.bound));
+    let started = admit(&host("proc-plain", None));
+    let proc = "is an entry of a proc file system, which reads as another file to another process";
+    assert_eq!(refused, Err(format!("--mappings: {entry:?} {proc}")));
+    assert_eq!(left.0, stood, "the earlier records stand byte for byte");
+    assert_eq!(left.1, ["mappings"], "no lock of the mappings' directory");
+    assert!(!stood.is_empty(), "the premise: an earlier start's records");
+    let (_locks, given, run) = started.expect("the control: the entry unmarked");
+    assert_eq!(given, inventory, "the control is given the inventory");
+    assert!(!run.trim().is_empty(), "the control has its identity");
+    assert_eq!(names(&client.state), ["bind.lock"], "the control's records");
+    let locked = names(&client.bound);
+    assert_eq!(locked, ["bind.lock", "mappings"], "the control's locks");
+}
+
 /// The mappings file's rule of owner and mode judges the file whose bytes
 /// a start decodes. The case's witness gets the metadata the rule judges
 /// and, at that moment, renames over the `mappings` entry another
@@ -2285,6 +2410,50 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
         let free = free.map_err(|error| error.kind());
         assert_eq!(free, Ok(()), "the refused start gave its lock back");
         let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// The handler of SIGTERM's action as the kernel reads it: the two fields of the action are read through
+/// raw pointers, so no byte the call left unwritten is moved.
+fn sigterm_handler() -> libc::sighandler_t {
+    let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a null new action changes nothing, and `found` is writable storage for the one action the call writes.
+    let read = unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), found.as_mut_ptr()) };
+    assert_eq!(read, 0, "the action of SIGTERM reads");
+    // SAFETY: the storage was zeroed and the call that returned 0 wrote the handler's field; the read goes through a raw pointer to that field alone.
+    unsafe { (&raw const (*found.as_ptr()).sa_sigaction).read() }
+}
+
+/// In a process of its own, a second start, called through the program's entry while a first start's SIGTERM
+/// guard stands, is refused at once: it ends at 1 with the guard's refusal as its one line, takes no lock in
+/// its state directory, and the signal's action is the first start's handler behind it as ahead of it. The
+/// first start is the case's own guard, as a start that came up holds it.
+#[test]
+fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s_handler() {
+    crate::exact_child::run(SECOND, DEADLINE, || {
+        let state = scratch("second-start");
+        let standing = Serving::try_installed().expect("the first start's guard");
+        let ahead = sigterm_handler();
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = Rc::clone(&heard);
+        super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
+            listener.borrow_mut().push(line.to_owned());
+        })));
+        let status = run_client(words("serve", &state, ROUTED), None);
+        super::hosted::HEARD.set(None);
+        let behind = sigterm_handler();
+        let left = names(&state);
+        drop(standing);
+        let _ = std::fs::remove_dir_all(&state);
+        assert_ne!(ahead, libc::SIG_DFL, "the premise: the guard's handler");
+        assert_eq!(behind, ahead, "the first start's handler stays in place");
+        assert_eq!(status, 1);
+        assert_eq!(
+            *heard.borrow(),
+            ["SIGTERM: one serving loop owns SIGTERM at a time"],
+            "refused at once"
+        );
+        assert_eq!(left, Vec::<String>::new(), "the refused start took no lock");
     });
 }
 
@@ -2659,4 +2828,21 @@ fn the_environment_s_native_log_goes_out_behind_the_end_record() {
         assert!(failed.contains("the start failed: ") && *stood, "{said:?}");
         let _ = std::fs::remove_dir_all(&state);
     });
+}
+
+/// The stages a start over the process's native calls hands to its guard
+/// keep the environment's native log: `native_stages` makes the value
+/// `native` passes on, and it reads as the kept form, where the plain
+/// form, whose environment stage writes the log to the error stream under
+/// the start's locks, does not.
+#[test]
+fn the_stages_a_native_start_hands_its_guard_keep_the_environment_s_native_log() {
+    assert!(
+        native_stages().keeps_log(),
+        "a hosted start's native stages keep the environment's native log"
+    );
+    assert!(
+        !Native::default().keeps_log(),
+        "the premise: the plain form keeps no log"
+    );
 }
