@@ -29,11 +29,56 @@ const TOKEN_TTL: u32 = 3600;
 /// The usage and requirements `--help` prints.
 const HELP: &str = include_str!("../../help/kestrike-bind.md");
 
-/// A closed output pipe can cause either the write or the flush to fail.
+/// Blocks `SIGXFSZ` on the calling thread, so a write past the file size
+/// limit fails with `EFBIG`.
+fn file_size_signal_blocked() -> bool {
+    // SAFETY: `set` is a zeroed `sigset_t` that `sigemptyset` initializes
+    // before `sigaddset` and `pthread_sigmask` read it, a null old mask is
+    // valid, and `pthread_sigmask` changes the calling thread's mask alone.
+    unsafe {
+        let mut set = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&mut set) == 0
+            && libc::sigaddset(&mut set, libc::SIGXFSZ) == 0
+            && libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) == 0
+    }
+}
+
+/// If `file_size_signal_blocked()` succeeds, `eprintln!` attempts one line
+/// on standard error and ignores the write's error, so the caller's exit
+/// status stands.
+macro_rules! eprintln {
+    ($($line:tt)*) => {{
+        use std::io::Write as _;
+        if file_size_signal_blocked() {
+            let _ = writeln!(std::io::stderr().lock(), $($line)*);
+        }
+    }};
+}
+
+/// If `file_size_signal_blocked()` succeeds, `println!` attempts one line
+/// on standard output and ignores the write's error.
+macro_rules! println {
+    ($($line:tt)*) => {{
+        use std::io::Write as _;
+        if file_size_signal_blocked() {
+            let _ = writeln!(std::io::stdout().lock(), $($line)*);
+        }
+    }};
+}
+
+/// `help` uses `File` to surface stdout write errors, `EBADF` and `EFBIG`
+/// included, and returns exit status 1 on a stdout error regardless of the
+/// stderr write result.
 fn help() -> ExitCode {
     use std::io::Write;
-    let mut out = std::io::stdout().lock();
-    match out.write_all(HELP.as_bytes()).and_then(|()| out.flush()) {
+    use std::os::fd::AsFd;
+    if !file_size_signal_blocked() {
+        return ExitCode::FAILURE;
+    }
+    let written = (std::io::stdout().as_fd().try_clone_to_owned())
+        .map(std::fs::File::from)
+        .and_then(|mut out| out.write_all(HELP.as_bytes()));
+    match written {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("kestrike-bind: the help text: {error}");

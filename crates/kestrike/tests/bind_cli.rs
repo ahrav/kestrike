@@ -24,12 +24,20 @@ fn scratch(name: &str) -> PathBuf {
     )
 }
 
+fn command(args: &[&OsStr]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-bind"));
+    command.env_clear().args(args);
+    command
+}
+
 fn bind(args: &[&OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_kestrike-bind"))
-        .env_clear()
-        .args(args)
-        .output()
-        .unwrap()
+    command(args).output().unwrap()
+}
+
+fn first_difference(printed: &[u8], file: &[u8]) -> Option<usize> {
+    (printed.iter().zip(file))
+        .position(|(a, b)| a != b)
+        .or_else(|| (printed.len() != file.len()).then(|| printed.len().min(file.len())))
 }
 
 /// After `--state-dir <dir>`, `--help` and `-h` take effect at once or
@@ -42,6 +50,7 @@ fn bind(args: &[&OsStr]) -> Output {
 fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     let dir = scratch("help");
     let state = dir.join("state");
+    let run = |args: &[&OsStr]| command(args).current_dir(&dir).output().unwrap();
     let text = fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/help/kestrike-bind.md"
@@ -53,30 +62,73 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "patch=<text>\n",
         "module=<name>:<file>:<sha256>:<srcversion>\n",
     ];
+    let synopsis = [
+        "kestrike-bind --wc-manifest <file> <devices>",
+        "kestrike-bind --release [--state-dir /run/kestrike]",
+        "kestrike-bind --help\n",
+        "<devices> is <volume>, <eni>, or <volume> <eni>:\n",
+        "--volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]",
+        "--eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...",
+        "identity: unverifiable what=processes",
+        "identity: unverifiable what=canary",
+    ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
-        for ahead in [
-            &[][..],
-            &["--release"],
-            &["--wc-manifest", "m", "--volume", "vol-0"],
-            &["--release", "--volume", "vol-0"],
+        for (ahead, behind) in [
+            (&[][..], &[][..]),
+            (&["--release"], &[]),
+            (&["--wc-manifest", "m", "--volume", "vol-0"], &[]),
+            (&["--release", "--volume", "vol-0"], &[]),
+            (&[], &["--bogus"]),
         ] {
             let mut args: Vec<&OsStr> = state_dir.to_vec();
             args.extend(ahead.iter().map(OsStr::new));
             args.push(help.as_ref());
-            let output = bind(&args);
+            args.extend(behind.iter().map(OsStr::new));
+            let output = run(&args);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(output.status.code(), Some(0), "{args:?}: {stderr}");
-            assert_eq!(output.stdout, text, "{args:?}");
+            assert_eq!(
+                first_difference(&output.stdout, &text),
+                None,
+                "{args:?}: {} bytes printed, {} in the file",
+                output.stdout.len(),
+                text.len()
+            );
             assert!(output.stderr.is_empty(), "{args:?}: {stderr}");
             let stdout = String::from_utf8_lossy(&output.stdout);
-            for form in forms {
-                assert!(stdout.contains(form), "{args:?}: {form}");
+            for fragment in forms.iter().chain(&synopsis) {
+                assert!(stdout.contains(fragment), "{args:?}: {fragment}");
             }
+            assert!(!stdout.contains("Identity(Unverifiable"), "{args:?}");
+            assert_eq!(
+                stdout.matches("[--other-state-dir <dir>]...").count(),
+                2,
+                "{args:?}"
+            );
+            assert!(!stdout.contains("<dir>...]"), "{args:?}");
             assert!(!state.exists(), "{args:?} created the state directory");
         }
+        let bare = run(&[help.as_ref()]);
+        assert_eq!(bare.status.code(), Some(0), "{help}");
+        assert_eq!(first_difference(&bare.stdout, &text), None, "{help}");
+        assert!(bare.stderr.is_empty(), "{help}");
+        let refused = run(&[
+            state_dir[0],
+            state_dir[1],
+            "--bogus".as_ref(),
+            help.as_ref(),
+        ]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{help}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{help}");
+        assert!(
+            stderr.starts_with("kestrike-bind: unknown argument --bogus; give --wc-manifest"),
+            "{help}: {stderr}"
+        );
+        assert!(!state.exists(), "{help} created the state directory");
     }
-    let version = bind(&[state_dir[0], state_dir[1], "--version".as_ref()]);
+    let version = run(&[state_dir[0], state_dir[1], "--version".as_ref()]);
     let stderr = String::from_utf8_lossy(&version.stderr);
     assert_eq!(version.status.code(), Some(2), "{stderr}");
     assert!(
@@ -84,7 +136,21 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "{stderr}"
     );
     assert!(version.stdout.is_empty());
-    let valued = bind(&[
+    let serial = run(&[
+        state_dir[0],
+        state_dir[1],
+        "--release".as_ref(),
+        "--serial".as_ref(),
+        "--help".as_ref(),
+    ]);
+    let stderr = String::from_utf8_lossy(&serial.stderr);
+    assert_eq!(serial.status.code(), Some(2), "{stderr}");
+    assert!(serial.stdout.is_empty());
+    assert!(
+        stderr.starts_with("kestrike-bind: choose one action; give --wc-manifest"),
+        "{stderr}"
+    );
+    let valued = run(&[
         state_dir[0],
         state_dir[1],
         "--wc-manifest".as_ref(),
@@ -165,6 +231,164 @@ fn choose_one_action_names_the_condition_the_request_meets() {
             "{extra:?}: {stderr}"
         );
         assert!(!state.exists(), "{extra:?} created the state directory");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writing help text to `/dev/full` fails with `ENOSPC`, and writing it to
+/// a read-only descriptor fails with `EBADF`. The binary exits 1 on either
+/// failure with one line beginning `kestrike-bind: the help text: ` on
+/// standard error, and exits 1 when standard error is `/dev/full` too.
+#[test]
+fn a_refused_help_write_exits_one() {
+    let dir = scratch("help-refused");
+    let state = dir.join("state");
+    let args: [&OsStr; 3] = ["--state-dir".as_ref(), state.as_os_str(), "--help".as_ref()];
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+    let read_only = dir.join("read-only");
+    fs::write(&read_only, b"").unwrap();
+    for (what, stdout) in [
+        ("/dev/full", full()),
+        ("a read-only file", fs::File::open(&read_only).unwrap()),
+    ] {
+        let output = command(&args).stdout(stdout).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{what}: {stderr}");
+        assert!(
+            stderr.starts_with("kestrike-bind: the help text: "),
+            "{what}: {stderr}"
+        );
+        assert!(stderr.ends_with('\n'), "{what}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{what}: {stderr}");
+        assert!(!state.exists(), "{what} created the state directory");
+    }
+    assert!(fs::read(&read_only).unwrap().is_empty());
+    let output = (command(&args).stdout(full()).stderr(full()))
+        .status()
+        .unwrap();
+    assert_eq!(output.code(), Some(1));
+    assert!(!state.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Sets the child's `SIGXFSZ` to its default action, unblocked, under a soft
+/// file size limit of 0 bytes, so a write to a regular file raises it.
+fn capped(command: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: The pre-exec closure uses stack-local storage for the resource
+    // limit and signal set and returns `std::io::Error::last_os_error()` on
+    // setup failure.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit = std::mem::zeroed::<libc::rlimit>();
+            let mut set = std::mem::zeroed::<libc::sigset_t>();
+            let set_up = libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0
+                && {
+                    limit.rlim_cur = 0;
+                    libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0
+                }
+                && libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
+                && libc::sigemptyset(&mut set) == 0
+                && libc::sigaddset(&mut set, libc::SIGXFSZ) == 0
+                && libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0;
+            match set_up {
+                true => Ok(()),
+                false => Err(std::io::Error::last_os_error()),
+            }
+        })
+    }
+}
+
+/// A failed diagnostic write preserves the exit status for the original
+/// error. Under a file size limit of 0 bytes with `SIGXFSZ` at its default
+/// action, help on a regular file exits 1 with its failure line and an
+/// empty file. When `--help` writes to `/dev/full` and its diagnostic goes
+/// to a capped regular file, the process exits 1. With standard error on
+/// `/dev/full` or on a capped file, a usage refusal ahead of help exits 2
+/// and a bind with a missing `--wc-manifest` file exits 1.
+#[test]
+fn a_refused_line_keeps_the_exit_status() {
+    let dir = scratch("refused-line");
+    let state = dir.join("state");
+    let file = |name: &str| fs::File::create(dir.join(name)).unwrap();
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+    let help: [&OsStr; 3] = ["--state-dir".as_ref(), state.as_os_str(), "--help".as_ref()];
+    let output = capped(command(&help).current_dir(&dir).stdout(file("help")))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{:?}: {stderr}",
+        output.status
+    );
+    assert!(
+        stderr.starts_with("kestrike-bind: the help text: "),
+        "{stderr}"
+    );
+    assert!(stderr.ends_with('\n'), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(fs::read(dir.join("help")).unwrap().is_empty());
+    let status = capped(command(&help).current_dir(&dir).stdout(full()))
+        .stderr(file("help-error"))
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    assert!(fs::read(dir.join("help-error")).unwrap().is_empty());
+    let absent = dir.join("absent.manifest");
+    let bind: [&OsStr; 6] = [
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+        "--wc-manifest".as_ref(),
+        absent.as_os_str(),
+        "--volume".as_ref(),
+        "vol-0123456789abcdef0".as_ref(),
+    ];
+    for stderr in ["/dev/full", "a capped file"] {
+        let refuse = || match stderr {
+            "/dev/full" => full(),
+            _ => file("refusal"),
+        };
+        for alias in ["--help", "-h"] {
+            for args in [
+                &[
+                    "--state-dir".as_ref(),
+                    state.as_os_str(),
+                    "--bogus".as_ref(),
+                ][..],
+                &[
+                    "--state-dir".as_ref(),
+                    state.as_os_str(),
+                    "--bogus".as_ref(),
+                    alias.as_ref(),
+                ],
+            ] {
+                let output = capped(command(args).current_dir(&dir).stderr(refuse()))
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(2), "{stderr}: {args:?}");
+                assert!(output.stdout.is_empty(), "{stderr}: {args:?}");
+            }
+        }
+        let status = capped(command(&bind).current_dir(&dir).stderr(refuse()))
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1), "{stderr}: {status:?}");
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!state.exists(), "{stderr}");
+        }
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -468,7 +692,7 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
     }
     for case in cases {
         let args: Vec<&OsStr> = case.iter().map(OsString::as_os_str).collect();
-        let output = bind(&args);
+        let output = command(&args).current_dir(&dir).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{case:?}: {stderr}");
         assert!(
