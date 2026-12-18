@@ -3522,14 +3522,9 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             assert_eq!(local.held(&own), Ok(false), "{at}");
         }
     }
-    for (second, stands) in [
-        (RecordStep::Create, false),
-        (RecordStep::Write, false),
-        (RecordStep::FileSync, false),
-        (RecordStep::Rename, false),
-        (RecordStep::DirectoryOpen, true),
-        (RecordStep::DirectorySync, true),
-    ] {
+    // If the staged write-back fails before its rename, the exclusively created hold remains at the hold path; if it
+    // fails after the rename, the renamed hold remains there.
+    for second in WRITE {
         for through_the_lock in [false, true] {
             let at = format!("{second:?} through the lock: {through_the_lock}");
             local.hold(&own).unwrap();
@@ -3552,19 +3547,12 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             assert!(left.is_empty(), "{at}: a fault was left: {left:?}");
             assert_eq!(released, Err(AdmissionError::DurableWrite), "{at}");
             assert_eq!(
-                fs::symlink_metadata(&path).err().map(|error| error.kind()),
-                (!stands).then_some(std::io::ErrorKind::NotFound),
-                "a write-back that fails at {at}"
+                LocalRecord::decode(&fs::read(&path).unwrap()),
+                Ok(own.clone()),
+                "{at}: the written-back hold reads as its record"
             );
-            if stands {
-                assert_eq!(
-                    LocalRecord::decode(&fs::read(&path).unwrap()),
-                    Ok(own.clone()),
-                    "{at}: the written-back hold reads as its record"
-                );
-                assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600, "{at}");
-                assert_eq!(local.held(&own), Ok(true), "{at}");
-            }
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600, "{at}");
+            assert_eq!(local.held(&own), Ok(true), "{at}");
             assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
             assert_eq!(setup.lock.release_held(&own), Ok(()), "{at}");
             assert_eq!(local.held(&own), Ok(false), "{at}");
@@ -3577,6 +3565,47 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
             );
         }
     }
+}
+
+#[test]
+fn a_release_whose_write_back_meets_an_entry_at_the_staging_name_creates_the_hold_at_its_own_name()
+{
+    let setup = owner_setup();
+    let own = crate::failover::fresh::tests::local_record();
+    let path = hold_path(&setup, &own);
+    let mut staging = path.clone().into_os_string();
+    staging.push(".tmp");
+    let staging = PathBuf::from(staging);
+    let authority = fs::read(setup.state.join("authority")).unwrap();
+    let mut local = owner_records(&setup);
+    local.hold(&own).unwrap();
+    let planted = [0x5a; 64];
+    fs::write(&staging, planted).unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let released = setup.lock.release_held(&own);
+    let left = SCRIPT.take().unwrap().outcomes;
+    assert!(left.is_empty(), "a fault was left: {left:?}");
+    assert_eq!(released, Err(AdmissionError::DurableWrite));
+    assert_eq!(
+        LocalRecord::decode(&fs::read(&path).unwrap()),
+        Ok(own.clone()),
+        "the exclusive create writes the hold back at its own name"
+    );
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(local.held(&own), Ok(true));
+    assert_eq!(
+        fs::read(&staging).unwrap(),
+        planted,
+        "the entry at the staging name keeps its bytes"
+    );
+    assert_eq!(fs::read(setup.state.join("authority")).unwrap(), authority);
+    fs::remove_file(&staging).unwrap();
+    assert_eq!(setup.lock.release_held(&own), Ok(()));
+    assert_eq!(local.held(&own), Ok(false));
 }
 
 #[test]
