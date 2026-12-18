@@ -3,9 +3,11 @@
 //! which have no status, are what that meeting holds.
 
 use super::super::reading::{Trial, Word};
+use super::super::session::{pair, take};
 use super::super::stamp::Form;
 use super::{MS, PLAN, Rig, kept, status};
-use crate::failover::evidence::RESERVATION_CONFLICT;
+use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
+use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::{Failure, Operation, PoolKind, Terminal};
 
 /// The restart's form counts as in flight the writes its disable ended. Of two kept writes, the one whose
@@ -143,4 +145,37 @@ fn a_refused_completion_with_every_write_returned_fails_the_restarts_trial() {
     assert_eq!(trial.word(), Word::Apart);
     trial.fault = Some(fault);
     assert_eq!(trial.word(), Word::Failure);
+}
+
+/// A refused completion that meets the restart's writer in a round ahead of the stop is no fence to probe
+/// behind. A success stands ahead of the preempt's abort status in one poll: the round sets up no replacement,
+/// so the trial holds the two writes it started with and none the device served behind the refusal. The stop,
+/// which finds no write outstanding, gives the refusal back as the fault, and the trial reads `failure`, where
+/// a replacement the double served would have read `landing`.
+#[test]
+fn a_refusal_in_a_round_ahead_of_the_stop_sets_up_no_replacement_and_fails_the_restarts_trial() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    side.form = Form::Restart;
+    let (mut table, arena, device) = (rig.table(holder, 2), &rig.arenas[0], &rig.pace.devices[0]);
+    let mut trial = Trial::new(1, side.inputs.region_of(1));
+    take(&mut side, &mut table, &mut trial, pair(2)).unwrap();
+    let mut writer = side.writer(1, 2);
+    writer.start(&mut table, arena, &rig.pace);
+    let tokens = device.ready(Stage::Execute);
+    device.fault(tokens[1], Fault::Status(status(PREEMPT_ABORTED)));
+    tokens.iter().for_each(|token| device.post(*token));
+    writer.round(&mut table, arena, &rig.pace).unwrap();
+    let held = (
+        writer.writes.len(),
+        writer.tokens().len(),
+        table.report().pending,
+    );
+    assert_eq!(held, (2, 0, 0), "no write is set up behind the refusal");
+    let fault = writer.stopped(Vec::new(), 50 * MS);
+    let fault = fault.expect_err("the refusal ahead of the disable");
+    let served = writer.served_behind().map(|write| write.sequence);
+    trial.writes = Some(writer);
+    trial.fault = Some(fault);
+    assert_eq!((served, trial.word()), (None, Word::Failure));
 }
