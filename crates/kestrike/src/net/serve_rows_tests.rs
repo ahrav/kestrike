@@ -180,12 +180,11 @@ fn an_owners_serve_charge_adds_a_row_per_slot_for_each_command_its_volume_reads_
     }
 }
 
-/// The reply rings' three bounds on the charge's arithmetic alone, with no ring allocated. The first total past the index bound, `2^32 + 1`, is 641 rings of 6,700,417 entries, and the last within the count's, `u32::MAX`, is 65,535 rings of 65,537.
+/// The reply rings' two bounds on the charge's arithmetic alone, with no ring allocated. The last total within the count's bound, `u32::MAX`, is 65,535 rings of 65,537 entries, and the first past it, `2^32`, is two rings of `2^31`, each the last width within the ring's bound.
 #[test]
 fn a_charge_admits_the_last_reply_geometry_within_each_bound_and_refuses_the_first_past_it() {
     let rows = [
         (ReplyBound::Ring, (1 << 31, 1), ((1 << 31) + 1, 1)),
-        (ReplyBound::Index, (65_537, 65_535), (6_700_417, 641)),
         (ReplyBound::Count, (65_537, 65_535), (1 << 31, 2)),
     ];
     let charge = |(replies, peers): (u32, u16)| {

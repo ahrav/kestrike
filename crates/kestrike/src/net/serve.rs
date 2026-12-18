@@ -624,14 +624,11 @@ impl ServeCore {
             .checked_add((batch as usize).checked_mul(size_of::<Staged>())?)
     }
 
-    /// The entries of `peers` reply rings of `replies` entries each, or the first bound that geometry passes, in the order of [`ReplyBound`]'s variants. Within the three bounds every `u32` of the rings' arithmetic is exact. With a peer or more, a geometry past one of them holds at least `2^31` entries, more than a hundred gigabytes of rings. The bound's name leaves this module nowhere: [`charge`](Self::charge) answers `None` and [`replies_fit`](Self::replies_fit) `false` for each, and no error, status or report carries it.
+    /// The entries of `peers` reply rings of `replies` entries each, or the first bound that geometry passes, in the order of [`ReplyBound`]'s variants. Within the two bounds every `u32` of the rings' arithmetic is exact. With a peer or more, a geometry past one of them holds at least `2^31` entries, more than a hundred gigabytes of rings. The bound's name leaves this module nowhere: [`charge`](Self::charge) answers `None` and [`replies_fit`](Self::replies_fit) `false` for each, and no error, status or report carries it.
     fn reply_entries(replies: u32, peers: u16) -> Result<usize, ReplyBound> {
         let entries = u64::from(replies) * u64::from(peers);
         if replies > 1 << 31 {
             return Err(ReplyBound::Ring);
-        }
-        if entries > 1 << 32 {
-            return Err(ReplyBound::Index);
         }
         if entries > u64::from(u32::MAX) {
             return Err(ReplyBound::Count);
@@ -2678,9 +2675,7 @@ pub(super) enum Answer {
 enum ReplyBound {
     /// One ring holds at most `2^31` entries: queueing adds a ring's head and its length, each below the width, before it wraps the sum to the width.
     Ring,
-    /// The rings hold at most `2^32` entries over every peer: a staged reply carries its entry's index over all rings in a `u32`.
-    Index,
-    /// The rings hold at most `u32::MAX` entries over every peer: the core counts the queued ones in a `u32`.
+    /// The rings hold at most `u32::MAX` entries over every peer: the core counts the queued ones in a `u32`, and a staged reply carries its entry's index over all rings in a `u32`.
     Count,
 }
 
