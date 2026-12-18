@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use super::binding::{Binder, Host, OwnerLock, admitted_volume, spawn_quiet};
 use super::binding_tests::{Bound, SERIAL, UNRESTORED, locked};
 use super::commands::{Hand, Unit, custody_held, released, stop_run, taken, unwound};
+use super::commands_tests::state_scratch;
 use super::exercise::{record_name, start_record};
 use super::exercise_tests::base;
 use super::extend::{Extending, NOTIFY_SOCKET, ask, period};
@@ -58,7 +59,7 @@ fn an_ask_names_the_stop_timeout_and_repeats_each_quarter_of_it_or_each_second()
 
 #[test]
 fn the_asks_begin_at_once_repeat_each_period_and_end_with_the_value() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let (socket, path) = bound_in(&scratch);
     let timeout = Duration::from_millis(80);
     let extending = Extending::begin(Some(path.as_os_str()), timeout).unwrap();
@@ -81,7 +82,8 @@ fn an_ask_reaches_an_abstract_socket_named_behind_an_at_sign() {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::SocketAddr;
     let scratch = Scratch::new();
-    let name = format!("kestrike-cell-extend-{}", scratch.path().display());
+    let root = scratch.path().file_name().unwrap().to_str().unwrap();
+    let name = format!("kestrike-cell-extend-{root}");
     let address = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
     let socket = UnixDatagram::bind_addr(&address).unwrap();
     socket.set_nonblocking(true).unwrap();
@@ -95,7 +97,7 @@ fn an_ask_reaches_an_abstract_socket_named_behind_an_at_sign() {
 #[test]
 fn a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks() {
     use std::io::ErrorKind;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let timeout = Duration::from_secs(8);
     let begun = |named: Option<&str>, timeout| {
         let begun = Extending::begin(named.map(OsStr::new), timeout);
@@ -125,7 +127,7 @@ fn a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_ask
 #[test]
 fn a_first_ask_that_fails_is_counted_and_the_asks_go_on() {
     use std::io::ErrorKind;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let timeout = Duration::from_millis(80);
     let absent = scratch.path().join("absent");
     let unheard = Extending::begin(Some(absent.as_os_str()), timeout).unwrap();
@@ -421,7 +423,7 @@ enum By {
 }
 
 fn started_on_record() -> (Bound, super::inputs::Base) {
-    let bound = Bound::on("nvme");
+    let bound = Bound::under(state_scratch(), "nvme");
     let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
     let mut base = base(state);
     base.limit_s = LIMIT_S;
@@ -587,7 +589,7 @@ fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stre
         manager.awaited(|manager| !manager.running(), "the owner ends");
         panic!("{OVER}");
     }
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let said = scratch.path().join("stderr");
     let mut child = super::tools_tests::launcher(NAME, &said);
     child

@@ -178,7 +178,8 @@ is refused, ends with `warm-envelope` and the refusal named, writing and publish
 that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of
 it. An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical
 (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope),
-with nothing attached and both files kept. A zeroing removes the owner file, and the measure command zeroes
+with nothing attached, the owner file kept and cell-owner-scope kept where it stands. A zeroing removes the owner
+file, and the measure command zeroes
 ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
 refused the same way, until the operator empties the state directory.
 A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
@@ -275,7 +276,9 @@ stop ended the unit now and the last start's end record reads status 0; it found
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
 owner writes it ahead of its attach on a host with no IOMMU and
-behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
+behind an unproven driver stop, a registration that failed with its error retained or a registration's undo
+that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the
+start history and its removal of its took record. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
 writes the mark again each second, and ending it there is a killed owner. From an unproven stop until its mark
 stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
@@ -318,9 +321,9 @@ stop opens the state directory once: it takes its lock, reads its records and re
 whatever the path names later. stop ends a listed unit of the cycle only where the unit's environment holds
 exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened. Every other listed unit stays
 running: a unit that names another state directory, a unit that states no such entry or more than one, and a
-unit whose environment stop could not read. stop names each such unit with its reason behind the end of its own
-units, makes its release where the state directory's identity admits one, and exits 1. End such a unit with a
-stop over its own state directory, or by its name through the service manager. stop's read of a unit and its
+unit whose environment stop could not read. stop names each such unit that its last listing may still show, with
+its reason, makes its release where the state directory's identity admits one, and exits 1. End such a unit with
+a stop over its own state directory, or by its name through the service manager. stop's read of a unit and its
 stop request are two calls: a unit that ends between them, and whose name a start over another state
 directory takes in that interval, receives the request.
 stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of
@@ -1513,7 +1516,7 @@ pub(crate) fn judged_under(
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),
                 Replied::Acked => return Err("the owner acknowledged a read".to_owned()),
-                Replied::Refused | Replied::Error => {
+                Replied::Refused | Replied::Error | Replied::Mismatched => {
                     return Err(format!(
                         "the owner answered {:?} to the read of key {key}",
                         reply.replied

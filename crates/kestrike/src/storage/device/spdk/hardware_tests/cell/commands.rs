@@ -7,7 +7,8 @@ use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{
-    Spdk, arena, authorities, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
+    Spdk, Teardown, arena, authorities, finish, held_dir, no_iommu_allowed, released_when,
+    reported, state_of, unbound,
 };
 use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
@@ -1683,20 +1684,11 @@ fn tenure(
         .map_err(|cut| told(format_args!("{}", cut.what)))
         .is_ok()
     });
-    let idle = rig.registration.is_none() && !rig.unstopped;
+    let idle = rig.idle();
     drop(rig);
     drop(unwound);
     drop(guard);
-    let stopped = match idle {
-        false => {
-            std::mem::forget((env, arena));
-            Stopped::Unproven("a driver's stop is unproven".to_owned())
-        }
-        true => match finish(env, arena) {
-            Ok(()) => Stopped::Clean,
-            Err(unfinished) => Stopped::Unfinished(unfinished),
-        },
-    };
+    let stopped = tenure_stopped_by(idle, (env, arena), |(env, arena)| finish(env, arena));
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     // `said` queues the announcement diagnostics; the `Deferred` scope writes them after the owner hands back
@@ -1704,6 +1696,21 @@ fn tenure(
     let (Ok(deferred) | Err(deferred)) = noted;
     deferred.tell();
     parted && served
+}
+
+/// `tenure_stopped_by` calls `finish` exactly once with the environment and arena when `idle` is true; otherwise it returns `Stopped::Unproven`.
+pub(crate) fn tenure_stopped_by(
+    idle: bool,
+    pair: Teardown,
+    finish: impl FnOnce(Teardown) -> Result<(), String>,
+) -> Stopped {
+    match released_when(idle, pair) {
+        None => Stopped::Unproven("a driver's stop is unproven".to_owned()),
+        Some(pair) => match finish(pair) {
+            Ok(()) => Stopped::Clean,
+            Err(unfinished) => Stopped::Unfinished(unfinished),
+        },
+    }
 }
 
 #[cfg(test)]

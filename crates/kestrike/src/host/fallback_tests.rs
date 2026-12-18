@@ -205,9 +205,9 @@ fn the_identity_stands_on_a_shared_record_and_under_a_committed_label_the_roots_
 
 type Volume = fn() -> (Shared, Media);
 
-pub(super) type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
+pub(crate) type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
 
-pub(super) fn incarnation<R>(
+pub(crate) fn incarnation<R>(
     world: (&Shared, &Control, &Media),
     then: impl FnOnce(&mut Brought<'_, '_, '_>, Option<&Read<ShardRecord>>, &Storage<TestPlatform>) -> R,
 ) -> R {
