@@ -346,6 +346,14 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
     assert_eq!((default.0, default.2.as_str()), (0, ""));
     let held =
         fs::read_to_string(made.join("verification/obligations.json")).expect("the catalog reads");
+    // The catalog's layout writes each member on a line of its own, so the two halves of a
+    // workspace record's literal are held each for itself.
+    for literal in ["\"job\": \"workspace\"", "\"tests\": ["] {
+        assert!(
+            held.contains(literal),
+            "the catalog holds a workspace record"
+        );
+    }
     let mut alternate = json::parse(&held).expect("the catalog is JSON");
     let records = match &mut alternate {
         Value::Object(catalog) => match catalog.get_mut("records") {
