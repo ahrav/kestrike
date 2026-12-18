@@ -2233,9 +2233,9 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
     };
     let (world, counts) = loaded(World::new(50, false), &twice, name);
     assert_eq!(counts, (50, 0), "{name}");
+    let world = wrong(world, 1, name);
     let noted = [(header(&world), 2)];
     assert_eq!(world.loads[0].repairs, noted, "{name}");
-    wrong(world, 1, name);
 
     let name = "a unit whose one entry the load does not restore";
     let covered = |world: &mut World| {
@@ -2319,14 +2319,14 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
         assert_eq!(second, 2, "the stale attempt and A's write of the row unit");
     };
     let (world, counts) = loaded(World::new(50, false), &relanded, name);
+    assert_eq!(counts, (50, 1), "{name}");
+    let world = wrong(world, 0, name);
     let first_unit = header(&world);
     let noted = [(first_unit, 1), (first_unit + 1, 0), (first_unit + 1, 0)];
     assert_eq!(world.loads[0].repairs, noted, "{name}");
     let rows = |event: &&Event| matches!(event, Event::Damaged { unit } if *unit == first_unit);
     let rows = world.events.iter().filter(rows).count();
     assert_eq!(rows, 2, "{name}: the flip's row and the stale landing's");
-    assert_eq!(counts, (50, 1), "{name}");
-    wrong(world, 0, name);
 
     let name = "a landing that leaves the unit beside it stale";
     let mut world = World::new(50, false);
