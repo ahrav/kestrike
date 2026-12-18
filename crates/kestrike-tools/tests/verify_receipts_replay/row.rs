@@ -225,6 +225,9 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// lane did not run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
 /// command judges, which changes no file and no index entry, and writes the evidence; with
 /// `ROW_STANDIN=move-copy-head` it adds such a commit to the scratch copy it runs in, and with
+/// `ROW_STANDIN=move-receipts` it moves the receipts' directory aside and puts in its place a
+/// link to the checkout, so that a path through that directory leads into the checkout from
+/// then on; with
 /// `ROW_STANDIN=edit-copy` it adds a line to the lane's script of that copy, a tracked file
 /// that no receipt binds: a registry edited there is refused by the credit path already,
 /// whose receipt binds the registries, so the case of the copy's tracked files edits the script.
@@ -268,6 +271,10 @@ case "${1-}:${ROW_STANDIN-}" in
     fi
     if [ "${ROW_STANDIN-}" = edit-copy ]; then
       printf '# a line behind the judged commit\n' >> scripts/rust-lane.sh || exit 1
+    fi
+    if [ "${ROW_STANDIN-}" = move-receipts ]; then
+      out="${PWD%/tmp/verify-receipts-row-*/tree}/out"
+      mv "$out" "$out-aside" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" "$out" || exit 1
     fi ;;
 esac
 "#;
@@ -445,11 +452,16 @@ struct Case {
     /// Whether `EVIDENCE` names the evidence directory; without it the command runs the lane.
     stored: bool,
     /// The variable `ROW_STANDIN` of the run, which the stand-ins of the lane and of Git read,
-    /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Four
+    /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Six
     /// values change the fixture ahead of the run: `shared-tmp` lets every user write the
-    /// temporary directory, `shared-receipts` the receipts' directory, `replace` puts the
+    /// temporary directory, `shared-receipts` the receipts' directory, `shared-link` lets
+    /// every user write the receipts' directory and puts there a link to a directory of the
+    /// caller's alone that holds a file of the receipt's name, `move-receipts` makes the
+    /// directory `scripts` in the receipts' directory, a name the checkout holds a directory
+    /// under, `replace` puts the
     /// ledger's blob in the statement's place by a
-    /// replace ref, and `assume-unchanged` marks the statement file in the index. A value that
+    /// replace ref, and `assume-unchanged` marks the statement file in the index. Under
+    /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
     standin: &'static str,
     /// The row the command names.
@@ -574,6 +586,28 @@ fn built(
     run(&["rev-parse", "HEAD"])
 }
 
+/// `masked` runs the verifier as [`CommandLine`] runs it, behind a shell that sets the file
+/// mode creation mask to 002, under which a file made at mode 0666 is one its group can write.
+fn masked(
+    top: &Path,
+    args: &[OsString],
+    environ: &[(OsString, OsString)],
+) -> (u8, Vec<u8>, Vec<u8>) {
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", "umask 002 && exec \"$@\"", "sh", BINARY]);
+    shell.arg(top).arg("verify-receipts").args(args);
+    shell.env_clear();
+    shell.envs(environ.iter().map(|(name, value)| (name, value)));
+    shell.current_dir(top).stdin(Stdio::null());
+    let ran = shell.output().expect("the shell starts");
+    let code = ran.status.code().and_then(|code| u8::try_from(code).ok());
+    (
+        code.expect("the tool ends with an exit status of its own"),
+        ran.stdout,
+        ran.stderr,
+    )
+}
+
 /// `ran` builds the case's checkout and the lane run's evidence, and runs `row` on them with
 /// the stand-ins of Git, of Cargo and of the compiler first on the search path, a home
 /// directory and a temporary directory of the case's own, a step summary named in the work
@@ -596,11 +630,24 @@ fn ran(case: &Case) -> Ran {
     }
     let git_directory = scratch.join("git");
     let (head, evidence) = fixture(case, &top, &git_directory);
-    for (standin, directory) in [("shared-tmp", &tmp), ("shared-receipts", &out)] {
+    for (standin, directory) in [
+        ("shared-tmp", &tmp),
+        ("shared-receipts", &out),
+        ("shared-link", &out),
+    ] {
         if case.standin == standin {
             let shared = std::os::unix::fs::PermissionsExt::from_mode(0o777);
             fs::set_permissions(directory, shared).expect("the directory is shared");
         }
+    }
+    if case.standin == "shared-link" {
+        let behind = work.join("behind");
+        fs::create_dir(&behind).expect("the caller's own directory is made");
+        fs::write(behind.join("r.json"), EARLIER).expect("a file behind the link is written");
+        std::os::unix::fs::symlink(&behind, out.join("link")).expect("the link is made");
+    }
+    if case.standin == "move-receipts" {
+        fs::create_dir(out.join("scripts")).expect("the receipt's directory is made");
     }
     if case.standin == "replace" {
         let blob = |path: &str| {
@@ -757,7 +804,10 @@ fn ran(case: &Case) -> Ran {
     let index = || fs::read(git_directory.join("index")).expect("the index reads");
     let stands = || (snapshot(&top), snapshot(&work), snapshot(&home), index());
     let before = stands();
-    let (code, stdout, stderr) = CommandLine.run(&top, &args, &environ);
+    let (code, stdout, stderr) = match case.standin {
+        "group-mask" => masked(&top, &args, &environ),
+        _ => CommandLine.run(&top, &args, &environ),
+    };
     let after = stands();
     assert!(
         before == after,
@@ -777,6 +827,22 @@ fn ran(case: &Case) -> Ran {
         "{}: the run left a scratch copy",
         case.name
     );
+    // The lane of `move-receipts` moved the receipts' directory aside and left a link to the
+    // checkout in its place. The comparison above holds what the link leads to; the directory
+    // that the run checked, taken back to its place, holds no receipt and no other entry.
+    if case.standin == "move-receipts" {
+        fs::remove_file(&out).expect("the link is taken away");
+        fs::rename(scratch.join("out-aside"), &out).expect("the directory is put back");
+        let checked = out.join("scripts");
+        let held: Vec<_> = fs::read_dir(&checked).expect("it lists").collect();
+        assert!(held.is_empty(), "{}: the run left {held:?}", case.name);
+        fs::remove_dir(&checked).expect("the receipt's directory is taken away");
+    }
+    // The file behind the link of `shared-link` is held by the comparison above, and the link
+    // is the fixture's own entry of the receipts' directory.
+    if case.standin == "shared-link" {
+        fs::remove_file(out.join("link")).expect("the link is taken away");
+    }
     let left: Vec<_> = fs::read_dir(&out).expect("the receipts list").collect();
     // A place that the run refuses for its directory is left as it stood: the earlier receipt
     // stands there with its bytes. The case's own comparison then reads the directory without
@@ -790,6 +856,14 @@ fn ran(case: &Case) -> Ran {
             case.name
         );
         fs::remove_file(&receipt).expect("the earlier receipt is taken away");
+    }
+    // Under a mask that leaves the group's write bit, the receipt is still one that its owner
+    // alone can write: the place's check passed a directory, and says nothing of who may
+    // write a file in it by the file's own mode.
+    if case.standin == "group-mask" {
+        let found = fs::metadata(&receipt).expect("the receipt stands");
+        let mode = std::os::unix::fs::PermissionsExt::mode(&found.permissions());
+        assert_eq!(mode & 0o022, 0, "{}: the mode is {mode:o}", case.name);
     }
     let receipt = fs::read_to_string(&receipt).ok();
     assert_eq!(
@@ -1201,6 +1275,12 @@ const CASES: &[Case] = &[
     Case { name: "a receipt under a directory that another user can write",
         shows: "RW4: the place is resolved at a run's start and written at its end, so the receipt's directory is held to one the caller alone controls; exit 2, and the earlier receipt there is left as it stood",
         standin: "shared-receipts", said: "which another user owns or can write", ..REFUSED },
+    Case { name: "a receipt named through a link in a directory that another user can write",
+        shows: "RW4: a file removed or written outside the place the caller controls: the supplied path looks a link up in a directory that another user can write, and the link leads to a directory of the caller's alone, whose lineage passes; exit 2 by the directory the path crosses, and the file of the receipt's name behind the link is left as it stood",
+        standin: "shared-link", receipt: "{out}/link/r.json", said: "which another user owns or can write", ..REFUSED },
+    Case { name: "a caller whose mask leaves the group's write bit",
+        shows: "RW4: a receipt that another user can change: under a file mode creation mask of 002 the receipt holds no write bit for the group or for others; exit 0",
+        standin: "group-mask", said: CREDITED, ..GOOD },
     Case { name: "an exact test that another target of the lane's run alone passes",
         shows: "RW1: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: OF_OTHER, exit: 1,
@@ -1397,6 +1477,10 @@ const SCRATCH: &[Case] = &[
     Case { name: "a caller whose environment names a build directory outside the copy",
         shows: "RW4: a file written outside the copy: Cargo keeps a build's intermediate units, the test executable among them, in its build directory, which the caller's variable would place outside the copy; the lane's child holds no such variable and a rerun's Cargo holds the copy's own",
         stored: false, standin: "build-directory", said: REJECTION, ..REJECTED },
+    Case { name: "a receipt whose directory is moved aside during the lane's run",
+        shows: "RW4: a receipt written where a changed path leads: the lane, which runs the judged commit's code, moves a directory above the receipt aside and leaves a link to the checkout in its place; the receipt's directory is held from the place's check to the write, so no file enters the checkout, the checked directory holds no receipt, and the run ends at exit 2 by the place that moved",
+        stored: false, standin: "move-receipts", receipt: "{out}/scripts/r.json",
+        said: "moved during the run", ..REFUSED },
     Case { name: "a caller whose environment names another toolchain and another level of the dev profile",
         shows: "the mutant: a rerun builds under the lane's compiler and profile, the stable toolchain that the judged commit's workflow states and the lane's level of the dev profile, whatever the caller's environment holds under those names, so the row's negative control is built as the lane builds",
         standin: "caller-build", said: REJECTION, ..REJECTED },

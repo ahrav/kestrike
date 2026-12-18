@@ -13,7 +13,7 @@ use crate::paths::tests::Scratch;
 /// the caller's alone, whoever owns the temporary directory of the host the cases run on and
 /// the directories above it: a case's scratch directory stands there.
 fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<PathBuf, Fault> {
-    placed_by(receipt, closed, &|_| Ok(Vec::new()))
+    placed_by(receipt, closed, &|_| Ok(Vec::new())).map(|place| place.to_path_buf())
 }
 
 #[test]
@@ -204,7 +204,8 @@ fn a_place_under_a_directory_another_user_can_write_is_refused_and_left() {
 #[test]
 fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
     let scratch = Scratch::new("row-receipt");
-    let place = scratch.0.join("r.json");
+    let place = placed_by(&scratch.0.join("r.json"), &[], &|_| Ok(Vec::new()));
+    let place = place.expect("the place is taken");
     let inputs = [
         ("a/statement.md", "0".repeat(64)),
         ("a/lib.rs", "1".repeat(64)),
@@ -228,7 +229,7 @@ fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
         commit: "c",
     };
     written(&place, &receipt).expect("a receipt");
-    let text = fs::read_to_string(&place).expect("the receipt reads");
+    let text = fs::read_to_string(&*place).expect("the receipt reads");
     let Ok(Value::Object(receipt)) = json::parse(&text) else {
         panic!("a receipt is a JSON object: {text}");
     };

@@ -4,24 +4,35 @@
 //! Invariants: a `key` holds the judge's words, the tool with the verifier's source digest and
 //! the digests of the row's statement file and mutant target, and no time, host, evidence path
 //! or absolute path. A receipt's place lies outside the checkout, its Git directories and the
-//! lane's evidence, in a directory that the caller alone controls: no directory from the root
-//! to the receipt's own is one that another user owns or can write, as the run's start reads
-//! them. A run that ends without a receipt leaves no file at a place it took, and a place it
-//! refuses is left as it stood.
+//! lane's evidence, in a directory that the caller alone controls: no directory in which the
+//! resolution of the supplied path looks a name up, and none from the root to the receipt's
+//! own, is one that another user owns or can write, as the run's start reads them. The run
+//! holds the receipt's directory open from that reading to the write. It removes an earlier
+//! file and writes the receipt by the file's name in the open directory, with no link followed
+//! at the name and no write bit for the group or for others, and a receipt stands only where
+//! the supplied path still leads to that
+//! directory behind the write. A run that ends without a receipt leaves no file at a place it
+//! took, and a place it refuses is left as it stood.
 //!
-//! Limits: the place is resolved at the run's start and written by its path at the run's end,
-//! behind the lane's run. The hold on the directories above it leaves that path to the caller
-//! alone, so a change of one of them by the caller's own processes during the run is not
-//! caught.
+//! Limits: the receipt is written in a directory of the run's own inside the receipt's
+//! directory, `.receipt-` and eight letters, and moved to its name from there; a run that the
+//! system kills during the write leaves that directory behind. The supplied path is read once
+//! behind the write and is not held: where it leads from then on is the caller's own matter.
 
-use std::fs;
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions, Permissions};
+use std::ops::Deref;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::fault::Fault;
+use super::pointer_sides::through;
 use super::report::TOOL;
 use crate::json::{self, Object, Text, Value};
-use crate::ownership::{PathError, shared_directories};
+use crate::ownership::{PathError, shared_directories, traversed};
 use crate::paths::realpath;
+use crate::temp_dir::make_temp_dir;
 use crate::{hit_gate, judges};
 
 /// `refusal` is the fault of a request the command refuses, which leaves no receipt.
@@ -70,8 +81,85 @@ pub(super) fn absolute(text: &str) -> bool {
         .any(|word| word.len() > 1 && word.starts_with('/'))
 }
 
-/// `placed` resolves the path of a receipt to write and removes a regular file that stands
-/// there, so that behind the run a file at the place is the run's own receipt.
+/// `directory` is the directory of a receipt's path as the command's words name it: the path
+/// without its last name, and `.` for a path of one name.
+fn directory(receipt: &Path) -> &Path {
+    let parent = receipt.parent().filter(|parent| *parent != Path::new(""));
+    parent.unwrap_or_else(|| Path::new("."))
+}
+
+/// A receipt's place that a run took: the receipt's path, by which a report names it, the path
+/// as the command's words name it, and the receipt's directory, open since the place's check.
+/// The run reaches the receipt's name through that open directory alone, so a path that
+/// changes behind the check leads no removal and no write elsewhere.
+#[derive(Debug)]
+pub(super) struct Place {
+    path: PathBuf,
+    supplied: PathBuf,
+    held: OwnedFd,
+}
+
+impl Deref for Place {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Place {
+    /// `entry` is the path of `name` in the held directory, with no walk from the root.
+    fn entry(&self, name: &OsStr) -> PathBuf {
+        through(&self.held, name)
+    }
+
+    /// `file` is the path of the receipt's own name in the held directory.
+    fn file(&self) -> PathBuf {
+        self.entry(self.path.file_name().unwrap_or_default())
+    }
+
+    /// `led` holds where the receipt's directory, by the words that name it, is the held
+    /// directory: one device and one inode. A directory that cannot be read is none.
+    fn led(&self) -> bool {
+        let read = |path: &Path| {
+            fs::metadata(path)
+                .ok()
+                .map(|found| (found.dev(), found.ino()))
+        };
+        let held = read(&self.entry(OsStr::new(".")));
+        held.is_some() && held == read(directory(&self.supplied))
+    }
+
+    /// `cleared` removes a regular file that stands under the receipt's name in the held
+    /// directory, so that behind the run a file of that name is the run's own receipt.
+    ///
+    /// # Errors
+    ///
+    /// An entry that is no regular file stands there: a link, a directory, a FIFO, a socket or
+    /// a device, which is left as it stood; or the removal fails.
+    fn cleared(&self) -> Result<(), Fault> {
+        let entry = self.file();
+        let found = match fs::symlink_metadata(&entry) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            found => found.map_err(|error| Fault::system(&self.path, &error))?,
+        };
+        if !found.file_type().is_file() {
+            let shown = self.supplied.display();
+            return Err(refusal(format!(
+                "--receipt {shown} names an entry that is no regular file, which a run does not remove"
+            )));
+        }
+        match fs::remove_file(&entry) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(Fault::system(&self.path, &error))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `placed` resolves the path of a receipt to write, opens its directory and removes a regular
+/// file that stands there, so that behind the run a file at the place is the run's own receipt.
 ///
 /// # Errors
 ///
@@ -83,16 +171,20 @@ pub(super) fn absolute(text: &str) -> bool {
 /// `closed`: the checkout's top, its Git directories and the lane's evidence; another user
 /// owns or can write the place's directory or a directory above it, by
 /// [`shared_directories`] over the resolved directory, the rule the command holds its
-/// temporary directory to, which holds for a place under a plain `/tmp`; or an entry that
-/// is no regular file stands there: a link, a directory, a FIFO, a socket or a device. A
+/// temporary directory to, which holds for a place under a plain `/tmp`, or a directory in
+/// which the resolution of the supplied path looks a name up, by [`traversed`], where such a
+/// user can put a link that leads to a directory of the caller's; the directory cannot be
+/// opened, or the supplied path leads to another by then; or an entry that
+/// is no regular file stands there, by [`Place::cleared`]. A
 /// refused path is not removed.
-pub(super) fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<PathBuf, Fault> {
+pub(super) fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<Place, Fault> {
     placed_by(receipt, closed, &shared_directories)
 }
 
 /// `placed_by` is [`placed`] with `shared` in the place of [`shared_directories`]: the reading
-/// of the directories, from a resolved directory up to the root, that another user owns or
-/// can write.
+/// of the directories, from a directory up to the root, that another user owns or
+/// can write. It is asked of the resolved directory first and then of each directory the
+/// supplied path's resolution passes.
 ///
 /// # Errors
 ///
@@ -101,7 +193,7 @@ pub(super) fn placed_by(
     receipt: &Path,
     closed: &[PathBuf],
     shared: &dyn Fn(&Path) -> Result<Vec<PathBuf>, PathError>,
-) -> Result<PathBuf, Fault> {
+) -> Result<Place, Fault> {
     let shown = receipt.display();
     let unplaced = || refusal(format!("--receipt {shown} names no file in a directory"));
     let spelled = receipt.as_os_str().as_encoded_bytes();
@@ -112,8 +204,7 @@ pub(super) fn placed_by(
     if matches!(last, b"" | b"." | b"..") {
         return Err(unplaced());
     }
-    let parent = receipt.parent().filter(|parent| *parent != Path::new(""));
-    let given = parent.unwrap_or_else(|| Path::new("."));
+    let given = directory(receipt);
     if !given.is_dir() {
         return Err(unplaced());
     }
@@ -131,28 +222,34 @@ pub(super) fn placed_by(
             )));
         }
     }
-    let held = shared(&parent).map_err(|unread| Fault::system(unread.path(), unread.error()))?;
-    if let Some(directory) = held.first() {
-        let directory = directory.display();
-        return Err(refusal(format!(
-            "--receipt {shown} names a file under {directory}, which another user owns or can write, and so can put another entry in the place of the receipt or of a directory above it; name a file in a directory only you control"
-        )));
-    }
-    let found = match fs::symlink_metadata(&place) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(place),
-        found => found.map_err(|error| Fault::system(&place, &error))?,
-    };
-    if !found.file_type().is_file() {
-        return Err(refusal(format!(
-            "--receipt {shown} names an entry that is no regular file, which a run does not remove"
-        )));
-    }
-    match fs::remove_file(&place) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(Fault::system(&place, &error))
+    let unread = |unread: PathError| Fault::system(unread.path(), unread.error());
+    let supplied = std::path::absolute(receipt).map_err(|_| unplaced())?;
+    let passed = traversed(&supplied).map_err(unread)?;
+    for directory in [&parent].into_iter().chain(&passed) {
+        if let Some(directory) = shared(directory).map_err(unread)?.first() {
+            let directory = directory.display();
+            return Err(refusal(format!(
+                "--receipt {shown} names a file under {directory}, which another user owns or can write, and so can put another entry in the place of the receipt or of a directory above it; name a file in a directory only you control"
+            )));
         }
-        _ => Ok(place),
     }
+    let mut opening = OpenOptions::new();
+    opening
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    let held = opening
+        .open(&parent)
+        .map_err(|error| Fault::system(&parent, &error))?;
+    let place = Place {
+        path: place,
+        supplied: receipt.to_path_buf(),
+        held: held.into(),
+    };
+    if !place.led() {
+        return Err(unplaced());
+    }
+    place.cleared()?;
+    Ok(place)
 }
 
 fn string(text: &str) -> Value {
@@ -200,10 +297,20 @@ pub(super) struct Receipt<'a> {
 /// `command`, the inputs, the tool with the verifier's source digest and the outcome with its
 /// detail line; the `run` holds the start, the seconds and the commit.
 ///
+/// Every step is reached through the place's held directory. The shared writer of receipts
+/// writes the file in a directory of the run's own that `written` makes there, and `written`
+/// moves it from there to the receipt's name, with no link followed at that name. Behind the
+/// move the supplied path is read once more: a receipt stands only where that path still
+/// leads to the held directory.
+///
 /// # Errors
 ///
-/// The file cannot be written; the refusal names `--receipt` and the step that failed.
-pub(super) fn written(place: &Path, receipt: &Receipt<'_>) -> Result<(), Fault> {
+/// An entry that is no regular file stands at the name, by [`Place::cleared`]; the file cannot
+/// be written or moved, where the refusal names `--receipt` and the step that failed; or the
+/// supplied path no longer leads to the held directory, where the refusal names the place as
+/// moved during the run. Each leaves no receipt in the held directory, and none of them
+/// writes where the supplied path leads by then.
+pub(super) fn written(place: &Place, receipt: &Receipt<'_>) -> Result<(), Fault> {
     let digest = judges::digest("verify_receipts").expect("the build hashes the verifier");
     let tool = [
         ("name", string(TOOL)),
@@ -230,8 +337,47 @@ pub(super) fn written(place: &Path, receipt: &Receipt<'_>) -> Result<(), Fault> 
         ("commit", string(receipt.commit)),
     ];
     let text = json::indented_in_order(&object([("key", key), ("run", object(run))])) + "\n";
-    hit_gate::write_receipt(place, &text).map_err(|unwritten| {
-        let sentence = unwritten.sentence().to_string();
-        refusal(sentence.replacen("--output ", "--receipt ", 1))
-    })
+    let named = |path: &Path| Text::from_os(path.as_os_str()).repr();
+    let unwritten = |step: &str, error: &dyn std::fmt::Display| {
+        let place = named(&place.path);
+        refusal(format!("--receipt {place} is not written: {step}: {error}"))
+    };
+    place.cleared()?;
+    let stage = make_temp_dir(".receipt-", &place.entry(OsStr::new(".")))
+        .map_err(|error| unwritten("the staging directory", &error))?;
+    let staged = stage.join(place.path.file_name().unwrap_or_default());
+    let moved = hit_gate::write_receipt(&staged, &text)
+        .map_err(|refused| {
+            let from = format!("--output {}", named(&staged));
+            let to = format!("--receipt {}", named(&place.path));
+            refusal(refused.sentence().to_string().replacen(&from, &to, 1))
+        })
+        .and_then(|()| {
+            // The shared writer leaves the mode 0666 less the mask. A receipt keeps no write
+            // bit for the group or for others, whatever the mask leaves.
+            let capped = fs::metadata(&staged).and_then(|found| {
+                let mode = found.permissions().mode() & 0o644;
+                fs::set_permissions(&staged, Permissions::from_mode(mode))
+            });
+            capped.map_err(|error| unwritten("the mode", &error))
+        })
+        .and_then(|()| {
+            let moved = fs::rename(&staged, place.file());
+            moved.map_err(|error| unwritten("the move to its name", &error))
+        });
+    let emptied = fs::remove_dir_all(&stage);
+    let emptied = emptied.map_err(|error| unwritten("the staging directory's removal", &error));
+    let ended = moved.and(emptied).and_then(|()| {
+        if place.led() {
+            return Ok(());
+        }
+        let shown = place.supplied.display();
+        Err(refusal(format!(
+            "--receipt {shown} names a place that moved during the run: its directory no longer leads to the directory the run checked, so the run leaves no receipt"
+        )))
+    });
+    if ended.is_err() {
+        let _ = fs::remove_file(place.file());
+    }
+    ended
 }

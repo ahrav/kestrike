@@ -72,7 +72,7 @@ fn folder(top: &Path, path: &[u8]) -> io::Result<OwnedFd> {
 /// `through` is the path by which the system reaches `name` in the open directory `folder`
 /// with no walk from the root: the process's own record of the descriptor, and the name behind
 /// it.
-fn through(folder: &OwnedFd, name: &OsStr) -> std::path::PathBuf {
+pub(super) fn through(folder: &OwnedFd, name: &OsStr) -> std::path::PathBuf {
     Path::new("/proc/self/fd")
         .join(folder.as_raw_fd().to_string())
         .join(name)
