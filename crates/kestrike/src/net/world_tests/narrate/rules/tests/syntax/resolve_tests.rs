@@ -480,6 +480,35 @@ fn an_aliased_reexport_reports_the_helper_use() {
 }
 
 #[test]
+fn a_module_alias_past_the_first_segment_of_a_reexport_reports_the_helper_use() {
+    let source = r#"
+        mod producing { fn check(rule: &str) { Failure::Violation(0, rule); } }
+        mod exporter { pub use crate::producing::check; }
+        mod hub { pub use crate::exporter as relay; }
+        mod caller { fn run() { crate::hub::relay::check("re-exported"); } }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(
+        &report,
+        "cannot resolve helper path crate::hub::relay::check",
+    );
+}
+
+#[test]
+fn a_module_alias_of_a_reexport_inside_the_helpers_module_reports_the_helper_use() {
+    let source = r#"
+        mod producing {
+            fn check(rule: &str) { Failure::Violation(0, rule); }
+            mod exporter { pub(super) use super::check; }
+            mod hub { pub(super) use super::exporter as relay; }
+            fn run() { hub::relay::check("re-exported"); }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(&report, "cannot resolve helper path hub::relay::check");
+}
+
+#[test]
 fn a_scoped_import_blocks_a_bare_constant_namesake() {
     let report = ast_fixture(
         &[(

@@ -1806,11 +1806,15 @@ impl<'a> Solver<'a> {
                             );
                         } else if !function.method
                             && self.corpus.same_root(file, owner)
-                            && aliases.iter().flatten().any(|module| {
-                                self.corpus.reexports(module, last)
-                                    && self.corpus.declares_function(file, module, last)
-                                        != Some(true)
-                            })
+                            && aliases
+                                .iter()
+                                .chain(&module_aliases)
+                                .flatten()
+                                .any(|module| {
+                                    self.corpus.reexports(module, last)
+                                        && self.corpus.declares_function(file, module, last)
+                                            != Some(true)
+                                })
                         {
                             // An alias of a module that imports `last` or
                             // `*` can bind `last` to the helper. A definite
