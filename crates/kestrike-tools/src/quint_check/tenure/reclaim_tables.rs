@@ -2,9 +2,9 @@
 
 use std::sync::LazyLock;
 
-use super::head::{CONFIRMED, NAMED, TENURE_CHECK, arm};
+use super::head::{CONFIRMED, FENCE, NAMED, TENURE_CHECK, arm};
 use super::reclaim::*;
-use super::runs::EMAX_FOUR;
+use super::runs::{EMAX_FIVE, EMAX_FOUR, HOSTS_FOUR};
 
 /// A run's name, its recipe, the end its last state must satisfy, and its model edits in order.
 pub type ReclaimRun = (
@@ -24,14 +24,14 @@ pub type ReclaimMutant = (
 #[rustfmt::skip]
 pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
     ("fourthAttachTakesOver", [
-        r_takeover("h2", 2).as_slice(), &r_end(1), &r_attach("h4", 4), &["nameStandby(\"h4\")"].map(String::from),
-        &r_takeover("h4", 3),
+        r_fenced_takeover("h2", 2).as_slice(), &r_attach("h4", 4), &["nameStandby(\"h4\")"].map(String::from),
+        &r_fenced_takeover("h4", 3),
     ].concat(), concat!(
         "witnessFourthAttach and HistoryBound and rec.owner == \"h4\" and holder == \"k4\" ",
         "and preempts.contains((\"h4\", \"h2\", true)) and not(retired.contains(\"v1\"))",
     ), FOUR.clone()),
     ("endedPredecessorFreshHostRecovers", [
-        ENDED_PREDECESSOR.as_slice(), &["nameStandby(\"h3\")"].map(String::from), &r_takeover("h3", 3),
+        ENDED_PREDECESSOR.as_slice(), &["nameStandby(\"h3\")"].map(String::from), &r_fenced_takeover("h3", 3),
     ].concat(), concat!(
         "fb.keys().contains(3) and holder == \"h3\" and preempts == Set((\"h3\", \"h1\", true)) ",
         "and rc.attaches.get(1).state == \"ended\" and not(retired.contains(\"v1\"))",
@@ -54,14 +54,14 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
         "and rc.spared == Set((\"h2\", false, false)) and rec.owner == \"h2\"",
     ), vec![(EMAX_FOUR.0.into(), EMAX_FOUR.1.into())]),
     ("designationRacesEnd", [
-        RACED.as_slice(), &["takeoverStart(\"h3\")", "nameStandby(\"h2\")"].map(String::from), &r_takeover("h2", 3),
+        RACED.as_slice(), &["takeoverStart(\"h3\")", "nameStandby(\"h2\")"].map(String::from), &r_fenced_takeover("h2", 3),
     ].concat(), concat!(
         "procs.get(2).phase == \"refused\" and not(deviceActs.contains(2)) and pending.forall(r => r.id != 2) ",
         "and fb.keys().contains(3) and rec.owner == \"h2\" and not(retired.contains(\"v1\"))",
     ), Vec::new()),
     ("designationRacesEndAfterCas", [
-        ["endRead(3)", "nameStandby(\"h3\")"].map(String::from).as_slice(), &r_cas("h3", 2),
-        &["endWrite(3)", "takeoverReport1(2)", "nameStandby(\"h2\")"].map(String::from), &r_takeover("h2", 3),
+        ["endRead(3)", "nameStandby(\"h3\")"].map(String::from).as_slice(), &r_fenced_cas("h3", 2),
+        &["endWrite(3)", "takeoverReport1(2)", "nameStandby(\"h2\")", FENCE[1]].map(String::from), &r_takeover("h2", 3),
     ].concat(), concat!(
         "procs.get(2).phase == \"refused\" and not(preempts.exists(x => x._1 == \"h3\")) ",
         "and fb.keys().contains(3) and rec.owner == \"h2\" and not(retired.contains(\"v1\"))",
@@ -124,11 +124,11 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
         "and rc.attaches.get(1).state == \"ended\" and not(retired.contains(\"v1\"))",
     ), Vec::new()),
     ("endedHolderReportHolds", [
-        DEPOSED_SERVING.as_slice(), &r_end(2), &["reportPoll"].map(String::from),
+        DEPOSED_SERVING.as_slice(), &["reportPoll"].map(String::from),
     ].concat(), concat!(
-        "ev.act == \"reportHold\" and holder == \"h2\" and rc.attaches.get(2).state == \"ended\" ",
+        "ev.act == \"reportHold\" and holder == \"h3\" and rc.attaches.get(3).state == \"ended\" ",
         "and procs.get(4).phase == \"withdrawn\" and not(retired.contains(\"v1\"))",
-    ), vec![(EMAX_FOUR.0.into(), EMAX_FOUR.1.into())]),
+    ), vec![(EMAX_FIVE.0.into(), EMAX_FIVE.1.into())]),
     ("foreignAttachPollRetires", FOREIGN_POLL.clone(), concat!(
         "ev.act == \"pollRetired\" and rc.retiredOn == Set(UNRECORDED) and retired.contains(\"v1\") ",
         "and procs.get(1).phase == \"withdrawn\" and kept == Set()",
@@ -194,12 +194,12 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
         "and rc.endedPolls == Set((\"h3\", 1, 2)) and not(retired.contains(\"v1\"))",
     ), Vec::new()),
     ("drainLossRefusesResume", [
-        DRAIN_LOSS.as_slice(), &["any { planResume(4), nameStandby(\"h3\") }"].map(String::from),
+        DRAIN_LOSS.as_slice(), &["any { planResume(4), recordAttach(\"h4\") }"].map(String::from),
     ].concat(), concat!(
-        "ev.act == \"nameStandby\" and procs.get(4).phase == \"withdrawn\" ",
-        "and observations.exists(o => o._1 == 4 and o._2 == \"trigger\") and holder == \"h2\" ",
+        "ev.act == \"recordAttach\" and procs.get(4).phase == \"withdrawn\" ",
+        "and observations.exists(o => o._1 == 4 and o._2 == \"trigger\") and holder == \"h3\" ",
         "and not(retired.contains(\"v1\"))",
-    ), vec![(EMAX_FOUR.0.into(), EMAX_FOUR.1.into())]),
+    ), vec![(EMAX_FIVE.0.into(), EMAX_FIVE.1.into()), (HOSTS_FOUR.0.into(), HOSTS_FOUR.1.into())]),
     ("drainingStatusDepositionWithdraws", [
         DRAIN_STATUS.as_slice(), &["any { planResume(1), reportPoll }"].map(String::from),
     ].concat(), concat!(
@@ -215,11 +215,11 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
         "and not(retired.contains(\"v1\"))",
     ), Vec::new()),
     ("endedOwnerNamesNoOwnKey", [
-        OWN_KEY_ENDED.as_slice(), &["any { endedPreempt(\"h1\"), nameStandby(\"h3\") }"].map(String::from),
+        OWN_KEY_ENDED.as_slice(), &["any { endedPreempt(\"h1\"), recordAttach(\"h4\") }"].map(String::from),
     ].concat(), concat!(
-        "ev.act == \"nameStandby\" and rc.due == \"\" and holder == \"h2\" and servingPastFb(\"h1\") ",
+        "ev.act == \"recordAttach\" and rc.due == \"\" and holder == \"h3\" and servingPastFb(\"h1\") ",
         "and rc.attaches.get(1).state == \"ended\"",
-    ), vec![(EMAX_FOUR.0.into(), EMAX_FOUR.1.into())]),
+    ), vec![(EMAX_FIVE.0.into(), EMAX_FIVE.1.into()), (HOSTS_FOUR.0.into(), HOSTS_FOUR.1.into())]),
     ("selfPreemptAfterOwnKeyRemovedRefuses", SELF_PREEMPT_UNREGISTERED.clone(), SELF_PREEMPT_END, Vec::new()),
     ("nonHolderSelfPreemptEndsOwnRegistration", [
         SELF_PREEMPT_NON_HOLDER.as_slice(), &["restartPreempt(2, false)", "restartReport2(2)"].map(String::from),
@@ -341,9 +341,9 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         ),
     ]),
     ("reclaim-report-retires-ended-holder", "EndedAttachNeverRetires", [
-        DEPOSED_SERVING.as_slice(), &r_end(2), &["reportPoll"].map(String::from),
+        DEPOSED_SERVING.as_slice(), &["reportPoll"].map(String::from),
     ].concat(), vec![
-        (EMAX_FOUR.0.into(), EMAX_FOUR.1.into()),
+        (EMAX_FIVE.0.into(), EMAX_FIVE.1.into()),
         (
             "val recordedHolder = holding and holder != ownKey and recordedKey(holder)\n".into(),
             concat!(
@@ -430,13 +430,13 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         "endedPreempt(\"h2\")",
     ].map(String::from).into(), vec![("val issuable = endedKey(k) and".into(), "val issuable = true and".into())]),
     ("reclaim-ended-preempt-holder-key", "NoPreemptOfForeignKey", [
-        DEPOSED_SERVING.as_slice(), &r_end(2), &["endedPreempt(\"h2\")"].map(String::from),
+        DEPOSED_SERVING.as_slice(), &["endedPreempt(\"h3\")"].map(String::from),
     ].concat(), vec![
-        (EMAX_FOUR.0.into(), EMAX_FOUR.1.into()),
+        (EMAX_FIVE.0.into(), EMAX_FIVE.1.into()),
         (ISSUABLE.into(), ISSUABLE.replace(" and not(holding and holder == k)", "")),
     ]),
     ("reclaim-ended-preempt-before-fb", "NoPreemptOfForeignKey", [
-        r_cas("h2", 2).as_slice(), &r_end(3), &["endedPreempt(\"h3\")"].map(String::from),
+        r_fenced_cas("h2", 2).as_slice(), &r_end(3), &["endedPreempt(\"h3\")"].map(String::from),
     ].concat(), vec![(ISSUABLE.into(), ISSUABLE.replace(" and servingPastFb(rec.owner)", ""))]),
     ("reclaim-key-reused-across-attaches", "EndedPreemptSparesLiveAttach", [
         &REATTACHED[..position("reclaim-key-reused-across-attaches", &REATTACHED, "takeoverPreempt(4)")],
@@ -456,9 +456,9 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         &["decideAny", "reply(2)", "takeoverCrash(2)", "restartRecords(\"h2\")", "restartReady(3)"].map(String::from),
     ].concat(), vec![("rec.e < EMAX, ownAttach, not(".into(), "rec.e < EMAX, not(".into())]),
     ("reclaim-ended-preempt-moves-holder", "EndedPreemptSparesLiveAttach", [
-        DEPOSED_SERVING.as_slice(), &r_end(2), &["endedPreempt(\"h2\")", "endedPreemptLands(true)"].map(String::from),
+        DEPOSED_SERVING.as_slice(), &["endedPreempt(\"h3\")", "endedPreemptLands(true)"].map(String::from),
     ].concat(), vec![
-        (EMAX_FOUR.0.into(), EMAX_FOUR.1.into()),
+        (EMAX_FIVE.0.into(), EMAX_FIVE.1.into()),
         (ISSUABLE.into(), ISSUABLE.replace(" and not(holding and holder == k)", "")),
         ("    val takes = effect and rc.regs.contains(rc.dueBy)\n".into(), "    val takes = effect\n".into()),
     ]),
@@ -468,10 +468,10 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         ("val passes = named".into(), "val passes = rec.g == q.g and rec.owner == q.host and rec.e == q.n + 1".into()),
     ]),
     ("reclaim-ended-attach-takes-over", "EndedGrantsNothing", [
-        RACED.as_slice(), &["takeoverStart(\"h3\")"].map(String::from),
+        &RACED[..2], &FENCE.map(String::from), &RACED[2..], &["takeoverStart(\"h3\")"].map(String::from),
     ].concat(), vec![(NAMED.into(), "val named = rec.standby == h and paired(attachKey(h))".into())]),
     ("reclaim-detach-before-drop", "EndOrder", [
-        REGISTERED_ENDED.as_slice(), &["detachRequest(2)"].map(String::from),
+        r_end(3).as_slice(), &["detachRequest(3)"].map(String::from),
     ].concat(), vec![("    val unpaired = not(a.pair)\n".into(), "    val unpaired = true\n".into())]),
     ("reclaim-detach-before-end", "EndOrder", [
         r_end(3).as_slice(), &["recordAttach(\"h4\")", "detachRequest(4)"].map(String::from),
@@ -502,9 +502,9 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         ),
     ]),
     ("reclaim-hold-report-records-absence", "EndOrder", [
-        DEPOSED_SERVING.as_slice(), &r_end(3), &["reportPoll"].map(String::from),
+        DEPOSED_SERVING.as_slice(), &["reportPoll"].map(String::from),
     ].concat(), vec![
-        (EMAX_FOUR.0.into(), EMAX_FOUR.1.into()), (RECORDED.into(), "val recorded = if (owning.size() > 0)".into()),
+        (EMAX_FIVE.0.into(), EMAX_FIVE.1.into()), (RECORDED.into(), "val recorded = if (owning.size() > 0)".into()),
     ]),
     ("reclaim-drop-not-serving", "EndOrder", [
         r_end(3).as_slice(), &["reportPoll", "planDrain(1)", "planRestart(1)", "dropPair(3)"].map(String::from),
@@ -540,6 +540,10 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         STALE_CAS.as_slice(), &["takeoverPreempt(2)", "restartReport2(2)"].map(String::from),
     ].concat(), vec![
         (TENURE_CHECK.into(), TENURE_CHECK.replace("liveKey(q.key)", "live(q.host)")),
+        ("rc' = if (liveKey(q.key)) withRegister(q.key) else rc,".into(),
+         "rc' = if (live(q.host)) withRegister(q.key) else rc,".into()),
+        ("fencing' = if (liveKey(q.key)) fencing.union(Set(p)) else fencing".into(),
+         "fencing' = if (live(q.host)) fencing.union(Set(p)) else fencing".into()),
         (CONFIRMED.into(), CONFIRMED.replace("liveKey(q.key)", "live(q.host)")),
     ]),
     ("reclaim-gone-ignores-open-poll", "EndedAttachNeverRetires", [
@@ -550,7 +554,7 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         ].map(String::from),
     ].concat(), vec![(" and not(rc.pollRead.contains(a.host))".into(), "".into())]),
     ("reclaim-gone-key-not-ended", "EndedAttachNeverRetires", [
-        RECLAIM_ROOTS_PAUSED.as_slice(), &r_end(2), &r_reclaim(2),
+        RECLAIM_ROOTS_PAUSED.as_slice(), &r_reclaim_deposed(2),
         &["takeoverReport1(2)", "reportPoll"].map(String::from),
     ].concat(), vec![
         (
@@ -645,7 +649,7 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
     ("reclaim-drain-resumes-after-withdraw", "DetectedLossWithdraws", [
         DRAIN_LOSS.as_slice(), &["planResume(4)", "command(4)"].map(String::from),
     ].concat(), vec![
-        (EMAX_FOUR.0.into(), EMAX_FOUR.1.into()),
+        (EMAX_FIVE.0.into(), EMAX_FIVE.1.into()),
         (
             "val resumable = q.phase == \"draining\"".into(),
             "val resumable = Set(\"draining\", \"withdrawn\").contains(q.phase)".into(),
@@ -679,7 +683,7 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
     ("reclaim-ended-preempt-own-key", "NoPreemptOfForeignKey", [
         OWN_KEY_ENDED.as_slice(), &["endedPreempt(\"h1\")"].map(String::from),
     ].concat(), vec![
-        (EMAX_FOUR.0.into(), EMAX_FOUR.1.into()),
+        (EMAX_FIVE.0.into(), EMAX_FIVE.1.into()),
         (ISSUABLE.into(), ISSUABLE.replace(" and k != attachKey(rec.owner)", "")),
     ]),
     ("reclaim-drop-ignores-tenure", "EndOrder", [
@@ -696,7 +700,7 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         ("absent: rc.absent.filter(x => rc.attaches.get(x._1).key != k)".into(), "absent: rc.absent".into()),
     ]),
     ("attach-before-binding-after-takeover", "RecordedAttachRetiresNothing", [
-        r_takeover("h2", 2).as_slice(), &RACING_POLL,
+        r_fenced_takeover("h2", 2).as_slice(), &RACING_POLL,
     ].concat(), vec![
         ("pollRead: listed.get(rec.active), poller".into(), "pollRead: reclaimAdmitted, poller".into()),
         ("    val listing = rc.pollRead\n".into(), "    val listing = listed.get(rec.active)\n".into()),
@@ -723,7 +727,7 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
     ("reclaim-ended-form-widened", "NoPreemptOfForeignKey", [
         OWN_KEY_ENDED.as_slice(), &["endedPreempt(\"h1\")"].map(String::from),
     ].concat(), vec![
-        (EMAX_FOUR.0.into(), EMAX_FOUR.1.into()),
+        (EMAX_FIVE.0.into(), EMAX_FIVE.1.into()),
         (ISSUABLE.into(), ISSUABLE.replace(" and k != attachKey(rec.owner)", "")),
         (
             "h == rec.owner and k != attachKey(h) and servingPastFb(h) and endedKey(k)".into(),
@@ -731,7 +735,7 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         ),
     ]),
     ("reclaim-admits-first-use-key", "NoPreemptOfForeignKey", [
-        "takeoverStart(\"h2\")", "decideAny",
+        "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny",
     ].map(String::from).into(), vec![
         (
             "    val ownKey = k == attachKey(h)\n".into(),

@@ -333,6 +333,16 @@ pub const RESTART_ONLY: [&str; 5] = [
 /// Each listed invariant takes a restart case under [`RESTART_STEP`] beside its free case.
 pub const RESTART_ALSO: [&str; 1] = ["NoEpochReuse"];
 
+pub const FENCE: [&str; 2] = ["fenceEnd", "fenceMark"];
+
+pub fn fenced_start(h: &str) -> Vec<String> {
+    vec![
+        FENCE[0].into(),
+        FENCE[1].into(),
+        format!("takeoverStart(\"{h}\")"),
+    ]
+}
+
 /// `step` names the action a case steps under; `settings` assigns its constants.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Schedule {
@@ -346,8 +356,10 @@ pub const RESTART_STEP: Schedule = Schedule {
 };
 pub const TAKEOVER_STEP: Schedule = Schedule {
     step: "takeoverStep",
-    settings: &[("BOUND", "12")],
+    settings: &[("BOUND", "14")],
 };
+/// The witness searched from the fenced fresh owner, and the turns its search runs past that prefix.
+pub const FENCED_REACH: (&str, usize) = ("witnessSupersededPreempt", 12);
 
 pub static RESTART_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
     let named = [
