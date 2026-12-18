@@ -213,14 +213,18 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "#[r#should_panic]\n#[test]\nfn t() {}\n",
             Unreadable,
         ),
+        // A row that plants a proof attribute parts it into two literals. The census of the Kani
+        // subject list reads each tracked source as text, a string literal included, and takes
+        // a file as a harness file by one line that spells the attribute whole; this file holds
+        // no harness and no such line.
         (
             "a tool's path with white space behind its separator",
-            "#[kani::proof]\n#[kani:: should_panic]\nfn t() {}\n",
+            concat!("#[kani", "::proof]\n#[kani:: should_panic]\nfn t() {}\n"),
             NoText,
         ),
         (
             "a tool's path",
-            "#[kani::proof]\n#[kani::should_panic]\nfn t() {}\n",
+            concat!("#[kani", "::proof]\n#[kani::should_panic]\nfn t() {}\n"),
             NoText,
         ),
         (
@@ -230,7 +234,7 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         ),
         (
             "a tool's path whose last name is a raw identifier",
-            "#[kani::proof]\n#[kani::r#should_panic]\nfn t() {}\n",
+            concat!("#[kani", "::proof]\n#[kani::r#should_panic]\nfn t() {}\n"),
             NoText,
         ),
         (
