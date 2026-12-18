@@ -395,7 +395,9 @@ pub(crate) const RULES: u32 = 1;
 /// and cluster run; `world` for the single-owner world's own checks;
 /// `cluster` for the cluster checker; `fleet` for a fleet profile's judgment
 /// of the fleet's report; `history` for a scripted history's
-/// own checks; and `oracle` for the oracle over recorded rows. A text the
+/// own checks; and `oracle` for the oracle over recorded rows and for the
+/// two rules of the takeover harness's report match, which [`ORACLE`]
+/// holds beside the oracle's. A text the
 /// single-owner world raises beside the oracle appears under `world` and
 /// `oracle`, and a text of [`HISTORY_SHARED`] under `history` and
 /// `oracle`. The `oracle` scope comes last. Each [`CLUSTER_SHARED`] text

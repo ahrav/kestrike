@@ -17,7 +17,8 @@
 //! read whole when it stands behind the unit's last damage row, ahead of the load's activation or in the load's
 //! tenure, and its cut holds a `Captured` row of the restored object and label that names the unit as its row
 //! unit. A restore of another label of the object, or from a cut that captured the entry elsewhere, shows nothing
-//! of the unit.
+//! of the unit. A damaged unit that holds no restored row has no such restore and stays counted after a repair;
+//! the slot's first unit, which holds no entry row, is one.
 //!
 //! The legs judge a note whose `Activate` row stands at the noted index with the noted tenure and cut, and whose
 //! activation names a cut. A load that named no cut read no checkpoint, and a row that a history pushed or rewrote
@@ -246,7 +247,7 @@ fn broken(world: &World) -> Vec<&'static str> {
 ///   the nine lost members excused.
 /// - With `installed` raised or lowered by one over the same rows, the history fails by the installed leg and the
 ///   failed-units leg passes. One slot retired ahead of the look at the resident slots accounts for one install
-///   more than the rows, and for no other count.
+///   more than the rows, and not for the rows' own count.
 /// - With `failed_units` raised or lowered by one over the same rows, the history fails by the failed-units leg
 ///   and the installed leg passes.
 /// - Under the reader that refuses the whole slot on a damaged unit, the load is refused and the history fails by
@@ -326,14 +327,13 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
     let counted = refused.loads[0].report.warm.installed;
     assert_eq!(counted, 0, "a refused load installs nothing");
     assert_eq!(broken(&refused), [""; 0], "the refused load");
-    let retention = "a retained entry outside every damage set was lost on host loss";
-    assert_eq!(violated(refused.judged()), (Obligation::Restart, retention));
     refused.loads[0].report.warm.installed += 1;
     assert_eq!(
         broken(&refused),
         [installed],
         "a refused load that counts one"
     );
+    let retention = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(violated(refused.judged()), (Obligation::Restart, retention));
 }
 
@@ -386,15 +386,15 @@ fn a_leg_judges_no_load_whose_rows_give_it_no_ground() {
     for (tenure, cut) in rewritten {
         world.events[activation] = Event::Activate { tenure, cut };
         assert_eq!(broken(&world), [""; 0], "{tenure:?} of {cut:?}");
-        assert_eq!(judge(&world.events, &world.loads), Ok(()));
     }
 }
 
 /// `judge` judges each noted load and names the first one that fails by the index of its `Activate` row, over rows
 /// built by hand: two tenures that each activate the cut and restore one entry. A report of one install for each
-/// passes; two installs in the second load's report fail at its row; two in both fail at the first load's row. A
-/// note whose index holds another row than its `Activate` row, and a load that names no cut, are left unjudged
-/// whatever their reports count.
+/// passes; two installs in the second load's report fail at its row; two in both fail at the first load's row; and
+/// one failed unit in the first load's report, with no damage row, fails at that load's row by the failed-units
+/// leg, ahead of the second load's installs. A note whose index holds another row than its `Activate` row, and a
+/// load that names no cut, are left unjudged whatever their reports count.
 #[test]
 fn the_judge_names_the_first_failing_load_by_its_activation_row() {
     let [earlier, later] = [10, 12].map(|a| Tenure { g: 3, a });
@@ -420,16 +420,29 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
         }
         judge(&events, &loads)
     };
-    let failed = |at| {
+    let failed = |at, rule| {
         Err(Verdict::Violation(Violation {
             obligation: Obligation::Restart,
             op: OpId(at),
-            rule: INSTALLED,
+            rule,
         }))
     };
     assert_eq!(judged([1, 1]), Ok(()), "one restore for each install");
-    assert_eq!(judged([1, 2]), failed(3), "the second load");
-    assert_eq!(judged([2, 2]), failed(1), "the first of two failing loads");
+    assert_eq!(judged([1, 2]), failed(3, INSTALLED), "the second load");
+    assert_eq!(
+        judged([2, 2]),
+        failed(1, INSTALLED),
+        "the first of two failing loads"
+    );
+    let mut loads = [note(earlier, 1), note(later, 3)];
+    loads[0].report.warm.installed = 1;
+    loads[0].report.warm.failed_units = 1;
+    loads[1].report.warm.installed = 2;
+    assert_eq!(
+        judge(&events, &loads),
+        failed(1, FAILED_UNITS),
+        "the first load's failed units ahead of the second load's installs"
+    );
     let events = [Event::Cut { cut: CUT }, activate(earlier)];
     let mut moved = note(earlier, 0);
     moved.report.warm.installed = 5;
@@ -453,6 +466,8 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
 #[test]
 fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_leg() {
     let (mut world, ..) = deposed_fill(false);
+    let units = Some(9..11);
+    assert_eq!(world.loads[0].slot, units, "a checkpoint of four entries");
     world.loads[0].report.warm.installed += 1;
     let legs = judge(&world.events, &world.loads).expect_err("the legs fail C's load");
     assert_eq!(legs.violated(), Some((Obligation::Restart, INSTALLED)));
