@@ -1330,10 +1330,10 @@ fn a_scratch_removes_on_drop_the_directory_it_made_whatever_its_field_names() {
 /// behind the return, stands behind the end of the scope that held the value. The case plants
 /// nothing inside the call, so it does not tell one removal inside the call from two. The entry
 /// takes the made path and not the first field: the case writes another directory's path into
-/// that field ahead of the call, and that directory stands behind it. A holder that has renamed
-/// its directory away hands its value to the other entry, `released`; the case's last lines hand
-/// such a value to `removed` all the same and read the error the drop ignores, of the kind
-/// `NotFound`.
+/// that field ahead of the call, and that directory stands behind it. A holder that renames its
+/// directory away gives the path up through the other entry, `released`, ahead of the rename.
+/// The case's last lines rename under a live value on purpose and hand such a value to `removed`
+/// all the same, to read the error the drop ignores, of the kind `NotFound`.
 #[test]
 fn a_scratch_handed_to_removed_returns_the_removal_s_error_and_gives_its_name_up() {
     let outer = Scratch::new("paths-removed");
@@ -1359,7 +1359,10 @@ fn a_scratch_handed_to_removed_returns_the_removal_s_error_and_gives_its_name_up
 }
 
 /// A case that takes its directory from its name by hand gives the value to `released`, which
-/// returns the path the directory was made at and removes nothing. The first value's directory is
+/// returns the path the directory was made at and removes nothing; the helper's rule puts that
+/// call ahead of the first act by hand. This case acts first, under a live value and on purpose,
+/// to show that `released` removes nothing at a name the directory has left. The first value's
+/// directory is
 /// renamed away and the second one's is removed under its live value; at each old name the case
 /// then makes another directory with a file in it. Behind the end of the scope that held the
 /// values, each of those directories stands with its file, and so does the renamed tree. The
