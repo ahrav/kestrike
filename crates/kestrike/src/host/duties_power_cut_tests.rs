@@ -1003,6 +1003,7 @@ struct Row {
     marks: Vec<String>,
 }
 
+#[derive(Debug)]
 struct Swept {
     lines: Vec<String>,
     rows: Vec<Row>,
@@ -1294,7 +1295,13 @@ struct CutOpen {
     writes: usize,
 }
 
-fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> Option<CutOpen> {
+enum OpenCut {
+    Cut(CutOpen),
+    Live,
+    Short(String),
+}
+
+fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> OpenCut {
     use crate::host::serve::loop_tests::ROUND_START;
     let (store, media) = (copied_store(&base.0), copied_media(&base.1));
     let taken = Rc::new(RefCell::new(None::<CutOpen>));
@@ -1330,10 +1337,18 @@ fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> Option<CutOpen>
         })));
     });
     let registry = crate::host::recover_tests::own_holds();
-    let _ = crate::sim::unwind::caught(|| {
-        staged_reading_on((store, media), registry, TRUSTED, |staged| drop(staged));
+    let ended = crate::sim::unwind::caught(|| {
+        staged_reading_on((store, media), registry, TRUSTED, |staged| match staged {
+            Ok(_) => None,
+            Err((exit, outcome)) => Some(format!("ended {exit:?} with {outcome:?}")),
+        })
     });
-    taken.take()
+    match (taken.take(), ended) {
+        (Some(cut), _) => OpenCut::Cut(cut),
+        (None, Ok(None)) => OpenCut::Live,
+        (None, Ok(Some(short))) => OpenCut::Short(short),
+        (None, Err(panic)) => OpenCut::Short(format!("panicked at {panic}")),
+    }
 }
 
 fn writes_to_live(base: &(Shared, Media)) -> Result<usize, String> {
@@ -1374,7 +1389,12 @@ fn quiet(base: &(Shared, Media), swept: &Swept) -> Result<(), String> {
     }
 }
 
-fn sweep_open(name: &str, base: &(Shared, Media), expected: &Held, draws: u64) -> Swept {
+fn sweep_open(
+    name: &str,
+    base: &(Shared, Media),
+    expected: &Held,
+    draws: u64,
+) -> Result<Swept, String> {
     let mut lines = Vec::new();
     let mut rows = Vec::new();
     let (mut cuts, mut marked) = (0, 0);
@@ -1382,9 +1402,17 @@ fn sweep_open(name: &str, base: &(Shared, Media), expected: &Held, draws: u64) -
         let mut seen = Vec::new();
         let mut ended = false;
         for seed in 0..draws {
-            let Some(left) = restart_cut(base, round, seed) else {
-                ended = true;
-                break;
+            let left = match restart_cut(base, round, seed) {
+                OpenCut::Cut(left) => left,
+                OpenCut::Live => {
+                    ended = true;
+                    break;
+                }
+                OpenCut::Short(end) => {
+                    return Err(format!(
+                        "{name} round {round} seed {seed}: the bring-up {end} ahead of the cut"
+                    ));
+                }
             };
             if seen.contains(&left.landed) {
                 continue;
@@ -1464,12 +1492,16 @@ fn sweep_open(name: &str, base: &(Shared, Media), expected: &Held, draws: u64) -
             break;
         }
     }
-    Swept {
+    Ok(Swept {
         lines,
         rows,
         cuts,
         marked,
-    }
+    })
+}
+
+fn swept_open(name: &str, base: &(Shared, Media), expected: &Held) -> Swept {
+    sweep_open(name, base, expected, 4).unwrap_or_else(|failure| panic!("{failure}"))
 }
 
 fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
@@ -1986,7 +2018,7 @@ fn a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_tha
     use crate::host::serve::tests::{inline, warm_volume_with};
     inline(|| {
         let base = warm_volume_certified(0);
-        let warm = sweep_open("warm", &base, &warm_objects(), 4);
+        let warm = swept_open("warm", &base, &warm_objects());
         unmarked("warm restart", &warm);
         assert_eq!(quiet(&base, &warm), Ok(()), "{:#?}", warm.lines);
         let (store, media, _) = warm_volume_with(true);
@@ -1994,7 +2026,7 @@ fn a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_tha
         assert!(fallen(&store, &media).starts_with("Dropped"));
         let base = (store, media);
         assert_eq!(writes_to_live(&base), Ok(2), "the two roots");
-        let cold = sweep_open("cold", &base, &Held::new(), 4);
+        let cold = swept_open("cold", &base, &Held::new());
         unmarked("cold open", &cold);
         for root in ["root:0", "root:1"] {
             assert!(cold.reached(root, root) > 0, "{root} landed");
@@ -2004,10 +2036,22 @@ fn a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_tha
 }
 
 #[test]
+fn control_a_bring_up_that_ends_short_of_live_ahead_of_a_cut_fails_the_open_sweep() {
+    use crate::host::serve::tests::{inline, warm_volume_with};
+    inline(|| {
+        let (store, media, _) = warm_volume_with(true);
+        let failure = sweep_open("damaged", &(store, media), &Held::new(), 4)
+            .expect_err("a bring-up that ends short of Live reaches no later cut");
+        assert!(failure.contains("the bring-up ended Held"), "{failure}");
+        assert!(failure.contains("ahead of the cut"), "{failure}");
+    });
+}
+
+#[test]
 fn control_a_write_behind_the_last_round_s_sample_fails_the_quiet_restart() {
     crate::host::serve::tests::inline(|| {
         let base = warm_volume_certified(0);
-        let warm = sweep_open("warm", &base, &warm_objects(), 4);
+        let warm = swept_open("warm", &base, &warm_objects());
         assert_eq!(quiet(&base, &warm), Ok(()));
         let failure = planted(Planted::Write, || quiet(&base, &warm))
             .expect_err("the planted write fails the quiet restart's judgment");
@@ -2233,7 +2277,7 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
         let (store, media, _) = warm_volume_with(true);
         assert!(matches!(restart(&store, &media), Opened::Short { .. }));
         assert!(fallen(&store, &media).starts_with("Dropped"));
-        let probe = || sweep_open("cold", &(store, media), &Held::new(), 4);
+        let probe = || swept_open("cold", &(store, media), &Held::new());
         let cold = planted(Planted::Probe(0), probe);
         let failure = failure_of("cold open", &cold);
         assert!(failure.contains("SERVED: the restart serves"), "{failure}");
