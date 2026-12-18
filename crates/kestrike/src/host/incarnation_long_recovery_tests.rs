@@ -69,6 +69,14 @@ impl Slowed {
         let mut statuses = self.run.read.statuses_us.iter();
         statuses.find(|(_, at)| *at == phase).map(|(at, _)| *at)
     }
+
+    /// The agents' clock at the `Starting` status and at each `Recovering` status ahead of the first `Serving`
+    /// status.
+    fn rising(&self) -> Vec<u64> {
+        let statuses = self.run.read.statuses_us.iter();
+        let ahead = statuses.take_while(|(_, phase)| *phase != Phase::Serving);
+        ahead.map(|(at, _)| *at).collect()
+    }
 }
 
 fn slowed(slow: Slow) -> Slowed {
@@ -167,61 +175,92 @@ fn a_recovery_inside_the_restart_grace_reads_healthy_and_is_not_nominated() {
 }
 
 #[test]
-fn a_recovery_past_the_restart_grace_reads_unhealthy_from_the_grace_to_its_first_serving_status() {
-    for each in [12_010, 13_200, 24_000] {
-        let name = format!("{each} readings a command");
-        let slow = Slow::alone(each);
-        let slowed = slowed(slow);
-        let serving = served_behind_five_holds(&name, slow, &slowed);
-        let read = &slowed.run.read;
-        assert_eq!(read.first_unhealthy_us, Some(SILENT_US), "{name}");
-        assert_eq!(nominated_behind(&name, &slowed.run), SILENT_US, "{name}");
-        let unhealthy = (serving - SILENT_US) / H;
-        assert_eq!(read.unhealthy_turns, unhealthy, "{name}");
-        let sent = u64::try_from(read.nominations_us.len()).unwrap();
-        assert_eq!(sent, unhealthy - 4, "{name}");
-        assert_eq!(slowed.run.starts[0].exit, Exit::Stopped, "{name}");
-        assert_eq!(names(&slowed.end), (own_host(), Some(c_host())), "{name}");
-    }
-}
-
-#[test]
-fn the_standby_takes_the_volume_inside_a_recovery_past_the_restart_grace() {
-    for each in [12_010, 24_000] {
+fn a_recovery_whose_commands_end_inside_the_restart_grace_reads_healthy_past_it() {
+    for each in [12_010, 13_200, 36_000, 59_000] {
         let name = format!("{each} readings a command");
         let slow = Slow {
             takes: true,
             ..Slow::alone(each)
         };
         let slowed = slowed(slow);
+        served_behind_five_holds(&name, slow, &slowed);
+        let told = slowed.rising();
+        assert_eq!(told.len(), 6, "{name}: {told:?}");
+        for (ended, at) in (1_u64..).zip(&told[1..]) {
+            let held_us = ended * u64::from(each) * H;
+            assert!((held_us..held_us + 20 * H).contains(at), "{name}: {at}");
+        }
         let read = &slowed.run.read;
-        assert_eq!(nominated_behind(&name, &slowed.run), SILENT_US, "{name}");
-        let Some(Took::Served {
-            periods,
-            exit,
-            served,
-        }) = &slowed.took
-        else {
-            panic!("{name}: the takeover ended {:?}", slowed.took);
-        };
-        assert_eq!((*periods, exit), (1, &Exit::Stopped), "{name}");
-        assert_eq!(*served, retained_set(), "{name}");
-        assert_eq!(slowed.took_us, Some(SILENT_US + 5 * H), "{name}");
-        let [before, after] = slowed.run.attempts;
-        assert_eq!(after, before + 2, "{name}");
-        assert_eq!(names(&slowed.end), (c_host(), None), "{name}");
-        assert_eq!(read.unhealthy_turns, 5, "{name}");
-        let serving = served_behind_five_holds(&name, slow, &slowed);
-        assert!(slowed.took_us.is_some_and(|took| took < serving), "{name}");
         assert_eq!(
-            read.phases,
-            [Phase::Starting, Phase::Serving, Phase::Withdrawn],
+            (read.unhealthy_turns, read.nominated_us),
+            (0, None),
             "{name}"
         );
-        assert_eq!(slowed.first(Phase::Withdrawn), Some(serving + H), "{name}");
-        assert_eq!(slowed.run.starts.len(), 1, "{name}");
-        assert_eq!(slowed.run.starts[0].exit, Exit::Deposed, "{name}");
+        assert_eq!(slowed.run.kinds, [], "{name}");
+        assert_eq!(slowed.took, None, "{name}");
+        assert_eq!(slowed.run.starts[0].exit, Exit::Stopped, "{name}");
+        assert_eq!(names(&slowed.end), (own_host(), Some(c_host())), "{name}");
     }
+}
+
+#[test]
+fn a_recovery_with_no_ended_command_for_a_restart_grace_reads_unhealthy_until_the_next_one_ends() {
+    let slow = Slow::alone(61_000);
+    let slowed = slowed(slow);
+    let serving = served_behind_five_holds("61 s a command", slow, &slowed);
+    let mut told = slowed.rising();
+    assert_eq!(told.len(), 6, "{told:?}");
+    told.push(serving);
+    let silent =
+        |pair: &[u64]| ((pair[1] - pair[0]).saturating_sub(RESTART_GRACE_US) / H).saturating_sub(1);
+    let unhealthy: u64 = told.windows(2).map(silent).sum();
+    let read = &slowed.run.read;
+    assert_eq!(read.first_unhealthy_us, Some(SILENT_US));
+    assert_eq!(nominated_behind("61 s a command", &slowed.run), SILENT_US);
+    assert_eq!((read.unhealthy_turns, unhealthy), (5_003, 5_003));
+    let sent = u64::try_from(read.nominations_us.len()).unwrap();
+    assert_eq!(sent, unhealthy - 5 * 4);
+    assert_eq!(slowed.run.starts[0].exit, Exit::Stopped);
+    assert_eq!(names(&slowed.end), (own_host(), Some(c_host())));
+}
+
+#[test]
+fn the_standby_takes_the_volume_inside_a_recovery_with_no_ended_command_for_a_restart_grace() {
+    let name = "61 s a command";
+    let slow = Slow {
+        takes: true,
+        ..Slow::alone(61_000)
+    };
+    let slowed = slowed(slow);
+    let read = &slowed.run.read;
+    assert_eq!(nominated_behind(name, &slowed.run), SILENT_US);
+    let Some(Took::Served {
+        periods,
+        exit,
+        served,
+    }) = &slowed.took
+    else {
+        panic!("the takeover ended {:?}", slowed.took);
+    };
+    assert_eq!((*periods, exit), (1, &Exit::Stopped));
+    assert_eq!(*served, retained_set());
+    assert_eq!(slowed.took_us, Some(SILENT_US + 5 * H));
+    let [before, after] = slowed.run.attempts;
+    assert_eq!(after, before + 2);
+    assert_eq!(names(&slowed.end), (c_host(), None));
+    assert_eq!(read.unhealthy_turns, 5);
+    let serving = served_behind_five_holds(name, slow, &slowed);
+    assert!(slowed.took_us.is_some_and(|took| took < serving));
+    let phases = [
+        Phase::Starting,
+        Phase::Recovering,
+        Phase::Serving,
+        Phase::Withdrawn,
+    ];
+    assert_eq!(read.phases, phases);
+    assert_eq!(slowed.first(Phase::Withdrawn), Some(serving + H));
+    assert_eq!(slowed.run.starts.len(), 1);
+    assert_eq!(slowed.run.starts[0].exit, Exit::Deposed);
 }
 
 #[test]

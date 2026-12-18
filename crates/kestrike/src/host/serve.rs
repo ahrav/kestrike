@@ -29,6 +29,10 @@
 //!   status cell before returning.
 //!   A hand-over that failed on every try comes back
 //!   in [`Unbrought::unpublished`]. Every other end of a bring-up publishes nothing.
+//! - RISING-PROGRESS: while the bootstrap initializes, [`bring_up`] publishes a `Recovering` status with the
+//!   volume's count of ended metadata commands when that count exceeds the last published count and
+//!   the turn clock shows at least [`STATUS_US`] since the last `Recovering` status (initially, since the
+//!   bring-up's first initializing turn).
 //! - DECIDE-BEFORE-HAND-OVER: before it builds a held load's final status, [`bring_up`] takes the cold fallback's
 //!   verdict ([`fallback::verdict`](super::fallback::verdict)) from the owner in its custody and returns it in
 //!   [`Unbrought::verdict`]. [`fall_back`](super::fallback::fall_back) moves a retained final status to
@@ -59,6 +63,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause;
+use super::duties::STATUS_US;
 use super::exit::{Exit, Rerun};
 use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
@@ -204,6 +209,8 @@ pub struct Handover<'w> {
     /// Before hand-over, on its own thread, [`bring_up`] offers the entire record to `sink` in a single `write` call,
     /// so a short write emits only a prefix of the record. The caller supplies a nonblocking sink.
     pub sink: &'w mut dyn std::io::Write,
+    /// The exit label of the volume's last end, as the incarnation's `Starting` status carried it.
+    pub ended: Option<crate::failover::report::Ended>,
 }
 
 /// The private field of `Keeper` confines calls of [`Owner::warm_read`] to this module.
@@ -322,6 +329,17 @@ where
     )?;
     // The last reading of the turn clock, which dates the recovery part of a final status.
     let mut at = 0;
+    let rising = Status {
+        ended: held.ended,
+        ..Status::idle(
+            held.shard,
+            held.holder.volume,
+            held.run,
+            crate::failover::report::Phase::Recovering,
+        )
+    };
+    let cell = held.status;
+    let (mut told_at, mut told_io) = (None::<u64>, 0_u64);
     let ended = contain(|| {
         loop {
             let now = || {
@@ -329,7 +347,17 @@ where
                 at
             };
             match turn_up(gate, &mut owner, records.as_deref_mut(), now) {
-                Rising::Initializing => {}
+                Rising::Initializing => {
+                    // A refused publication preserves `told_at` and `told_io`, so the next initializing turn can
+                    // retry the same `io` count.
+                    let since = *told_at.get_or_insert(at);
+                    let done = owner.volume_report();
+                    let io = done.metadata_done + done.metadata_failed;
+                    let due = at.saturating_sub(since) >= STATUS_US;
+                    if io > told_io && due && cell.publish(Status { io, ..rising }) {
+                        (told_at, told_io) = (Some(at), io);
+                    }
+                }
                 Rising::Live => break None,
                 Rising::Short(exit) => break Some(exit),
             }

@@ -125,6 +125,7 @@ fn incarnation_on(
         recovery: attempts,
         tries: 8,
         sink,
+        ended: None,
     };
     let taking = taken.then(|| link.status.hold());
     let brought = inline(|| {

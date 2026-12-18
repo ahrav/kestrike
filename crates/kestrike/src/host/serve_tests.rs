@@ -231,6 +231,7 @@ pub(crate) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
         recovery: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         tries: 1,
         sink: Box::leak(Box::new(std::io::sink())),
+        ended: None,
     }
 }
 
@@ -2169,6 +2170,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         recovery: attempts,
         tries: 8,
         sink: &mut line,
+        ended: None,
     };
     let taking = taken.then(|| link.status.hold());
     let brought = inline(|| {

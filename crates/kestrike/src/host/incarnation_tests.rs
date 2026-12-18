@@ -1795,6 +1795,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
             recovery: status,
             tries: 1,
             sink: &mut std::io::sink(),
+            ended: None,
         };
         let unbrought = ended_short(owner, exit, handover, at);
         let handing = (&link.status, NonZeroU32::MIN);

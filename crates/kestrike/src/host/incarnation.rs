@@ -1112,6 +1112,7 @@ where
             recovery: *recovery,
             tries,
             sink,
+            ended: announce.ended,
         };
         // A stop request during the bring-up withdraws the attachment's storage once, which is how [`bring_up`]
         // is stopped; every other phase reads the bare clock. The flag is read behind the caller's clock, so a
