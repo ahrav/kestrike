@@ -378,7 +378,9 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   its own mount table, by its own rules.
 - **Expected invariant:** no line behind the two headings: 0 processes hold the namespace open. The script
   exits 0.
-- **Timeout:** none; the read ends by itself, in seconds on a host with many processes.
+- **Timeout:** none for the script: the read ends by itself, in seconds on a host with many processes. Each
+  read the Deviation asks for a line by name has `{bind_wait}`: one that does not return within it is a
+  read that cannot be made.
 - **Deviation:** a line: a holder stands, a file of a looked-for name is held, or a scan could not read. Do not
   bind. A holder's line starts with its mark and names the process by its path (`/proc/PID/task/TID/...`, or
   `/proc/PID/map_files/...` for a mapping by device number). A mark counts at the start of a line of the
@@ -473,7 +475,10 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 - **Retry or reconcile:** repeat until a read prints no line behind its two headings and exits 0. Each read
   stands for its own moment only.
 - **Rollback or roll-forward:** none; the step changes nothing.
-- **Evidence:** each read's output, exit status and time.
+- **Evidence:** each read's output, exit status and time. For a line by name, also each read the Deviation
+  asks for it, the `readlink`, the `ls -d`, the read of the mapping and the read of the path: the command
+  as run, its output, its exit status and the line it was made for, kept in `{evidence_store}` ahead of a
+  stop or an escalation.
 
 ```sh
 sh scripts/bind-holders.sh "$ctrl"
