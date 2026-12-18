@@ -21,7 +21,11 @@
 //! its own is outside it: a grandchild still running ten seconds behind its SIGTERM loses its
 //! supervisor and can outlive the copy. So is a process in another group of the child's own
 //! session: the run does not stop it, so it can outlive the session's leader and write in
-//! the copy while the copy is removed.
+//! the copy while the copy is removed. A member of the child's own group that this process
+//! lacks the permission to signal, one that runs under another user's id among them, is not
+//! stopped by the group's signal, as the supervisor states of its own stop: it can outlive
+//! the leader, and a copy removed behind a leader that was seen to stop proves nothing of
+//! such a member, which can still write where the copy stood.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
