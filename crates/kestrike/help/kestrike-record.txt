@@ -18,8 +18,9 @@ under the operator file's store-read profile, Region and table, gives the
 item's ver, val and wid from one reply, as in the commands below. Run their
 first line alone and paste the key, as shard#7, on one line at the prompt
 it waits on: the key enters as data, and the command's key check reads it
-as written. A key of the store holds no newline, so a text that spans lines
-is no key to paste.
+as written. A key that the store client writes holds no newline, so a listed
+key that spans lines, like any key the command refuses, is no record the
+reconciler reads: record it as listed and escalate it.
 
   IFS= read -r pk
   (
@@ -68,15 +69,16 @@ table. The example checks the item's ver, val and wid as the store client
 reads them, and a wid that does not decode to 16 bytes reads
 `item unreadable`. Behind the `ver:` line the example prints the command's
 fields only where the conversion and the command both exit 0, and its exit
-status is then the command's, or the conversion's where the conversion
-fails; where either ends with another status, or a signal ends it, the
-example prints the item's val in a `val:` line for the record of the value
-it refused, and no field. The value converts twice: once into /dev/null,
-which shows that the whole of it converts, and once into the command under
-pipefail, so a conversion that fails there ends the example with a status
-other than 0. The example calls `command aws`, so an alias or a function
-named aws runs no part of the read, and sets LC_ALL=C with nocasematch off,
-so its checks of the reply match ASCII characters alone and in their case.
+status is then the command's where the command fails, and the conversion's
+where the conversion alone fails; where either ends with another status, or
+a signal ends it, the example prints the item's val in a `val:` line for the
+record of the value it refused, and no field. The value converts twice: once
+into /dev/null, which shows that the whole of it converts, and once into the
+command under pipefail, so a conversion that fails there ends the example
+with a status other than 0. The example calls `command aws`, so an alias or
+a function named aws runs no part of the read, and sets LC_ALL=C with
+nocasematch off, so its checks of the reply match ASCII characters alone and
+in their case.
 
 It prints `key:` and the key, then `format:` and the format version the
 value carries behind its 4-byte magic, then each field under its name:
