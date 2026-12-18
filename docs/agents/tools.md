@@ -605,8 +605,10 @@ every row of `tests/quint_tenure_replay_recorded.json`, the two tenure rows of
 or the frozen script gave the rows. The judge's `again` names the paths its base lacks under
 `again.added`, and its `command` lays the overlay as steps: `quint/tenure_fixtures.py` is the
 frozen writer with the recipes of the 23 traces, whose lines
-`tests/tenure_fixtures_program_recorded.json` holds, and the registry is the commit's without
-`capture-replay`, the case the frozen runner never listed.
+`tests/tenure_fixtures_program_recorded.json` holds, `quint/tenure_check.py` is the frozen check
+program whose case generator yields the tenure cases the tool lists at the head, field for field,
+whose lines `tests/tenure_check_program_recorded.json` holds, and the registry is the commit's
+without `capture-replay`, the case the frozen runner never listed.
 
 `judge_quint_replay_recorded.json` and `quint_replay_report/watermark_run_recorded.json` hold the
 programs that recorded their rows, and neither program prints `over`. Each of the two headers
