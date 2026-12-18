@@ -2316,3 +2316,84 @@ fn a_mount_id_that_cannot_be_read_refuses_the_store_ahead_of_the_sync() {
     drop(lock);
     remove(&state);
 }
+
+/// A store directory with a record appears at the store's name behind a hold that found no entry there:
+/// `held_dir` refuses the name and the record keeps its bytes.
+#[test]
+fn a_store_that_takes_its_name_behind_a_hold_that_found_none_is_refused_and_keeps_its_record() {
+    let state = state("hold-appears");
+    let lock = lock(&state);
+    let held = Hold::take(&lock);
+    let store = state.join(STORE_DIR);
+    DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::write(store.join("shard-1"), b"a shard record").unwrap();
+    let refused = held_dir(&lock, held).map(drop);
+    let kept = fs::read(store.join("shard-1")).unwrap();
+    let expected = format!(
+        "soak store: an entry took {} behind this run's first open of that name",
+        lock.state_dir().join(STORE_DIR).display()
+    );
+    drop(lock);
+    remove(&state);
+    assert_eq!(refused, Err(expected));
+    assert_eq!(kept, b"a shard record", "the record keeps its bytes");
+}
+
+/// Behind the create of the store directory and ahead of its open, a directory that holds a record takes the
+/// store's name: `held_dir` refuses the directory it opened, which is no directory it made.
+#[test]
+fn a_directory_with_a_record_that_takes_the_created_store_s_name_ahead_of_its_open_is_refused() {
+    let state = state("hold-made");
+    let lock = lock(&state);
+    let store = state.join(STORE_DIR);
+    let named = store.clone();
+    let refused = behind_step(
+        Admission::Made,
+        move || {
+            drop(set_aside(&named, 0o700));
+            fs::write(named.join("shard-1"), b"a shard record").unwrap();
+        },
+        || store_dir(&lock).map(drop),
+    );
+    let kept = fs::read(store.join("shard-1")).unwrap();
+    let made = fs::read_dir(aside(&store)).unwrap().count();
+    let expected = format!(
+        "soak store: {} holds an entry at the open behind its create",
+        lock.state_dir().join(STORE_DIR).display()
+    );
+    fs::remove_dir(aside(&store)).unwrap();
+    drop(lock);
+    remove(&state);
+    assert_eq!(refused, Err(expected));
+    assert_eq!(kept, b"a shard record", "the record keeps its bytes");
+    assert_eq!(made, 0, "the directory the call made holds no entry");
+}
+
+/// `held_dir` returns the directory the hold opened where another directory stands under the store's name, and
+/// the client's records go to the held directory.
+#[test]
+fn the_store_client_writes_the_held_directory_where_a_stand_in_took_its_name_behind_the_hold() {
+    let state = state("hold-stand-in");
+    let mut lock = lock(&state);
+    let first = volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get());
+    let store = state.join(STORE_DIR);
+    let held = Hold::take(&lock);
+    let aside = set_aside(&store, 0o700);
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let second = held_dir(&lock, held)
+        .and_then(|(dir, owner)| open_in(dir, owner, &volume, Reach::Shared))
+        .map(|opened| opened.session.epoch().get());
+    let stand_in = fs::read_dir(&store).unwrap().count();
+    fs::remove_dir(&store).unwrap();
+    fs::rename(&aside, &store).unwrap();
+    let attempts = shard_record(&state).attempts;
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        (first, second),
+        (Ok(2), Ok(4)),
+        "the second run's session follows the held store's record"
+    );
+    assert_eq!(stand_in, 0, "the stand-in receives no record");
+    assert_eq!(attempts, 2, "the held store's record holds both bumps");
+}

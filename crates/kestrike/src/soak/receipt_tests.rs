@@ -3254,3 +3254,184 @@ fn a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_o
         },
     );
 }
+
+/// A state directory whose store holds the record `shard-1`, and a directory beside it that holds `receipt`, a
+/// hard link to that record. Returns the state directory, the store and the directory of the link.
+fn linked_record(name: &str) -> [std::path::PathBuf; 3] {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state(name);
+    let store = state.join(STORE_DIR);
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::write(store.join("shard-1"), b"a shard record").unwrap();
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    fs::hard_link(store.join("shard-1"), outside.join("receipt")).unwrap();
+    [state, store, outside]
+}
+
+fn held_otherwise() -> String {
+    format!(
+        "receipt: the {STORE_DIR} name resolves otherwise at the alias scan than at this run's first open of it"
+    )
+}
+
+/// Puts the store back under its name from `aside`, removes a directory that stands in for it, and returns the
+/// bytes of its record.
+fn record_of_the_store_put_back(store: &Path, aside: &Path) -> Vec<u8> {
+    if fs::symlink_metadata(aside).is_ok() {
+        let _stand_in = fs::remove_dir(store);
+        fs::rename(aside, store).unwrap();
+    }
+    fs::read(store.join("shard-1")).unwrap()
+}
+
+/// `BEHIND_OPEN` moves the store off its name behind the run's first open of it and puts an empty directory
+/// there, which stays. The alias scan and the last store check both read the stand-in.
+#[test]
+fn an_outside_link_to_a_record_is_refused_where_a_stand_in_takes_the_store_s_name_behind_the_first_open_and_stays()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let [state, store, outside] = linked_record("receipt-held-stand-in");
+    let aside = state.with_extension("store-aside");
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (at, moved) = (store.clone(), aside.clone());
+    BEHIND_OPEN.set(Some(Box::new(move || {
+        fs::rename(&at, &moved).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&at).unwrap();
+    })));
+    let refused = open_receipt(&outside.join("receipt"), &lock).err();
+    let swapped = BEHIND_OPEN.take().is_none();
+    drop(lock);
+    let record = record_of_the_store_put_back(&store, &aside);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert!(
+        swapped,
+        "premise: the stand-in took the store's name behind the first open"
+    );
+    assert_eq!(
+        refused,
+        Some(held_otherwise()),
+        "the scan listed another directory than the held one"
+    );
+    assert_eq!(record, b"a shard record", "the record keeps its bytes");
+}
+
+/// `BEHIND_OPEN` moves the store off its name, `BEHIND_STORE_LOOKUP` puts it back once the alias scan's lookup
+/// found no entry, and `BEHIND_ALIAS` moves it off again, so the scan's lookup and the last store check both read
+/// no store while the name was re-pointed between them.
+#[test]
+fn an_outside_link_to_a_record_is_refused_where_the_store_s_name_is_re_pointed_between_the_scan_s_lookup_and_the_last_check()
+ {
+    let [state, store, outside] = linked_record("receipt-held-re-pointed");
+    let aside = state.with_extension("store-aside");
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (at, moved) = (store.clone(), aside.clone());
+    BEHIND_OPEN.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let (at, moved) = (store.clone(), aside.clone());
+    BEHIND_STORE_LOOKUP.set(Some(Box::new(move || fs::rename(&moved, &at).unwrap())));
+    let (at, moved) = (store.clone(), aside.clone());
+    BEHIND_ALIAS.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let refused = open_receipt(&outside.join("receipt"), &lock).err();
+    let ran = [
+        BEHIND_OPEN.take().is_none(),
+        BEHIND_STORE_LOOKUP.take().is_none(),
+        BEHIND_ALIAS.take().is_none(),
+    ];
+    drop(lock);
+    let record = record_of_the_store_put_back(&store, &aside);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        ran, [true; 3],
+        "premise: the store left its name, came back behind the scan's lookup and left again ahead of the last check"
+    );
+    assert_eq!(
+        refused,
+        Some(held_otherwise()),
+        "the scan read no store where the run holds one"
+    );
+    assert_eq!(record, b"a shard record", "the record keeps its bytes");
+}
+
+/// `BEHIND_OPEN` puts an empty directory at the store's name, and `BEHIND_STILL_STORE` puts the store back behind
+/// the last lookup of its name, where the store client would open it.
+#[test]
+fn an_outside_link_to_a_record_is_refused_where_the_store_comes_back_behind_the_last_lookup_of_its_name()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let [state, store, outside] = linked_record("receipt-held-restored");
+    let aside = state.with_extension("store-aside");
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (at, moved) = (store.clone(), aside.clone());
+    BEHIND_OPEN.set(Some(Box::new(move || {
+        fs::rename(&at, &moved).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&at).unwrap();
+    })));
+    let (at, moved) = (store.clone(), aside.clone());
+    BEHIND_STILL_STORE.set(Some(Box::new(move || {
+        fs::remove_dir(&at).unwrap();
+        fs::rename(&moved, &at).unwrap();
+    })));
+    let refused = open_receipt(&outside.join("receipt"), &lock).err();
+    let ran = [
+        BEHIND_OPEN.take().is_none(),
+        BEHIND_STILL_STORE.take().is_none(),
+    ];
+    drop(lock);
+    let record = record_of_the_store_put_back(&store, &aside);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        ran, [true; 2],
+        "premise: a stand-in stood at the store's name through the last lookup, and the store came back behind it"
+    );
+    assert_eq!(
+        refused,
+        Some(held_otherwise()),
+        "the scan listed another directory than the held one"
+    );
+    assert_eq!(record, b"a shard record", "the record keeps its bytes");
+}
+
+/// `BEHIND_PARENT` moves the store off its name behind the run's first open of it. The receipt's path runs through
+/// a descriptor of the store and names no entry, so the open reaches its create with the store's name absent.
+#[test]
+fn a_receipt_at_an_absent_name_in_the_held_store_is_refused_where_the_store_left_its_name() {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-held-parent");
+    let store = state.join(STORE_DIR);
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = HeldDirectory::open(&store).unwrap();
+    let receipt = held.anchored().join("fresh");
+    let aside = state.with_extension("store-aside");
+    let (at, moved) = (store.clone(), aside.clone());
+    BEHIND_PARENT.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
+    let refused = open_receipt(&receipt, &lock).err();
+    let ran = BEHIND_PARENT.take().is_none();
+    if ran {
+        fs::rename(&aside, &store).unwrap();
+    }
+    let made = lookup(&store.join("fresh"));
+    drop(held);
+    drop(lock);
+    let _stray = fs::remove_file(store.join("fresh"));
+    remove(&state);
+    assert!(
+        ran,
+        "premise: the store left its name behind the first open"
+    );
+    assert_eq!(
+        refused,
+        Some(format!(
+            "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/fresh record"
+        )),
+        "the receipt's parent is the held store"
+    );
+    assert_eq!(
+        made,
+        Some(std::io::ErrorKind::NotFound),
+        "the held store receives no file"
+    );
+}

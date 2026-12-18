@@ -44,10 +44,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use kestrike::bind::OwnerLock;
 use kestrike::soak::{
-    BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, complain, device_acceptance,
-    exit_status, limits_as_errors, names_mappings, open_receipt, soak_bound,
+    BoundConfig, Locked, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, complain,
+    device_acceptance, exit_status, limits_as_errors, names_mappings, soak_bound,
 };
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
@@ -111,7 +110,7 @@ fn soak() -> ExitCode {
         allow_no_iommu: allow_no_iommu(),
         ..SMOKE_BOUND
     };
-    let file = |state: &OwnerLock| open_receipt(Path::new(&receipt_path), state);
+    let file = |state: &Locked<'_>| state.open_receipt(Path::new(&receipt_path));
     match soak_bound(mappings.as_ref(), SoakConfig { seed, ..SMOKE }, bound, file) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some((failure, reach))) => {

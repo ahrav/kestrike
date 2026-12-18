@@ -16,12 +16,12 @@
 //! refuses. Every record and the watermark must be a file of this user with mode 0600. A volume whose roots hold a session at or
 //! above the store's next one refuses its bootstrap `StaleSession`.
 //!
-//! HELD-DIRECTORY: [`store_dir`] opens the store directory once, checks the opened directory and returns it as a
+//! HELD-DIRECTORY: [`Hold::take`] retains the store directory descriptor when the open succeeds, as a
 //! [`HeldDir`]. The store client and its watermark log name every record, staging file and the watermark through
 //! that descriptor, so each open, create, rename and directory sync reaches the directory the check admitted. After
 //! the directory is renamed, or another directory takes its name, the client keeps reading and writing the directory
-//! it opened and opens no entry of the directory under the name. The hold covers the client and its log alone: the
-//! receipt's alias check lists the store by its name.
+//! it opened. After a rename or replacement, the retained descriptor still refers to the directory
+//! [`Hold::take`] opened.
 //!
 //! The owner lock's exclusion and the sessions' uniqueness hold for a store directory that stays under its name in
 //! the locked state directory from the first open through the last use of a client. A later run finds the store by
@@ -29,7 +29,7 @@
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{DirBuilder, File, Metadata, OpenOptions};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::AsRawFd;
@@ -101,6 +101,67 @@ impl HeldDir {
         let plain = !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
         assert!(plain, "{name:?} is not one path component");
         PathBuf::from(format!("/proc/thread-self/fd/{}", self.0.as_raw_fd())).join(name)
+    }
+}
+
+/// What one open of [`STORE_DIR`] through the locked state directory found: the directory, held; `None` where the
+/// name held no entry; or the open's error.
+pub(super) struct Hold(io::Result<Option<HeldDir>>);
+
+impl Hold {
+    pub(super) fn take(lock: &OwnerLock) -> Self {
+        let named = lock.directory().anchored().join(STORE_DIR);
+        Self(match HeldDir::open(&named) {
+            Ok(dir) => Ok(Some(dir)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        })
+    }
+
+    /// The metadata of the held directory, read through its descriptor, or `None` where the hold found no entry.
+    ///
+    /// # Errors
+    ///
+    /// `metadata` reconstructs a stored open error from its OS code when available and from its `ErrorKind`
+    /// otherwise. A descriptor metadata read propagates its own error.
+    pub(super) fn metadata(&self) -> io::Result<Option<Metadata>> {
+        match &self.0 {
+            Ok(Some(dir)) => dir.0.metadata().map(Some),
+            Ok(None) => Ok(None),
+            Err(error) => Err(match error.raw_os_error() {
+                Some(code) => io::Error::from_raw_os_error(code),
+                None => error.kind().into(),
+            }),
+        }
+    }
+}
+
+/// `Locked` pairs a soak run's owner lock with the [`Hold`] taken under that lock.
+pub struct Locked<'l> {
+    lock: &'l OwnerLock,
+    store: Hold,
+}
+
+impl<'l> Locked<'l> {
+    pub(super) fn under(lock: &'l OwnerLock) -> Self {
+        let store = Hold::take(lock);
+        Self { lock, store }
+    }
+
+    pub(super) fn store(&self) -> &Hold {
+        &self.store
+    }
+
+    pub(super) fn into_store(self) -> Hold {
+        self.store
+    }
+}
+
+impl std::ops::Deref for Locked<'_> {
+    type Target = OwnerLock;
+
+    fn deref(&self) -> &OwnerLock {
+        self.lock
     }
 }
 
@@ -356,7 +417,7 @@ const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzer
 /// the open admits a directory alone, not a symbolic link, and the opened descriptor must be owned by this
 /// process's user with no group or other permission bits. The state directory is synced, so the directory's entry
 /// is durable before any record write.
-fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
+fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     let failed = |error: io::Error| format!("soak store: {error}");
     let rule = "soak store: the state directory must be a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
     let owner = lock
@@ -378,23 +439,42 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     #[cfg(test)]
     behind(Admission::State);
     let named = lock.directory().anchored().join(STORE_DIR);
-    match DirBuilder::new().mode(0o700).create(&named) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(failed(error)),
-    }
     let shared = || {
         format!(
             "soak store: {} is not a private directory of this user",
             lock.state_dir().join(STORE_DIR).display()
         )
     };
-    let dir = match HeldDir::open(&named) {
-        Ok(dir) => dir,
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
-            return Err(shared());
+    let unopened = |error: io::Error| match error.raw_os_error() {
+        Some(libc::ELOOP | libc::ENOTDIR) => shared(),
+        _ => failed(error),
+    };
+    let dir = match held.0 {
+        Ok(Some(dir)) => dir,
+        Ok(None) => {
+            match DirBuilder::new().mode(0o700).create(&named) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(format!(
+                        "soak store: an entry took {} behind this run's first open of that name",
+                        lock.state_dir().join(STORE_DIR).display()
+                    ));
+                }
+                Err(error) => return Err(failed(error)),
+            }
+            #[cfg(test)]
+            behind(Admission::Made);
+            let dir = HeldDir::open(&named).map_err(unopened)?;
+            let listed = format!("/proc/thread-self/fd/{}", dir.0.as_raw_fd());
+            if std::fs::read_dir(listed).map_err(failed)?.next().is_some() {
+                return Err(format!(
+                    "soak store: {} holds an entry at the open behind its create",
+                    lock.state_dir().join(STORE_DIR).display()
+                ));
+            }
+            dir
         }
-        Err(error) => return Err(failed(error)),
+        Err(error) => return Err(unopened(error)),
     };
     #[cfg(test)]
     behind(Admission::Store);
@@ -427,7 +507,12 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     Ok((dir, owner))
 }
 
-/// A step of [`store_dir`] behind which a test changes what the directories' names lead to: the owner lock's rule
+#[cfg(test)]
+fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
+    held_dir(lock, Hold::take(lock))
+}
+
+/// A step of [`held_dir`] behind which a test changes what the directories' names lead to: the owner lock's rule
 /// by name, the state directory's open with its check, and the store directory's open ahead of its check.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,6 +521,8 @@ pub(super) enum Admission {
     /// The state directory is open, and the check of its identity, owner and mode comes next.
     Open,
     State,
+    /// `Made` marks the point after `held_dir` creates the store directory and before it opens the directory.
+    Made,
     Store,
 }
 
@@ -519,12 +606,22 @@ pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
     }
 }
 
-/// `open` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
+/// `open_held` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
 /// recorded identity's serial rule, the driver's checks before its connect, run before the store directory is
 /// created and before any store file is opened. A first run creates the shard record
 /// with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
+pub(super) fn open_held(
+    lock: &mut OwnerLock,
+    held: Hold,
+    nvme: &NvmeBinding,
+) -> Result<Opened, String> {
+    opened(lock, held, nvme).map_err(Unopened::text)
+}
+
+#[cfg(test)]
 pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, String> {
-    opened(lock, nvme).map_err(Unopened::text)
+    let held = Hold::take(lock);
+    open_held(lock, held, nvme)
 }
 
 fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
@@ -623,9 +720,9 @@ impl Unopened {
     }
 }
 
-fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
+fn opened(lock: &mut OwnerLock, held: Hold, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
     let volume = attachable(nvme).map_err(Unopened::other)?;
-    let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
+    let (dir, owner) = held_dir(lock, held).map_err(Unopened::other)?;
     open_typed(dir, owner, &volume, reach(nvme))
 }
 
@@ -875,7 +972,8 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
     let reach = reach(&nvme);
     if reach == Reach::Shared {
         let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
-        let session = match opened(lock, &nvme) {
+        let held = Hold::take(lock);
+        let session = match opened(lock, held, &nvme) {
             Ok(opened) => opened.session,
             Err(Unopened::Records(text)) => {
                 use std::io::Write as _;

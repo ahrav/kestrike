@@ -1616,3 +1616,41 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     assert!(ended.unwrap_err().starts_with("mappings: "));
     assert_eq!(store_files(&setup.state), before);
 }
+
+/// The receipt's callback runs behind the run's first open of the store directory. A directory that takes the
+/// store's name during the callback receives no record, and the run bumps the record of the store it opened.
+#[test]
+fn a_stand_in_that_takes_the_store_s_name_during_the_receipt_s_callback_receives_no_record() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let state = setup.state.clone();
+    receipted(&host, &mut setup.lock, |_| Ok(())).unwrap();
+    let first = store_files(&state);
+    let store = state.join(STORE_DIR);
+    let aside = state.join("store-aside");
+    let swapped = receipted(&host, &mut setup.lock, |_| {
+        fs::rename(&store, &aside).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        Ok(())
+    })
+    .map(drop);
+    let stand_in = store_files(&state);
+    fs::remove_dir_all(&store).unwrap();
+    fs::rename(&aside, &store).unwrap();
+    let second = store_files(&state);
+    assert_eq!(swapped, Ok(()), "the run opens the store it held");
+    assert_eq!(
+        stand_in,
+        Some(Vec::new()),
+        "the stand-in receives no record"
+    );
+    assert!(
+        first.is_some() && second != first,
+        "the run bumped the record of the store it held"
+    );
+}

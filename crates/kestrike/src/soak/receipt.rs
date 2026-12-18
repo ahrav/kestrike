@@ -39,29 +39,40 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
-use super::store::STORE_DIR;
+use super::store::{Hold, Locked, STORE_DIR};
 use crate::bind::record_step::sync_directory;
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OwnerLock,
     REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
 };
 
-/// `open_receipt` resolves every state-record lookup through the directory `state` holds. After those lookups and
-/// before it creates or truncates the receipt, it verifies that the state directory's path still names the held
-/// directory. Its first open of an existing entry follows FIRST-OPEN-NONBLOCKING.
-///
-/// # Errors
-///
-/// Returns an error if the receipt names a block device, cannot be opened or created, or aliases a state record, if
-/// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, if the state directory's path names
-/// a different directory, if the final lookup of [`STORE_DIR`] differs from the alias scan in directory identity or
-/// presence, and if the receipt's opened parent is the store directory the alias scan listed, the one [`STORE_DIR`]
-/// names at that check, or the locked directory with the receipt at a reserved name.
-/// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
-/// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
-/// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
-/// state-directory read errors and appends cleanup failures to the original error.
-pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
+impl Locked<'_> {
+    /// `open_receipt` resolves every state-record lookup through the directory the owner lock holds. After those lookups and
+    /// before it creates or truncates the receipt, it verifies that the state directory's path still names the held
+    /// directory. Its first open of an existing entry follows FIRST-OPEN-NONBLOCKING.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the receipt names a block device, cannot be opened or created, or aliases a state record, if
+    /// clearing `O_NONBLOCK`, inspecting metadata or truncating the file fails, if the state directory's path names
+    /// a different directory, if the final lookup of [`STORE_DIR`] differs from the alias scan in directory identity or
+    /// presence, and if the receipt's opened parent is the store directory the alias scan listed, the one [`STORE_DIR`]
+    /// names at that check, or the locked directory with the receipt at a reserved name.
+    /// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
+    /// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
+    /// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
+    /// state-directory read errors and appends cleanup failures to the original error.
+    pub fn open_receipt(&self, path: &Path) -> Result<File, String> {
+        opened(path, self, self.store())
+    }
+}
+
+#[cfg(test)]
+fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
+    Locked::under(state).open_receipt(path)
+}
+
+fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
         return Err(block.to_owned());
@@ -75,7 +86,7 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
     let (file, created) = match entry.open(libc::O_WRONLY | libc::O_NONBLOCK) {
         Ok(file) => (blocking(file)?, false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if let Some(record) = entry.record(state, None)? {
+            if let Some(record) = entry.record(state, store, None)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
             still_named(state)?;
@@ -120,11 +131,12 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
             if let Some(pause) = BEHIND_STILL_STORE.take() {
                 pause();
             }
-            if let Some(record) = entry.record(state, scanned.as_ref())? {
+            still_held(store, scanned.as_ref())?;
+            if let Some(record) = entry.record(state, store, scanned.as_ref())? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
             if own.is_file()
-                && let Some(record) = resolved(path, &own, state, scanned.as_ref())?
+                && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
             {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
@@ -177,9 +189,10 @@ impl<'p> Entry<'p> {
     fn record(
         &self,
         state: &OwnerLock,
+        store: &Hold,
         scanned: Option<&HeldDirectory>,
     ) -> Result<Option<String>, String> {
-        placed(&self.directory, self.name, state, scanned)
+        placed(&self.directory, self.name, state, store, scanned)
     }
 
     fn open(&self, flags: libc::c_int) -> io::Result<File> {
@@ -346,10 +359,12 @@ fn still_target(path: &Path, own: &Metadata) -> Result<(), String> {
 /// any name in the soak store's directory. It matches `directory` by device and inode against the locked directory,
 /// against `scanned`, the store directory the alias scan listed, and against the store directory that [`STORE_DIR`]
 /// names at this call.
+/// `placed` matches `directory` against the directory `store` holds.
 fn placed(
     directory: &HeldDirectory,
     name: &OsStr,
     state: &OwnerLock,
+    store: &Hold,
     scanned: Option<&HeldDirectory>,
 ) -> Result<Option<String>, String> {
     let own = directory
@@ -360,12 +375,14 @@ fn placed(
     if state.is(&own).map_err(state_lookup)? && reserved(name.as_bytes()) {
         return Ok(Some(shown.into_owned()));
     }
+    let held = held(store)?.is_some_and(|held| (held.dev(), held.ino()) == (own.dev(), own.ino()));
     let listed = match scanned {
         Some(scanned) => scanned.is(&own).map_err(store_lookup)?,
         None => false,
     };
-    let within = listed
-        || match store(state).map_err(store_lookup)? {
+    let within = held
+        || listed
+        || match self::store(state).map_err(store_lookup)? {
             Some(store) => store.is(&own).map_err(store_lookup)?,
             None => false,
         };
@@ -379,6 +396,7 @@ fn resolved(
     path: &Path,
     own: &Metadata,
     state: &OwnerLock,
+    store: &Hold,
     scanned: Option<&HeldDirectory>,
 ) -> Result<Option<String>, String> {
     if own.nlink() == 0 {
@@ -391,7 +409,7 @@ fn resolved(
     if (named.dev(), named.ino()) != (own.dev(), own.ino()) {
         return Err(MOVED.to_owned());
     }
-    placed(&directory, name, state, scanned)
+    placed(&directory, name, state, store, scanned)
 }
 
 /// # Errors
@@ -535,9 +553,8 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
     Ok(Some(store))
 }
 
-/// `still_store` requires [`STORE_DIR`] in the locked directory to name the store directory that `alias` listed, or
-/// to be absent if `alias` returned `None`. A stand-in directory present at that name through the scan and this
-/// lookup passes, and the store client resolves the name again when it opens the store.
+/// `still_store` requires [`STORE_DIR`] in the locked directory to name the store directory that `alias` listed.
+/// When `alias` returns `None`, `still_store` requires the store directory entry to be absent.
 fn still_store(state: &OwnerLock, scanned: Option<&HeldDirectory>) -> Result<(), String> {
     let standing = store(state.directory()).map_err(store_lookup)?;
     let listed = match (scanned, standing) {
@@ -551,6 +568,26 @@ fn still_store(state: &OwnerLock, scanned: Option<&HeldDirectory>) -> Result<(),
     if !listed {
         return Err(format!(
             "receipt: the {STORE_DIR} name resolves otherwise than at the alias scan"
+        ));
+    }
+    Ok(())
+}
+
+fn held(store: &Hold) -> Result<Option<Metadata>, String> {
+    store.metadata().map_err(|error| store_lookup(bare(error)))
+}
+
+/// `still_held` requires the store directory that `alias` listed to be the directory `store` holds, by device and
+/// inode. When `store` holds no directory, `still_held` requires `alias` to have returned `None`.
+fn still_held(store: &Hold, scanned: Option<&HeldDirectory>) -> Result<(), String> {
+    let listed = match (scanned, held(store)?) {
+        (Some(scanned), Some(held)) => scanned.is(&held).map_err(store_lookup)?,
+        (None, None) => true,
+        _ => false,
+    };
+    if !listed {
+        return Err(format!(
+            "receipt: the {STORE_DIR} name resolves otherwise at the alias scan than at this run's first open of it"
         ));
     }
     Ok(())
