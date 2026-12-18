@@ -742,7 +742,7 @@ pub(super) enum Writer {
     Ended,
     /// `fio-run` exited otherwise than 0. That is the tool's own end, and its text names ends at which fio or a job of it can live behind its exit, which this case cannot tell from a refusal that started no fio.
     Exited,
-    /// A late-start refusal yields [`Writer::Ended`]. `Left` is every other error of the runner at `fio-run`, one ahead of the spawn among them: this case cannot tell such an error from one behind a start, and where `fio-run` started, fio can live on behind the runner's end. The doc states no capture and no kill, since an error ahead of the spawn had neither.
+    /// A late-start refusal yields [`Writer::Ended`]. `Left` is every other error of the runner at `fio-run`, one ahead of the spawn among them: this case cannot tell such an error from one behind a start, and where `fio-run` started, fio can live on behind the runner's end.
     Left,
 }
 
