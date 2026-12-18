@@ -88,7 +88,9 @@ pub(super) const ENTRY: &str = "--test-program-runner";
 /// file `appended` returns is an open of the file that the look holds, made through the look's entry
 /// in the calling thread's descriptor table and held to the look's device and inode, as
 /// [`appended_within`] states: the directory of those entries is held to a process file system and
-/// the entry is looked at ahead of the open for data.
+/// the entry is looked at ahead of the open for data. `appended` closes the directory of `file` once
+/// the look stands, ahead of that open: the look holds the file, and the open for appending then
+/// needs no descriptor more than the look, the directory of the entries and one further open.
 ///
 /// A spelling of `file` that ends in a separator, or in a separator and a dot, names a directory,
 /// and `appended` refuses it ahead of every open: the directory and the name it looks under are
@@ -123,6 +125,8 @@ pub(super) fn appended(file: &Path) -> io::Result<File> {
         ));
     }
     let checked = open_at(Some(&directory), &named(leaf)?, libc::O_PATH)?;
+    // The directory has been judged and has given the look, which holds the file from here on.
+    drop(directory);
     let found = checked.metadata()?;
     if let Some(why) = leaf_refusal(found.is_file(), found.uid(), found.nlink(), user) {
         return Err(io::Error::other(why));

@@ -4918,6 +4918,59 @@ fn an_entry_that_cannot_end_its_file_s_open_last_line_starts_no_program() {
     assert_eq!(length, FILE_LIMIT);
 }
 
+/// Sets the soft limit of open descriptors of the process that calls it to seven and keeps its hard
+/// limit: the process then holds the descriptors 0 to 6 and no further one.
+fn limit_descriptors() -> io::Result<()> {
+    let mut limit = libc::rlimit64 {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit64` writes one `rlimit64` through the pointer, which names `limit`.
+    if unsafe { libc::getrlimit64(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    limit.rlim_cur = 7;
+    // SAFETY: `setrlimit64` reads one initialized `rlimit64` through the pointer.
+    if unsafe { libc::setrlimit64(libc::RLIMIT_NOFILE, &raw const limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The entry's open for appending holds the directory of its file no longer than the look at the
+/// file needs it. The entry is started here with its three streams and a limit of seven open
+/// descriptors, over an empty file: beside the copy of its standard error and the look at the file
+/// it then has two descriptors left, which the directory of its descriptors' entries and one
+/// further open take. The program starts, by its own status and the file it makes, and the stream's
+/// file holds no byte. An entry that keeps its file's directory open through that open needs an
+/// eighth descriptor and ends 1 there, with no program started.
+#[test]
+fn the_entry_s_open_for_appending_starts_its_program_with_four_descriptors_left() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    fs::write(&file, "").expect("the stream's file is made");
+    let started = case.dir.join("started");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["suite-with-selection", "--test-program-runner"])
+        .arg(&file)
+        .arg("touch")
+        .arg(&started);
+    // SAFETY: `limit_descriptors` makes async-signal-safe system calls alone and touches no memory
+    // the parent shares.
+    unsafe { command.pre_exec(limit_descriptors) };
+    let (status, printed, errors) = ran(command, "the entry did not end");
+    assert_eq!(
+        (status.code(), printed.as_str(), errors.as_str()),
+        (Some(0), "", ""),
+        "{status:?}"
+    );
+    assert!(started.exists(), "the program did not start");
+    let held = fs::read(&file).expect("the stream's file is read");
+    assert_eq!(held, b"");
+}
+
 /// The tool makes each work file once, under a name that holds no entry, and an entry at such a name is
 /// a fault: the tool neither follows nor cuts it. Here the build step's first call leaves, beside its
 /// file, a link of a later work file's name to a file of the case's: the standard-error file of the
