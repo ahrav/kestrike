@@ -345,6 +345,8 @@ mod wc_loaded_tests;
 #[cfg(test)]
 mod wc_manifest_link_tests;
 #[cfg(test)]
+mod wc_manifest_scope_tests;
+#[cfg(test)]
 mod wc_module_digest_tests;
 #[cfg(test)]
 mod wc_module_srcversion_tests;
@@ -391,4 +393,4 @@ pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, stag
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};
-pub use wc::{KernelFault, ManifestStep, ModuleLine, WcError, WcManifest, WcModule};
+pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};

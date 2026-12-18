@@ -72,6 +72,12 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "identity: unverifiable what=processes",
         "identity: unverifiable what=canary",
     ];
+    let rules = [
+        "A bind records `patch` in the mappings file as `wc.patch`, the dataplane's startup report carries it on its `wc` line, and the deployment that approves the modules names it; the host checks read `kernel`, `config_sha256` and the `module=` lines, and a manifest that differs in `patch` alone gets the same answer from each of them.",
+        "A loaded module other than those three, `vfio_iommu_type1` for one, needs no line. At a bind each listed module's file must hash to its line's digest and declare its line's `srcversion`: once the kernel, interface and loaded checks pass, a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read or does not.",
+        "Where standard output loses the `bound` line, the state directory's mappings file holds the mappings that line prints: the bind writes it before its first driver write and keeps it once the bind completes.",
+        "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and can leave a partial `mappings.tmp` in the state directory, which the next bind removes ahead of its own write; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
+    ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
         for (ahead, behind) in [
@@ -99,6 +105,10 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
             let stdout = String::from_utf8_lossy(&output.stdout);
             for fragment in forms.iter().chain(&synopsis) {
                 assert!(stdout.contains(fragment), "{args:?}: {fragment}");
+            }
+            let prose = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+            for rule in rules {
+                assert!(prose.contains(rule), "{args:?}: {rule}");
             }
             assert!(!stdout.contains("Identity(Unverifiable"), "{args:?}");
             assert_eq!(
@@ -277,19 +287,20 @@ fn a_refused_help_write_exits_one() {
 }
 
 /// Sets the child's `SIGXFSZ` to its default action, unblocked, under a soft
-/// file size limit of 0 bytes, so a write to a regular file raises it.
-fn capped(command: &mut Command) -> &mut Command {
+/// file size limit of `bytes`, so a regular-file write starting at the limit
+/// raises `SIGXFSZ`.
+fn capped_at(command: &mut Command, bytes: u64) -> &mut Command {
     use std::os::unix::process::CommandExt;
     // SAFETY: The pre-exec closure uses stack-local storage for the resource
     // limit and signal set and returns `std::io::Error::last_os_error()` on
     // setup failure.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             let mut limit = std::mem::zeroed::<libc::rlimit>();
             let mut set = std::mem::zeroed::<libc::sigset_t>();
             let set_up = libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0
                 && {
-                    limit.rlim_cur = 0;
+                    limit.rlim_cur = bytes;
                     libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0
                 }
                 && libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
@@ -302,6 +313,10 @@ fn capped(command: &mut Command) -> &mut Command {
             }
         })
     }
+}
+
+fn capped(command: &mut Command) -> &mut Command {
+    capped_at(command, 0)
 }
 
 /// A failed diagnostic write preserves the exit status for the original
@@ -390,6 +405,54 @@ fn a_refused_line_keeps_the_exit_status() {
             assert!(!state.exists(), "{stderr}");
         }
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A `choose one action` refusal exits 2 even when standard error rejects
+/// the cause and remedy lines.
+#[test]
+fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
+    let dir = scratch("refused-slip");
+    let state = dir.join("state");
+    let args: [&OsStr; 5] = [
+        "--state-dir".as_ref(),
+        state.as_os_str(),
+        "--release".as_ref(),
+        "--peer".as_ref(),
+        "10.0.0.1".as_ref(),
+    ];
+    let taken = bind(&args);
+    let stderr = String::from_utf8_lossy(&taken.stderr);
+    assert_eq!(taken.status.code(), Some(2), "{stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "premise: a first line, a cause and a remedy: {stderr}"
+    );
+    assert!(lines[1].starts_with("kestrike-bind: cause: "), "{stderr}");
+    let first = format!("{}\n", lines[0]);
+    let bound = u64::try_from(first.len()).unwrap();
+    for (bytes, kept) in [(0, ""), (bound, first.as_str())] {
+        let name = format!("slip-{bytes}");
+        let file = fs::File::create(dir.join(&name)).unwrap();
+        let status = capped_at(command(&args).current_dir(&dir).stderr(file), bytes)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(2), "limit {bytes}: {status:?}");
+        assert_eq!(
+            fs::read_to_string(dir.join(&name)).unwrap(),
+            kept,
+            "limit {bytes}"
+        );
+    }
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let status = command(&args).stderr(full).status().unwrap();
+    assert_eq!(status.code(), Some(2), "/dev/full: {status:?}");
+    assert!(!state.exists());
     let _ = fs::remove_dir_all(&dir);
 }
 

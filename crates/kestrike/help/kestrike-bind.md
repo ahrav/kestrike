@@ -49,9 +49,9 @@ refusal's code with what it read.
 a bind needs both `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode`
 at `Y` and `--allow-no-iommu`, and refuses with `Posture` without either;
 on a host with a guest IOMMU it refuses with `Posture` where that parameter
-is `Y`, with the option or without it. The option states that the
-deployment approved no-IOMMU operation for this host, an approval the tool
-reads nowhere, and sets no parameter.
+is `Y`, with the option or without it. The option states the deployment's
+approval of no-IOMMU operation for this host; the bind reads the parameter
+and leaves its value as the host set it.
 
 An owner binds its volume and its ENI; a client binds its ENI alone. Each
 `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
@@ -75,9 +75,14 @@ module=<name>:<file>:<sha256>:<srcversion>
 `kernel` is the running kernel's release as `uname -r` prints it,
 `config_sha256` the SHA-256 of `/boot/config-<release>` in lowercase
 hexadecimal, and `patch` the patch revision; each of the three stands on one
-line, with a value that is not empty and holds no `=`. One `module=` line
-stands for each approved module: its name as `/sys/module` lists it, of
-ASCII letters, digits and `_`; its uncompressed file by an absolute path;
+line, with a value that is not empty and holds no `=`. A bind records
+`patch` in the mappings file as `wc.patch`, the dataplane's startup report
+carries it on its `wc` line, and the deployment that approves the modules
+names it; the host checks read `kernel`, `config_sha256` and the `module=`
+lines, and a manifest that differs in `patch` alone gets the same answer
+from each of them. One `module=` line stands for each approved module:
+its name as `/sys/module` lists it, of ASCII letters, digits and `_`;
+its uncompressed file by an absolute path;
 that file's SHA-256 in lowercase hexadecimal; and the `srcversion` the file
 declares. `:` separates the four fields, so no field holds one. A module
 line's value holds no `=`, and no module stands on two lines. A `;` in a
@@ -94,7 +99,13 @@ them: a bind refuses with `Wc(Loaded("<name>"))` where one of the two is
 loaded, or its load state cannot be read, and the manifest holds no line
 for it. Each module the manifest lists must be loaded and report the
 `srcversion` of its line, and a bind refuses with `Wc(Loaded("<name>"))`
-the first that does not.
+the first that does not. A loaded module other than those three,
+`vfio_iommu_type1` for one, needs no line. At a bind each listed
+module's file must hash to its line's digest and declare its line's
+`srcversion`: once the kernel,
+interface and loaded checks pass, a bind refuses with
+`Wc(Module("<name>"))` the first listed module, in the manifest's order,
+whose file cannot be read or does not.
 
 Run as root in the host's PID namespace. The state directory and every
 directory above it, the manifest and each approved module file must be
@@ -484,6 +495,15 @@ a failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits
 0 whether or not standard output takes its `bound` or `released` line.
+Where standard output loses the `bound` line, the state directory's
+mappings file holds the mappings that line prints: the bind writes it
+before its first driver write and keeps it once the bind completes. A
+bind run under a file size limit below its mappings record's size, with
+`SIGXFSZ` at its default action and unblocked on the thread that runs
+the bind, ends by that signal at its `mappings` step, before any driver
+write, and can leave a partial `mappings.tmp` in the state directory,
+which the next bind removes ahead of its own write; with the signal
+blocked or ignored, the write fails and the bind exits 1 at that step.
 
 A refusal's first line on standard error names its code, as
 `kestrike-bind: Wc(Kernel)` does. Behind the first line of a refusal that
@@ -492,7 +512,9 @@ the command or a file it names caused, the tool prints two lines more:
 conditions the code stands for where the refusal carries no fact that tells
 them apart, and `kestrike-bind: remedy:` with the act that answers it,
 naming the option, file or module to correct. These refusals carry the two
-lines: `choose one action`; a state directory, or an entry on the way to it,
+lines: `choose one action`, whose two lines stand behind its usage line
+and, as that line does, ahead of the privilege check; a state directory, or
+an entry on the way to it,
 that another user owns or can write, whose owner reads as the overflow user
 of an unmapped owner, that stands on a remote file system type or cannot be
 opened, whose path does not resolve, or that is no directory; a manifest
@@ -507,8 +529,9 @@ no directory (`Mappings(Format("state directory"))`); the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
 `Eni(NotFound)`, `Eni(Primary)` and `Eni(NextHop(..))`. Every other
-refusal prints its first line alone. The exit status is the same with the
-two lines or without them. A remedy names no removal of a record and no
+refusal prints its first line alone. The exit status is the code's with
+the two lines or without them, and, as for the first line, whether or not
+standard error takes each of them. A remedy names no removal of a record and no
 change of an entry another user could have written: it names another
 `--state-dir`, or a file the approving deployment installs again.
 
