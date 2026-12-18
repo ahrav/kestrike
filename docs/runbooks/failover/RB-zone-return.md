@@ -561,16 +561,20 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   step clears it only where its
   original reason is accounted for, as step 1 of RB-zone-hold states, and the two persons of this step agree
   to clear it; a hold whose setting run cannot be found has no reason accounted for. Where this step does not
-  clear the hold, it writes nothing, and the return is complete with the hold left as this step
-  read it and recorded as inherited.
+  clear the hold, it writes nothing. Where the hold reads true under the lock, the return is complete with
+  the hold left set and recorded as inherited. Where it reads false, another run cleared it: record that the
+  flag was already clear and that this step made no change. The return is complete, and the record claims no
+  hold over the reads made before the lock.
 - **Expected invariant:** the loop resumes enrollment for shards that lost a standby. Under an inherited hold
   left set, `holds.operator` keeps reading true and the loop goes on withholding what that hold withholds
   ([RB-zone-hold](RB-zone-hold.md#step-2-watch-what-waits)).
 - **Timeout:** one tick.
 - **Deviation:** as that runbook.
 - **Retry or reconcile:** none.
-- **Rollback or roll-forward:** set the hold again, where this step cleared it. Where this step wrote nothing,
-  there is nothing to return: make no edit of the directory file.
+- **Rollback or roll-forward:** set the hold again, where this step cleared it and the flag read under the
+  lock is still that clear, as the Rollback of step 1 of RB-zone-hold reads a run's own change. Where this step
+  wrote nothing, or another run changed the flag since, there is nothing to return: make no edit of the
+  directory file.
 - **Evidence:** the version, and the rows, the count, the records, the listing of volumes joined with its
   status checks, the owner entries the precondition read and the host part of each named standby, each with
   its report's `writer.boot` and `sequence` at each read; and the three

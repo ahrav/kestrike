@@ -56,9 +56,11 @@ hold.
   there, and where no evidence names one, record that. A run is one execution of this runbook by itself, or of
   the runbook that sets or clears the hold through this step. The run that set a hold is the run whose Evidence
   records the latest change of the flag, by the directory `version` that each change raised, where that record
-  reads the hold's value as read `false`. A rollback's write is such a change; an edit that the loop refused
-  and that was restored is none. Where the latest recorded change is a clear, where an edit of the file between
-  that change and the file's current `version` has no record, where no Evidence records
+  reads the hold's value as read `false` and its `version` stands at or below the `version` that the file
+  reads under the lock. A rollback's write is such a change; an edit that the loop refused
+  and that was restored is none. Where the latest recorded change is a clear, where a recorded change stands
+  above the file's current `version`, where a `version` between that change and the file's current `version`
+  stands in no Evidence as an edit that left `zone_hold` as it was, where no Evidence records
   a change, or where the search of the earlier runs' Evidence fails, no evidence names the reason of the hold
   now read: record that. A run changes the flag only
   where the value read is the opposite of the value it sets, and writes nothing otherwise. A hold that already
