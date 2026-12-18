@@ -6,7 +6,7 @@ use super::super::device::Disk;
 use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
-use super::super::recovery::LoadCause;
+use super::super::recovery::{HostLend, LendRefused, LoadCause};
 use super::attach::Volume;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,6 +446,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             io_saturated_windows: self.recovery_io.saturated(),
             ..self.recovery.report()
         }
+    }
+
+    /// Has the volume's recovery I/O share record in `lend`, the host's lending bucket, which then lends this owner
+    /// the bytes of the host share that the host's other owners leave; HOST-LEND in the `recovery::io_share` module
+    /// states the bound. The caller gives every owner of the host the same lend and polls them with readings of
+    /// one clock.
+    ///
+    /// # Errors
+    ///
+    /// [`LendRefused`] once the share was offered a charge, which the volume's first poll can do; the share then
+    /// stays outside the lend.
+    pub fn lend_recovery_io(&mut self, lend: &'static HostLend) -> Result<(), LendRefused> {
+        self.recovery_io.enter(lend)
     }
 
     /// Whether the recovery I/O share's report window open at `now`, a tick of the poll clock, refused a charge. The

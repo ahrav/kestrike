@@ -1,7 +1,7 @@
 //! The recovery I/O share's split of a host share over its owners and each owner's bucket and report windows under
 //! demand above the share, stalled time, refused charges and the suffix reserve.
 
-use super::io_share::{HostShare, IoClass, IoShare, MAX_OWNERS, RESERVE};
+use super::io_share::{HostLend, HostShare, IoClass, IoShare, LendRefused, MAX_OWNERS, RESERVE};
 use crate::storage::seeded::SplitMix64;
 
 fn host(bytes: u64, interval: u64, owners: u32) -> HostShare {
@@ -291,5 +291,261 @@ fn the_window_limit_is_the_part_plus_the_bucket_capacity() {
     assert_eq!(
         IoShare::of(host(u64::MAX, 1, 1), LARGEST).unwrap().limit(),
         u64::MAX
+    );
+}
+
+/// A lend of its own, which lives as long as the process.
+fn lend() -> &'static HostLend {
+    Box::leak(Box::default())
+}
+
+/// Eight owners of a share of 512 blocks per interval, each with a part of 64 blocks, a capacity of three blocks
+/// and a room of three blocks. Recording in `lend` when it is given, each owner is built before any charge.
+fn eight(lend: Option<&'static HostLend>) -> Vec<IoShare> {
+    let share = host(8 * 64 * RESERVE, 1_024, 8);
+    (0..8)
+        .map(|_| {
+            let mut owner = IoShare::of(share, RESERVE).unwrap();
+            if let Some(lend) = lend {
+                owner.enter(lend).unwrap();
+            }
+            owner
+        })
+        .collect()
+}
+
+/// One owner of eight charges blocks as fast as it is admitted for four intervals while the seven others charge
+/// nothing. With no lend it charges its bucket's two blocks of bulk room and its part of 64 blocks per interval.
+/// With every owner recording in one lend it charges the host share of 512 blocks per interval, within the three
+/// blocks its bucket and its room hold at the first tick, and its report windows count the blocks its own bucket
+/// admitted.
+#[test]
+fn an_owner_charging_alone_among_idle_owners_charges_the_host_share_through_the_lend() {
+    let run = |lend: Option<&'static HostLend>| -> (u64, u64) {
+        let mut owners = eight(lend);
+        let mut blocks = 0u64;
+        for now in 1..=4 * 1_024 {
+            // At most eight blocks a tick, above the three a bucket and its room hold.
+            for _ in 0..8 {
+                if !owners[0].admit(now, RESERVE, IoClass::Bulk) {
+                    break;
+                }
+                blocks += 1;
+            }
+        }
+        (blocks, owners[0].peak())
+    };
+    let (alone, peak) = run(None);
+    assert_eq!(alone, 2 + 4 * 64 - 1, "the bulk room and the part's drain");
+    let (lent, lent_peak) = run(Some(lend()));
+    assert!(
+        (4 * 512..=4 * 512 + 3).contains(&lent),
+        "the host share over four intervals: {lent} blocks"
+    );
+    assert_eq!(
+        lent_peak, peak,
+        "the windows count the owner's own bucket alone"
+    );
+}
+
+/// An owner that charges one block each time its part drained one is admitted every time while another owner of
+/// the same lend charges as fast as it is admitted, and that owner charges what the first leaves of the host share.
+#[test]
+fn an_owner_inside_its_part_is_admitted_whatever_another_owner_borrows() {
+    let mut owners = eight(Some(lend()));
+    let (mut paced, mut greedy) = (0u64, 0u64);
+    for now in 1..=4 * 1_024u64 {
+        // At most eight blocks a tick, above the three a bucket and its room hold.
+        for _ in 0..8 {
+            if !owners[0].admit(now, RESERVE, IoClass::Bulk) {
+                break;
+            }
+            greedy += 1;
+        }
+        // A part of 64 blocks per 1,024 ticks drains one block in 16 ticks.
+        if now.is_multiple_of(16) {
+            assert!(
+                owners[1].admit(now, RESERVE, IoClass::Bulk),
+                "tick {now}: a charge inside the part"
+            );
+            paced += 1;
+        }
+    }
+    assert_eq!(paced, 4 * 64);
+    assert!(
+        (4 * 512 - paced - 3..=4 * 512 - paced + 3).contains(&greedy),
+        "the borrower charges the rest of the host share: {greedy} blocks"
+    );
+    assert_eq!(owners[1].saturated(), 0);
+}
+
+/// Every owner of a host records in one lend and draws under random charges and tick steps whose demand is far above
+/// the share: at every step the charges all owners made in the last interval sum to at most the host share, the
+/// owners' capacities and one room, which is within twice the host share, each owner's own bucket still admits what
+/// it admits with no lend, and a refusal charges nothing. Owners that each record in a lend of their own pass the
+/// host bound.
+#[test]
+fn the_owners_of_one_lend_together_stay_within_the_host_share_their_capacities_and_one_room() {
+    const OWNERS: u32 = 4;
+    const INTERVAL: u64 = 16;
+    const LARGEST: u64 = 6_000;
+    let run = |apart: bool| -> Result<u64, String> {
+        let share = host(4 * 10_000 + 4 * RESERVE, INTERVAL, OWNERS);
+        let part = share.part(LARGEST).unwrap();
+        let capacity = (LARGEST + RESERVE + part.div_ceil(INTERVAL)).min(part);
+        let room = capacity.min(share.bytes - u64::from(OWNERS) * capacity);
+        let bound = share.bytes + u64::from(OWNERS) * capacity + room;
+        assert!(room > 0 && bound <= 2 * share.bytes);
+        let shared = lend();
+        let mut rng = SplitMix64::new(0x1449);
+        let mut owners: Vec<_> = (0..OWNERS)
+            .map(|_| {
+                let mut owner = IoShare::of(share, LARGEST).unwrap();
+                owner.enter(if apart { lend() } else { shared }).unwrap();
+                (owner, IoShare::of(share, LARGEST).unwrap())
+            })
+            .collect();
+        let (mut now, mut admitted, mut lent) = (0u64, Vec::new(), 0u64);
+        for step in 0..50_000 {
+            now += rng.next_u64() % 3;
+            for (at, (owner, alone)) in owners.iter_mut().enumerate() {
+                let bytes = 1 + rng.next_u64() % LARGEST;
+                let class = if rng.next_u64().is_multiple_of(4) {
+                    IoClass::Suffix
+                } else {
+                    IoClass::Bulk
+                };
+                let (peak, saturated) = (owner.peak(), owner.saturated());
+                let own = alone.admit(now, bytes, class);
+                if owner.admit(now, bytes, class) {
+                    admitted.push((now, bytes));
+                    lent += u64::from(!own);
+                } else if own {
+                    return Err(format!(
+                        "step {step}: owner {at} refused a charge its own bucket holds"
+                    ));
+                } else if owner.peak() != peak || owner.saturated() > saturated + 1 {
+                    return Err(format!(
+                        "step {step}: a refusal charged bytes or counted twice"
+                    ));
+                }
+                if owner.peak() != alone.peak() {
+                    return Err(format!(
+                        "step {step}: owner {at}'s windows count a lent charge"
+                    ));
+                }
+            }
+            let span = last_span(&admitted, INTERVAL);
+            if span > bound {
+                return Err(format!(
+                    "step {step}: the host holds {span} bytes in one interval"
+                ));
+            }
+        }
+        Ok(lent)
+    };
+    let lent = run(false);
+    assert!(
+        lent.as_ref().is_ok_and(|lent| *lent > 0),
+        "the lend lent charges inside the bound: {lent:?}"
+    );
+    let apart = run(true);
+    assert!(
+        apart
+            .as_ref()
+            .is_err_and(|error| error.contains("the host holds")),
+        "control: owners recording in lends of their own pass the host bound: {apart:?}"
+    );
+}
+
+/// A refunded charge leaves the lend. At one tick an owner's bucket admits two blocks and its lend a third, which
+/// fills the room. The third, refunded, is lent again and a fourth is refused; a block of the bucket's own, refunded,
+/// is admitted again by the bucket. The refusal saturates the window once and the window counts the bucket's two
+/// blocks. A lent block refunded in a window that counts none of the owner's own charges leaves the bucket's
+/// blocks and the windows' counts as they were.
+#[test]
+fn a_refunded_charge_leaves_the_lend_and_a_lent_one_leaves_the_bucket_as_it_was() {
+    let mut owners = eight(Some(lend()));
+    let owner = &mut owners[0];
+    assert!(owner.admit(1, RESERVE, IoClass::Bulk));
+    assert!(owner.admit(1, RESERVE, IoClass::Bulk));
+    assert!(owner.admit(1, RESERVE, IoClass::Bulk), "the lent block");
+    owner.refund(RESERVE);
+    assert!(
+        owner.admit(1, RESERVE, IoClass::Bulk),
+        "the refund returned the room"
+    );
+    assert!(!owner.admit(1, RESERVE, IoClass::Bulk), "the room is full");
+    assert_eq!((owner.peak(), owner.saturated()), (2 * RESERVE, 1));
+    let owner = &mut owners[1];
+    assert!(owner.admit(1, RESERVE, IoClass::Bulk));
+    assert!(owner.admit(1, RESERVE, IoClass::Bulk));
+    owner.refund(RESERVE);
+    assert!(
+        owner.admit(1, RESERVE, IoClass::Bulk),
+        "the bucket holds the refunded block again"
+    );
+    assert_eq!(owner.peak(), 2 * RESERVE);
+    assert!(
+        !owner.admit(1, RESERVE, IoClass::Bulk),
+        "the lend holds the two owners' five blocks, above the room"
+    );
+    let owner = &mut owners[2];
+    for now in [2_000, 2_000, 3_020, 3_020] {
+        assert!(owner.admit(now, RESERVE, IoClass::Bulk), "the bucket's own");
+    }
+    // The window that opened at tick 2,000 closes at this offer, 1,025 ticks later, and the bucket holds two blocks.
+    assert!(owner.admit(3_025, RESERVE, IoClass::Bulk), "a lent block");
+    owner.refund(RESERVE);
+    assert!(owner.admit(3_025, RESERVE, IoClass::Bulk), "lent again");
+    assert_eq!(
+        owner.peak(),
+        4 * RESERVE,
+        "the closed window's four blocks, and no lent block in the open one"
+    );
+}
+
+/// A share that was offered a charge is refused the lend and stays as it was: its bucket's refusals stay refusals.
+#[test]
+fn a_share_that_was_offered_a_charge_enters_no_lend() {
+    let share = host(8 * 64 * RESERVE, 1_024, 8);
+    let mut owner = IoShare::of(share, RESERVE).unwrap();
+    assert!(owner.admit(1, RESERVE, IoClass::Bulk));
+    assert_eq!(owner.enter(lend()), Err(LendRefused));
+    assert!(owner.admit(1, RESERVE, IoClass::Bulk));
+    assert!(
+        !owner.admit(1, RESERVE, IoClass::Bulk),
+        "no lend holds the third block"
+    );
+    let mut refused = IoShare::of(share, RESERVE).unwrap();
+    assert!(!refused.admit(1, u64::MAX, IoClass::Bulk));
+    assert_eq!(
+        refused.enter(lend()),
+        Err(LendRefused),
+        "a refused offer counts"
+    );
+    assert_eq!(IoShare::of(share, RESERVE).unwrap().enter(lend()), Ok(()));
+}
+
+/// A lend lends nothing where its word cannot hold the time: an interval whose drain times pass the word's range
+/// leaves no room, and a tick past the range enters nothing. In both the owner's bucket admits what it admits with
+/// no lend.
+#[test]
+fn a_lend_whose_word_cannot_hold_the_time_lends_nothing() {
+    let long = host(8 * RESERVE, 1 << 60, 2);
+    let mut owner = IoShare::of(long, RESERVE).unwrap();
+    owner.enter(lend()).unwrap();
+    assert!(owner.admit(1, RESERVE, IoClass::Bulk));
+    assert!(
+        !owner.admit(1, RESERVE, IoClass::Bulk),
+        "the capacity's drain time is past the word's range"
+    );
+    let mut owners = eight(Some(lend()));
+    let late = u64::MAX >> 15;
+    assert!(owners[0].admit(late, RESERVE, IoClass::Bulk));
+    assert!(owners[0].admit(late, RESERVE, IoClass::Bulk));
+    assert!(
+        !owners[0].admit(late, RESERVE, IoClass::Bulk),
+        "the tick is past the word's range"
     );
 }
