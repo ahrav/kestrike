@@ -129,6 +129,13 @@ impl Start {
         );
         println!("{}", claimed_line(&self.variable));
     }
+
+    /// `disowned` gives the start's directory up with no removal and leaves the start in place
+    /// to read, through the scratch's entry of that name. A case that takes the directory from
+    /// the path it was made at calls it ahead of its first such act.
+    pub(crate) fn disowned(&mut self) {
+        self.made.disowned();
+    }
 }
 
 fn claimed_line(variable: &str) -> String {
@@ -204,32 +211,38 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
         Some(std::io::ErrorKind::NotFound),
         "the directory is gone"
     );
-    let vanished = Start::new("A_UNIT_START");
+    let mut vanished = Start::new("A_UNIT_START");
+    vanished.disowned();
     std::fs::remove_dir_all(vanished.place()).expect("the directory is removed");
     assert!(!vanished.taken(), "a directory that is gone shows no claim");
     assert!(
         !vanished.unclaimed(),
         "a directory that is gone holds no token"
     );
-    let replaced = Start::new("A_UNIT_START");
+    let mut replaced = Start::new("A_UNIT_START");
+    replaced.disowned();
     std::fs::remove_dir_all(replaced.place()).expect("the directory is removed");
-    std::fs::create_dir(replaced.place()).expect("a directory takes the path");
+    crate::paths::tests::private_dir(replaced.place()).expect("a directory takes the path");
     assert!(
         !replaced.taken(),
         "another directory at the path shows no claim"
     );
-    let moved = Start::new("A_UNIT_START");
+    std::fs::remove_dir(replaced.place()).expect("the other directory is removed");
+    let mut moved = Start::new("A_UNIT_START");
+    moved.disowned();
     let aside = Scratch::new("aside");
     let kept = aside.0.join("kept");
     std::fs::rename(moved.place(), &kept).expect("the directory moves aside");
-    std::fs::create_dir(moved.place()).expect("a directory takes the path");
-    std::fs::write(moved.place().join(token::TOKEN), own.to_string())
+    crate::paths::tests::private_dir(moved.place()).expect("a directory takes the path");
+    std::fs::File::create_new(moved.place().join(token::TOKEN))
+        .and_then(|mut token| std::io::Write::write_all(&mut token, own.to_string().as_bytes()))
         .expect("the other directory holds a token");
     assert_eq!(crate::paths::tests::names_in(&kept), [token::TOKEN]);
     assert!(
         !moved.unclaimed() && !moved.taken(),
         "another directory at the path, with a token of its own, is neither state of the start"
     );
+    std::fs::remove_dir_all(moved.place()).expect("the other directory is removed");
 }
 
 /// The child needs owner-read permission to read and claim the token. The thread sets the mask
