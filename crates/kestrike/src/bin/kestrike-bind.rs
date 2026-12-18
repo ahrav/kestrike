@@ -433,20 +433,49 @@ fn ended(
     if kestrike::soak::limits_as_errors().is_err() {
         return status;
     }
-    let mut stderr = std::io::stderr().lock();
-    for kept in kept {
-        let _ = writeln!(stderr, "kestrike-bind: owner lock: {kept}");
+    let mut lines: String = kept
+        .into_iter()
+        .map(|kept| format!("kestrike-bind: owner lock: {kept}\n"))
+        .collect();
+    if let Err(error) = &result {
+        lines.push_str(&format!("kestrike-bind: {error}\n"));
     }
-    match result {
-        Ok(verdict) => {
-            let mut stdout = std::io::stdout().lock();
-            let _ = writeln!(stdout, "{verdict}").and_then(|()| stdout.flush());
-        }
-        Err(error) => {
-            let _ = writeln!(stderr, "kestrike-bind: {error}");
-        }
+    bounded_stderr(lines);
+    if let Ok(verdict) = result {
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "{verdict}").and_then(|()| stdout.flush());
     }
     status
+}
+
+/// How long [`ended`] waits for standard error to take its lines.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A helper thread writes `text` through a duplicate of descriptor 2, and `bounded_stderr` waits at most
+/// [`PATIENCE`] for the helper to signal that the write attempt has finished. After a timeout, the helper can finish
+/// writing after `bounded_stderr` returns. Writing through the duplicate descriptor leaves the standard-error lock
+/// available to other threads.
+fn bounded_stderr(text: String) {
+    use std::os::fd::AsFd as _;
+    if text.is_empty() {
+        return;
+    }
+    let Ok(sink) = std::io::stderr().as_fd().try_clone_to_owned() else {
+        return;
+    };
+    let (written, wait) = std::sync::mpsc::sync_channel(1);
+    let helper = std::thread::Builder::new().name("kestrike-bind-lines".to_owned());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "kestrike-bind's entry point runs outside simulation, and the helper bounds its wait on standard error"
+    )]
+    let spawned = helper.spawn(move || {
+        let _ = std::io::Write::write_all(&mut std::fs::File::from(sink), text.as_bytes());
+        let _ = written.send(());
+    });
+    if spawned.is_ok() {
+        let _ = wait.recv_timeout(PATIENCE);
+    }
 }
 
 fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, ExitCode> {
@@ -828,5 +857,40 @@ mod tests {
         assert_eq!(status.code(), Some(0), "{status}: {stdout}");
         assert!(stdout.contains("released\n"), "{stdout}");
         assert_eq!(length, LIMIT, "the file at its limit took no byte");
+    }
+
+    /// Keeping `reader` open and idle makes a blocking write to the full pipe wait for space.
+    #[test]
+    fn a_stalled_standard_error_leaves_the_verdict_and_the_exit_status_within_the_patience() {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            released_in_the_child();
+        }
+        let mut ends = [0; 2];
+        // SAFETY: `ends` holds room for the two descriptors `pipe2` writes.
+        assert_eq!(
+            unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
+            0
+        );
+        // SAFETY: `pipe2` succeeded, so each entry is a descriptor this case now owns.
+        let (reader, writer) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        let mut sink = std::fs::File::from(writer);
+        let fd = sink.as_raw_fd();
+        // SAFETY: `sink` keeps `fd` open through each `fcntl` call.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        let set = |flags: libc::c_int| {
+            // SAFETY: `sink` keeps `fd` open through each `fcntl` call.
+            unsafe { libc::fcntl(fd, libc::F_SETFL, flags) }
+        };
+        assert_eq!(set(flags | libc::O_NONBLOCK), 0);
+        let block = [b'x'; 4096];
+        while std::io::Write::write(&mut sink, &block).is_ok() {}
+        assert_eq!(set(flags), 0);
+        let id = "tests::a_stalled_standard_error_leaves_the_verdict_and_the_exit_status_within_the_patience";
+        let (status, stdout) = child(id, "stalled", sink);
+        drop(reader);
+        assert_eq!(status.code(), Some(0), "{status}: {stdout}");
+        assert!(stdout.contains("released\n"), "{stdout}");
     }
 }
