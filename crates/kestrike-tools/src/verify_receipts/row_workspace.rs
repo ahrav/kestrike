@@ -927,7 +927,9 @@ impl Arm for Workspace {
     /// commit's workflow and sets them over the caller's, by [`pinned`]. The places stay the
     /// caller's, since they name a host's own directories: the toolchain and Cargo homes, as
     /// [`inherited`] takes them, and
-    /// `SPDK_PKG_CONFIG_PATH`. A step's status decides nothing: the
+    /// `SPDK_PKG_CONFIG_PATH`. A step's status decides one thing: a step that a signal ended,
+    /// by its status, is an interruption, whether or not this process recorded the signal.
+    /// Every other status decides nothing: the
     /// evidence states the run's end, and the receipt step saves the lane's receipt from it,
     /// read from the copy, whose `HEAD` and whose tracked files are held to the judged commit
     /// behind the lane's steps, behind a step that a signal stopped as behind the last: an
@@ -964,8 +966,19 @@ impl Arm for Workspace {
         let mut stopped = None;
         for (at, step) in RECIPE.iter().enumerate() {
             let argv = ["/bin/sh", "-c", step].map(OsStr::new);
-            if let Ended::Signal(signal) = child(copy, &format!("lane-{at}"), &argv, &environ)? {
-                stopped = Some(format!("signal {signal} stopped the lane's run"));
+            let name = format!("lane-{at}");
+            // The supervisor gives the negated number of a signal that ended a step's leader,
+            // and a shell 128 and the number for a command that a signal ended. A step so
+            // ended is an interruption where this process recorded no signal as well; every
+            // other status stays with the evidence.
+            stopped = match child(copy, &name, &argv, &environ)? {
+                Ended::Signal(signal) => Some(format!("signal {signal} stopped the lane's run")),
+                Ended::Exit(status) if !(0..=128).contains(&status) => Some(format!(
+                    "a signal ended the lane's step {name}: status {status}"
+                )),
+                Ended::Exit(_) => None,
+            };
+            if stopped.is_some() {
                 break;
             }
         }
