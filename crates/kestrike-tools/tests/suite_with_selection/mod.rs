@@ -2720,11 +2720,15 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
     let fifo_made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
     assert_eq!(fifo_made, 0, "the FIFO is made");
     let (done, wait) = mpsc::channel();
+    let (keep, kept) = mpsc::channel();
     let (words, top, tmp, file) = (own.to_vec(), tree(), case.tmp.clone(), expected.clone());
     let opening = std::thread::spawn(move || {
         let _ = done.send(guarded(&words, &top, &tmp, &file, line));
+        // A reader that the wait left on the FIFO at its bound stands until the guard has
+        // returned from its open.
+        drop(kept);
     });
-    let unread = answered(&wait, &expected, LIMIT);
+    let unread = answered(&wait, &expected, LIMIT, &keep);
     let unread = unread.expect_err("a FIFO takes no line");
     assert!(unread.contains("No such device or address"), "{unread}");
     opening.join().expect("the guard's thread ends");
@@ -2736,13 +2740,26 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
     untouched("the case's own word");
 }
 
+/// The words [`answered`] fails with where its bound passes with no answer.
+const BOUND_PASSED: &str = "the guard waited for a reader of a FIFO at the expected file's name";
+
 /// What the guard's thread sent on `wait` within `bound`, for the row of a FIFO at `fifo`. The
 /// row fails at once where that thread ended with no answer: no writer then waits in an open of the
 /// FIFO, so nothing opens it, and an open for reading would wait for a writer that never comes.
-/// Where the bound passes, the thread may wait in an open of the FIFO for a reader: one open for
-/// reading that waits for no writer lets such an open end, and the row fails without waiting for
-/// the thread.
-fn answered<T>(wait: &mpsc::Receiver<T>, fifo: &Path, bound: Duration) -> T {
+/// Where the bound passes, the thread may wait in an open of the FIFO for a reader, or may reach
+/// that open later. Then, and at no point ahead of the bound, the wait opens the FIFO for
+/// reading, with an open that waits for no writer, hands the reader to `kept` and fails the row
+/// without waiting for the thread. The reader stays on the FIFO while the receiver of `kept`
+/// stands, and the row's writer holds that receiver until its open has returned: an open of the
+/// FIFO for writing then ends whenever it is reached, ahead of the bound's end or behind it. The
+/// reader lets such an open end and does nothing else: a thread that waits at another place
+/// stays there, and where the reader's own open fails, no reader is kept.
+fn answered<T>(
+    wait: &mpsc::Receiver<T>,
+    fifo: &Path,
+    bound: Duration,
+    kept: &mpsc::Sender<File>,
+) -> T {
     match wait.recv_timeout(bound) {
         Ok(answer) => answer,
         Err(RecvTimeoutError::Disconnected) => {
@@ -2753,10 +2770,44 @@ fn answered<T>(wait: &mpsc::Receiver<T>, fifo: &Path, bound: Duration) -> T {
                 .read(true)
                 .custom_flags(libc::O_NONBLOCK)
                 .open(fifo);
-            drop(reader);
-            panic!("the guard waited for a reader of a FIFO at the expected file's name");
+            if let Ok(reader) = reader {
+                // The channel holds the reader until its receiver goes; where the receiver is
+                // gone, so is the writer that held it.
+                let _ = kept.send(reader);
+            }
+            panic!("{BOUND_PASSED}");
         }
     }
+}
+
+/// A FIFO that the case `case` makes in its directory and that no process has open.
+fn fifo_of(case: &Case) -> PathBuf {
+    let fifo = case.dir.join("fifo");
+    let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL byte");
+    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
+    let fifo_made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
+    assert_eq!(fifo_made, 0, "the FIFO is made");
+    fifo
+}
+
+/// The words that [`answered`] fails with for `wait` and the FIFO `fifo` under `bound`, with
+/// `keep` for the reader it leaves, or `None` where it took an answer. The wait runs on a thread
+/// of its own inside the bound of the cases, so a wait that does not end fails the case there.
+fn unanswered(
+    wait: mpsc::Receiver<()>,
+    fifo: PathBuf,
+    bound: Duration,
+    keep: mpsc::Sender<File>,
+) -> Option<String> {
+    within("the wait for the guard's answer did not end", move || {
+        let wait = std::panic::AssertUnwindSafe(|| answered(&wait, &fifo, bound, &keep));
+        let failed = std::panic::catch_unwind(wait).err()?;
+        let said = failed
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| failed.downcast_ref::<&str>().map(|said| (*said).to_owned()));
+        Some(said.unwrap_or_default())
+    })
 }
 
 /// The FIFO row of the guard's case fails at once where the guard's thread ended with no answer, as
@@ -2764,46 +2815,47 @@ fn answered<T>(wait: &mpsc::Receiver<T>, fifo: &Path, bound: Duration) -> T {
 /// is gone and a FIFO that no process has open: it fails inside the bound of the cases. A wait
 /// that opens the FIFO for reading there waits for a writer that never comes, and this case then
 /// fails at that bound.
-///
-/// Where the bound passes, the wait fails and lets a thread end that waits in an open of the FIFO
-/// for a reader, as a guard that opens with a wait does. A thread opens the FIFO for writing and
-/// sends nothing; with a bound of one second the wait fails, and that thread's open ends, which
-/// the case reads inside its own bound and with no reader of its own.
 #[test]
 fn the_fifo_row_s_wait_fails_at_once_where_the_guard_s_thread_ended_with_no_answer() {
     let case = Case::new();
-    let fifo = case.dir.join("fifo");
-    let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL byte");
-    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
-    let fifo_made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
-    assert_eq!(fifo_made, 0, "the FIFO is made");
-    let fails = |wait: mpsc::Receiver<()>, fifo: PathBuf, bound: Duration| {
-        within("the wait for the guard's answer did not end", move || {
-            let wait = std::panic::AssertUnwindSafe(|| answered(&wait, &fifo, bound));
-            std::panic::catch_unwind(wait).is_err()
-        })
-    };
+    let fifo = fifo_of(&case);
     let (done, wait) = mpsc::channel::<()>();
     drop(done);
+    let (keep, _kept) = mpsc::channel();
     assert!(
-        fails(wait, fifo.clone(), LIMIT),
+        unanswered(wait, fifo, LIMIT, keep).is_some(),
         "the wait took an answer from a thread that sent none"
     );
-    let (held, wait) = mpsc::channel::<()>();
-    let path = fifo.clone();
-    let opening = std::thread::spawn(move || {
-        let opened = OpenOptions::new().write(true).open(&path);
-        drop(held);
-        opened.is_ok()
-    });
-    assert!(
-        fails(wait, fifo, Duration::from_secs(1)),
-        "the wait took an answer from a thread that waits in its open"
+}
+
+/// Where its bound passes, the FIFO row's wait leaves a reader on the FIFO, so a writer that
+/// reaches its open of the FIFO only behind the bound ends that open, as one that waits in it
+/// when the bound passes does. The wait is given a channel whose sender stands and sends nothing,
+/// a FIFO that no process has open and a bound of no time: it fails by the words of the bound
+/// that passed. Only behind its return the case starts the writer, a shell that opens the FIFO
+/// for writing and writes nothing, with no delay between the two: the writer's open is reached
+/// behind the wait's end whatever the host's load. The open ends, by the shell's status 0,
+/// inside the bound of the cases. The case opens no reader of its own, and holds the receiver of
+/// the wait's reader until the writer has ended. A wait that closes its reader at once leaves
+/// that writer in its open: the case then fails at its bound, and kills and reaps the writer.
+#[test]
+fn the_fifo_row_s_wait_leaves_a_reader_for_a_writer_that_opens_behind_its_bound() {
+    let case = Case::new();
+    let fifo = fifo_of(&case);
+    let (live, wait) = mpsc::channel::<()>();
+    let (keep, kept) = mpsc::channel();
+    let failed = unanswered(wait, fifo.clone(), Duration::ZERO, keep);
+    drop(live);
+    assert_eq!(failed.as_deref(), Some(BOUND_PASSED));
+    let mut writer = Command::new("sh");
+    writer.args(["-c", ": > \"$1\"", "sh"]).arg(&fifo);
+    let (status, printed, errors) = ran(writer, "the open that waited for a reader did not end");
+    assert_eq!(
+        (status.code(), printed.as_str(), errors.as_str()),
+        (Some(0), "", ""),
+        "{status:?}"
     );
-    let opened = within("the open that waited for a reader did not end", move || {
-        opening.join()
-    });
-    assert!(matches!(opened, Ok(true)), "{opened:?}");
+    drop(kept);
 }
 
 /// The made program of the runner's case. By the path its first argument gives, it records its
