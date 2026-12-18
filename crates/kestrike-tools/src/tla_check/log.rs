@@ -502,32 +502,31 @@ fn state_words(text: &str) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-fn state_lines(text: &str) -> impl Iterator<Item = &str> {
+/// `lines_at` yields the start offset and the text of each line of `text` that holds one of
+/// `offsets`, once. `offsets` must be in ascending order.
+fn lines_at<'a>(
+    text: &'a str,
+    offsets: impl Iterator<Item = usize> + 'a,
+) -> impl Iterator<Item = (usize, &'a str)> + 'a {
     let mut read = 0;
-    state_words(text).filter_map(move |at| {
+    offsets.filter_map(move |at| {
         if at < read {
             return None;
         }
         let start = text[..at].rfind('\n').map_or(0, |feed| feed + 1);
         let line = line_at(text, start);
         read = start + line.len();
-        Some(line)
+        Some((start, line))
     })
 }
 
-/// `closed_places` counts, from left to right, the non-overlapping source locations of `line` that
-/// `>` directly follows.
 fn closed_places(line: &str) -> usize {
-    let mut count = 0;
-    let mut from = 0;
-    for at in occurrences(line, "line ") {
-        let mut rest = Cursor(&line[at..]);
-        if at >= from && rest.place().is_some() && rest.literal(">").is_some() {
-            count += 1;
-            from = line.len() - rest.0.len();
-        }
-    }
-    count
+    occurrences(line, "line ")
+        .filter(|&at| {
+            let mut rest = Cursor(&line[at..]);
+            rest.place().is_some() && rest.literal(">").is_some()
+        })
+        .count()
 }
 
 static BACK_TO_STATE: LazyLock<Regex> =
@@ -654,16 +653,9 @@ fn trace(log: &str) -> Option<(Vec<String>, &str)> {
     let opens = line_starts(behind, REPORT_OPENS)
         .next()
         .unwrap_or(behind.len());
-    let mut read = 0;
-    let closes = occurrences(&behind[..opens], "queue.").find_map(|at| {
-        if at < read {
-            return None;
-        }
-        let start = behind[..at].rfind('\n').map_or(0, |feed| feed + 1);
-        let line = line_at(behind, start);
-        read = start + line.len();
-        summary(line).map(|()| start)
-    });
+    let block = &behind[..opens];
+    let closes = lines_at(block, occurrences(block, "queue."))
+        .find_map(|(start, line)| summary(line).map(|()| start));
     let (block, rest) = behind.split_at(closes.unwrap_or(opens));
     if block.len() > QUOTED_LINE_LIMIT
         && block.split('\n').any(|line| {
@@ -677,7 +669,7 @@ fn trace(log: &str) -> Option<(Vec<String>, &str)> {
     }
     let mut found = Vec::new();
     let mut opened = false;
-    for line in state_lines(block) {
+    for (_, line) in lines_at(block, state_words(block)) {
         if !opened {
             if line != INITIAL {
                 return None;
@@ -715,7 +707,7 @@ pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     found
         .pop()
         .is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
-        && !state_lines(behind).any(|line| {
+        && !lines_at(behind, state_words(behind)).any(|(_, line)| {
             state_header(line, 0).is_some() && header(line).is_none() && span(line).is_none()
         })
 }

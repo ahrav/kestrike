@@ -496,6 +496,22 @@ fn the_step_matchers_read_each_edit_of_a_state_line_as_their_patterns_do() {
 }
 
 #[test]
+fn a_line_with_several_offsets_is_read_once_and_in_order() {
+    let text = "a state, a State\r\nnone\nSTATE\n\u{17f}tate last";
+    let offsets: Vec<usize> = super::state_words(text).collect();
+    assert_eq!(offsets, [2, 11, 23, 29]);
+    let lines: Vec<(usize, &str)> = super::lines_at(text, offsets.into_iter()).collect();
+    assert_eq!(
+        lines,
+        [
+            (0, "a state, a State"),
+            (23, "STATE"),
+            (29, "\u{17f}tate last")
+        ]
+    );
+}
+
+#[test]
 fn a_count_is_the_integer_the_decimal_reader_gives_or_its_refusal() {
     for digits in [
         "0",
