@@ -403,3 +403,36 @@ fn a_raise_that_replaces_the_log_file_whole_leaves_a_second_name_its_file_and_by
          recorded file and its bytes, and a later load of the path"
     );
 }
+
+#[test]
+fn a_log_s_sweep_removes_its_own_whole_staging_file_and_leaves_another_log_s() {
+    use std::os::fd::AsFd;
+
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-swept", 0o700);
+    let whole = Watermark::default().encode();
+    for name in ["mark.tmp", "watermark.tmp"] {
+        std::fs::write(directory.join(name), &whole).unwrap();
+    }
+    let held = std::fs::File::open(&directory).unwrap();
+    let mut log = FileLog::new(directory.join("mark")).unwrap();
+    let kept: Vec<String> = log
+        .swept(held.as_fd())
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let mut left: Vec<String> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    let other = std::fs::read(directory.join("watermark.tmp")).unwrap();
+    let recorded = log
+        .record(&Watermark::default())
+        .map_err(|error| error.kind());
+    let loaded = log.load().map_err(|error| error.kind());
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(kept, Vec::<String>::new());
+    assert_eq!(left, ["watermark.tmp"]);
+    assert_eq!(other, whole, "the other log's staging file");
+    assert_eq!((recorded, loaded), (Ok(()), Ok(Watermark::default())));
+}

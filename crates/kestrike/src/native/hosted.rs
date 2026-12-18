@@ -220,10 +220,10 @@ const END: &str = "end";
 const FORMAT: &str = "1";
 /// The bytes a record holds at most.
 const RECORD_BYTES: u64 = 1 << 16;
-const RECORDS: crate::bind::Family = crate::bind::Family {
-    names: |name| name == READY.as_bytes() || name == END.as_bytes(),
+const RECORDS: crate::bind::Family<'static> = crate::bind::Family {
+    names: &|name| name == READY.as_bytes() || name == END.as_bytes(),
     bound: RECORD_BYTES,
-    whole: |file| {
+    whole: &|file| {
         let bytes = Mappings::read_opened(file, RECORD_BYTES, |_| true)?;
         Ok(String::from_utf8(bytes).is_ok_and(|text| Record::pairs(&text).is_some()))
     },

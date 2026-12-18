@@ -80,16 +80,16 @@ pub(crate) fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -
 }
 
 /// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents.
-pub(crate) struct Family {
-    pub(crate) names: fn(&[u8]) -> bool,
+pub(crate) struct Family<'a> {
+    pub(crate) names: &'a dyn Fn(&[u8]) -> bool,
     /// The longest whole record, in bytes.
     pub(crate) bound: u64,
-    pub(crate) whole: fn(&File) -> io::Result<bool>,
+    pub(crate) whole: &'a dyn Fn(&File) -> io::Result<bool>,
 }
 
 /// `sweep` uses the UID of the process directory that `/proc/self` resolves to.
 #[must_use]
-pub(crate) fn sweep(directory: &HeldDirectory, families: &[Family]) -> Vec<KeptStaging> {
+pub(crate) fn sweep(directory: &HeldDirectory, families: &[Family<'_>]) -> Vec<KeptStaging> {
     use std::os::unix::fs::MetadataExt;
     match fs::metadata("/proc/self") {
         Ok(meta) => swept(directory, meta.uid(), families),
@@ -102,7 +102,7 @@ pub(crate) fn sweep(directory: &HeldDirectory, families: &[Family]) -> Vec<KeptS
 #[must_use]
 pub(crate) fn sweep_at(
     directory: std::os::fd::BorrowedFd<'_>,
-    families: &[Family],
+    families: &[Family<'_>],
 ) -> Vec<KeptStaging> {
     match HeldDirectory::duplicate(directory) {
         Ok(held) => sweep(&held, families),
@@ -118,7 +118,7 @@ pub(crate) fn sweep_at(
 pub(crate) fn swept(
     directory: &HeldDirectory,
     owner: u32,
-    families: &[Family],
+    families: &[Family<'_>],
 ) -> Vec<KeptStaging> {
     let names = match directory.names() {
         Ok(names) => names,
@@ -163,7 +163,7 @@ fn removed_staging(
     directory: &HeldDirectory,
     name: &OsStr,
     owner: u32,
-    family: &Family,
+    family: &Family<'_>,
 ) -> Result<(), Keeping> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
@@ -609,10 +609,10 @@ fn optional(field: Field<'_>) -> Result<Option<String>, MappingsError> {
 impl Mappings {
     /// The proof accepts a first line `format=<n>` with `n` from 1 to [`FORMAT_VERSION`]. At `FORMAT_VERSION` it
     /// requires the entire file to be UTF-8 text that [`Self::parse`] accepts.
-    pub(crate) const FAMILY: Family = Family {
-        names: |name| name == MAPPINGS_NAME.as_bytes(),
+    pub(crate) const FAMILY: Family<'static> = Family {
+        names: &|name| name == MAPPINGS_NAME.as_bytes(),
         bound: MAPPINGS_BYTES,
-        whole: Self::staged_whole,
+        whole: &Self::staged_whole,
     };
 
     fn staged_whole(file: &File) -> io::Result<bool> {

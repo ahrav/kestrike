@@ -132,7 +132,9 @@ impl State {
             Err(TryLockError::WouldBlock) => return Err(StateError::Busy),
             Err(TryLockError::Error(error)) => return Err(StateError::Io(error)),
         }
-        let kept = FileLog::swept(handle.as_fd());
+        let kept = FileLog::new(within(&handle, WATERMARK))
+            .map_err(StateError::Io)?
+            .swept(handle.as_fd());
         if !kept.is_empty() {
             return Err(StateError::Staging(kept));
         }

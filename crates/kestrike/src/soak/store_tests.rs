@@ -2461,8 +2461,16 @@ fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_versio
     both.resize(usize::try_from(SECOND).unwrap(), 0);
     both.extend(slot(SECOND, &later));
     let rows: [(&str, Vec<u8>, String); 3] = [
-        ("shard-1.tmp", trailing, "bytes its record's proof refuses".to_owned()),
-        ("replacement-1.tmp", slot(0, &later), "bytes its record's proof refuses".to_owned()),
+        (
+            "shard-1.tmp",
+            trailing,
+            "bytes its record's proof refuses".to_owned(),
+        ),
+        (
+            "replacement-1.tmp",
+            slot(0, &later),
+            "bytes its record's proof refuses".to_owned(),
+        ),
         (
             "standbys-1.tmp",
             both.clone(),

@@ -87,10 +87,10 @@ const RECORD_LIMIT: u64 = SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64;
 
 /// A staged record is a create: one slot at offset 0 holding [`Version::FIRST`], the file ending where that slot
 /// ends. The sweep keeps a file with a second slot or a later version, since either falls outside that format.
-const STORE_RECORDS: [Family; 1] = [Family {
-    names: |name| key_of(name).is_some(),
+const STORE_RECORDS: [Family<'static>; 1] = [Family {
+    names: &|name| key_of(name).is_some(),
     bound: (SLOT_HEAD + ITEM_LIMIT) as u64,
-    whole: |file| {
+    whole: &|file| {
         let length = file.metadata()?.len();
         Ok(read_slot(file, 0)?.is_some_and(|item| {
             item.version == Version::FIRST && length == (SLOT_HEAD + item.value.len()) as u64
@@ -524,11 +524,11 @@ impl HeldLog {
     ///
     /// [`FileLog::new`]'s.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
-        let kept = FileLog::swept(dir.0.as_fd());
+        let log = FileLog::new(dir.at("watermark"))?;
+        let kept = log.swept(dir.0.as_fd());
         if !kept.is_empty() {
             return Err(io::Error::other(KeptStaging::joined(&kept)));
         }
-        let log = FileLog::new(dir.at("watermark"))?;
         let _dir = dir.clone();
         Ok(Self { log, _dir })
     }

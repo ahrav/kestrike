@@ -444,14 +444,10 @@ impl Watermark {
 /// The longest watermark file a [`FileLog`] loads, 64 MiB, room for every mark of hundreds of thousands of records.
 pub(crate) const LOAD_LIMIT: u64 = 64 << 20;
 
-const WATERMARK_FAMILY: crate::bind::Family = crate::bind::Family {
-    names: |name| name == b"watermark",
-    bound: LOAD_LIMIT,
-    whole: |file| {
-        let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
-        Ok(Watermark::decode(&bytes).is_ok())
-    },
-};
+fn whole_watermark(file: &File) -> io::Result<bool> {
+    let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
+    Ok(Watermark::decode(&bytes).is_ok())
+}
 
 /// The slot holding `entry`'s `mark` at `index`.
 fn slot(index: usize, entry: Entry, mark: &Mark) -> [u8; SLOT] {
@@ -546,6 +542,7 @@ fn read_slot(index: usize, bytes: &[u8; SLOT]) -> Result<Option<(Entry, Mark)>, 
 /// returns `InvalidData`.
 pub struct FileLog {
     path: PathBuf,
+    name: std::ffi::OsString,
     table: Option<Table>,
 }
 
@@ -559,10 +556,18 @@ struct Table {
 }
 
 impl FileLog {
-    /// The reconciler's `State::open` and the soak's `HeldLog::in_dir` call `swept`.
+    /// `directory` must be the directory that holds the log's file, and the caller must exclude every writer of
+    /// the log for the call.
     #[must_use]
-    pub fn swept(directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
-        crate::bind::sweep_at(directory, &[WATERMARK_FAMILY])
+    pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
+        use std::os::unix::ffi::OsStrExt;
+        let names = |stem: &[u8]| stem == self.name.as_bytes();
+        let family = crate::bind::Family {
+            names: &names,
+            bound: LOAD_LIMIT,
+            whole: &whole_watermark,
+        };
+        crate::bind::sweep_at(directory, &[family])
     }
 
     /// A log at `path`.
@@ -579,6 +584,7 @@ impl FileLog {
     pub fn new(path: PathBuf) -> io::Result<Self> {
         let (_, name) = crate::bind::HeldDirectory::split(&path)?;
         crate::bind::check_record_name(name)?;
+        let name = name.to_owned();
         let bytes = path.as_os_str().len();
         if bytes >= libc::PATH_MAX as usize {
             return Err(io::Error::new(
@@ -589,7 +595,11 @@ impl FileLog {
                 ),
             ));
         }
-        Ok(Self { path, table: None })
+        Ok(Self {
+            path,
+            name,
+            table: None,
+        })
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free

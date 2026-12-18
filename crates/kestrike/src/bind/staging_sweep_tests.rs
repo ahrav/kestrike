@@ -381,10 +381,10 @@ thread_local! {
 
 /// The proof renames another file of the owner over the staging name, as another process could between the
 /// sweep's open and its unlink.
-const TAKEN_BEHIND_THE_OPEN: super::mappings::Family = super::mappings::Family {
-    names: |name| name == b"record",
+const TAKEN_BEHIND_THE_OPEN: super::mappings::Family<'static> = super::mappings::Family {
+    names: &|name| name == b"record",
     bound: 64,
-    whole: |_| {
+    whole: &|_| {
         TAKEN.with_borrow(|dir| {
             let dir = dir.as_ref().expect("the case's directory");
             private(&dir.join("other"), b"another file");
@@ -393,10 +393,10 @@ const TAKEN_BEHIND_THE_OPEN: super::mappings::Family = super::mappings::Family {
     },
 };
 
-const UNREAD: super::mappings::Family = super::mappings::Family {
-    names: |name| name == b"record",
+const UNREAD: super::mappings::Family<'static> = super::mappings::Family {
+    names: &|name| name == b"record",
     bound: 64,
-    whole: |_| Err(std::io::Error::from_raw_os_error(libc::EIO)),
+    whole: &|_| Err(std::io::Error::from_raw_os_error(libc::EIO)),
 };
 
 #[test]
