@@ -84,6 +84,7 @@ const EXPECT_ID: &str = "e-expects-its-test-s-id";
 const EXPECT_SPACED: &str = "e-expects-a-text-that-opens-with-a-space";
 const EXPECT_REPLACED: &str = "e-expects-the-replacement-character";
 const OF_BINARY: &str = "e-selects-tests-of-a-binary";
+const OF_OTHER: &str = "e-selects-a-test-that-another-target-passes";
 /// A statement file that the checkout holds behind its commit, in no commit.
 const LATER: &str = "verification/e/later.md";
 const ASSUMED: &str = r#"["one caller", "verification/obligations.json, record ledger-one"]"#;
@@ -125,7 +126,8 @@ const PROJECTS: [(&str, &str); 4] = [
 /// names a directory of the target's name, and five whose mutant expects a text that no
 /// rejection may rest on: one with a control character, one that the copy's own path completes,
 /// one that is part of its test's id, one that opens with a space and one with the
-/// replacement character; and one that selects a test of the package's binary.
+/// replacement character; one that selects a test of the package's binary; and one that
+/// selects, in the package's integration test, a test that its library alone holds.
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -168,6 +170,8 @@ fn ledger(mutant: [&str; 2]) -> String {
         plain(UNTRACKED, record(UNTRACKED, "unit-one")).replace(STATEMENT, LATER),
         plain(OTHER_ARM, record(OTHER_ARM, "unit-one")).replace("--job workspace", "--job loom"),
         plain(FORMLESS, record(FORMLESS, "unit-one;id")),
+        plain(OF_OTHER, tests(OF_OTHER, "--test unit::one"))
+            .replace("--target lib", "--target replay_it"),
     ];
     format!(r#"{{"schema": 1, "rows": [{}]}}"#, rows.join(",\n"))
 }
@@ -869,6 +873,31 @@ const NO_TESTS: &[Edit] = &[(
 const OTHER_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The stand-in lane without its copy of the evidence, so the clean-tree run leaves none.
 const NO_EVIDENCE: &[Edit] = &[("scripts/rust-lane.sh", "cp fixture/e/* \"$EVIDENCE\"/", ":")];
+/// The inventory with the package's integration test among its targets, and the lane's
+/// listings and run with that target behind the library: it lists and passes one test of its
+/// own, and none of the library's.
+const SECOND_TARGET: &[Edit] = &[(
+    "scripts/test-inventory.json",
+    "\"ordinary\": {\n    \"replay\": {\n      \"targets\": [\n        \"replay\"\n      ],",
+    "\"ordinary\": {\n    \"replay\": {\n      \"targets\": [\n        \"replay\",\n        \"replay_it\"\n      ],",
+)];
+const SECOND_RAN: &[Edit] = &[
+    (
+        "e/list.txt",
+        "5 tests, 0 benchmarks\n",
+        "5 tests, 0 benchmarks\n\n     Running tests/replay_it.rs (target/debug/deps/replay_it-1a2b3c4d5e6f7a8b)\nit::binds: test\n\n1 test, 0 benchmarks\n",
+    ),
+    (
+        "e/ignored.txt",
+        "1 test, 0 benchmarks\n",
+        "1 test, 0 benchmarks\n\n     Running tests/replay_it.rs (target/debug/deps/replay_it-1a2b3c4d5e6f7a8b)\n\n0 tests, 0 benchmarks\n",
+    ),
+    (
+        "e/run.txt",
+        "finished in 0.01s\n",
+        "finished in 0.01s\n\n     Running tests/replay_it.rs (target/debug/deps/replay_it-1a2b3c4d5e6f7a8b)\n\nrunning 1 test\ntest it::binds ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n",
+    ),
+];
 /// The credited detail of the fixture's first row.
 const CREDITED: &str = "unit-one: workspace credited at {head}; unit::one ... ok; control unit::negative_control ... ok";
 /// The line by which the first unit's test rejects the fixture's mutant.
@@ -1074,6 +1103,18 @@ const CASES: &[Case] = &[
     Case { name: "a receipt under a directory that another user can write",
         shows: "RW4: the place is resolved at a run's start and written at its end, so the receipt's directory is held to one the caller alone controls; exit 2, and the earlier receipt there is left as it stood",
         standin: "shared-receipts", said: "which another user owns or can write", ..REFUSED },
+    Case { name: "an exact test that another target of the lane's run alone passes",
+        shows: "RW1: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
+        committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: OF_OTHER, exit: 1,
+        said: "replay replay_it: workspace missing-result: unit::one has no ok outcome under the target replay_it of the lane's run",
+        leaves: "mismatch", ..GOOD },
+    Case { name: "a record of a lane's run with two targets",
+        shows: "the selection: the same run credits a record, whose tests the inventory binds to their target, and exact tests in the target that passed them",
+        committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, said: CREDITED, ..GOOD },
+    Case { name: "exact tests of the library in a lane's run with two targets",
+        shows: "the selection: the library's tests are asked under the library's name, the package's, for the target lib",
+        committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: UNITS,
+        said: "replay lib: workspace credited at {head}; unit::two ... ok; unit::one ... ok", ..GOOD },
 ];
 
 /// The table of the runs in a scratch copy: the lane's own recipe from a clean tree, and the
@@ -1212,8 +1253,9 @@ const SCRATCH: &[Case] = &[
         row: OF_BINARY, stored: false, standin: "trace",
         said: "the target replay-tool of the package replay is a bin target", ..UNJUDGED },
     Case { name: "exact tests of a binary with no mutant asked",
-        shows: "the selection: the live judgment reads the test ids in the lane's receipt, whatever the target's kind, and asks Cargo nothing",
-        row: OF_BINARY, said: "replay replay-tool: workspace credited at {head}; unit::one ... ok", ..GOOD },
+        shows: "the selection: a live exact test is asked in the judge's own target, with Cargo asked nothing: the inventory lists no test target of the binary's name for the package, so the name's ok outcome in the library's target credits nothing; exit 2",
+        row: OF_BINARY,
+        said: "the lane's run names no one target for the judge's replay replay-tool: scripts/test-inventory.json lists no target replay_tool for the package replay", ..REFUSED },
     Case { name: "a checkout whose head moves during the lane's run",
         shows: "one full commit: the checkout's head is held to the judged commit behind the run as ahead of it; exit 2",
         stored: false, standin: "move-head", said: "HEAD names another commit than at the run's start", ..REFUSED },

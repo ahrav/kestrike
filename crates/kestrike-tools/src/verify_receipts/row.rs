@@ -6,8 +6,11 @@
 //! A run reads the row from the named ledger and holds the row's `judge` to the command's own
 //! words. It reads one lane run's evidence, from the directory `EVIDENCE` names or from a run of
 //! the lane's own recipe in a clean scratch copy of `HEAD`, through the read-only path of
-//! `credit` with the receipt the lane's receipt step saved there, and decides from `credit`'s
-//! refusals alone. With `--mutant` it then hands the row's mutant to the lane's arm.
+//! `credit` with the receipt the lane's receipt step saved there, and decides a record from
+//! `credit`'s refusals alone. A selection of exact tests it decides itself, behind those
+//! refusals: each test has an `ok` outcome in the lane's receipt and under the judge's own
+//! target, by the names that the receipt's derivation reads from the run under each target.
+//! With `--mutant` it then hands the row's mutant to the lane's arm.
 //!
 //! Invariants: exit 0 rests on a run that judged the selection with no refusal standing; the
 //! head, the evidence and each scratch copy name one commit, the checkout holds no tracked
@@ -22,7 +25,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::admit::{Checkout, crashed};
+use super::admit::{Checkout, INVENTORY, crashed};
 use super::command::{Judged, admission_refusals, judged};
 use super::credit::Refused;
 use super::envelope::Executed;
@@ -46,6 +49,10 @@ use crate::json::{self, Integer, Object, Text, Value};
 use crate::process::{self, INTERRUPT};
 use crate::python::hexdigest;
 
+#[cfg(test)]
+#[path = "row_tests.rs"]
+mod tests;
+
 /// The refusals of `credit` that a row's judgment passes over: the lane's refused selection, a
 /// failed raw run and zero executions.
 const PASSED_OVER: [&str; 3] = ["selection-refused", "raw-failed", "zero-executions"];
@@ -58,6 +65,11 @@ const STOPPED: [&str; 2] = ["timeout", "exhausted"];
 /// its children run without them, so the check that the checkout holds no tracked change
 /// reads the files and the index of the checkout that the command judges.
 const GIT_REDIRECTS: [&str; 2] = ["GIT_WORK_TREE", "GIT_INDEX_FILE"];
+/// The target by which a judge names a package's library.
+const LIBRARY: &str = "lib";
+/// The section of the declared test inventory that lists each package's test targets by the
+/// names under which a lane of Cargo's test targets reports them.
+const ORDINARY: &str = "ordinary";
 
 /// The one-line change of a row: `old` stands once in the file at `path`, `new` takes its place
 /// in a scratch copy, and `expect` is the text the row's own check prints when the change
@@ -131,7 +143,8 @@ impl Verdict {
 }
 
 /// What a lane fills to have its rows judged. The judgment of a selection from a lane run's
-/// evidence is [`verdict`]'s for every arm, from `credit`'s refusals alone, and the pointer
+/// evidence is [`verdict`]'s for every arm, from `credit`'s refusals and, for exact tests, the
+/// names the run passed under the judge's own target, and the pointer
 /// rule holds the lane's comparison. No method of an arm gives a verdict on a lane run: an arm
 /// says how its run stopped, and its own verdict is the mutant's.
 pub(super) trait Arm {
@@ -298,13 +311,72 @@ fn unmoved(top: &Path, environ: &Environ, judged: &str) -> Result<(), Fault> {
     }
 }
 
+/// `reported` is the name under which a lane's run reports the outcomes of the judge's
+/// `target` of `package`: the name of the target's test executable, which is the package's
+/// name with `_` for each `-` for its library, named as `lib`, and the target's own name,
+/// spelled alike, for every other target. The declared inventory lists each package's test
+/// targets by those names.
+///
+/// # Errors
+///
+/// The mapping is unknown: the inventory lists no such target for the package. Or it is
+/// ambiguous: the inventory lists a target of that name for another package as well, or the
+/// judge names by the library's own name a target that is not `lib`. A run names a target by
+/// its executable alone, so the outcomes of two targets of one name are not told apart.
+fn reported(inventory: &Value, package: &str, target: &str) -> Result<String, Fault> {
+    let library = package.replace('-', "_");
+    let own = match target {
+        LIBRARY => library.clone(),
+        target => target.replace('-', "_"),
+    };
+    let unmapped = |why: String| {
+        refusal(format!(
+            "the lane's run names no one target for the judge's {package} {target}: {why}"
+        ))
+    };
+    if target != LIBRARY && own == library {
+        let why = "a run tells no target of the library's own name from the library, which a judge names as lib";
+        return Err(unmapped(why.to_owned()));
+    }
+    let packages = match inventory {
+        Value::Object(inventory) => inventory.get(ORDINARY),
+        _ => None,
+    };
+    let lists = |listed: &Value| match listed {
+        Value::Object(listed) => {
+            texts(listed.get("targets")).is_some_and(|names| names.contains(&&*own))
+        }
+        _ => false,
+    };
+    let holders: Vec<&Text> = match packages {
+        Some(Value::Object(packages)) => {
+            let holders = packages.iter().filter(|(_, listed)| lists(listed));
+            holders.map(|(name, _)| name).collect()
+        }
+        _ => Vec::new(),
+    };
+    match holders[..] {
+        [holder] if *holder == package => Ok(own),
+        [] | [_] => Err(unmapped(format!(
+            "{INVENTORY} lists no target {own} for the package {package}"
+        ))),
+        _ => Err(unmapped(format!(
+            "{INVENTORY} lists a target {own} for {} packages",
+            holders.len()
+        ))),
+    }
+}
+
 /// `verdict` decides a row's outcome from what `credit` returned for the lane run. Of the
 /// refusals, in their order, the passed-over ones and the ones under another record than the
 /// row's are stepped past, and the first other one decides: a mismatch where it names the
 /// row's record for a test or a control with no `ok` outcome, an incomplete run for a timeout
 /// or an exhausted search, and a tool failure otherwise. An exact test with no `ok` outcome in
-/// the lane's receipt is the selection's own refusal, a mismatch, as a record's test is under
-/// its record. With none of these, a run with a refusal of any kind is a tool failure, as is a
+/// the lane's receipt, or with none under the judge's own target, by [`reported`] and the
+/// names the run passed under each target, is the selection's own refusal, a mismatch, as a
+/// record's test is under its record: a name that passed in another target of the lane's run
+/// credits no row that names this one. A record's test is judged by its name, as `credit`
+/// judges it: the inventory binds a record's tests to their targets. With none of these, a run with a refusal of any kind is a tool failure, as is a
 /// record the run did not judge. What is left is credited, its detail the selection's entries
 /// behind `credited at <revision>` and ahead of each record of `assumed`.
 fn verdict(
@@ -333,11 +405,25 @@ fn verdict(
     }
     let (subject, job, commit) = (judge.subject(), judge.job, run.commit);
     let mut parts = vec![format!("{subject}: {job} credited at {commit}")];
-    if let Selection::Exact { tests, .. } = &judge.selection {
+    if let Selection::Exact {
+        package,
+        target,
+        tests,
+    } = &judge.selection
+    {
         let executed = Executed::of(members(&lane.receipt)?)?;
+        let own = reported(&run.checkout.inventory, package, target)?;
+        let passed = lane.passed.iter().find(|(name, _)| *name == own.as_str());
+        let passed = passed.map_or(&[][..], |(_, names)| names.as_slice());
         for test in tests {
-            if executed.lacks(&Value::String(Text::from(*test)))? {
-                let reason = format!("{test} has no ok outcome");
+            let name = Text::from(*test);
+            let within = passed.contains(&name);
+            if executed.lacks(&Value::String(name))? || !within {
+                let place = match within {
+                    true => String::new(),
+                    false => format!(" under the target {own} of the lane's run"),
+                };
+                let reason = format!("{test} has no ok outcome{place}");
                 return ended(Outcome::Mismatch, MISSING, &reason);
             }
             parts.push(arm.entry(run.checkout, test)?);
@@ -613,7 +699,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// that is set and empty; a head that names no one commit; a ledger that is no
 /// verification ledger of the commit and the refusals of [`stated`]; a job no arm serves, or
 /// exact tests for an arm that judges records alone; a file of the row or a project file that
-/// the commit lacks; a catalog the admission refuses or that lacks an assumed record; under
+/// the commit lacks; a catalog the admission refuses or that lacks an assumed record; exact
+/// tests of a target that the lane's run reports under no one name, by [`reported`]; under
 /// `--mutant` a target no frozen path covers, an old text that does not stand once, and a
 /// selection the arm cannot rerun; a verdict whose detail holds an absolute path; a checkout
 /// whose head moved or that gained a tracked change during the run; and the
@@ -710,6 +797,15 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         let text = text.map_err(|_| refusal(format!("{path} is no UTF-8 text")))?;
         run.mutant.applied(&text)?;
         stopped = arm.planned(&run)?;
+    }
+    // The judge's own target is resolved ahead of the lane's run, which takes the lane's whole
+    // time from a clean tree: a target the lane's run reports under no one name credits
+    // nothing.
+    if let Selection::Exact {
+        package, target, ..
+    } = &asked.selection
+    {
+        reported(&checkout.inventory, package, target)?;
     }
     let mut judged = match stopped {
         Some(reason) => Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason),

@@ -170,10 +170,14 @@ block device.
   evidence and each scratch copy name one commit, the checkout holds no
   tracked change, and the ledger, the project file and the row's two files
   are read as that commit holds them. An exact test is held to an `ok`
-  outcome in the lane's receipt, which names no target; the mutant run takes
-  it by its package and target, the library as `lib` or an integration test
-  of the package: a target of another kind, a binary's among them, is exit 2
-  ahead of the lane's judgment. A run removes its scratch copies; a run the
+  outcome in the lane's receipt and under the judge's own target in the
+  lane's run, the library's for `lib`: a name that passed in another target
+  credits no row, and a target that `scripts/test-inventory.json` does not
+  list for the package, or lists for another as well, is exit 2. The mutant
+  run takes a test by its package and target, the library as `lib` or an
+  integration test of the package: a target of another kind, a binary's
+  among them, is exit 2 ahead of the lane's judgment. A run removes its
+  scratch copies; a run the
   system kills leaves `verify-receipts-row-*` under `TMPDIR`, which
   `git worktree remove --force --force <directory>/tree` and the directory's
   removal clear. `bash scripts/tool.sh verify-receipts -h` states the

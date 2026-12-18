@@ -17,7 +17,7 @@ use super::checker::{Checker, CheckerJudges, checker_inputs, derive_checker_rece
 use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
-use super::receipt::{COMMITTED, LaneRun, build_receipt, ci_of};
+use super::receipt::{COMMITTED, LaneRun, Passed, ci_of, derived};
 use super::records::{MALFORMED, keyed, malformed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
@@ -303,6 +303,11 @@ pub(super) struct Judged {
     pub records: Vec<Value>,
     pub refusals: Vec<Refused>,
     pub receipt: Value,
+    /// The names the lane's run passed, each list under the target that reported it, as the
+    /// receipt derived from the evidence beside an imported one reads them. The receipt
+    /// itself lists the names under no target. Empty where the judgment derived no such
+    /// receipt: with no receipt path, for a checker's lane and for the barrier scan.
+    pub passed: Passed,
 }
 
 /// `judged` derives or imports the lane's receipt and credits the lane's records from it, in
@@ -346,6 +351,7 @@ pub(super) fn judged(
     let mut imported_refusals = Vec::new();
     let mut scanned = Vec::new();
     let mut fallback = None;
+    let mut passed = Passed::new();
     let receipt = match receipt_path {
         Some(path) => {
             let mut receipt = imported(path)?;
@@ -386,7 +392,11 @@ pub(super) fn judged(
                         }
                         derived.into_receipt()
                     }
-                    None => build_receipt(&run, evidence)?,
+                    None => {
+                        let (receipt, by_target) = derived(&run, evidence)?;
+                        passed = by_target;
+                        receipt
+                    }
                 };
                 if !same_json(&without_ci(&receipt), &without_ci(&derived)) {
                     imported_refusals.push(unbound(
@@ -433,6 +443,7 @@ pub(super) fn judged(
             records: Vec::new(),
             refusals: Vec::new(),
             receipt,
+            passed,
         });
     }
     let (records, refusals) = if !admission.is_empty() || word == "barriers" {
@@ -460,6 +471,7 @@ pub(super) fn judged(
         records,
         refusals: all,
         receipt,
+        passed,
     })
 }
 

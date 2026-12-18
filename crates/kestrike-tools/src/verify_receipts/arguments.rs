@@ -32,8 +32,10 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     row's files as HEAD holds them, and the lane run whose evidence directory EVIDENCE names,\n\
     with the receipt the lane's receipt step saved there; with no EVIDENCE it runs the lane's\n\
     own recipe in a clean scratch copy of HEAD. An exact test is held to an ok outcome in the\n\
-    lane's receipt, which names no target; the mutant run takes it by its package and target,\n\
-    the library as lib or an integration test of the package, and no other kind of target.\n\
+    lane's receipt and under the judge's own target in the lane's run, the library's for lib; a\n\
+    target that scripts/test-inventory.json does not list for the package, or lists for another\n\
+    as well, is exit 2. The mutant run takes a test by its package and target, the library as\n\
+    lib or an integration test of the package, and no other kind of target.\n\
     --receipt FILE names the row's receipt, outside the tree and in a directory that the caller\n\
     alone controls: a receipt in or below a directory that another user owns or can write, a\n\
     plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\
