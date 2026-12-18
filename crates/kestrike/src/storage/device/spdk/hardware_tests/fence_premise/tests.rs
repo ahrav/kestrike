@@ -329,10 +329,17 @@ fn a_rig_removes_only_the_directory_it_made() {
 
 /// No two writes of one block carry the same bytes: over two runs of one seed on one region, each with its own
 /// nonce and each from the table a cell's clear leaves, every executed write of a block differs from every other,
-/// and each block read back names its own block.
+/// and each block read back names its own block. Two sides of one seed, each in a record directory of its own,
+/// stamp under nonces of their own.
 #[test]
 fn no_two_writes_of_one_block_carry_the_same_bytes() {
     let (rig, [mut holder, _]) = Rig::new();
+    let (elsewhere, _) = Rig::new();
+    assert_ne!(
+        rig.side(2, 1, PLAN).nonce,
+        elsewhere.side(2, 1, PLAN).nonce,
+        "a run's nonce is its own, whatever its seed"
+    );
     let device = &rig.pace.devices[0];
     device.record_attempts();
     for _ in 0..2 {
