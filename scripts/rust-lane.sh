@@ -2024,9 +2024,10 @@ kani() {
 
 # Runs the named harnesses once without the declaration's CBMC arguments and, where that run exits with a code outside
 # 125, 129, 130, 137 and 143, once under them, each with every check exported. It records the command and exit code
-# of each run it starts and has the judge compare the two runs. The judge reads
-# compare-without.argv and compare-with.argv, so each record and its run share one array. A harness joins the
-# declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
+# of each run it starts and has the judge compare the two runs; the judge refuses a comparison where a run exited
+# other than 0, by the code of the first such run. The judge reads compare-without.argv and compare-with.argv, so
+# each record and its run share one array. A harness joins the declaration's `compared` list after this lane passes
+# for it. The tool states each arm's end in compare-<arm>.end.
 # When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
 # from SIGKILL of the command or supervisor.
 kani_compare() {

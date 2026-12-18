@@ -70,10 +70,11 @@ impl Evidence {
     /// `entry` returns the tool failure `<name> is a symbolic link in the evidence directory` for a
     /// link at the name, `<name> is larger than <READ_BOUND> bytes` for a file above the bound,
     /// `<name> names no entry of the evidence directory` for a name that is empty, `.`, `..` or
-    /// holds a `/`, and [`Error::Os`] for another failed status, open or read and for a failed close
-    /// after a whole read. A read whose count of bytes differs from the length the opened descriptor
-    /// reported gives the tool failure `<name> changed while it was read`. After an error, the next
-    /// call for `name` repeats validation and retries `read_entry` if `name` passes.
+    /// holds a `/`, and [`Error::Os`] for another failed status, open or read, for a buffer of the
+    /// reported length and one byte that cannot be reserved, and for a failed close after a whole
+    /// read. A read whose count of bytes differs from the length the opened descriptor reported
+    /// gives the tool failure `<name> changed while it was read`. After an error, the next call for
+    /// `name` repeats validation and retries `read_entry` if `name` passes.
     pub fn entry(&self, name: &OsStr) -> Result<Rc<Entry>, Error> {
         plain(name)?;
         if let Some(entry) = self.read.borrow().get(name) {
@@ -127,7 +128,8 @@ impl Evidence {
     /// # Errors
     ///
     /// `json` returns the tool failure `unreadable <path>: <words>` for [`Entry::Absent`],
-    /// [`Entry::Irregular`], invalid UTF-8, or [`Error::Value`] from `parse_json`. It propagates
+    /// [`Entry::Irregular`], [`Entry::Digest`] (a file whose bytes [`Evidence::take`] handed to its
+    /// caller), invalid UTF-8, or [`Error::Value`] from `parse_json`. It propagates
     /// [`Error::Runtime`] for nesting deeper than [`crate::json::MAX_DEPTH`] and the errors of
     /// [`Evidence::entry`].
     pub fn json(&self, name: &str) -> Result<Value, Error> {
@@ -198,24 +200,30 @@ pub(super) enum Found {
 }
 
 /// `read_file` returns [`Found::Bytes`] with the contents of the regular file `name` of `directory`
-/// where they fit within `bound` bytes. It returns
-/// [`Found::Absent`] where the status or the open of the name fails with `ENOENT` or `ENOTDIR`: the
-/// name or `directory` is absent, or a component of `directory` is no directory. It returns
-/// [`Found::Irregular`] where the status of the name or of the opened descriptor shows a FIFO, a
-/// socket, a device or a directory. `read_file` repeats a read that fails as interrupted and stops
-/// at the 32nd such failure in a row.
+/// where they fit within `bound` bytes. It returns [`Found::Absent`] where the status or the open
+/// of the name fails with `ENOENT` or `ENOTDIR`: the name or `directory` is absent, or a component
+/// of `directory` is no directory. It returns [`Found::Irregular`] where the status of the name
+/// shows a FIFO, a socket, a device or a directory, or the status of the opened descriptor shows
+/// another type than a regular file. `read_file` repeats a read that fails as interrupted.
 ///
 /// # Errors
 ///
-/// `read_file` returns the tool failure `<name> names no entry of the evidence directory` for a
-/// name that is empty, `.`, `..` or holds a `/`, `<name> is a symbolic link in the evidence
-/// directory` for a link that the status or the open of the name shows, `<name> is larger than
-/// <bound> bytes` for a file whose reported length is above `bound`, and `<name> changed while it
-/// was read` for a read whose count of bytes differs from the reported length. It returns
-/// [`Error::Os`] where a status or the open fails with another error, where the read fails (the
-/// 32nd interruption in a row included), and where the close of the descriptor fails after a whole
-/// read. After an irregular descriptor, a refused read or a failed read, `read_file` drops the
-/// close's error and returns that outcome.
+/// `read_file` returns these tool failures:
+///
+/// - `<name> names no entry of the evidence directory` for a name that is empty, `.`, `..` or
+///   holds a `/`;
+/// - `<name> is a symbolic link in the evidence directory` for a link that the status or the open
+///   of the name shows;
+/// - `<name> is larger than <bound> bytes` for a file whose opened descriptor reports a length
+///   above `bound`;
+/// - `<name> changed while it was read` for a read whose count of bytes differs from the length
+///   the opened descriptor reported.
+///
+/// It returns [`Error::Os`] where a status or the open fails with another error, where the buffer
+/// for the reported length and one byte cannot be reserved, where the read fails (the last of
+/// [`INTERRUPTIONS`] interrupted reads in a row included), and where the close of the descriptor
+/// fails after a whole read. After every outcome other than a whole read, a refused read included,
+/// `read_file` drops the close's error and returns that outcome.
 pub(super) fn read_file(directory: &Path, name: &OsStr, bound: u64) -> Result<Found, Error> {
     read_file_closed(directory, name, bound, crate::fixtures::close)
 }
