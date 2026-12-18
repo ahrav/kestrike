@@ -1,0 +1,255 @@
+//! The plan of the journal tenure: its layout, the storage over it and the bounds of its suffix. The layout is the cell's with journal blocks for a stated count of fill records in the place of the cell's delta units, the volume is planned over that layout's units, and the pool over the shape's keys.
+//!
+//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so the journal region of a tenure planned for a count has room for the records of that many fills. The log also refuses an append whose last block would pass `QUEUE_BLOCKS` unwritten blocks, the open block counted once, whatever room the region has; a record that fits the room of the last allowed block passes that bound, and the log's other refusals still hold for it. A capture pass that starts while the log's open block holds a record seals that block short, and each such pass takes at most one block above [`blocks`].
+//! - ONE-RESERVATION: the reserved step and the uncertified bound of [`Planned::bounds`] are the layout's journal blocks, so the suffix's opening reserves the whole region, and the tenure certifies and extends nothing behind it.
+
+use super::super::cell::ops::SHARDS;
+use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
+use crate::failover::records::{Layout, MAX_ROOT_UNIT, delta_blocks, prefix_floor};
+use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
+use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
+use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
+use crate::storage::device::BlockWrite;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::delta::{PART_HEADER, room_under};
+use crate::storage::{
+    CpuSet, EXTENT_PAYLOAD, HostShare, IO_UNIT, NodeMask, PlacementConfig, RecordConfig,
+    RecoveryLimits, Storage, StorageConfig, TEST_CLOCK, TEST_FEED, ValidatedConfig, VolumeConfig,
+};
+
+/// The bytes of a REMOVE body and of an INSERT body ahead of its extent words, as the delta codec writes them. A fill that displaces a member, the visible object of its key's fingerprint, appends both in one REPLACE, the widest record of a fill; a fill that displaces none appends the INSERT alone. Working values: a case holds [`blocks`] to the product's packing of REPLACE records.
+const REMOVE_BYTES: usize = 57;
+const INSERT_BYTES: usize = 72;
+
+/// The payload bytes of a block that [`blocks`] counts for no record: the block's ten bytes ahead of its first part, one more part's header where a record continues into the block, and a tail too short for a part's header and a byte.
+const BLOCK_SPARE: usize = 10 + 2 * PART_HEADER;
+
+/// The flush interval of the tenure's log, in nanoseconds of the storage's clock. The tenure's storage reads a clock that stands still, so no open block reaches this age: a block seals when it is full or at a capture pass's start. The volume's writer looks at the log when a block write's end waits to be counted, or when the journal cell is empty and the clock has reached the log's due time and the writer's retry time. A stage that finds the journal cell empty and a sealed block waiting takes the block only with the checkpoint unit's authorization, a maintenance buffer and the recovery I/O share's room for it; a stage that lacks one of the three takes no block and sets the retry one interval ahead, a reading this clock never gives. A stage whose one try of the capture mutex does not take it takes no block either and sets no retry, so a later poll stages the block at the same reading once the mutex is free. That sealed block and each block behind it then stay unwritten for the rest of the tenure, and the log refuses each append whose last block would pass [`QUEUE_BLOCKS`] unwritten blocks, the open block counted once. A stage that finds the journal cell holding a command sets no retry, and a block whose write failed is staged again with no wait, up to the volume's retries. A working value.
+const FLUSH_NS: u64 = 1;
+
+/// The most blocks of the tenure's log that stand unwritten at once: each sealed block until the volume's writer has counted its write's end as written, so a block whose write a device holds counts, and the open block, counted once. The log refuses an append whose last block would pass that count; a record that fits the room of the last allowed block passes this bound, and the log's other refusals still hold for it. A working value.
+const QUEUE_BLOCKS: usize = 64;
+
+/// The age of an unwritten block past which the log refuses an append, above the flush interval. A working value.
+const STALL_NS: u64 = 1 << 40;
+
+/// One above the extent words of the widest entry a fill of `shape` records: the rows the cell's layout counts for one key.
+fn extents(shape: &Shape) -> Result<usize, String> {
+    Ok(shape.largest()?.div_ceil(EXTENT_PAYLOAD as usize) + 1)
+}
+
+/// The journal blocks that hold `records` records of fills of `shape`, each counted as a REPLACE of [`extents`] extent words, in blocks of the narrower of the two block encodings that seal when they are full, and one block at the least.
+///
+/// # Errors
+///
+/// The cell's refusal of the shape's largest class, or `records: the journal's bytes` for a count whose bytes pass `u64`.
+pub(crate) fn blocks(shape: &Shape, records: u64) -> Result<u64, String> {
+    let record = PART_HEADER + REMOVE_BYTES + INSERT_BYTES + 8 * extents(shape)?;
+    let room = room_under(BlockWrite::Atomic).min(room_under(BlockWrite::Sealed)) - BLOCK_SPARE;
+    let bytes = records.checked_mul(record as u64);
+    let bytes = bytes.ok_or("records: the journal's bytes")?;
+    Ok(bytes.div_ceil(room as u64).max(1))
+}
+
+/// The roots of the sequence arena for a pool of `slots` slots over `payload` bytes whose largest object holds `largest` bytes: the cell's count ([`Shape::roots`]) with `payload` in the place of the payload of the cell's layout. A largest object of one extent takes no root; else each of the objects that the slots and the payload's extents both hold takes one block of its extent words.
+///
+/// # Errors
+///
+/// `classes: the sequence arena` for a count past the storage's root limit.
+pub(super) fn arena(largest: usize, slots: usize, payload: usize) -> Result<usize, String> {
+    let widest = (largest as u64).div_ceil(EXTENT_PAYLOAD);
+    let objects = (slots as u64).min(payload as u64 / EXTENT_PAYLOAD);
+    let large = if widest > 1 { objects } else { 0 };
+    let roots = large.checked_mul(block_bytes(block_order(widest.max(2))));
+    let roots = roots.and_then(|bytes| usize::try_from(bytes.div_ceil(ROOT_BYTES)).ok());
+    let roots = roots.filter(|&roots| roots <= crate::storage::blocks::ROOT_LIMIT);
+    roots.ok_or_else(|| "classes: the sequence arena".to_owned())
+}
+
+/// The volume of a plan whose shape states its CPU pair: `payload` bytes behind `units` metadata units over a pool of `slots` slots, with the recovery helpers on `cpus`. Its values are those of the storage's test volume, the fixture that a shape with no pair takes, written out as the cell's binding in its start form writes its volume on a CPU set. The module is also laid over the tree that this kind's baseline executor is built from, whose cell chooses no fixture by the shape, whose binding holds no volume on a CPU set and whose storage holds no test volume on one, so the module calls none of the three; a case holds the values to that fixture. No call of it reads the thread's affinity.
+pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig {
+    VolumeConfig {
+        raw_bytes: payload + units as usize * IO_UNIT,
+        metadata_units: units,
+        slot_count: slots,
+        alloc_search_words: crate::storage::work_bound((payload / IO_UNIT) as u64, slots, 1),
+        read_ops: 2,
+        read_commands: 2,
+        read_ahead: 0,
+        metadata_commands: 1,
+        write_join: 0,
+        metadata_retries: 2,
+        clock: TEST_CLOCK,
+        feed: TEST_FEED,
+        block_roots: 0,
+        reserve_units: 1,
+        record: RecordConfig { chunk_len: 8192 },
+        nodes: NodeMask::from_nodes(&[0]).expect("node zero fits"),
+        maintenance: None,
+        recovery: RecoveryLimits {
+            cpus,
+            helpers: 2,
+            jobs: 4,
+            input_bytes: 4 * 4096,
+            output_bytes: 4 * 4096 * 24,
+            adopt: 4,
+            io: HostShare {
+                bytes: 1 << 40,
+                interval: 1,
+                owners: 1,
+            },
+        },
+    }
+}
+
+/// The plan of a journal tenure: the cell's shape, whose keys size the pool, the layout with its journal blocks, and the bounds the tenure's suffix opens under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Planned {
+    pub(crate) shape: Shape,
+    pub(crate) layout: Layout,
+    pub(crate) bounds: SuffixBounds,
+}
+
+impl Planned {
+    /// The plan of `shape` with `blocks` journal blocks: the cell's layout of the shape with its prefix set to its floor, `blocks` and the rounding to a root block, and the cold storage plan admitted over it. At the cell's own count of delta units the layout is the cell's.
+    ///
+    /// # Errors
+    ///
+    /// The cell's refusal of the shape's layout, `keys: the prefix floor` where the floor of the prefix is not counted, `blocks: the prefix` where the floor, `blocks` and the rounding pass `u64`, or the refusal of [`Planned::configs`].
+    ///
+    /// # Panics
+    ///
+    /// For a shape with no CPU pair, where the read of the calling thread's affinity fails: the plan's configuration takes the storage's test volume, which reads it, as [`Planned::configs`] states. A shape that states its pair makes no such read.
+    pub(crate) fn new(shape: &Shape, blocks: u64) -> Result<Self, String> {
+        let standing = shape.layout()?;
+        let (slots, entries) = (u64::from(standing.slots), u64::from(standing.entries));
+        let floor = prefix_floor(slots, entries).ok_or("keys: the prefix floor")?;
+        let units = (floor.checked_add(blocks))
+            .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64));
+        let layout = Layout {
+            units: units.ok_or("blocks: the prefix")?,
+            ..standing
+        };
+        let journal = delta_blocks(&layout);
+        let bounds = SuffixBounds {
+            limits: SuffixLimits {
+                flush_ns: FLUSH_NS,
+                queue_blocks: QUEUE_BLOCKS,
+                oldest_ns: STALL_NS,
+                uncertified: journal,
+            },
+            step: journal,
+            margin: 0,
+        };
+        let plan = Self {
+            shape: shape.clone(),
+            layout,
+            bounds,
+        };
+        plan.configs().map(|_| plan)
+    }
+
+    /// The layout's journal blocks: the most blocks the tenure's log writes.
+    pub(crate) fn journal(&self) -> u64 {
+        delta_blocks(&self.layout)
+    }
+
+    /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout, and its sequence arena counted over that payload by [`arena`]. The volume's fixture is chosen ahead of any read of the thread's affinity, as the cell's plan chooses it: a shape that states its CPU pair takes [`volume_on`] over the pair's recovery CPUs, and its plan reads the thread's affinity nowhere; a shape with no pair takes the storage's test volume, which reads the thread's affinity for its recovery CPUs and panics where that read fails.
+    ///
+    /// # Errors
+    ///
+    /// The cell's refusal of the shape's payload or of its largest class, `keys: past usize`, the refusal of [`arena`], `storage config` or `index config` with the product's refusal of that configuration, or `storage` with the refusal of the engine's charge.
+    pub(super) fn configs(&self) -> Result<(ValidatedConfig, ValidatedIndex), String> {
+        let (shape, layout) = (&self.shape, self.layout);
+        let payload = shape.payload(&layout)?;
+        let largest = shape.largest()?;
+        let slots = usize::try_from(shape.keys).map_err(|_| "keys: past usize")? + 1;
+        let mut volume = match shape.cpus {
+            Some(cpus) => volume_on(cpus.recovery(), payload, layout.units, slots),
+            None => crate::storage::test_volume_with(payload, layout.units, slots),
+        };
+        volume.record.chunk_len = CHUNK_LEN;
+        let record_units = (largest / IO_UNIT) as u64 + 2;
+        volume.alloc_search_words =
+            crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
+        let values = shape.values();
+        volume.read_ops = values.read_ops;
+        volume.read_commands = values.read_commands;
+        volume.read_ahead = values.read_ahead;
+        volume.metadata_commands = values.metadata_commands;
+        volume.block_roots = arena(largest, slots, payload)?;
+        let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
+        (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
+        let recovery = &mut volume.recovery;
+        let window =
+            (values.buffer_bytes as usize).min(crate::storage::checkpoint::READ_LEN as usize);
+        let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
+        recovery.input_bytes = recovery.input_bytes.max(window);
+        recovery.output_bytes = recovery.output_bytes.max(output);
+        let config = StorageConfig {
+            page_size: 4096,
+            engine_budget: ENGINE_BUDGET,
+            body_cap: (shape.classes.iter())
+                .map(|class| class.body)
+                .max()
+                .unwrap_or(0),
+            metadata_cap: Some(
+                (shape.classes.iter())
+                    .map(|class| class.metadata)
+                    .max()
+                    .unwrap_or(0),
+            ),
+            lease_limit: 2 * shape.concurrency as usize + 16,
+            object_rights: (shape.concurrency as usize + 1).max(8),
+            reader_limit: 2,
+            volume,
+        };
+        let validated = config
+            .validate()
+            .map_err(|error| format!("storage config: {error:?}"))?;
+        let limits = [slots; SHARDS];
+        let fills = [shape.concurrency.max(1) as usize; SHARDS];
+        let index = IndexConfig {
+            shards: ShardLimits::Explicit(&limits),
+            load: Ratio {
+                numerator: 1,
+                denominator: 2,
+            },
+            overflow: Ratio {
+                numerator: 1,
+                denominator: 1,
+            },
+            depth: 1,
+            batch_max: 4,
+            fills: &fills,
+        }
+        .validate(&validated)
+        .map_err(|error| format!("index config: {error:?}"))?;
+        let charges = crate::storage::StorageCharges::of(&validated, Some(&index))
+            .map_err(|error| format!("storage: {error:?}"))?;
+        let total = charges.total().ok_or("storage: the engine charge")?;
+        (validated.engine_budget().charge(total)).map_err(|error| {
+            format!("storage: {:?}", crate::storage::InitError::Envelope(error))
+        })?;
+        Ok((validated, index))
+    }
+
+    /// The storage of one tenure, on a clock that stands still at one reading. The tenure's open builds it into the holder it is handed: neither the open nor the frame takes a storage that its caller built.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`Planned::configs`], or `storage` with the error of the storage's initialization.
+    ///
+    /// # Panics
+    ///
+    /// As [`Planned::new`], at a read of this call's own: a plan of a shape with no CPU pair reads the calling thread's affinity again at each storage it builds, so a plan that was admitted can still panic here.
+    pub(super) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
+        let (validated, index) = self.configs()?;
+        let placement = PlacementConfig { control_home: 0 };
+        let storage =
+            Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
+                .map_err(|failure| format!("storage: {:?}", failure.error))?;
+        storage.platform.ticks(&[Some(1)]);
+        Ok(storage)
+    }
+}

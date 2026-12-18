@@ -168,7 +168,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -617,7 +617,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -1287,7 +1287,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -1499,7 +1499,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -1957,7 +1957,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -2723,7 +2723,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -2935,7 +2935,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {
@@ -3147,7 +3147,7 @@
     },
     {
      "path": "crates/kestrike/src/storage/checkpoint.rs",
-     "symbol": "pub fn reserve_suffix",
+     "symbol": "fn reserve_suffix",
      "sha256": null
     },
     {

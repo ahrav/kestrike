@@ -20,7 +20,7 @@ use super::bootstrap_tests::{arena_maintaining, submitted};
 use super::checkpoint::{UnitDone, UnitRefused};
 use super::journal_tests::{poll, prefixed_storage_with, published};
 use super::metadata::JOURNAL;
-use super::placement_tests::{finish, finish_for, test_layout};
+use super::placement_tests::{finish, finish_for, tenure_volume, test_layout};
 use crate::failover::records::{FIRST_SLOT_UNIT, Host, ShardRecord, UNIT_ENTRIES};
 use crate::failover::retire::Target;
 use crate::storage::{EngineBudget, HostShare, IO_UNIT};
@@ -99,7 +99,7 @@ fn joined(stage: &StagedCheckpoint, units: std::ops::Range<usize>) -> Vec<u8> {
 fn a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order() {
     let storage = storage(JOIN);
     let buffers = arena_maintaining(2, JOIN);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     assert_eq!(dev.volume.checkpoint_run(), RUN, "premise: the run");
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
@@ -162,7 +162,7 @@ fn a_run_of_one_at_join_size_zero_is_the_unit_command() {
     for control in [false, true] {
         let storage = storage(0);
         let buffers = arena_maintaining(2, JOIN);
-        let mut dev = Device::new(&storage, &buffers);
+        let mut dev = Device::laid_out(&storage, &buffers, test_layout());
         published(&storage, &mut dev, 1..=3);
         assert_eq!(dev.volume.checkpoint_run(), 1);
         let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
@@ -224,7 +224,7 @@ fn a_run_past_the_slot_the_stage_or_the_run_is_refused_with_nothing_staged() {
     for control in [false, true] {
         let storage = storage(JOIN);
         let buffers = arena_maintaining(2, JOIN);
-        let mut dev = Device::new(&storage, &buffers);
+        let mut dev = Device::laid_out(&storage, &buffers, test_layout());
         published(&storage, &mut dev, 1..=3);
         let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
         let (shard, session) = dev.pair();
@@ -277,7 +277,7 @@ fn a_run_past_the_slot_the_stage_or_the_run_is_refused_with_nothing_staged() {
 fn a_failed_run_fails_whole_and_its_retry_rewrites_every_unit() {
     let storage = storage(JOIN);
     let buffers = arena_maintaining(2, JOIN);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
@@ -343,7 +343,7 @@ fn an_unwound_run_fails_whole_once() {
 
     let storage = storage(JOIN);
     let buffers = arena_maintaining(2, JOIN);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
@@ -425,7 +425,7 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
     let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(BlockWrite::Sealed));
     let storage = storage(JOIN);
     let buffers = arena_maintaining(2, JOIN);
-    let mut dev = Device::under(&storage, &buffers, crate::storage::session_at(3, 0));
+    let mut dev = tenure_volume(&storage, &buffers);
     assert_eq!(
         dev.volume.metadata.area.block_write(),
         write,
@@ -660,7 +660,7 @@ fn the_checkpoint_run_is_the_least_of_the_join_the_maintenance_buffer_and_the_sh
     assert_eq!(attached_run(&small(), JOIN, JOIN), Ok(2));
     let small = small();
     let buffers = arena_maintaining(2, JOIN);
-    let mut dev = Device::new(&small, &buffers);
+    let mut dev = Device::laid_out(&small, &buffers, test_layout());
     published(&small, &mut dev, 1..=3);
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
     let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
@@ -692,7 +692,7 @@ fn a_run_past_a_shorter_stage_inside_its_slot_is_refused_with_nothing_staged() {
     for control in [false, true] {
         let storage = storage(JOIN);
         let buffers = arena_maintaining(2, JOIN);
-        let mut dev = Device::new(&storage, &buffers);
+        let mut dev = Device::laid_out(&storage, &buffers, test_layout());
         published(&storage, &mut dev, 1..=3);
         let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
         let (shard, session) = dev.pair();
@@ -754,7 +754,7 @@ fn a_run_above_a_nonzero_join_inside_the_stage_and_the_slot_is_refused_and_a_lat
  {
     let storage = storage(JOIN);
     let buffers = arena_maintaining(2, JOIN / 2);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     assert_eq!(dev.volume.checkpoint_run(), 2, "premise: a run of two");
     let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
@@ -822,7 +822,7 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
         ] {
             let storage = storage(JOIN);
             let buffers = arena_maintaining(2, JOIN);
-            let mut dev = Device::new(&storage, &buffers);
+            let mut dev = Device::laid_out(&storage, &buffers, test_layout());
             published(&storage, &mut dev, 1..=3);
             let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
             let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
@@ -928,7 +928,7 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
                 let case = format!("read {read}, poll_terminals {terminals}, act {act:?}");
                 let storage = storage(JOIN);
                 let buffers = arena_maintaining(2, JOIN);
-                let mut dev = Device::new(&storage, &buffers);
+                let mut dev = Device::laid_out(&storage, &buffers, test_layout());
                 published(&storage, &mut dev, 1..=3);
                 let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
                 let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());

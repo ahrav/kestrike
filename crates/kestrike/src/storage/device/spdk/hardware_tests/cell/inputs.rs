@@ -140,7 +140,8 @@ the owner file, its scope line and the authorization stay as they stood. The sto
 For an owner file that is not canonical or names another
 device, an open goes on to a cold attach and removes the file ahead of it. An open refuses a canonical owner file
 naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file)
-or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept. The
+or names another digest, run, cycle or byte count (owner-scope), with nothing attached, the owner file kept and
+cell-owner-scope kept where it stands. The
 run zeroes ahead of its serve stretch and its refill, and each zeroing removes the owner file, so a measured run
 meets no such file. No exercise command zeroes: there such a file stands until the operator empties the state
 directory. A clean stop also publishes, ahead of cell-owner-scope,
@@ -256,7 +257,8 @@ generator is null or of any other form ends with exit 1 and the cut generator, w
 line, so a record of exit 0 holds a generator of the probe's form.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
-driver's stop unproven, or found the stop mark of such a run of this boot, and the device is still bound: reboot
+driver's stop unproven, an arena registration that failed with its error retained or a registration's undo that
+failed, or found the stop mark of such a run of this boot, and the device is still bound: reboot
 the host before the next bind. Under that mark every tenure and every release of the boot is refused.
 Where the stop mark cannot be written behind an unproven stop, the command does not end: it keeps the owner
 lock and writes the mark again each second, and ending it there is a killed owner.
@@ -279,11 +281,21 @@ A get whose read ends while a command of it is still on the device is reported a
 drained. RECORD counts such gets under gets_reported_from_draining for each of the five phases, as hit and
 other; a phase with none reads 0 for both. A phase that ran to its end with such a hit is cut behind its closing
 line as `<phase>: <count> of its hits reported from the draining state`: exit 1 and no MEASURE line. A get
-that ended in error that way counts under other and cuts nothing.
+that ended in error or mismatched that way counts under other and cuts nothing.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge
 exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
-Where no end of exit 1 stands, a judge that exits 0 with empty standard output ends the command with exit 0, no
+Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no
 MEASURE line and a RECORD whose measures is 0 and whose verdict is none.
+The command runs the judge without its flag --gets, so the judge prints MEASURE lines alone and the command
+takes no other line. A phase's gets and those of them that ended refused and error are read from a run of
+`measure-judge samples --gets` over the published samples file.
+A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's,
+or more bytes than its class holds, whether the read then completed or failed; its read completed under another
+key than the one asked; it completed under another version than its first chunk's; it completed with another
+split of metadata and body than its class's; it completed with another count of bytes than its class's. A read
+that did not complete and handed off the pattern's bytes alone, no more than its class holds, or none, ends
+error. A samples file in which a get ended mismatched is one the judge refuses: it exits 1 and the command ends
+with exit 1 and no MEASURE line.
 Exit 1: the identity record stood linked and unsynced, or
 linked with the entry at its name unread, or the claim's mark cell-identity.tmp, which stands beside the
 identity from the claim's link until the claim's verdict removes it, held this command's line under a second

@@ -53,6 +53,23 @@ fn attach_error_torn_down() {
     );
 }
 
+/// A storage that closed and still holds its root refuses an attach as `Closed`, behind the torn-down check.
+#[test]
+fn attach_error_closed() {
+    let storage = plain(2);
+    storage.close();
+    assert!(
+        storage.is_closed() && storage.root_descriptor().is_some(),
+        "premise: the storage is closed and not torn down"
+    );
+    let refused = attach_refusal(&storage, &arena());
+    assert_eq!(refused, Some(AttachError::Closed));
+    assert_eq!(
+        OpenReason::Attach(refused.unwrap()).to_string(),
+        "AttachError::Closed"
+    );
+}
+
 #[test]
 fn attach_error_missing_kind() {
     let pools = [
@@ -288,7 +305,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AttachError::AuthorityBounds", "driver_limits_that_disagree_with_the_serving_bounds_refuse_attach"),
     ("AttachError::AuthoritySession", "a_machine_from_another_session_refuses_attach"),
     ("AttachError::TornDown", "attach_error_torn_down"),
-    ("AttachError::Closed", "a_clean_inspection_is_never_followed_by_a_warm_install_it_misses"),
+    ("AttachError::Closed", "attach_error_closed"),
     ("AttachError::MissingKind", "attach_error_missing_kind"),
     ("AttachError::ZeroTickField", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::BurstAboveDepth", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
@@ -602,6 +619,20 @@ fn no_two_codes_print_one_name() {
     let codes = codes();
     assert_unique(&codes);
     assert_eq!(codes.len(), ROWS.len());
+}
+
+/// The checks of the three ownership sequences print with their module, since the enums share the name `Check`:
+/// no two of their codes print one name, among themselves or beside a code of an open reason.
+#[test]
+fn no_two_codes_print_one_name_beside_the_sequences_checks() {
+    use crate::failover::{fresh, restart, takeover};
+    let mut names = codes();
+    let open = names.len();
+    names.extend(listed::<restart::Check>());
+    names.extend(listed::<fresh::Check>());
+    names.extend(listed::<takeover::Check>());
+    assert!(names.len() > open + 60, "the three tables list their codes");
+    assert_unique(&names);
 }
 
 mod planted {

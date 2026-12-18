@@ -275,12 +275,13 @@ pub(crate) struct Retained {
     pub(crate) retirement: Retirement,
 }
 
-/// Tenure one: attaches cold under `authority`, fills [`OBJECTS`] objects and reads each back, captures them, writes
-/// the checkpoint, and hands the live volume to the rig's fault.
+/// Tenure one: attaches cold under `authority` carrying [`layout`], which the attach binds, fills [`OBJECTS`]
+/// objects and reads each back, captures them, writes the checkpoint under that layout, and hands the live volume
+/// to the rig's fault.
 pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -> Captured {
     let storage = storage(1);
     let (tenure, session) = (authority.session().shard(), authority.session().get());
-    let mut volume = rig.attach(&storage, authority);
+    let mut volume = rig.attach(&storage, authority.laid_out(layout()));
     let mut out = Vec::with_capacity(16);
     open(rig, &mut volume, &mut out);
     for n in 1..=OBJECTS {
