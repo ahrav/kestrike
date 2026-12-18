@@ -12,7 +12,14 @@
 //! lane names its lane run's evidence with `EVIDENCE`. The read-only path of `credit` starts
 //! the lane's judge in the caller's environment, so a lane run that is a join of shards is
 //! judged as the run that environment names, which is the join's own run where the caller
-//! states it as the join did.
+//! states it as the join did. The lane's judge takes a join only where its shard directories
+//! carry the names of the run that its environment names, and with no run named it refuses.
+//! With another run or none the derived report differs from the saved one, the read-only
+//! path returns its refusal of an unbound input, whose sentence names the differing report or
+//! receipt and not the run, and the command ends at exit 2 with no receipt and no credit, for
+//! a live and a mutant judgment alike. The arm takes no run from the saved receipt: a caller
+//! away from the producing run gives that run's values in its environment, which stand in the
+//! shard directories' names and in the saved receipt's `ci`, or in its `host` for a host run.
 //!
 //! The image that runs the command lists the Quint cases from the declarations compiled into
 //! it, over the checkout's models, as the admission and `credit` read them. From that one
