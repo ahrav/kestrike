@@ -116,7 +116,7 @@ pub(crate) struct Journaled<'t, 's, 'a, R: Rig<'a>> {
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
-    /// The operations of `tenure` over `rig`, with the pattern of `seed` and the size classes of the shape the tenure was planned for, in that shape's order, which the tenure keeps from its open; `None` where a class holds no byte, the storage admits no object of a class or registers no reader. The storage's caps are the largest metadata and the largest body of those classes, since the open built the storage from the same plan, and the rig's buffer arena is its caller's, sized for that shape.
+    /// The operations of `tenure` over `rig`, with the pattern of `seed` and the size classes of the shape the tenure was planned for, in that shape's order, which the tenure keeps from its open; `None` where a class holds no byte, the storage admits no object of a class or registers no reader. The storage's caps are the largest metadata and the largest body of those classes, since the open built the storage from the same plan, and the rig's buffer arena is its caller's, sized for that shape. `rig` is the rig the tenure opened over, or an adapter over it, as the tenure's open states.
     pub(crate) fn new(
         rig: &'t mut R,
         tenure: &'t mut Tenure<'s, 'a, R::Disk>,
@@ -168,7 +168,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         logged(self.storage)
     }
 
-    /// Sets `keep_hits` to `hits` and returns whether the setting was taken. It is refused, with `keep_hits` as it stood, while a get is reading or draining: one setting holds for a get from its start to the `settle` that reports it, so a get keeps every byte its read delivers or none.
+    /// Sets `keep_hits` to `hits` and returns whether the setting was taken. It is refused, with `keep_hits` as it stood, while a get is reading or draining: one setting holds for a get from its start to the `settle` that reports it, so a get keeps every byte its read delivers or none. The call itself never panics. With the retention on, one get runs at a time: a get of a class the tenure holds that starts while another get is reading or draining panics at its start, whatever its key, so a caller waits for a get's outcome, which is behind its read's `Done` where the read still drains, and takes `verified` ahead of the next get. With the retention off, gets run beside each other.
+    #[must_use = "a refused change leaves the retention as it stood"]
     pub(crate) fn keeping(&mut self, hits: bool) -> bool {
         let idle = self.reads.is_empty() && self.draining.is_empty();
         if idle {

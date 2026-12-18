@@ -1,6 +1,6 @@
 //! The plan of the journal tenure: its layout, the storage over it and the bounds of its suffix. The layout is the cell's with journal blocks for a stated count of fill records in the place of the cell's delta units, the volume is planned over that layout's units, and the pool over the shape's keys.
 //!
-//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so the journal region of a tenure planned for a count has room for the records of that many fills. The log also refuses an append whose last block would pass `QUEUE_BLOCKS` unwritten blocks, the open block counted once, whatever room the region has; a record that fits the room of the last allowed block is admitted. A capture pass that starts while the log's open block holds a record seals that block short, and each such pass takes at most one block above [`blocks`].
+//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so the journal region of a tenure planned for a count has room for the records of that many fills. The log also refuses an append whose last block would pass `QUEUE_BLOCKS` unwritten blocks, the open block counted once, whatever room the region has; a record that fits the room of the last allowed block passes that bound, and the log's other refusals still hold for it. A capture pass that starts while the log's open block holds a record seals that block short, and each such pass takes at most one block above [`blocks`].
 //! - ONE-RESERVATION: the reserved step and the uncertified bound of [`Planned::bounds`] are the layout's journal blocks, so the suffix's opening reserves the whole region, and the tenure certifies and extends nothing behind it.
 
 use super::super::cell::ops::SHARDS;
@@ -24,10 +24,10 @@ const INSERT_BYTES: usize = 72;
 /// The payload bytes of a block that [`blocks`] counts for no record: the block's ten bytes ahead of its first part, one more part's header where a record continues into the block, and a tail too short for a part's header and a byte.
 const BLOCK_SPARE: usize = 10 + 2 * PART_HEADER;
 
-/// The flush interval of the tenure's log, in nanoseconds of the storage's clock. The tenure's storage reads a clock that stands still, so no open block reaches this age: a block seals when it is full or at a capture pass's start. The volume's writer looks at the log when a block write's end waits to be counted, or when the journal cell is empty and the clock has reached the log's due time and the writer's retry time. A stage that finds the journal cell empty and a sealed block waiting takes the block only with the checkpoint unit's authorization, a maintenance buffer and the recovery I/O share's room for it; a stage that lacks one of the three takes no block and sets the retry one interval ahead, a reading this clock never gives. That sealed block and each block behind it then stay unwritten for the rest of the tenure, and the log refuses each append whose last block would pass [`QUEUE_BLOCKS`] unwritten blocks, the open block counted once. A stage that finds the journal cell holding a command sets no retry, and a block whose write failed is staged again with no wait, up to the volume's retries. A working value.
+/// The flush interval of the tenure's log, in nanoseconds of the storage's clock. The tenure's storage reads a clock that stands still, so no open block reaches this age: a block seals when it is full or at a capture pass's start. The volume's writer looks at the log when a block write's end waits to be counted, or when the journal cell is empty and the clock has reached the log's due time and the writer's retry time. A stage that finds the journal cell empty and a sealed block waiting takes the block only with the checkpoint unit's authorization, a maintenance buffer and the recovery I/O share's room for it; a stage that lacks one of the three takes no block and sets the retry one interval ahead, a reading this clock never gives. A stage whose one try of the capture mutex does not take it takes no block either and sets no retry, so a later poll stages the block at the same reading once the mutex is free. That sealed block and each block behind it then stay unwritten for the rest of the tenure, and the log refuses each append whose last block would pass [`QUEUE_BLOCKS`] unwritten blocks, the open block counted once. A stage that finds the journal cell holding a command sets no retry, and a block whose write failed is staged again with no wait, up to the volume's retries. A working value.
 const FLUSH_NS: u64 = 1;
 
-/// The most blocks of the tenure's log that stand unwritten at once: each sealed block until the volume's writer has counted its write's end as written, so a block whose write a device holds counts, and the open block, counted once. The log refuses an append whose last block would pass that count; a record that fits the room of the last allowed block is admitted. A working value.
+/// The most blocks of the tenure's log that stand unwritten at once: each sealed block until the volume's writer has counted its write's end as written, so a block whose write a device holds counts, and the open block, counted once. The log refuses an append whose last block would pass that count; a record that fits the room of the last allowed block passes this bound, and the log's other refusals still hold for it. A working value.
 const QUEUE_BLOCKS: usize = 64;
 
 /// The age of an unwritten block past which the log refuses an append, above the flush interval. A working value.
@@ -66,7 +66,7 @@ pub(super) fn arena(largest: usize, slots: usize, payload: usize) -> Result<usiz
     roots.ok_or_else(|| "classes: the sequence arena".to_owned())
 }
 
-/// The volume of a plan whose shape states its CPU pair: `payload` bytes behind `units` metadata units over a pool of `slots` slots, with the recovery helpers on `cpus`. Its values are those of the storage's test volume, the fixture that a shape with no pair takes, written out as the start form of the cell's binding writes its volume on a CPU set, so that the module builds on both forms of the cell; a case holds them to that fixture. No call of it reads the thread's affinity.
+/// The volume of a plan whose shape states its CPU pair: `payload` bytes behind `units` metadata units over a pool of `slots` slots, with the recovery helpers on `cpus`. Its values are those of the storage's test volume, the fixture that a shape with no pair takes, written out as the cell's binding in its start form writes its volume on a CPU set. The module is also laid over the tree that this kind's baseline executor is built from, whose cell chooses no fixture by the shape, whose binding holds no volume on a CPU set and whose storage holds no test volume on one, so the module calls none of the three; a case holds the values to that fixture. No call of it reads the thread's affinity.
 pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig {
     VolumeConfig {
         raw_bytes: payload + units as usize * IO_UNIT,
@@ -115,6 +115,10 @@ impl Planned {
     /// # Errors
     ///
     /// The cell's refusal of the shape's layout, `keys: the prefix floor` where the floor of the prefix is not counted, `blocks: the prefix` where the floor, `blocks` and the rounding pass `u64`, or the refusal of [`Planned::configs`].
+    ///
+    /// # Panics
+    ///
+    /// For a shape with no CPU pair, where the read of the calling thread's affinity fails: the plan's configuration takes the storage's test volume, which reads it, as [`Planned::configs`] states. A shape that states its pair makes no such read.
     pub(crate) fn new(shape: &Shape, blocks: u64) -> Result<Self, String> {
         let standing = shape.layout()?;
         let (slots, entries) = (u64::from(standing.slots), u64::from(standing.entries));
@@ -234,6 +238,10 @@ impl Planned {
     /// # Errors
     ///
     /// The refusal of [`Planned::configs`], or `storage` with the error of the storage's initialization.
+    ///
+    /// # Panics
+    ///
+    /// As [`Planned::new`], at a read of this call's own: a plan of a shape with no CPU pair reads the calling thread's affinity again at each storage it builds, so a plan that was admitted can still panic here.
     pub(super) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
         let (validated, index) = self.configs()?;
         let placement = PlacementConfig { control_home: 0 };

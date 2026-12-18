@@ -14,7 +14,7 @@ use super::super::cell::sim::Sim;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::tenure::{
-    Holder, Journal, Logged, Tenure, drained, first_pass, journal, logged, open, shut, tenured,
+    Holder, Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured,
 };
 use super::tenure_tests::{Dir, Latching, RECORDS, plan, sealed, shape};
 use crate::storage::checkpoint::PossiblyNamed;
@@ -136,23 +136,50 @@ fn published<'a, R: Rig<'a>>(
     ended
 }
 
-/// Keeps the control of the rig's last driver, so a case reads the device's capture behind the driver's stop.
-fn watched(rig: &mut Sim<'_>) -> Rc<RefCell<Option<SimControl>>> {
-    let kept = Rc::new(RefCell::new(None));
+/// Keeps the control of the rig's first driver beside the count of the drivers the rig handed out, so a case reads the device's capture behind the driver's stop and holds the rig to that one driver.
+fn watched(rig: &mut Sim<'_>) -> Rc<RefCell<(Option<SimControl>, usize)>> {
+    let kept = Rc::new(RefCell::new((None, 0)));
     let keep = Rc::clone(&kept);
     rig.watch = Some(Box::new(move |control| {
         if let Some(control) = control {
-            *keep.borrow_mut() = Some(control.clone());
+            let mut kept = keep.borrow_mut();
+            kept.0.get_or_insert_with(|| control.clone());
+            kept.1 += 1;
         }
     }));
     kept
 }
 
-fn captured(kept: &RefCell<Option<SimControl>>) -> Capture {
-    let capture = (kept.borrow().as_ref()).map(SimControl::capture);
+/// The capture of the one driver the rig handed out: a rig that handed out none, or a second one, fails the case.
+fn captured(kept: &RefCell<(Option<SimControl>, usize)>) -> Capture {
+    let kept = kept.borrow();
+    assert_eq!(kept.1, 1, "the rig handed out one driver");
+    let capture = kept.0.as_ref().map(SimControl::capture);
     let capture = capture.expect("the rig attached a driver");
     assert!(!capture.overflow, "the capture holds every event");
     capture
+}
+
+/// The cases' watcher holds a rig to one driver. Behind one driver the reading of the capture passes; once the rig hands out a second, which no stop of the first came ahead of, the reading fails, though the first driver's capture still stands.
+#[test]
+fn the_watcher_refuses_the_capture_of_a_rig_that_handed_out_two_drivers() {
+    use super::super::cell::owner::CellRig;
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let kept = watched(&mut rig);
+    let first = rig.driver().unwrap();
+    drop(captured(&kept));
+    let second = rig.driver().unwrap();
+    let read = std::panic::AssertUnwindSafe(|| drop(captured(&kept)));
+    let refused = std::panic::catch_unwind(read).expect_err("a second driver");
+    let said = refused
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default();
+    assert!(said.contains("the rig handed out one driver"), "{said}");
+    rig.stop_driver(first).unwrap();
+    rig.stop_driver(second).unwrap();
 }
 
 /// The byte offset on the device of the journal unit that takes the first block of a log whose store's record cuts at `cut`, under `plan`'s layout.
@@ -584,9 +611,9 @@ fn the_check_behind_a_run_names_ended_metadata_that_the_shut_does_not() {
     assert_eq!((rig.attached(), rig.stops), (false, 1));
 }
 
-/// What a case makes of a tenure ahead of its drain's steps.
+/// What a case makes of a tenure ahead of the check behind a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ends {
+pub(super) enum Ends {
     /// A read failure that the rig reports at one reading and at none behind it.
     Once,
     /// A read failure that the rig latched.
@@ -597,7 +624,7 @@ enum Ends {
     Metadata,
     /// The volume is closed.
     Closed,
-    /// The capture mutex is poisoned, which closes the log at its next take.
+    /// The capture mutex is poisoned by its holder, which closes the log there.
     Poisoned,
     /// Nothing: the tenure stands whole.
     Whole,
@@ -607,8 +634,8 @@ enum Ends {
     Held,
 }
 
-/// One drain over a tenure of `plan` with its log open and one sealed block that no poll staged, with `ends` made ahead of it, over a rig with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0: what the drain's steps returned, the steps they took and the log behind them.
-fn drain_under<const POLLS: usize>(
+/// The check behind a run, [`Tenure::whole`], over a tenure of `plan` with its log open and one sealed block that no poll staged, with `ends` made ahead of it, over a rig with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0: what the check returned, the steps it took and the log behind it.
+pub(super) fn drain_under<const POLLS: usize>(
     plan: &Planned,
     ends: Ends,
 ) -> (Result<(), Cut>, usize, Option<Logged>) {
@@ -655,8 +682,7 @@ fn drain_under<const POLLS: usize>(
         Ends::Latched => rig.failed = Some("made".to_owned()),
         _ => {}
     }
-    let blocks = plan.bounds.limits.queue_blocks;
-    let ended = drained(&mut rig, &mut tenure.volume, blocks);
+    let ended = tenure.whole(&mut rig);
     assert_eq!(
         rig.read_failure(),
         rig.failed,
@@ -669,7 +695,7 @@ fn drain_under<const POLLS: usize>(
     (ended, steps, log)
 }
 
-/// A drain that failed is an error with the cut of what ended it, and a drain that is done is `Ok`. Over a tenure with its log open and one sealed block that no poll staged, each of these ends the drain's steps with its cut, the cut that the check behind a run names for it: a read failure that the rig reports at one reading and at none behind it, with no step taken, a read failure that the rig latched, a volume that the device's refusal of the block's submit lost, metadata that the block's write ended by failing past its retries, a volume that was closed, and a log that a poisoned capture mutex closed. Over a tenure whose log never opened the cut is the log's. The steps over a whole tenure end `Ok` behind the step that counted the block written. A capture mutex that another holds through the drain's first two steps ends nothing, and the drain ends `Ok` behind it with the block read written; one that another holds through every step of a patience of eight polls fails the drain behind the eighth, as a log that was not read, and the block stands unwritten.
+/// A drain that failed is an error with the cut of what ended it, and a drain that is done is `Ok`. Over a tenure with its log open and one sealed block that no poll staged, each of these ends the check behind a run with its cut: a read failure that the rig reports at one reading and at none behind it, with no step taken, a read failure that the rig latched, a volume that the device's refusal of the block's submit lost, metadata that the block's write ended by failing past its retries, a volume that was closed, and a log that a poisoned capture mutex closed. Over a tenure whose log never opened the cut is the log's, with no step taken. The steps over a whole tenure end `Ok` behind the step that counted the block written. A capture mutex that another holds through the drain's first two steps ends nothing, and the drain ends `Ok` behind it with the block read written; one that another holds through every step of a patience of eight polls fails the drain behind the eighth, as a log that was not read, and the block stands unwritten.
 #[test]
 fn a_drain_that_failed_is_an_error_with_the_cut_of_what_ended_it() {
     let plan = plan(RECORDS);
@@ -706,9 +732,8 @@ fn a_drain_that_failed_is_an_error_with_the_cut_of_what_ended_it() {
     let (_, tenure) = open(&mut sim, None, dir.path(), &plan, &holder, &mut || Ok(()));
     let mut tenure = tenure.unwrap();
     let mut rig = Latching::<0>::over(&mut sim);
-    let ended = drained(&mut rig, &mut tenure.volume, 1);
+    let ended = tenure.whole(&mut rig);
     assert_eq!((ended, rig.steps), (Err(Cut::new(unread)), 0), "unopened");
-    assert_eq!(tenure.whole(&mut rig), Err(Cut::new(unread)), "the check");
     shut(&mut sim, tenure.volume).unwrap();
 }
 
@@ -1091,39 +1116,8 @@ fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
     });
 }
 
-/// A hit is compared with the pattern in the order of its bytes. Under a record with a read-ahead of two commands, a get of an object of the second class, which arrives in more than three chunks, reads `Hit`. A second get of it, whose first chunk the rig hands on behind its second, reads `Error`: every byte of the object arrived, and each chunk behind those two is the pattern's at its place, the last among them.
-#[test]
-fn a_get_whose_first_two_chunks_change_places_reads_error() {
-    let shape = ahead();
-    let plan = Planned::new(&shape, blocks(&shape, RECORDS).unwrap()).unwrap();
-    let (dir, arena) = (Dir::new(), shape.arena(TestPlatform::heap(4096)));
-    let mut sim = Sim::shaped(&arena, &shape);
-    let mut rig = Latching::<0>::over(&mut sim);
-    let ended = tenured(
-        &mut rig,
-        None,
-        dir.path(),
-        &plan,
-        &mut || Ok(()),
-        |rig, tenure| {
-            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
-            assert_eq!(sent(&mut ops, &[fill(1, 1)]), [Outcome::Acked]);
-            assert_eq!(sent(&mut ops, &[get(1)]), [Outcome::Hit]);
-            drop(ops);
-            rig.swaps = true;
-            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
-            assert_eq!(sent(&mut ops, &[get(1)]), [Outcome::Error]);
-            drop(ops);
-            Ok(rig.swaps)
-        },
-    );
-    let swapped = Some(false);
-    assert_eq!((ended.exit(), ended.cut, ended.ran), (0, None, swapped));
-}
-
-/// A hit is compared with the pattern past its first chunk. Under a record with a read-ahead of two commands, a get of an object of the second class, which arrives in more than three chunks, reads `Hit`. A second get of it, whose first chunk the rig hands on in its place and whose second chunk the rig hands on behind its third, reads `Error`: the first chunk is the pattern's at its place, as is each chunk behind the third, and the get was handed as many chunks as the first. A comparison that held the first chunk alone to the pattern would read that get `Hit`.
-#[test]
-fn a_get_whose_second_and_third_chunks_change_places_reads_error() {
+/// Fills an object of the second class under a record with a read-ahead of two commands and gets it twice. The first get is unchanged and must read `Hit`. For the second, the rig hands `pass(whole)` chunks on in their places and the chunk behind them on behind its follower, where `whole` counts the chunks the first get was handed. Returns that count, the second get's outcome, and whether the rig made its change: it counted every passed chunk off, handed the kept chunk on, and was given as many chunks as for the first get.
+fn swapped_behind(pass: impl FnOnce(usize) -> usize) -> (usize, Outcome, bool) {
     let shape = ahead();
     let plan = Planned::new(&shape, blocks(&shape, RECORDS).unwrap()).unwrap();
     let (dir, arena) = (Dir::new(), shape.arena(TestPlatform::heap(4096)));
@@ -1142,18 +1136,37 @@ fn a_get_whose_second_and_third_chunks_change_places_reads_error() {
             let before = chunks.get();
             assert_eq!(sent(&mut ops, &[get(1)]), [Outcome::Hit]);
             let whole = chunks.get() - before;
-            assert!(whole > 3, "premise: the object arrives in {whole} chunks");
             drop(ops);
-            (rig.swaps, rig.pass) = (true, 1);
+            (rig.swaps, rig.pass) = (true, pass(whole));
             let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
-            assert_eq!(sent(&mut ops, &[get(1)]), [Outcome::Error]);
+            let changed = sent(&mut ops, &[get(1)])[0];
             drop(ops);
             let again = chunks.get() - before - whole;
-            Ok((rig.swaps, rig.pass, again == whole))
+            let made = !rig.swaps && rig.pass == 0 && again == whole;
+            Ok((whole, changed, made))
         },
     );
-    let swapped = Some((false, 0, true));
-    assert_eq!((ended.exit(), ended.cut, ended.ran), (0, None, swapped));
+    assert_eq!((ended.exit(), ended.cut), (0, None));
+    ended.ran.expect("the run's value")
+}
+
+/// A hit is compared with the pattern in the order of its bytes. Under a record with a read-ahead of two commands, a get of an object of the second class, which arrives in more than three chunks, reads `Hit`. A second get of it, whose first chunk the rig hands on behind its second, reads `Error`: the get was handed as many chunks as the first, and each chunk behind those two is the pattern's at its place, the last among them.
+#[test]
+fn a_get_whose_first_two_chunks_change_places_reads_error() {
+    let (whole, changed, made) = swapped_behind(|_| 0);
+    assert!(whole > 3, "premise: the object arrives in {whole} chunks");
+    assert_eq!((changed, made), (Outcome::Error, true));
+}
+
+/// A hit is compared with the pattern past its first chunk, and to its last. A get of the same object whose first chunk the rig hands on in its place and whose second chunk the rig hands on behind its third reads `Error`: the first chunk is the pattern's at its place, as is each chunk behind the third. A get whose last two chunks change places, with every chunk ahead of them in its place, reads `Error` as well. Each of the two was handed as many chunks as the get that read `Hit`. A comparison that held the first chunk alone to the pattern would read both `Hit`, and one that held every chunk but the last two would read the second `Hit`.
+#[test]
+fn a_get_whose_second_and_third_chunks_change_places_reads_error() {
+    let (whole, changed, made) = swapped_behind(|_| 1);
+    assert!(whole > 3, "premise: the object arrives in {whole} chunks");
+    assert_eq!((changed, made), (Outcome::Error, true), "behind the first");
+    let (again, changed, made) = swapped_behind(|whole| whole - 2);
+    assert_eq!(again, whole, "premise: as many chunks in each run");
+    assert_eq!((changed, made), (Outcome::Error, true), "the last two");
 }
 
 /// The retention of a hit's bytes is set between gets alone. A get of an object of the second class starts with the retention off. Its read has handed a chunk on, with more to come, when the case asks for the retention: the change is refused, and the get reads `Hit` and leaves nothing for `verified`, where a change taken there would hand back the object's tail as the verified bytes of a hit. Asked ahead of a second get of that object, the retention is taken, and that get hands back the version and every byte of the pattern.

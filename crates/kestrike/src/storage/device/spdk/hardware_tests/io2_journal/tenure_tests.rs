@@ -17,6 +17,7 @@ use super::super::io2::tenure::held_path;
 pub(super) use super::super::io2::tenure_tests::Dir;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
+use super::ops_tests::{Ends, drain_under};
 use super::tenure::{
     Holder, Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured,
 };
@@ -707,6 +708,10 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     let again = open(&mut rig, None, dir.path(), &plan, &limited, &mut gate);
     let again = (again.0, again.1.err().map(|cut| cut.what));
     assert_eq!(again, filled, "the holder of a refused open");
+    // A plan whose storage is refused, over a filled holder: the holder is read ahead of the build, whose refusal would be the cut.
+    let again = open(&mut rig, None, dir.path(), &unbuilt, &limited, &mut gate);
+    let again = (again.0, again.1.err().map(|cut| cut.what));
+    assert_eq!(again, filled, "ahead of the build");
     assert_eq!(gated, 0, "a filled holder is refused ahead of the gate");
 
     let mut limit = || Err(Cut::new("limit"));
@@ -821,12 +826,24 @@ fn a_gate_and_a_draw_that_hold_the_holder_read_its_occupancy_alone() {
     );
 }
 
-/// A plan opens over no storage but its own. A second plan differs from the cases' plan in its read-ahead alone, and a third in its concurrency alone: each has the bytes, the keys, the prefix units and the payload of the cases' plan, and a storage that reads otherwise in its root descriptor or its read limits. The call that crossed two such plans, an open of one over the storage built from the other, no longer compiles: the open takes no storage, and builds its own from its plan into the holder it is handed. Over an empty holder the tenure's volume is attached over a storage that reads as its own plan's. Over the holder that the other plan's live tenure filled, the open is refused ahead of its gate with no session drawn and no driver attached, and that tenure's storage reads as it did.
+/// A plan opens over no storage but its own. A second plan differs from the cases' plan in its read-ahead alone, by a record that states the cases' own values with a read-ahead of one command, and a third in its concurrency alone: each has the bytes, the keys, the layout and the payload of the cases' plan, and a storage that reads otherwise, the second in its read-ahead with its read commands equal, the third in its root descriptor or its read limits. The call that crossed two such plans, an open of one over the storage built from the other, no longer compiles: the open takes no storage, and builds its own from its plan into the holder it is handed. Over an empty holder the tenure's volume is attached over a storage that reads as its own plan's. Over the holder that the other plan's live tenure filled, the open is refused ahead of its gate with no session drawn and no driver attached, and that tenure's storage reads as it did.
 #[test]
 fn a_plan_opens_over_no_storage_but_its_own() {
-    let stated = br#"{"read_ops":2,"read_commands":6,"read_ahead":2,"buffer_bytes":16384,"table_depth":12,"metadata_commands":1}"#;
+    let values = shape().values();
+    let stated = format!(
+        r#"{{"read_ops":{},"read_commands":{},"read_ahead":1,"buffer_bytes":{},"table_depth":{},"metadata_commands":{}}}"#,
+        values.read_ops,
+        values.read_commands,
+        values.buffer_bytes,
+        values.table_depth,
+        values.metadata_commands
+    );
+    assert_eq!(
+        values.read_ahead, 0,
+        "premise: the cases' plan reads none ahead"
+    );
     let ahead = Shape {
-        record: Some(Stated::parse(stated).unwrap()),
+        record: Some(Stated::parse(stated.as_bytes()).unwrap()),
         ..shape()
     };
     let wider = Shape {
@@ -852,6 +869,12 @@ fn a_plan_opens_over_no_storage_but_its_own() {
             others != owns,
             "premise: {differs} tells the storages apart"
         );
+        // The read-ahead the two opened storages must read, where the plans differ in it alone.
+        let ahead = (differs == "the read-ahead").then_some((0, 1));
+        if ahead.is_some() {
+            assert_eq!(others.1, owns.1, "premise: equal read commands");
+            assert_eq!((owns.2, others.2), (0, 1), "premise: the read-ahead");
+        }
 
         let (dir, arena) = (Dir::new(), own.shape.arena(TestPlatform::heap(4096)));
         let mut rig = Sim::new(&arena, own.shape.bytes);
@@ -885,6 +908,9 @@ fn a_plan_opens_over_no_storage_but_its_own() {
         let built = opened.volume.storage();
         assert!(fresh.filled(), "{differs}");
         assert!(read(built) == others, "the storage of {differs}'s plan");
+        if let Some(read_ahead) = ahead {
+            assert_eq!((held.read_ahead, built.read_ahead), read_ahead);
+        }
         shut(&mut crossing, opened.volume).unwrap();
         shut(&mut rig, live.volume).unwrap();
     }
@@ -1270,7 +1296,6 @@ fn a_unit_command_ends_over_a_volume_that_admits_none_again() {
 #[test]
 fn the_drain_reads_the_step_its_patience_allowed_last() {
     let plan = plan(RECORDS);
-    let arena = plan.shape.arena(TestPlatform::heap(4096));
     let read = |written| {
         Some(Logged {
             records: 1,
@@ -1279,32 +1304,12 @@ fn the_drain_reads_the_step_its_patience_allowed_last() {
         })
     };
     let unwritten = Cut::new("journal: a sealed block stands unwritten behind the run");
-    let (ended, steps, log) = drained_under::<1>(&plan, &arena);
+    let (ended, steps, log) = drain_under::<1>(&plan, Ends::Whole);
     assert_eq!((ended, steps, log), (Err(unwritten), 1, read(0)));
-    let (ended, steps, log) = drained_under::<2>(&plan, &arena);
+    let (ended, steps, log) = drain_under::<2>(&plan, Ends::Whole);
     assert_eq!((ended, steps, log), (Ok(()), 2, read(1)));
-    let (ended, steps, log) = drained_under::<3>(&plan, &arena);
+    let (ended, steps, log) = drain_under::<3>(&plan, Ends::Whole);
     assert_eq!((ended, steps, log), (Ok(()), 2, read(1)));
-}
-
-/// Seals one block in a tenure of `plan` with its log open and makes the frame's check over a rig with a patience of `POLLS` polls: what the check returned, the steps it took and the log behind it.
-fn drained_under<const POLLS: usize>(
-    plan: &Planned,
-    arena: &BufferArena<TestPlatform>,
-) -> (Result<(), Cut>, usize, Option<Logged>) {
-    let dir = Dir::new();
-    let mut sim = Sim::new(arena, plan.shape.bytes);
-    let holder = Holder::default();
-    let (_, tenure) = open(&mut sim, None, dir.path(), plan, &holder, &mut admitted);
-    let mut tenure = tenure.unwrap();
-    let storage = tenure.volume.storage();
-    tenure.log(&mut sim, &mut admitted).unwrap();
-    sealed(&mut sim, &mut tenure);
-    let mut short = Latching::<POLLS>::over(&mut sim);
-    let ended = tenure.whole(&mut short);
-    let (steps, log) = (short.steps, logged(storage));
-    shut(&mut sim, tenure.volume).unwrap();
-    (ended, steps, log)
 }
 
 /// Through the frame, over a rig with a patience of `FRAME` polls: a run returns with one sealed block unstaged and the rig's device held until the last two polls the frame's steps are allowed, so the block's write is counted on the last of them, and the frame ends with exit 0, the run's value and the log reading the block written. Where the rig latches a read failure on that last poll instead, with the device held, the frame ends with that failure as its cut and not with the journal's.

@@ -2,7 +2,7 @@
 
 use super::super::cell::binding::filtered;
 use super::super::cell::ops::Class;
-use super::super::cell::owner::{Shape, cpus, cpus_of};
+use super::super::cell::owner::{Shape, cpus_of};
 use super::super::cell::shape::Record as Stated;
 use super::layout::{Planned, arena, blocks, volume_on};
 use super::tenure_tests::shape;
@@ -177,7 +177,7 @@ fn filter_premise() -> Result<(), String> {
     }
 }
 
-/// A shape that states its CPU pair plans with no read of the thread's affinity. A thread of the case's own reads its pair once, as the cell reads it, and then installs a filter that answers every later read of a thread's affinity with `EINVAL`. Behind it the plan of a shape that states that pair is admitted, its configuration and the storage it builds hold the pair's recovery CPUs, and the filter still answers. A shape with no pair still takes the fixture's read: its plan ends in that read's panic. The case is skipped on a host that refuses a seccomp filter.
+/// A shape that states its CPU pair plans where no read of the thread's affinity succeeds. A thread of the case's own installs a filter that answers every read of a thread's affinity with `EINVAL`. Behind it the plan of a shape that states a pair, which the case makes of fixed CPUs and reads from no host, is admitted, its configuration and the storage it builds hold the pair's recovery CPUs, and the filter still answers. A shape with no pair still takes the fixture's read: its plan ends in that read's panic. The filter answers a read and does not end the thread, so the case holds a plan that needs no read to succeed, and a read whose failure a plan dropped would pass it. The case is skipped on a host that refuses a seccomp filter.
 #[test]
 fn a_shape_that_states_its_cpu_pair_plans_with_no_read_of_the_threads_affinity() {
     if let Err(premise) = filter_premise() {
@@ -185,7 +185,7 @@ fn a_shape_that_states_its_cpu_pair_plans_with_no_read_of_the_threads_affinity()
         return;
     }
     let planned = || {
-        let pair = cpus().unwrap_or_else(|why| panic!("premise: the thread's pair: {why}"));
+        let pair = cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap();
         let einval = Some(libc::EINVAL);
         assert_eq!(unread_affinity(), einval, "premise: the filter's answer");
         let paired = Shape {
