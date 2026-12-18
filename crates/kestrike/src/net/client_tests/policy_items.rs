@@ -47,15 +47,17 @@ fn first_taken_answers_only_for_a_decided_get_that_has_not_retired() {
     let flying = (client.first_taken(sent), first_sends(&client));
     client.cancel(sent);
     let cancelled_sent = client.first_taken(sent);
+    // The first GET is decided and not retired, so it still answers, and by its own bit.
+    let unsent_behind = client.first_taken(unsent);
     assert_eq!(
         (waiting, cancelled_unsent),
         ((None, 0), Some(false)),
         "a GET no send call took a frame of: undecided, then cancelled"
     );
     assert_eq!(
-        (flying, cancelled_sent),
-        ((None, 1), Some(true)),
-        "a GET whose first frame the transport took: undecided, then cancelled"
+        (flying, cancelled_sent, unsent_behind),
+        ((None, 1), Some(true), Some(false)),
+        "a GET whose first frame the transport took: undecided, then cancelled, beside the unsent GET's own bit"
     );
     // The second GET's CANCEL leaves, and both requests retire.
     drive(
