@@ -522,6 +522,22 @@ impl Restarted {
 }
 
 /// One restart of this host's volume of `shard`.
+///
+/// [`Restart::run`] has crate visibility. Outside the crate, the call below fails to compile:
+///
+/// ```compile_fail,E0624
+/// use kestrike::failover::restart::{Device, LocalSource, Restart};
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+///
+/// fn run<S: Store, L: WatermarkLog>(
+///     restart: &Restart<'_>,
+///     client: &mut Client<S, L>,
+///     local: &impl LocalSource,
+///     device: &mut impl Device,
+/// ) {
+///     let _ = restart.run(client, local, device);
+/// }
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Restart<'a> {
     pub shard: Shard,
@@ -544,7 +560,7 @@ impl Restart<'_> {
     /// # Errors
     ///
     /// [`Refused`] at the first failed check, after which the sequence issued no further device command.
-    pub fn run<S: Store, L: WatermarkLog, D: Device>(
+    pub(crate) fn run<S: Store, L: WatermarkLog, D: Device>(
         &self,
         client: &mut Client<S, L>,
         local: &impl LocalSource,

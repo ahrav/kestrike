@@ -255,6 +255,33 @@ impl Refused {
 
 /// One takeover of the shard's active volume by this host, the record's standby, for the arbiter's nomination of
 /// `target`.
+///
+/// [`Takeover::nominated`] and [`Takeover::run`] have crate visibility:
+///
+/// ```compile_fail,E0624
+/// use kestrike::failover::detect::host::Revalidated;
+/// use kestrike::failover::restart::Restart;
+/// use kestrike::failover::takeover::Takeover;
+///
+/// fn nominate(restart: Restart<'_>, witness: &Revalidated) {
+///     let _ = Takeover::nominated(restart, witness, 0);
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// use kestrike::failover::restart::LocalSource;
+/// use kestrike::failover::takeover::{Device, Takeover};
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+///
+/// fn run<S: Store, L: WatermarkLog>(
+///     takeover: &Takeover<'_>,
+///     client: &mut Client<S, L>,
+///     local: &impl LocalSource,
+///     device: &mut impl Device,
+/// ) {
+///     let _ = takeover.run(client, local, device);
+/// }
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Takeover<'a> {
     /// This standby's inputs: the shard, its holder of the active volume, the bounds, the reservation limits, the
@@ -291,7 +318,7 @@ impl<'a> Takeover<'a> {
     /// the CAS of [`Takeover::run`] decides.
     ///
     /// [`Watch::revalidate`]: crate::failover::detect::host::Watch::revalidate
-    pub fn nominated(restart: Restart<'a>, witness: &Revalidated, now: u64) -> Option<Self> {
+    pub(crate) fn nominated(restart: Restart<'a>, witness: &Revalidated, now: u64) -> Option<Self> {
         (witness.shard == restart.shard && now < witness.until_us).then_some(Self {
             restart,
             target: witness.target,
@@ -313,7 +340,7 @@ impl<'a> Takeover<'a> {
     /// # Errors
     ///
     /// [`Refused`] at the first failed check, after which the sequence issued no further device command.
-    pub fn run<S: Store, L: WatermarkLog, D: Device>(
+    pub(crate) fn run<S: Store, L: WatermarkLog, D: Device>(
         &self,
         client: &mut Client<S, L>,
         local: &impl LocalSource,

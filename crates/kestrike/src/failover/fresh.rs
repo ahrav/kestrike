@@ -352,6 +352,24 @@ impl Refusals {
 
 /// Record-authorized fresh activation for one pre-attached volume. The holder identifies the host and
 /// attachment; the bounds and reservation limits govern its Report and the page coverage.
+///
+/// [`Fresh::run`] has crate visibility. Outside the crate, the call below fails to compile:
+///
+/// ```compile_fail,E0624
+/// use kestrike::failover::attachments::ControlPlane;
+/// use kestrike::failover::fresh::{Device, Fresh, LocalRecords, Refusals};
+/// use kestrike::storage::store::{Client, Store, WatermarkLog};
+///
+/// fn run<S: Store, L: WatermarkLog>(
+///     fresh: &Fresh,
+///     client: &mut Client<S, L>,
+///     plane: &mut impl ControlPlane,
+///     local: &mut impl LocalRecords,
+///     device: &mut impl Device,
+/// ) {
+///     let _ = fresh.run(client, plane, local, device, &mut Refusals::default());
+/// }
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Fresh {
     pub shard: Shard,
@@ -363,7 +381,7 @@ pub struct Fresh {
 }
 
 impl Fresh {
-    pub fn run<S: Store, L: WatermarkLog>(
+    pub(crate) fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         plane: &mut impl ControlPlane,
