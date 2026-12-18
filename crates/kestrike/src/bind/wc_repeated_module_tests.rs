@@ -114,6 +114,26 @@ fn a_repeat_is_refused_wherever_its_line_stands() {
     );
 }
 
+#[test]
+fn a_repeat_names_the_repeated_module_and_yields_to_the_form_and_the_equals_sign() {
+    let vfio = "module=vfio:/lib/modules/vfio.ko:cc33:S3\n";
+    let later = format!("{GOOD}{vfio}{vfio}");
+    assert_eq!(
+        WcManifest::parse(&later),
+        Err(WcError::ManifestModule(ModuleLine::Repeated("vfio".into())))
+    );
+    let relative = format!("{GOOD}{vfio}module=vfio:lib/vfio.ko:cc33:S3\n");
+    assert_eq!(
+        WcManifest::parse(&relative),
+        Err(WcError::ManifestModule(ModuleLine::Form))
+    );
+    let equals = format!("{GOOD}{vfio}module=vfio:/lib/modules/vfio.ko:cc=33:S3\n");
+    assert_eq!(
+        WcManifest::parse(&equals),
+        Err(WcError::ManifestModule(ModuleLine::Equals))
+    );
+}
+
 /// The sibling: a second module line with another name parses to a manifest of two modules in line order, also
 /// when the two lines share their file, digest and srcversion.
 #[test]

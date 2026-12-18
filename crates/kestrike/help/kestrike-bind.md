@@ -516,7 +516,7 @@ lines: `choose one action`, whose two lines stand behind its usage line
 and, as that line does, ahead of the privilege check; a state directory, or
 an entry on the way to it,
 that another user owns or can write, whose owner reads as the overflow user
-of an unmapped owner, that stands on a remote file system type or cannot be
+ID, that stands on a file system type outside the tool's list or cannot be
 opened, whose path does not resolve, or that is no directory; a manifest
 that is absent, a symbolic link, a directory, refused its open or read, not
 UTF-8, owned by another user than root or writable by others, or whose line

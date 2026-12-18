@@ -259,10 +259,11 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
             format!("{at} is owned by user {uid}, and the tool admits root alone"),
             planted(&format!("user {uid}")),
         ),
-        StateDirFault::Untrusted(PathFault::Unmapped(uid)) => Slip::of(
+        StateDirFault::Untrusted(PathFault::Overflow(uid)) => Slip::of(
             format!(
-                "{at} reads as owned by user {uid}, the overflow user the kernel reports for an \
-                 owner outside this user namespace's mapping"
+                "{at} reads as owned by user {uid}, the overflow user ID, which the kernel reports \
+                 for an owner outside this user namespace's mapping and for an account that holds \
+                 that ID"
             ),
             format!("run kestrike-bind as root of the host's own user namespace, or {FRESH}"),
         ),
@@ -270,9 +271,13 @@ fn state_dir_slip(state_dir: &Path, error: &io::Error) -> Option<Slip> {
             format!("{at} grants its group or other users write permission (mode {mode:04o})"),
             planted("another user"),
         ),
-        StateDirFault::Untrusted(PathFault::Remote) => {
-            Slip::of(format!("{at} stands on a remote file system type"), FRESH)
-        }
+        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => Slip::of(
+            format!(
+                "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, \
+                 ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone"
+            ),
+            FRESH,
+        ),
         StateDirFault::Untrusted(PathFault::Unread) => Slip::of(
             format!("{at} could not be opened, or its file system type or metadata read"),
             FRESH,
@@ -1286,7 +1291,7 @@ mod tests {
                 &[fresh, "/run can hold entries user 1000 placed"],
             ),
             (
-                PathFault::Unmapped(65534),
+                PathFault::Overflow(65534),
                 &[
                     "/run, on the way to the state directory /run/kb,",
                     "user 65534, the overflow user",
@@ -1301,7 +1306,11 @@ mod tests {
                 ],
                 &[fresh, "/run can hold entries another user placed"],
             ),
-            (PathFault::Remote, &["/run", "remote file system"], &[fresh]),
+            (
+                PathFault::FileSystem(0x6969),
+                &["/run", "a file system of type 0x6969", "tmpfs, ext2/3/4"],
+                &[fresh],
+            ),
             (
                 PathFault::Unread,
                 &["/run", "could not be opened"],

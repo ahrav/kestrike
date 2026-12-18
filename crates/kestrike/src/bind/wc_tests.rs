@@ -175,6 +175,24 @@ fn only_a_manifest_root_alone_can_write_is_read() {
     let owned = WcManifest::read(&path);
     if root {
         assert_eq!(owned.unwrap(), WcManifest::parse(good).unwrap());
+        fs::write(&path, b"kernel=\xff\n").unwrap();
+        assert_eq!(
+            WcManifest::read(&path),
+            Err(WcError::ManifestFile {
+                step: ManifestStep::Read,
+                kind: io::ErrorKind::InvalidData,
+            })
+        );
+        let directory = fixture.root.join("directory");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            WcManifest::read(&directory),
+            Err(WcError::ManifestFile {
+                step: ManifestStep::Read,
+                kind: io::ErrorKind::IsADirectory,
+            })
+        );
     } else {
         assert_eq!(
             owned,
@@ -182,6 +200,13 @@ fn only_a_manifest_root_alone_can_write_is_read() {
             "another user's file"
         );
     }
+}
+
+#[test]
+fn each_manifest_step_prints_its_name() {
+    let names =
+        [ManifestStep::Open, ManifestStep::Fstat, ManifestStep::Read].map(|step| step.to_string());
+    assert_eq!(names, ["open", "fstat", "read"]);
 }
 
 #[test]

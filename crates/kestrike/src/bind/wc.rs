@@ -162,19 +162,14 @@ pub enum ModuleLine {
 pub enum KernelFault {
     /// `ReleaseUnread` records the approved release when verification cannot
     /// obtain the running release.
-    ReleaseUnread {
-        approved: String,
-    },
-    Release {
-        running: String,
-        approved: String,
-    },
+    ReleaseUnread { approved: String },
+    /// `Release` holds the running release and the manifest's `kernel`.
+    Release { running: String, approved: String },
     /// `ConfigUnread` records the approved digest when verification cannot
     /// read the configuration file of `release`.
-    ConfigUnread {
-        release: String,
-        approved: String,
-    },
+    ConfigUnread { release: String, approved: String },
+    /// `Digest` holds the SHA-256 computed over the configuration of
+    /// `release` and the manifest's `config_sha256`.
     Digest {
         release: String,
         computed: String,
