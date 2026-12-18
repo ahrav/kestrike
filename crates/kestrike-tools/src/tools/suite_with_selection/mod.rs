@@ -1000,9 +1000,10 @@ mod linux {
     /// with the stop. Output of more than [`ARCH_BYTES`] bytes and output that is no UTF-8 are faults:
     /// the judge is asked for the architecture `uname` printed and for no other. The tool looks at
     /// the file's length every [`TICK`] while `uname` runs, and a length above the bound is the
-    /// fault then: `uname` gets SIGTERM and is waited for, so a `uname` that prints on is not
-    /// waited for to its own end. The look bounds no write: the file can hold what `uname` wrote
-    /// between two looks and up to its end.
+    /// fault then: `uname` gets SIGTERM and is waited for, as a call is behind any fault, so a
+    /// `uname` that prints on and ends on SIGTERM is not waited for to its own end; one that does
+    /// not end on SIGTERM is, and can write on meanwhile. The look bounds no write: the file can
+    /// hold what `uname` wrote between two looks and up to its end.
     fn architecture(work: &Path) -> Result<String, End> {
         let path = work.join("arch.txt");
         let sink = made(&path)?;

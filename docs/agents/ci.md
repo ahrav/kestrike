@@ -623,7 +623,9 @@ a caller that wants SIGINT or SIGHUP to stop the suite starts the tool with
 that signal at its default action. The tool sends a stop signal on, once, to
 each command that runs, the Cargo calls and `uname -m`, and waits for each; a
 failed write sends each of them
-SIGTERM. Where the first stop signal the tool gets is a SIGINT or a SIGHUP
+SIGTERM. Where the kernel refuses a signal that the tool sends a command, the
+tool writes one line that names the signal, the command and the error, sends
+it no second time and waits for the command as before. Where the first stop signal the tool gets is a SIGINT or a SIGHUP
 that arrives while the tool waits
 behind that fault, it goes to each command the tool still waits for; a stop
 signal that arrives behind another goes to no command. [The pre-push hook](#pre-push-checks) runs
