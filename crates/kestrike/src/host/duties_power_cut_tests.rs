@@ -819,6 +819,13 @@ fn path_mark(warm: bool, named: bool) -> Option<String> {
     })
 }
 
+fn cold_mark(served: &BTreeMap<u8, Got>) -> Option<String> {
+    let unclean = served.values().filter(|got| **got != Got::Missing).count();
+    (unclean > 0).then(|| {
+        format!("COLD: the restart behind the drop leaves {unclean} keys without a clean Missing")
+    })
+}
+
 fn reservations(registry: &Control) -> ((Vec<Registrant>, u8), usize) {
     (table_of(registry), registry.borrow().log.len())
 }
@@ -1726,7 +1733,6 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                         ));
                         let named = tries == 1 && newer.record.checkpoint.is_some();
                         marks.extend(path_mark(warm, named));
-                        let shown = served.values().filter(|got| **got != Got::Missing).count();
                         if tries == 1 {
                             marks.extend(
                                 judged
@@ -1739,10 +1745,8 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                                     newer.certified
                                 ));
                             }
-                        } else if shown > 0 {
-                            marks.push(format!(
-                                "COLD: the restart behind the drop answers {shown} GETs"
-                            ));
+                        } else {
+                            marks.extend(cold_mark(&served));
                         }
                         served_prefix = prefix;
                         break;
@@ -1870,13 +1874,8 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                                 Got::Missing | Got::Other(_) => None,
                             })
                             .collect();
-                        let answered = served.values().filter(|got| **got != Got::Missing).count();
                         if tries > 1 {
-                            if answered > 0 {
-                                marks.push(format!(
-                                    "COLD: the restart behind the drop answers {answered} GETs"
-                                ));
-                            }
+                            marks.extend(cold_mark(&served));
                         } else if prefix.is_none() && history.contains(&shown) {
                             let at = history.iter().position(|state| *state == shown);
                             marks.push(format!(
@@ -2335,7 +2334,7 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
         inline(|| sweep_stale_tenures(1, 2)).unwrap_or_else(|failure| panic!("{failure}"))
     });
     let failure = failure_of("earlier tenure's image", &earlier);
-    let cold = "COLD: the restart behind the drop answers 12 GETs";
+    let cold = "COLD: the restart behind the drop leaves 12 keys without a clean Missing";
     assert!(failure.contains(cold), "{failure}");
     let (dropped, opened): (Vec<&Row>, Vec<&Row>) =
         earlier.rows.iter().partition(|row| row.dropped);
