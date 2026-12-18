@@ -1637,9 +1637,12 @@ fn the_walk_names_a_member_that_another_account_owns() {
 /// root lies on no procfs, so no name is opened beneath it, the stand-in's owner is not read and
 /// the id is 0, which adds no id to the ones the rule trusts. With that id in the root's place, a
 /// simulated other user still finds this user's directory exposed. Where the test runs as the id
-/// 0, the case gives the stand-in to that other user, so a reading that took the stand-in's owner
-/// would differ from 0 there as well. A user namespace that maps no second id refuses that change
-/// as an invalid argument: the stand-in then stays this user's, the two readings of the id do not
+/// 0, the case tries to give the stand-in to that other user, so a reading that took the
+/// stand-in's owner would differ from 0 there as well. That change can be refused: a user
+/// namespace that maps no second id refuses it as an invalid argument, and a process with no
+/// right to change owners, or a file system that takes no change of owner, refuses it for want
+/// of permission. Whatever the failure, the stand-in then stays this user's and the case goes on
+/// with every assertion: where the owner could not be set, the two readings of the id do not
 /// differ, and the assertion on `on_procfs` alone shows that the stand-in is not read. An absent
 /// name gives 0. The case then reads the kernel's own file by itself: where `/proc` is the root of
 /// a procfs and the file opens on it, `root_id` is that file's owner, and in every other case
@@ -1652,10 +1655,7 @@ fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
     fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o600)).expect("set to 0600");
     let (uid, other) = (real_uid(), stranger());
     if uid == 0 {
-        match std::os::unix::fs::chown(&stand_in, Some(other), None) {
-            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {}
-            given => given.expect("the owner is set"),
-        }
+        let _ = std::os::unix::fs::chown(&stand_in, Some(other), None);
     }
     let opened = fs::File::open(&stand_in).expect("the stand-in opens");
     assert!(!on_procfs(&opened), "an ordinary file lies on no procfs");
