@@ -294,7 +294,7 @@ Apply these rules to every commit and PR.
 - Commit only production code and tests that stay. Exploratory code, comparison arms and research plans run on a branch or in a temporary campaign outside
   the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them; `docs/DECISIONS.md`, under "What is committed", names the
   records that are none of these. A benchmark enters only as an end-to-end measure that a decision there names with the reason the project cannot do without it,
-  with its harness and baseline. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
+  with its harness and the baseline it needs. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
   The pre-push hook runs the research-artifact scan ([its classes](docs/agents/tools.md#the-research-artifact-scan)) on each commit a pushed tip reaches that
   neither the old tip the destination reports for that ref nor, in a clone whose `origin` is this repository, `origin/main` reaches (in any other clone the
   destination's remote-tracking refs, which can be stale, bound the range in `origin/main`'s place), and refuses a push whose range it cannot bound or that
