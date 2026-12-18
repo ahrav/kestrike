@@ -48,8 +48,13 @@
 //!
 //! The second is the harness's own record of a repair. `World::land_again` lands the capturing tenure's writes of
 //! a unit again and records each unit that the landing left with the bytes those writes left, `World::corrupt`
-//! records the unit that its flip left with those bytes, as the second of two flips does, and `activate` copies
-//! the repairs that stand ahead of the activation into the load's note. A landing that leaves a unit it covers
+//! records the unit that its flip left with those bytes, as the second of two flips does, and a load's note holds
+//! the repairs that stood when the load's bootstrap started: a tenure copies them there, ahead of every read of
+//! its load, and `activate` notes the load with the copy. A landing made while the bootstrap is open, or behind
+//! its end and ahead of the activation, is no repair of that note and leaves its unit counted for that load.
+//! `activate` stops a tenure whose history gained a unit damage row in that time: the row would stand ahead of
+//! the `Activate` row, and the rows do not tell whether the load read the unit ahead of it. A landing that
+//! leaves a unit it covers
 //! with other bytes, where the unit held those bytes ahead of it, writes a damage row of that unit. The capturing
 //! tenure wrote the seeded checkpoint, so a noted repair of the unit behind the unit's last damage row shows the
 //! unit whole to a load whose warm source carried that checkpoint, and to no other: the note holds which
@@ -168,7 +173,8 @@ pub(super) struct Load {
     /// The slots the load installed that an invalidation retired ahead of the look at the resident slots that
     /// wrote its `Restore` rows, each counted from its install on.
     retired: u64,
-    /// The repairs that stood ahead of the activation when `activate` noted the load: each unit that a landing of
+    /// The repairs that stood when the load's bootstrap started, which the tenure copied there: each unit that a
+    /// landing of
     /// `World::land_again` or a flip of `World::corrupt` left with the bytes the capturing tenure's writes left,
     /// with the number of damage rows of that unit the history held at the repair.
     repairs: Vec<(u32, usize)>,
@@ -253,16 +259,16 @@ fn undelivered(capture: &[BoundaryEvent], slot: &Range<u32>) -> Vec<u32> {
 impl Load {
     /// The note of `serving`'s load, whose activation names `cut`, whose `Activate` row stands at index `at` of
     /// the world's events with one damage row for each unit of `lies` directly behind it, of whose installed
-    /// entries an invalidation retired `retired` ahead of the look at the resident slots, and ahead of which the
-    /// world made `repairs`, which count for the load when `seeded`: its warm source carried the checkpoint the
-    /// capturing tenure wrote. The checkpoint is the
+    /// entries an invalidation retired `retired` ahead of the look at the resident slots. The note takes the
+    /// repairs the tenure copied where its bootstrap started, which count for the load when `seeded`: its warm
+    /// source carried the checkpoint the capturing tenure wrote. The checkpoint is the
     /// one the tenure's warm source carried, and the layout the one of the warm read the attach began.
     pub(super) fn noted(
         serving: &Serving<'_>,
         cut: Option<CutId>,
         (at, lies): (usize, &[u32]),
         retired: u64,
-        (repairs, seeded): (&[(u32, usize)], bool),
+        seeded: bool,
     ) -> Self {
         let loaded = serving.restores.filter(|_| cut.is_some());
         let layout = serving.owner.warm_layout();
@@ -287,7 +293,7 @@ impl Load {
             staged,
             report: serving.owner.recovery_report(),
             retired,
-            repairs: repairs.to_vec(),
+            repairs: serving.repairs.clone(),
             seeded,
         }
     }
@@ -2172,7 +2178,8 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
     assert_eq!(unread, [14, 15], "a read of part of a unit");
 }
 
-/// The failed-units leg counts a damaged unit until the harness landed it again, on eight histories. In each, units
+/// The failed-units leg counts a damaged unit until the harness landed it again, on the histories below. In each
+/// of the first eight, units
 /// of the seeded checkpoint are flipped before C's takeover, the load opens, and the load's own report passes
 /// both legs and `World::judged`:
 ///
@@ -2204,6 +2211,12 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
 /// A landing records no repair of a unit that it leaves with other bytes than A's last write of it, and writes a
 /// damage row of that unit where it held those bytes ahead of the landing: an attempt of two units that A's own
 /// write of the first unit followed leaves that unit stale.
+///
+/// A load's note holds the repairs of its bootstrap's start. With the first unit flipped before C's takeover and
+/// landed again behind the end of C's bootstrap, ahead of the activation, the load read the unit flipped: it
+/// counts one failed unit, the world holds the repair and the note holds none, and a report of no failed unit
+/// fails by the leg. A flip in that place would write a damage row ahead of the `Activate` row for a unit the
+/// load read whole, and `activate` stops the tenure with the sentence that names the unit; no load is noted.
 #[test]
 fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts() {
     // C's load of a world whose history `damage` wrote, which opens, with the load's installed count and failed
@@ -2374,4 +2387,39 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
     let left = world.events.last();
     let left = matches!(left, Some(Event::Damaged { unit }) if *unit == row - 1);
     assert!(left, "{name}: a damage row of the unit left stale");
+
+    // C's bootstrap ends ahead of the landing, so the load read the unit flipped, and its note holds the repairs
+    // of the bootstrap's start alone.
+    let name = "the first unit landed again behind the bootstrap's end";
+    let mut world = World::new(50, false);
+    let first_unit = header(&world);
+    world.corrupt(first_unit);
+    {
+        let grounds = Grounds::over(storage(1));
+        let pools = Pools::new(&grounds);
+        let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Named);
+        assert!(world.land_again(first_unit) > 0, "{name}");
+        let outcome = activate(&mut world, &mut serving, Source::Named);
+        assert_eq!(outcome, MetadataOutcome::Open, "{name}");
+    }
+    let warm = world.loads[0].report.warm;
+    assert_eq!((warm.installed, warm.failed_units), (50, 1), "{name}");
+    assert_eq!(world.repairs, [(first_unit, 1)], "{name}: the world");
+    assert!(world.loads[0].repairs.is_empty(), "{name}: the note");
+    assert_eq!(broken(&world), [""; 0], "{name}: the true report");
+    world.loads[0].report.warm.failed_units = 0;
+    assert_eq!(broken(&world), [FAILED_UNITS], "{name}: 0");
+
+    let name = "the first unit flipped behind the bootstrap's end";
+    let mut world = World::new(50, false);
+    let grounds = Grounds::over(storage(1));
+    let pools = Pools::new(&grounds);
+    let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Named);
+    world.corrupt(first_unit);
+    let stop = refusal(|| {
+        activate(&mut world, &mut serving, Source::Named);
+    });
+    let gained = format!("the history gained damage rows of the units [{first_unit}] while");
+    assert!(stop.starts_with(&gained), "{name}: {stop}");
+    assert!(world.loads.is_empty(), "{name}: no load is noted");
 }

@@ -448,8 +448,8 @@ struct World {
     /// damage rows of that unit the history held then, so the repair stands behind that many of the unit's damage
     /// rows wherever a history sets a row later. A's writes are those of the seeded checkpoint and of A's
     /// payloads, so a repair counts for a load whose warm source carried that checkpoint and for no other,
-    /// whatever number the history gave the checkpoint's cut. [`activate`] copies the repairs that stand ahead of
-    /// a load's activation into the load's note.
+    /// whatever number the history gave the checkpoint's cut. A tenure takes a copy of the repairs where its
+    /// bootstrap starts ([`Serving::started`]), and [`activate`] notes the tenure's load with that copy.
     repairs: Vec<(u32, usize)>,
     /// The bound a history lowers the capture of each later successor's device to, ahead of the successor's
     /// bootstrap ([`open`]); `None` leaves each device its own bound.
@@ -898,8 +898,15 @@ impl World {
 
     /// The number of damage rows of device unit `unit` the history holds.
     fn damage_rows(&self, unit: u32) -> usize {
-        let of = |event: &&Event| matches!(event, Event::Damaged { unit: named } if *named == unit);
-        self.events.iter().filter(of).count()
+        self.damaged().filter(|named| *named == unit).count()
+    }
+
+    /// The units the history's damage rows name, in row order.
+    fn damaged(&self) -> impl Iterator<Item = u32> + '_ {
+        self.events.iter().filter_map(|event| match event {
+            Event::Damaged { unit } => Some(*unit),
+            _ => None,
+        })
     }
 
     /// Tears checkpoint row unit `unit` at rest and records the damage. In the one counted row whose key field holds
@@ -1787,6 +1794,13 @@ struct Serving<'w> {
     members: Rc<RefCell<Members>>,
     /// The world's record of when each checkpoint slot of the media last took new bytes ([`Serving::note_units`]).
     landed: Rc<RefCell<Landed>>,
+    /// The world's repairs as they stood when the tenure's bootstrap started ([`World::repairs`]), each ahead of
+    /// every read of the tenure's load. [`activate`] notes the load with these, so a landing made while the
+    /// bootstrap is open, or behind its end and ahead of the activation, is no repair of that load's note.
+    repairs: Vec<(u32, usize)>,
+    /// The number of unit damage rows the world's history held when the tenure's bootstrap started. [`activate`]
+    /// stops a tenure whose history gained one since.
+    damaged: usize,
 }
 
 impl<'w> Serving<'w> {
@@ -2594,7 +2608,9 @@ fn boot_nonce(
 impl<'w> Serving<'w> {
     /// The tenure of `owner`, started over `grounds` with its coverage installed, with one client on the link whose
     /// other end the owner serves. Its round counter and true-time cell start at round `turn`. The client takes its
-    /// boot nonce from the world's count of successors served, which the caller has counted.
+    /// boot nonce from the world's count of successors served, which the caller has counted. The tenure's bootstrap
+    /// starts here: the tenure takes its copy of the world's repairs and its count of the history's unit damage
+    /// rows as they stand.
     ///
     /// # Panics
     ///
@@ -2659,6 +2675,8 @@ impl<'w> Serving<'w> {
             recovery_line: None,
             members: Rc::clone(&world.members),
             landed: Rc::clone(&world.landed),
+            repairs: world.repairs.clone(),
+            damaged: world.damaged().count(),
         }
     }
 }
@@ -2671,8 +2689,8 @@ impl<'w> Serving<'w> {
 /// attach that refused before its first device write restored nothing. An opened load that names a cut also records
 /// a restore from that cut for every resident slot, and the objects of those slots are the entries the tenure
 /// starts with in the world's record ([`Members`]); an opened load that names no cut starts with none.
-/// Every load, a refused one included, is noted with a copy of the owner's recovery report and of the repairs the
-/// world made ahead of it ([`World::repairs`]), for the legs of
+/// Every load, a refused one included, is noted with a copy of the owner's recovery report and with the repairs
+/// the world had made when the tenure's bootstrap started ([`Serving::repairs`]), for the legs of
 /// [`report_match`], which `World::judged` runs; the note judges nothing here. The overflow of the tenure's
 /// capture is sampled as the load is noted, so the world's ownership verdict reads `Truncated` from the
 /// activation on.
@@ -2691,8 +2709,11 @@ impl<'w> Serving<'w> {
 ///
 /// # Panics
 ///
-/// When a tenure activates behind another whose bootstrap took a lie, when the bootstrap left a lie listed or an
-/// armed lie unspent, and when the device's write count contradicts `source`. An armed lie is unspent where the
+/// When a tenure activates behind another whose bootstrap took a lie, when the history gained a unit damage row
+/// while the tenure's bootstrap was open, when the bootstrap left a lie listed or an
+/// armed lie unspent, and when the device's write count contradicts `source`. A damage row written between the
+/// bootstrap's start and this call stands ahead of the `Activate` row, where the legs read it as damage the load
+/// found, and the rows do not tell whether the load read the unit ahead of it. An armed lie is unspent where the
 /// device's capture held every event and shows no delivery of the lied read with success, or where the unit's
 /// bytes on the media changed. The overflow of the capture is sampled ahead of that check: under a capture that
 /// passed its bound the delivery is not asked for, nothing panics for want of it, and the world's verdict reads
@@ -2707,6 +2728,11 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     assert!(
         world.lie_taken.is_none_or(|taken| taken == tenure),
         "tenure {tenure:?} activates behind a lie its predecessor's bootstrap took"
+    );
+    let late: Vec<u32> = world.damaged().skip(serving.damaged).collect();
+    assert!(
+        late.is_empty(),
+        "the history gained damage rows of the units {late:?} while the bootstrap of tenure {tenure:?} was open"
     );
     // A capture that passed its bound shows no delivery behind the bound. The world's flag takes the overflow
     // here, ahead of the check of the lies, which reads their deliveries from the capture: a judgment made while
@@ -2732,8 +2758,8 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     let retired = 0;
     let rows = (world.events.len(), lied.as_slice());
     // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
-    let repairs = (&world.repairs[..], serving.restores == Some(world.a.named));
-    let note = report_match::Load::noted(serving, cut, rows, retired, repairs);
+    let seeded = serving.restores == Some(world.a.named);
+    let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
     world.loads.push(note);
     world.events.push(Event::Activate { tenure, cut });
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
