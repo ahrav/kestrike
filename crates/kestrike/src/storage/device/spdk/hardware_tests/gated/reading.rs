@@ -370,7 +370,9 @@ fn attributed(line: &Value, attaches: &[Attach]) -> Result<(), Untaken> {
 /// object of the record's table, for a write out of the tenure's numbering or of a range the device cannot
 /// take, for a refusal by no name of the driver's, for a `completed` line whose status is none of the
 /// device's or whose `ok` is not what that status
-/// states for its write's length, for a `completed` or `refused` line [`fated`] refuses, and for an attach's
+/// states for its write's length, for a `completed` or `refused` line [`fated`] refuses, for a hold's line
+/// of another form than a hold's ([`parked`]), for an `unheld` line that names no instant, states no
+/// reason or states a range the device cannot take, and for an attach's
 /// line out of the record's numbering of its attaches, whose facts are not of the form
 /// [`super::hold::evidence`] writes,
 /// or whose summary of the profile is not the summary of what those facts derive.
@@ -941,7 +943,8 @@ impl Retained {
     /// [`Untaken::Unpassed`] for a landed hold's line where the last write the record states at its range
     /// has a terminal or the record states none, and
     /// [`Untaken::Formless`] for a line inside the budget that
-    /// [`lined`] refuses, and for a hold's line or an `unheld` line behind an `unheld` line.
+    /// [`lined`] refuses, for a whole line behind a hold's line, and for a hold's line or an `unheld`
+    /// line behind an `unheld` line.
     pub(crate) fn take(
         &mut self,
         line: &Value,
@@ -1011,7 +1014,8 @@ impl Retained {
 /// # Errors
 ///
 /// The reason, for a first line that is no header of the record, for a whole line that passes
-/// [`LINE_LIMIT`] bytes, that is not the one text of its value or that [`lined`] refuses, for a last line
+/// [`LINE_LIMIT`] bytes, that is not the one text of its value, that [`lined`] refuses or that stands
+/// behind a hold's line, the record's last, for a last line
 /// with no line feed that passes [`LINE_LIMIT`] bytes, which is no torn line of the wrapper's, or that
 /// begins behind a whole hold's line, where the wrapper begins no append, for a write's
 /// line that names no attach's line ahead of it, that names an attach whose line states no facts, or whose
@@ -2280,8 +2284,9 @@ pub(crate) struct Replay {
     /// states at the hold's range, which has no terminal. `None` for a kept hold, whose write has no line,
     /// and for a record that states no hold.
     pub(crate) landed: Option<Vec<String>>,
-    /// The furthest byte a write's line or a read's line of the record states, as the byte behind it, with
-    /// the number of the first line that states it; `None` for a record with no such line. The wrapper
+    /// The furthest byte a line of the record states, as the byte behind it, with the number of the first
+    /// line that states it: a write's line, a read's line, a hold's line and the line of an arming that
+    /// ended with no hold each state a range. `None` for a record with no such line. The wrapper
     /// stood under the cap of the exercise's bytes, which refuses a command past them ahead of its line, so
     /// a line that states a byte past them is none of the wrapper's.
     pub(crate) reach: Option<(u64, usize)>,
@@ -2367,14 +2372,15 @@ impl Asked {
 }
 
 /// `record` replays the writes record of `dir` for the start `by`, which reads or checks it, and holds each
-/// write's line and each read's line of it to `cap`, the bytes of the device that the exercise's commands may
+/// line of it that states a range, a write's, a read's, a hold's and that of an arming that ended with no
+/// hold, to `cap`, the bytes of the device that the exercise's commands may
 /// touch. A reading passes the cap its road stands under; the check, which holds a report to the record a
 /// reading replayed under that cap, passes `u64::MAX`.
 ///
 /// # Errors
 ///
 /// The reason, where no record stands, where it does not read inside [`RECORD_LIMIT`] bytes or does not
-/// replay, where a write's or a read's line of it states a byte past `cap`, where it is of another run or
+/// replay, where such a line of it states a byte past `cap`, where it is of another run or
 /// cycle than `by`, where the start record that stands at its writer's ordinal is not the one its header
 /// states ([`Header::created`]), and where the device may hold a later tenure's
 /// writes: the record states no earlier start than `by` or one more than [`STARTS_BEHIND`] starts back, or a
@@ -2523,7 +2529,7 @@ pub(crate) struct Under<'u> {
 }
 
 /// `taken` makes one reading for the start and by the road of `under`: it replays the writes record of `dir`,
-/// with each write's and each read's line held to the road's cap ([`record`]), has `read` read the
+/// with each line that states a range held to the road's cap ([`record`]), has `read` read the
 /// pieces the record has it read and, with them, the pieces of the unit a hold left ([`tripped`]), each
 /// piece once ([`Asked`]), and
 /// replaces the report in one synced act, the cell's publish, which syncs

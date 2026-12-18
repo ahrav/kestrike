@@ -10,8 +10,9 @@
 //!   requires. A cycle that held no unit reads `check:held-unit`.
 //! - ONE-DIRECTORY: Under an instant the case opens the state directory once, ahead of the cell's check, as
 //!   the cell's check admits its own, and keeps that descriptor to the end of its judgment. It reads the last
-//!   start, the cell's check report, the reading's report, the writes record and the start and tenure records
-//!   through that descriptor alone, whatever the configured path names later. It judges a reading only where
+//!   start, the cell's check report, the reading's report, the writes record, the trip record and the start
+//!   and tenure records through that descriptor alone, whatever the configured path names later. It judges
+//!   a reading only where
 //!   the cell's own invocation was seen, by the seams the command hands it, to judge that directory and that
 //!   start ([`Witness`]), and where [`tied`] ties both to the report the cell's check left; every other
 //!   reading reads `check:reading`.
