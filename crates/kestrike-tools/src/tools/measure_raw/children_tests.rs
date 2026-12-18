@@ -664,6 +664,68 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
     assert_eq!(alone, Ok(0));
 }
 
+/// # Errors
+///
+/// If SIGCHLD is ignored or carries `SA_NOCLDWAIT`, `held_true` returns an error before spawning:
+/// the kernel can reuse the child's PID, so `child.kill()` on a gate error could signal another
+/// process.
+fn held_true(made: &AtomicU32, gate: &mpsc::Receiver<()>) -> io::Result<Child> {
+    process::refuse_ignored_sigchld().map_err(io::Error::other)?;
+    let mut child = Command::new("true").stdin(Stdio::null()).spawn()?;
+    made.store(child.id(), Ordering::Release);
+    if let Err(error) = released(gate) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(child)
+}
+
+const REAPED_ROLE: &str = "KESTRIKE_MEASURE_RAW_CHILDREN_REAPED";
+
+/// With SIGCHLD ignored or carrying `SA_NOCLDWAIT`, the kernel reaps a child at its exit and can
+/// reuse its id, so `child.kill()` on a gate error could signal another process. The case sets
+/// both actions in a dedicated test process. It opens the gate before calling `held_true`, so
+/// an unexpected spawn skips `child.kill()`.
+#[test]
+fn a_start_held_at_its_gate_starts_no_child_under_a_sigchld_action_that_reaps_it() {
+    const NAME: &str =
+        "a_start_held_at_its_gate_starts_no_child_under_a_sigchld_action_that_reaps_it";
+    let test = crate::restart::case_id(module_path!(), NAME);
+    if crate::restart::started_alone(REAPED_ROLE, &test).is_none() {
+        let executable = Command::new(std::env::current_exe().expect("the test executable"));
+        crate::restart::rerun(executable, module_path!(), NAME, REAPED_ROLE);
+        return;
+    }
+    let rows = [
+        (libc::SIG_IGN, 0, process::SIGCHLD_IGNORED),
+        (
+            libc::SIG_DFL,
+            libc::SA_NOCLDWAIT,
+            process::SIGCHLD_NOCLDWAIT,
+        ),
+    ];
+    for (handler, flags, sentence) in rows {
+        crate::restart::sigchld_set(handler, flags).expect("the action is set");
+        let made = AtomicU32::new(0);
+        let (release, gate) = mpsc::channel::<()>();
+        release.send(()).expect("the gate stands");
+        let started = held_true(&made, &gate);
+        assert_eq!(
+            started
+                .map(|child| child.id())
+                .map_err(|error| error.to_string()),
+            Err(sentence.to_owned()),
+            "the fixture refuses ahead of its spawn"
+        );
+        assert_eq!(
+            made.load(Ordering::Acquire),
+            0,
+            "{sentence}: the fixture started a child"
+        );
+    }
+}
+
 #[test]
 fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
     let made = Arc::new(AtomicU32::new(0));
@@ -671,13 +733,7 @@ fn the_thread_of_a_left_start_is_the_one_waiter_of_the_child_it_hands_back() {
     let (seen, passed) = (Arc::clone(&made), Arc::clone(&opened));
     let (release, gate) = mpsc::channel::<()>();
     let start = move || {
-        let mut child = Command::new("true").stdin(Stdio::null()).spawn()?;
-        seen.store(child.id(), Ordering::Release);
-        if let Err(error) = released(&gate) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
+        let child = held_true(&seen, &gate)?;
         passed.store(true, Ordering::Release);
         Ok(child)
     };
