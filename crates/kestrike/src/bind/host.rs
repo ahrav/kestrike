@@ -728,6 +728,25 @@ impl Host {
         }
     }
 
+    /// `O_PATH` pins the file named by `path` for the type check. Only a regular file proceeds to a read open,
+    /// which [`regular`](Self::regular) makes through the pin's entry under `/proc/thread-self/fd`.
+    ///
+    /// # Errors
+    ///
+    /// `pinned_regular` propagates errors from both opens and from `metadata`. It returns `InvalidInput` for a
+    /// FIFO, a directory or a device node.
+    pub(crate) fn pinned_regular(path: &Path) -> io::Result<File> {
+        let pin = File::options()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(path)?;
+        if !pin.metadata()?.is_file() {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        let held = format!("/proc/thread-self/fd/{}", pin.as_raw_fd());
+        Self::regular(Path::new(&held))
+    }
+
     /// `read_within` returns `None` when the file at `path` holds more than `limit` bytes.
     pub(crate) fn read_within(path: &Path, limit: u64) -> Option<String> {
         Some(

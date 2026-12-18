@@ -643,7 +643,7 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
             format!("{} reads {shown}", path.display()),
         )
     };
-    let bytes = super::host::Host::regular(path)
+    let bytes = super::host::Host::pinned_regular(path)
         .and_then(|file| super::host::Host::bytes_within(file, OVERFLOW_BYTES))
         .map_err(unread)?
         .ok_or_else(|| malformed(format!("more than {OVERFLOW_BYTES} bytes")))?;
