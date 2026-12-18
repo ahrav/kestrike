@@ -255,10 +255,10 @@ pub(crate) fn run_written(slot: u32, unit: u32, count: u32) -> crate::storage::U
     crate::storage::UnitDone::Written { slot, unit }
 }
 
-macro_rules! forward_single_reach {
+macro_rules! forward_reach_and_loss {
     () => {};
 }
-pub(crate) use forward_single_reach;
+pub(crate) use forward_reach_and_loss;
 
 macro_rules! refusal_cases {
     ($($case:item)*) => {};
