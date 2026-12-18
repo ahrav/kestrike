@@ -152,6 +152,9 @@ enum Start {
     Starts,
     /// Fails with the client left in its place.
     Fails,
+    /// Fails with the client left in its place, by an error of another kind that carries a payload whose drop
+    /// is quiet.
+    Carries,
     /// Unwinds with the client left in its place.
     Unwinds,
     /// Fails with the client left in its place, by an error whose drop unwinds.
@@ -168,6 +171,10 @@ enum Start {
     /// Takes the client, drops it with the lane it started, and fails by an error that unwinds as it drops.
     SoursTaken,
 }
+
+/// The payload of the start's error under [`Start::Carries`]: a text, which no part of the incarnation's end
+/// holds.
+const PAYLOAD: &str = "the start's own words";
 
 /// The payload of the start's error under [`Start::Bursts`]: its drop unwinds.
 #[derive(Debug)]
@@ -391,8 +398,9 @@ struct Ran {
     opened: Option<Opening>,
     events: Vec<&'static str>,
     opening: Vec<&'static str>,
-    /// The incarnation's trace: every entry of `events` in its place among the lane's start (`start`) and every
-    /// reading of the turn clock (`clock`), from the incarnation's first reading to its last.
+    /// The incarnation's trace: every entry of `events` in its place among the lane's start (`start`), every
+    /// reading of the turn clock (`clock`) and every call of the record writer (`record`) and of the sink
+    /// (`sink`), from the incarnation's first reading to its last.
     order: Vec<&'static str>,
     status: RecoveryStatus,
     recorder: Recorder,
@@ -536,6 +544,37 @@ impl std::io::Write for Opens {
     }
 }
 
+/// The record writer and the sink of the harness. Each takes what it is given whole and adds its name to the
+/// incarnation's trace at each `write` call, so the trace orders a call of either among the open's offer and
+/// the caller's report.
+struct Traced {
+    name: &'static str,
+    bytes: Vec<u8>,
+    order: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Traced {
+    fn new(name: &'static str, order: &Rc<RefCell<Vec<&'static str>>>) -> Self {
+        Self {
+            name,
+            bytes: Vec::new(),
+            order: Rc::clone(order),
+        }
+    }
+}
+
+impl std::io::Write for Traced {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.order.borrow_mut().push(self.name);
+        self.bytes.extend_from_slice(line);
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Gives a closure the signature of an incarnation's hook, so its owner's lifetimes are the incarnation's.
 fn as_hook<'s, 'a, 'm, 'l, F>(hook: F) -> F
 where
@@ -620,9 +659,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
     let stop = AtomicBool::new(false);
-    let (mut record, mut sink) = (Vec::new(), Vec::new());
     let events = Rc::new(RefCell::new(Vec::new()));
     let order = Rc::new(RefCell::new(Vec::new()));
+    let (mut record, mut sink) = (Traced::new("record", &order), Traced::new("sink", &order));
     let mut opens = Opens::new(&order, opens_refuse);
     if beside {
         let took = std::io::Write::write(&mut opens, BESIDE);
@@ -743,6 +782,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         match start {
             Start::Starts => Ok(inline()),
             Start::Fails => Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
+            Start::Carries => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, PAYLOAD)),
             Start::Unwinds => panic!("the lane's start unwinds"),
             Start::Bursts => Err(std::io::Error::other(Bursting)),
             Start::Sours => Err(std::io::Error::other(Dropping(sours))),
@@ -915,7 +955,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         custody: custody.get(),
         readings,
         waits,
-        lines: (record, sink),
+        lines: (record.bytes, sink.bytes),
         opens: opens.bytes,
         offered: opens.offered,
         flushes: opens.flushes,
@@ -2074,7 +2114,8 @@ fn a_fall_back_whose_clear_is_refused_returns_the_unpublished_final_status_to_th
 
 /// A bring-up held on a clock refusal leaves its one line in the caller's sink, and the tenure's record writer
 /// takes nothing: the incarnation keeps its two writers apart. The attachment's physical clock gives an
-/// untrusted reading here, so the warm load refuses on the clock and the bring-up holds.
+/// untrusted reading here, so the warm load refuses on the clock and the bring-up holds. The incarnation's
+/// trace holds the sink's one call, ahead of the caller's report, and no call of the record writer.
 #[test]
 fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to_the_record() {
     let (world, link) = (World::warm(false), Link::default());
@@ -2107,6 +2148,13 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
         ),
         "the load refused on the clock: {:?}",
         ending.open
+    );
+    let traced = ["record", "sink", "told"];
+    let calls = ran.order.iter().filter(|entry| traced.contains(entry));
+    assert_eq!(
+        calls.collect::<Vec<_>>(),
+        [&"sink", &"told"],
+        "the trace holds the sink's one call ahead of the report, and no call of the record writer"
     );
     let (record, sink) = ran.lines;
     let line = String::from_utf8(sink).expect("the line is text");
@@ -2596,33 +2644,45 @@ fn a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error() {
 }
 
 /// The whole lines of the open line's tag among the bytes an incarnation's open writer took, without their
-/// line feeds. A line of another tag on the same writer is no open line, and neither is a part that stands
-/// without its line feed.
+/// line feeds. A line of another tag on the same writer is no open line, whatever bytes it holds, and neither
+/// is a part that stands without its line feed: neither fails the read. A whole line of the tag is text, as
+/// [`one_line`] holds each call of the driver to, and one that is not fails the read.
 fn open_lines(ran: &Ran) -> Vec<&str> {
     let whole = ran.opens.split_inclusive(|byte| *byte == b'\n');
     let lines = whole.filter_map(|line| line.strip_suffix(b"\n"));
-    let texts = lines.map(|line| std::str::from_utf8(line).expect("a whole line is text"));
-    texts.filter(|line| line.starts_with(OPEN)).collect()
+    let opens = lines.filter(|line| line.starts_with(OPEN.as_bytes()));
+    let texts = opens.map(|line| std::str::from_utf8(line).expect("an open line is text"));
+    texts.collect()
 }
 
 /// The rule of ONE-LINE over what an incarnation offered its open writer, whatever the writer took. Each
-/// `write` call carries one whole line: text, then its one line feed. The calls of the open line's tag are one
-/// for an incarnation that ended, whose open was accepted or refused, and none for a role that waits; a line
-/// of another tag is no open. The driver calls no flush. The open's offer stands directly ahead of the caller's
-/// report in the incarnation's trace, which holds the lane's start and each reading of the turn clock beside
-/// the calls of the caller's closures. And its line is the line of the open the result carries, which is the
-/// open the caller was told of.
+/// `write` call carries one whole line: text, then its one line feed, so a call whose bytes are no text fails
+/// as a call with no line feed does. The calls of the open line's tag are one for an incarnation that ended,
+/// whose open was accepted or refused, and none for a run that returned that its role waits; a line of another
+/// tag is no open. The caller's reports are as many as those calls, so a run that waits and told its caller of
+/// an open fails with no line offered. The driver calls no flush. The open's offer stands directly ahead of
+/// the caller's report in the incarnation's trace, which holds the lane's start, each reading of the turn
+/// clock and each call of the record writer and of the sink beside the calls of the caller's closures, so a
+/// call of either writer between the offer and the report fails as a second call of the open writer there
+/// does. And its line is the line of the open the result carries, which is the open the caller was told of:
+/// the rule states that line itself ([`stated`]) and takes none of it from the driver's formatter.
 fn one_line(ran: &Ran) -> Result<(), &'static str> {
     let whole = |offer: &Offer| {
         let feeds = offer.bytes.iter().filter(|byte| **byte == b'\n').count();
-        feeds == 1 && offer.bytes.len() > 1 && offer.bytes.ends_with(b"\n")
+        let text = std::str::from_utf8(&offer.bytes).is_ok();
+        text && feeds == 1 && offer.bytes.len() > 1 && offer.bytes.ends_with(b"\n")
     };
     if !ran.offered.iter().all(whole) {
         return Err("a write call carried another text than one whole line");
     }
     let opens: Vec<&Offer> = ran.offered.iter().filter(|offer| offer.opens()).collect();
-    if opens.len() != usize::from(ran.ending.is_some()) {
+    let ends = usize::from(ran.ending.is_some());
+    if opens.len() != ends {
         return Err("an open wrote another count of open lines than one");
+    }
+    let told = ran.order.iter().filter(|entry| **entry == "told");
+    if told.count() != ends || ran.opened.iter().count() != ends {
+        return Err("the caller was told of another count of opens than the run's result holds");
     }
     if ran.flushes != 0 {
         return Err("the open writer was flushed");
@@ -2646,15 +2706,35 @@ fn one_line(ran: &Ran) -> Result<(), &'static str> {
     if ran.order.get(open.at) != Some(&"told") || behind.any(|offer| offer.at == open.at) {
         return Err("an open line was offered at another point than the caller's report");
     }
-    let line = OpenLine {
-        volume: ran.volume,
-        incarnation: ran.numbered,
-        open: &ending.open,
-    };
-    if open.bytes != format!("{line}\n").as_bytes() || ran.opened.as_ref() != Some(&ending.open) {
+    let line = stated(ran.volume, ran.numbered, &ending.open);
+    if open.bytes != line.as_bytes() || ran.opened.as_ref() != Some(&ending.open) {
         return Err("an open line names another open than the result and the caller's report");
     }
     Ok(())
+}
+
+/// An open's line with its line feed, stated here from the form [`Composition::opens`] documents and apart from
+/// the formatter the driver prints with: the volume and the incarnation the run was composed with, then
+/// `opened`, the temperature and the tenure's `(g, a)`, or `refused` and the cause as it prints, with each line
+/// feed and carriage return of the cause's text written as a space. A line that the driver's formatter prints
+/// otherwise differs from this one, so [`one_line`] fails on it.
+fn stated(volume: VolumeId, incarnation: Incarnation, open: &Opening) -> String {
+    let (volume, incarnation) = (volume.as_str(), incarnation.get());
+    let head = format!("open volume={volume} incarnation={incarnation}");
+    let (temperature, g, a) = match open {
+        Opening::Warm(g, a) => ("warm", g, a),
+        Opening::Cold(g, a) => ("cold", g, a),
+        Opening::Fresh(g, a) => ("fresh", g, a),
+        Opening::Refused(cause) => {
+            let cause = cause.to_string().replace(['\n', '\r'], " ");
+            return format!("{head} refused {cause}\n");
+        }
+    };
+    format!(
+        "{head} opened {temperature} tenure={}.{}\n",
+        g.get(),
+        a.get()
+    )
 }
 
 /// The warm volume with nobody holding the reservation, so its restart refuses `Unheld`.
@@ -2853,22 +2933,35 @@ fn open_call(ran: &mut Ran) -> &mut Offer {
     open
 }
 
-/// What a writer that refuses in the way `refusing` was offered and took of one open: one call of the open
-/// line's tag, which carried the open's whole line, and no call for the rest of it, whatever whole lines of
-/// another tag the stream holds beside it. Of that call the writer took nothing, or for a part taken the line
-/// but its last two bytes, which begin with the open line's tag and are no whole line; and an error that
-/// unwinds as it drops was dropped once.
-fn refused_once(ran: &Ran, refusing: Refusing) {
-    let tagged: Vec<&Offer> = ran.offered.iter().filter(|offer| offer.opens()).collect();
-    let [open] = tagged[..] else {
-        panic!("{refusing:?}: {} calls of the open's line", tagged.len());
+/// The one call of the open line's tag among what an open writer was offered, where the writer was offered
+/// the open's line once: no second call of the tag, and no call for the rest of the line. A call for the rest
+/// stands behind the open's call and carries a tail of the bytes the writer left of that call. A call ahead of
+/// the open's call is none, whatever bytes it shares with the line; neither is a call that carries more than
+/// the writer left, nor any call behind a line the writer took whole.
+fn offered_once(offered: &[Offer]) -> Result<&Offer, &'static str> {
+    let mut tagged = offered
+        .iter()
+        .enumerate()
+        .filter(|(_, offer)| offer.opens());
+    let (Some((place, open)), None) = (tagged.next(), tagged.next()) else {
+        return Err("a writer was offered another count of calls of the open's line than one");
     };
-    // A call for the rest of a part carries a tail of the open's line and no tag.
-    let rest = |offer: &Offer| !offer.opens() && open.bytes.ends_with(&offer.bytes);
-    assert!(
-        !ran.offered.iter().any(rest),
-        "{refusing:?}: no call for the rest of the open's line"
-    );
+    let left = &open.bytes[open.taken..];
+    let rest = |offer: &Offer| !left.is_empty() && left.ends_with(&offer.bytes);
+    match offered[place + 1..].iter().any(rest) {
+        true => Err("a writer was offered a call for the rest of the open's line"),
+        false => Ok(open),
+    }
+}
+
+/// What a writer that refuses in the way `refusing` was offered and took of one open: one call of the open
+/// line's tag, which carried the open's whole line, and no call for the rest of it ([`offered_once`]), whatever
+/// whole lines of another tag the stream holds beside it. Of that call the writer took nothing, or for a part
+/// taken the line but its last two bytes, which begin with the open line's tag and are no whole line; and an
+/// error that unwinds as it drops was dropped once.
+fn refused_once(ran: &Ran, refusing: Refusing) {
+    let once = offered_once(&ran.offered);
+    let open = once.unwrap_or_else(|refused| panic!("{refusing:?}: {refused}"));
     let part = match refusing {
         Refusing::Part => open.bytes.len() - 2,
         Refusing::Errs
@@ -2999,6 +3092,58 @@ fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves(
     }
 }
 
+/// Control of [`offered_once`], over the record of a run whose writer took the open's line but its last two
+/// bytes. A whole line of another tag that equals those two bytes, ahead of the open's call, is no call for the
+/// rest, and the check of a writer that refuses passes the record; neither is a call behind the open's call
+/// that carries more than the writer left. A call behind the open's call for the bytes the writer left, for a
+/// tail of them or for no byte fails the rule, at the caller's report and behind it, and a second call of the
+/// tag fails the count. Behind a line the writer took whole, no call is one for the rest.
+#[test]
+fn control_a_call_for_the_rest_of_the_open_line_fails_the_rule_of_one_offer() {
+    let rest = Some("a writer was offered a call for the rest of the open's line");
+    let count = Some("a writer was offered another count of calls of the open's line than one");
+    let drive = Drive {
+        opens_refuse: Some(Refusing::Part),
+        ..Drive::plain()
+    };
+    let mut ran = incarnation(&World::warm(false), &Link::default(), drive);
+    let open = open_call(&mut ran).clone();
+    let left = &open.bytes[open.taken..];
+    assert_eq!(left, b"0\n", "what the writer left of a warm open's line");
+    ran.offered.insert(0, Offer::whole(0, left));
+    ran.opens = [left, &ran.opens[..]].concat();
+    let ahead = "a whole line ahead of the open's call that equals a tail of the open's line";
+    assert_eq!(offered_once(&ran.offered), Ok(&open), "{ahead}");
+    refused_once(&ran, Refusing::Part);
+    let far = ran.order.len();
+    ran.offered.push(Offer::whole(far, b"10\n"));
+    let more = "a call behind the open's call that carries more than the writer left";
+    assert_eq!(offered_once(&ran.offered), Ok(&open), "{more}");
+    ran.offered.pop();
+    for (at, bytes) in [
+        (open.at, left),
+        (far, left),
+        (far, &left[1..]),
+        (far, &left[2..]),
+    ] {
+        ran.offered.push(Offer::whole(at, bytes));
+        let once = offered_once(&ran.offered).err();
+        assert_eq!(
+            once, rest,
+            "a call for {bytes:?} at entry {at} of the trace"
+        );
+        ran.offered.pop();
+    }
+    ran.offered.push(open.clone());
+    let once = offered_once(&ran.offered).err();
+    assert_eq!(once, count, "a second call of the open line's tag");
+    ran.offered.pop();
+    open_call(&mut ran).taken = open.bytes.len();
+    ran.offered.push(Offer::whole(far, left));
+    let whole = "a call behind a line the writer took whole";
+    assert_eq!(offered_once(&ran.offered).err(), None, "{whole}");
+}
+
 /// A fault whose text holds a line feed or a carriage return is still one line of the open writer: each is
 /// written as a space, by the line's own form, and the writer is given the line with its line feed in one call.
 #[test]
@@ -3025,14 +3170,18 @@ fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
 
 /// Control of [`one_line`], a clause at a time. A planted second write of the open's line fails the count, for
 /// an accepted open and for a refused one; so does an ended incarnation with no line and a waiting role with
-/// one. A line and its line feed in two calls, a line without its line feed and a flush each fail their
-/// clause. An offer behind the report, one ahead of the lane's start and one ahead of the teardown that stands
-/// between a failed start and the report fail the clause on its point. A line of another open than the result
-/// carries, and a report of another, fail the last clause. A whole line of another tag, ahead of the open's
-/// line and behind the report, fails nothing and is no open line.
+/// one. A second report of an ended incarnation, and a report of a run that waits and offered no line, fail
+/// the count of reports. A line and its line feed in two calls, a line without its line feed, a call whose
+/// bytes are no text and a flush each fail their clause. An offer behind the report, one ahead of the lane's
+/// start and one ahead of the teardown that stands between a failed start and the report fail the clause on
+/// its point, and so does a line of another tag that the record writer or the sink takes between the open's
+/// offer and the report. A line of another open than the result carries, and a report of another, fail the
+/// last clause. A whole line of another tag, ahead of the open's line and behind the report, fails nothing
+/// and is no open line, and the reader of the open's lines passes over one whose bytes are no text.
 #[test]
 fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     let count = Err("an open wrote another count of open lines than one");
+    let reports = Err("the caller was told of another count of opens than the run's result holds");
     let whole = Err("a write call carried another text than one whole line");
     let point = Err("an open line was offered at another point than the caller's report");
     let names = Err("an open line names another open than the result and the caller's report");
@@ -3091,6 +3240,10 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
         "a line offered ahead of the lane's start"
     );
     open_call(&mut moved).at = told;
+    moved.order.push("told");
+    let again = "a second report of an ended incarnation";
+    assert_eq!(one_line(&moved), reports, "{again}");
+    moved.order.pop();
     moved.opened = Some(Opening::Refused(Cause::Exit(Exit::Stopped)));
     assert_eq!(one_line(&moved), names, "a report of another open");
     let unstarted = Drive {
@@ -3127,18 +3280,23 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     let others = "a whole line of another tag ahead of the open's line and behind the report";
     assert_eq!(one_line(&beside), Ok(()), "{others}");
     assert_eq!(open_lines(&beside), [warm.trim_end()], "{others}");
+    // A whole line of another tag whose bytes are no text is no open line and fails no read.
+    beside.opens.extend_from_slice(b"another \xC3\n");
+    let untexted = "a whole line of another tag whose bytes are no text";
+    assert_eq!(open_lines(&beside), [warm.trim_end()], "{untexted}");
     // A part cut inside a character of more bytes than one, at the writer's end, is no line and fails no read.
     beside
         .opens
         .extend_from_slice(&[b'o', b'p', b'e', b'n', b' ', 0xC3]);
     assert_eq!(open_lines(&beside), [warm.trim_end()], "a torn tail");
     let far = beside.order.len();
-    let texts: [&[u8]; 5] = [
+    let texts: [&[u8]; 6] = [
         b"\n",
         b"another line",
         b"another line\nand one more\n",
         b"\nanother line",
         b"another line\nopen volume=vol-0123456789abcdef0 incarnation=3 opened warm tenure=3.10\n",
+        b"another line \xC3\n",
     ];
     for text in texts {
         beside.offered.push(Offer::whole(far, text));
@@ -3152,6 +3310,19 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     assert_eq!(one_line(&beside), point, "{between}");
     beside.offered.remove(after);
     assert_eq!(one_line(&beside), Ok(()));
+    // The record writer and the sink each add an entry to the trace they are given at a call. A line of another
+    // tag that either takes between the open's offer and the report stands between the two in the trace.
+    for name in ["record", "sink"] {
+        let trace = Rc::default();
+        let mut writer = Traced::new(name, &trace);
+        let took = std::io::Write::write(&mut writer, BESIDE).ok();
+        assert_eq!(took, Some(BESIDE.len()), "{name}: a line of another tag");
+        beside.order = [&beside.order[..told], &trace.take(), &beside.order[told..]].concat();
+        let strays = "took a line of another tag between the open's offer and the report";
+        assert_eq!(one_line(&beside), point, "the {name} writer {strays}");
+        beside.order.remove(told);
+        assert_eq!(one_line(&beside), Ok(()));
+    }
     let copy = warm.as_bytes();
     beside.lines.0.extend_from_slice(copy);
     let stray = Err("an open line stands in the record writer or in the sink");
@@ -3176,6 +3347,11 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     );
     waits.offered.push(offer);
     assert_eq!(one_line(&waits), count, "a role that waits with a line");
+    waits.offered.pop();
+    waits.order.push("told");
+    waits.opened = Some(Opening::Refused(Cause::Exit(Exit::Stopped)));
+    let unoffered = "a run that waits and told its caller of an open, with no line offered";
+    assert_eq!(one_line(&waits), reports, "{unoffered}");
     waits.opens = vec![b'o', b'p', b'e', b'n', b' ', 0xC3];
     assert!(open_lines(&waits).is_empty(), "a torn tail alone");
 }
@@ -3193,7 +3369,9 @@ fn uncaptured() -> Serving {
 /// stop: a lane that fails to start, duties that refuse their capture policy, a lane whose start unwinds, and
 /// a start whose error unwinds as it drops, with the client left in its place or already taken, which ends as
 /// a start that unwound. The open writer takes each
-/// refusal's line, the fault with its text among them.
+/// refusal's line, the fault with its text among them. A start that fails by an error that carries a payload
+/// ends with the kind of its error alone, as a start whose error carries none does: its fault and its line
+/// hold that kind and no word of the payload.
 /// The caller's hook runs in no turn and the owner tears down to its driver. A start that fails or unwinds with the
 /// client still in its place leaves it there, and the client returns; a start that took the client and dropped
 /// it returns none, whatever its error; duties that refused their policy hold the started lane, which ends behind the caller's stop
@@ -3214,6 +3392,13 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             fault("lane WouldBlock"),
             unstarted,
             failed,
+        ),
+        (
+            Start::Carries,
+            linked(),
+            fault("lane TimedOut"),
+            unstarted,
+            "Exit::Fault lane TimedOut",
         ),
         (
             Start::Drops,

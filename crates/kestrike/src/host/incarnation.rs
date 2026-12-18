@@ -44,14 +44,17 @@
 //!   [`begin`] builds for it. The other ends ahead of a tenure and of serving carry no value of their own, and
 //!   their cause is the exit: a fault that holds the refusal's text for a `Starting` status the cell refused, a
 //!   volume read that returned another volume's record, records the caller's vetting step refused, serving
-//!   periods that pass their window, a lane that failed to start or that started with a job outstanding, and a
-//!   capture policy that was refused; and a rerun, which holds no text, for a role read that failed and for an
-//!   unwind of the role read, of the caller's code ahead of the sequence, of a bring-up's own turn, of the
-//!   lane's start, of the reading behind it or of the duties' build.
+//!   periods that pass their window, a lane that started with a job outstanding and a capture policy that was
+//!   refused; a fault that holds the kind of the start's error alone, and none of its text, for a lane that
+//!   failed to start; and a rerun, which holds no text, for a role read that failed and for an unwind of the
+//!   role read, of the caller's code ahead of the sequence, of a bring-up's own turn, of the lane's start or
+//!   of its error's drop, of the reading behind it or of the duties' build.
 //! - ONE-LINE: [`incarnate`] offers one open line for each open to the writer its caller gave
 //!   ([`Composition::opens`], which states the line's form), directly ahead of the call that tells the caller's
-//!   `opened`, and no other code of the crate writes one. A role that waits opens nothing and is offered no
-//!   line.
+//!   `opened`, and no other code of the crate writes one. An incarnation that returns [`Incarnated::Waits`]
+//!   opened nothing, and its writer was offered no line. A role that waits returns that result, except where
+//!   its uncalled vetting step unwinds as the driver drops it: the incarnation then ends [`Incarnated::Ended`]
+//!   on a refused open and offers that open's line, as [`incarnate`] states.
 //!
 //! What ends each wait of an incarnation: [`begin`]'s wait for the agent's take polls `now_us` and yields the
 //! thread between readings; a sequence's device steps are timed on [`Device::clock`]; the bring-up and the drains
@@ -778,11 +781,17 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// storage from its `now_us` in those readings. Behind the call of `lane`, which marks the owner `Live`, the
     /// flag ends the tenure, and a withdrawal would withhold a serving owner's storage.
     pub stop: &'r AtomicBool,
-    /// Takes the tenure's recovery line, as [`serve`] writes it. A caller that passes a descriptor of the
-    /// process owes what [`Composition::opens`] asks of such a writer.
+    /// Takes the tenure's recovery line, as [`serve`] writes it, on the owner's thread. Whatever the writer
+    /// reaches, the caller passes one that never blocks, in its call, in the drop of what it answers or in
+    /// the drop of the payload of an unwind of either, as [`Composition::opens`] states for its own writer;
+    /// for a writer that reaches a descriptor of the process the caller owes the signals' dispositions that
+    /// field names as well.
     pub record: &'r mut dyn std::io::Write,
-    /// Takes the line of a bring-up held on a clock refusal, as [`Handover::sink`] states. A caller that passes
-    /// a descriptor of the process owes what [`Composition::opens`] asks of such a writer.
+    /// Takes the line of a bring-up held on a clock refusal, as [`Handover::sink`] states, on the owner's
+    /// thread. Whatever the writer reaches, the caller passes one that never blocks, in its call, in the drop
+    /// of what it answers or in the drop of the payload of an unwind of either, as [`Composition::opens`]
+    /// states for its own writer; for a writer that reaches a descriptor of the process the caller owes the
+    /// signals' dispositions that field names as well.
     pub sink: &'r mut dyn std::io::Write,
     /// Takes the open line, one for each open (ONE-LINE), offered whole with its line feed in one `write` call
     /// directly ahead of the call of `opened`:
@@ -817,18 +826,32 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// serving turn, and for a refused open ahead of the caller's stop of the custody. So the caller passes a
     /// writer that never blocks, in its call and in the drop of what it answers: a bounded buffer that refuses
     /// a line it cannot hold whole, or a handoff that takes or refuses the line without a wait and is drained
-    /// on another thread; [`serve`] asks a sink that never blocks of `record`. A descriptor of the process, its
-    /// standard output among them, is no such writer on its own. A pipe, a terminal or a socket that is full,
-    /// as behind a reader that stalls, holds the write, and with it the first serving turn, the stop read and
-    /// the caller's stop, and a stop request whose signal handler restarts the call does not end that write. A
+    /// on another thread; [`serve`] asks a sink that never blocks of `record`. An unwind of the call or of that
+    /// drop is caught, and the boundary that catches it drops the unwind's payload on the owner's thread
+    /// before it returns: the payload's drop owes the same. A descriptor of the process, its standard output
+    /// among them, is no such writer on its own. In blocking mode a pipe, a terminal or a socket that is
+    /// full, as behind a reader that stalls, holds the write, and with it the first serving turn, the stop
+    /// read and the caller's stop, and a stop request whose signal handler restarts the call does not end
+    /// that write. In non-blocking mode a full one answers `WouldBlock` and takes nothing, and one with room
+    /// for a part of the line can take that part; a pipe takes a line of at most `PIPE_BUF` bytes whole or
+    /// answers `WouldBlock`. A
     /// write that starts at or past the process's file size limit is answered with `SIGXFSZ`, and a write to a
     /// pipe whose reader closed with `SIGPIPE`; the default action of each ends the process with its custody
-    /// held, outside every unwind boundary. A caller whose writer reaches a descriptor sets those signals
-    /// ignored for the process, or blocks them on each thread that writes to it, the thread that drains a
-    /// handoff among them, ahead of the incarnation, so that
-    /// such a write fails as a write. A block stays on its thread for the thread's life, since the kernel keeps
-    /// a refused write's signal pending there and an unblock would deliver it. `record` and `sink` are written
-    /// on the owner's thread too, and a caller that passes a descriptor for one owes it the same.
+    /// held, outside every unwind boundary. A write to the controlling terminal from a background job, while
+    /// the terminal's `TOSTOP` is set, is answered with `SIGTTOU`, or fails as a write where the job's process
+    /// group is orphaned. The signal's default action stops the whole process with its custody held until it
+    /// is continued: the owner's thread stops with the thread that
+    /// wrote, so a handoff drained on another thread keeps no such stop from the owner, and the caller's stop
+    /// does not run meanwhile. A caller whose writer reaches a descriptor sets those three signals ignored
+    /// for the process, or blocks them on each thread that writes to it, the thread that drains a handoff
+    /// among them, ahead of the incarnation: a write that `SIGXFSZ` or `SIGPIPE` would answer then fails as a
+    /// write, and one that `SIGTTOU` would answer goes to the terminal. A block stays on its thread for the
+    /// thread's life, since the kernel keeps the `SIGXFSZ` or `SIGPIPE` of a refused write pending there and
+    /// an unblock would deliver it. `record` and `sink` are written on the owner's thread too, each inside an
+    /// unwind boundary: whatever either reaches, the caller passes a writer that never blocks in its call, in
+    /// the drop of what it answers or in the drop of such a payload, and owes the signals' dispositions as
+    /// well for one that reaches a descriptor. The driver ends no wait of a writer's call or of one of these
+    /// drops: one that waits for what the caller's stop would send holds the owner for good.
     pub opens: &'r mut dyn std::io::Write,
     /// The drain bound of each teardown, in microseconds of the turn clock. A drain ends on it only as that
     /// clock's readings advance.
@@ -986,7 +1009,10 @@ pub enum Incarnated<S, L, Z, T> {
 /// refuse their capture policy do,
 /// whose started lane ends behind the caller's stop and returns its client; and a start, a reading of the turn
 /// clock behind it or a build of the duties that unwinds ends it [`Rerun::Unwound`], as a start does whose
-/// error unwinds as it drops. A start that fails or
+/// error unwinds as it drops. The start runs on the owner's thread with the owner `Live`, and its error drops
+/// there, as the payload of an unwind of either does, ahead of the owner's teardown: a start that blocks, or an
+/// error or a payload whose drop does, holds the owner ahead of that teardown and of the caller's stop, and the
+/// driver ends no such wait. A start that fails or
 /// unwinds with the client still in its place leaves it there, and the client returns in the result, behind the
 /// caller's stop. Each of these ends goes through the owner's teardown and the caller's stop. A teardown's last
 /// shutdown, behind these ends and behind the serving loop, runs inside an unwind boundary as [`settle`]'s
@@ -1047,9 +1073,11 @@ pub enum Incarnated<S, L, Z, T> {
 /// difference, or a cell held across the tries of that long, does. Between two calls the driver reads the stop flag, which ends the
 /// park. `opened` runs inside an unwind boundary: a report of a refused open that unwinds is
 /// discarded, and a report of an accepted open that unwinds ends the tenure [`Rerun::Unwound`] before it serves,
-/// through the owner's teardown, the caller's stop and the lane's end. An unwind reaches a boundary of the
-/// incarnation behind the process's panic hook, which runs on the owner's thread: a hook that writes is the
-/// process's to bound, as its writers are. `stop` and `park` run outside every unwind
+/// through the owner's teardown, the caller's stop and the lane's end. A panic raised on the owner's thread runs
+/// the process's panic hook there, ahead of the boundary that catches its unwind. A payload that
+/// `resume_unwind` raises runs no hook: the lane's end resumes a panic of the lane's thread that way, and that
+/// panic ran the hook on the lane's thread. So a hook that writes is the process's to bound on every thread that
+/// can panic, as its writers are. `stop` and `park` run outside every unwind
 /// boundary of the incarnation: an unwind of either leaves through `incarnate`. So does an unwind of
 /// [`bring_up`]'s setup ahead of its first turn, where the attach-shape check, the volume's attach and the owner's
 /// start call the disk and the transport: the driver and the transport drop in the frame that unwound.
