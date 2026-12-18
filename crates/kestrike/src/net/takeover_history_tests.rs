@@ -443,6 +443,11 @@ struct World {
     /// Each load [`activate`] recorded, in activation order, noted with its report for the legs of
     /// [`report_match`].
     loads: Vec<report_match::Load>,
+    /// Each repair [`World::land_again`] made: a unit that its landing left with the bytes A's writes left, and
+    /// the index the history's next row took. A's writes are those of the seeded checkpoint, whose cut is
+    /// [`CUT`], and of A's payloads. [`activate`] copies the repairs that stand ahead of a load's activation into
+    /// the load's note.
+    repairs: Vec<(u32, usize)>,
 }
 
 /// How the device answers a successor's bootstrap read of a listed unit: with success and other bytes than the
@@ -719,6 +724,7 @@ impl World {
             lied: Vec::new(),
             lie_taken: None,
             loads: Vec::new(),
+            repairs: Vec::new(),
         }
     }
 
@@ -1078,16 +1084,44 @@ impl World {
         checked.map(|(unit, ..)| unit).collect()
     }
 
-    /// Lands again every write attempt of A that wrote device unit `unit`, in A's order.
-    fn land_again(&self, unit: u32) -> usize {
+    /// Lands again every write attempt of A that wrote device unit `unit`, in A's order, and returns their number.
+    /// An attempt lands whole, on each unit it covers. The world records a repair, with the index of the
+    /// history's next row, for each unit the landing covered that holds the bytes A's writes left
+    /// ([`World::as_written`], [`World::repairs`]).
+    fn land_again(&mut self, unit: u32) -> usize {
+        let size = IO_UNIT as u64;
+        let mut covered = BTreeSet::new();
         let mut landed = 0;
         for attempt in &self.a.attempts {
             if attempt.covers(u64::from(unit)) {
                 attempt.land(&self.a.media);
                 landed += 1;
+                let end = attempt.start + attempt.bytes.len() as u64;
+                covered.extend(attempt.start / size..end.div_ceil(size));
             }
         }
+        let next = self.events.len();
+        let restored = covered.into_iter().filter(|of| self.as_written(*of));
+        let restored: Vec<(u32, usize)> = restored.map(|of| (of as u32, next)).collect();
+        self.repairs.extend(restored);
         landed
+    }
+
+    /// Whether device unit `unit` holds the bytes A's writes left: A's write attempts cover every byte of the
+    /// unit, and each byte on the media is the one the last attempt that covers it wrote.
+    fn as_written(&self, unit: u64) -> bool {
+        let size = IO_UNIT as u64;
+        let first = unit * size;
+        let mut left = vec![None; IO_UNIT];
+        for attempt in &self.a.attempts {
+            let end = attempt.start + attempt.bytes.len() as u64;
+            for at in attempt.start.max(first)..end.min(first + size) {
+                left[(at - first) as usize] = Some(attempt.bytes[(at - attempt.start) as usize]);
+            }
+        }
+        let media = self.a.media.borrow();
+        let now = &media[first as usize..(first + size) as usize];
+        left.iter().zip(now).all(|(left, now)| *left == Some(*now))
     }
 
     /// A's acknowledged INVALIDATE of object `n`: its coverage page write and its row.
@@ -2601,7 +2635,8 @@ impl<'w> Serving<'w> {
 /// attach that refused before its first device write restored nothing. An opened load that names a cut also records
 /// a restore from that cut for every resident slot, and the objects of those slots are the entries the tenure
 /// starts with in the world's record ([`Members`]); an opened load that names no cut starts with none.
-/// Every load, a refused one included, is noted with a copy of the owner's recovery report for the legs of
+/// Every load, a refused one included, is noted with a copy of the owner's recovery report and of the repairs the
+/// world made ahead of it ([`World::land_again`]), for the legs of
 /// [`report_match`], which `World::judged` runs; the note judges nothing here.
 /// `activate` brings an opened load to `Live`. The caller completes the bootstrap first.
 ///
@@ -2650,7 +2685,8 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
     let retired = 0;
     let rows = (world.events.len(), lied.as_slice());
-    (world.loads).push(report_match::Load::noted(serving, cut, rows, retired));
+    let note = report_match::Load::noted(serving, cut, rows, retired, &world.repairs);
+    world.loads.push(note);
     world.events.push(Event::Activate { tenure, cut });
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
     (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
