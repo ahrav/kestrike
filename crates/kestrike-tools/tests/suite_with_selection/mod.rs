@@ -4044,22 +4044,36 @@ fn ignore_sigint() -> io::Result<()> {
     dispose(libc::SIGINT, libc::SIG_IGN)
 }
 
-/// Sets the soft file size limit of the process that calls it to [`FILE_LIMIT`] bytes and keeps its hard
-/// limit, with SIGXFSZ at its default action and unblocked: a write past the limit then ends a process
-/// that does not catch the signal, whatever disposition and mask the test runner inherited.
-fn limit_file_size() -> io::Result<()> {
-    dispose(libc::SIGXFSZ, libc::SIG_DFL)?;
+/// Unblocks the signal `number` in the thread that calls it, which may have inherited it blocked.
+fn unblock(number: i32) -> io::Result<()> {
     let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
     // SAFETY: `sigemptyset` initializes the set that `set` names, `sigaddset` adds one signal to that
     // initialized set, and `sigprocmask` reads it; a null old set makes it write nothing back.
     let unblocked = unsafe {
         libc::sigemptyset(set.as_mut_ptr());
-        libc::sigaddset(set.as_mut_ptr(), libc::SIGXFSZ);
+        libc::sigaddset(set.as_mut_ptr(), number);
         libc::sigprocmask(libc::SIG_UNBLOCK, set.as_ptr(), std::ptr::null_mut())
     };
     if unblocked != 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(())
+}
+
+/// Sets SIGPIPE to its default action and unblocks it in the process that calls it: a write to a
+/// pipe with no reader then ends a process that does not ignore the signal, whatever disposition
+/// and mask the test runner inherited.
+fn default_sigpipe() -> io::Result<()> {
+    dispose(libc::SIGPIPE, libc::SIG_DFL)?;
+    unblock(libc::SIGPIPE)
+}
+
+/// Sets the soft file size limit of the process that calls it to [`FILE_LIMIT`] bytes and keeps its hard
+/// limit, with SIGXFSZ at its default action and unblocked: a write past the limit then ends a process
+/// that does not catch the signal, whatever disposition and mask the test runner inherited.
+fn limit_file_size() -> io::Result<()> {
+    dispose(libc::SIGXFSZ, libc::SIG_DFL)?;
+    unblock(libc::SIGXFSZ)?;
     let mut limit = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
@@ -4446,14 +4460,17 @@ fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
 /// is absent, it ends 126 where its standard error is a pipe with no reader, and where it is a
 /// file that stands at the file size limit of the entry's process: the write fails, and no signal
 /// ends the entry. The standard library sets SIGPIPE to its default ahead of the try to start the
-/// program, and SIGXFSZ ends a process by default.
+/// program, and SIGXFSZ ends a process by default. The case starts the entry with each signal at
+/// its default action and unblocked, and the first once no copy of the pipe's read end stands: an
+/// entry that does not ignore SIGPIPE then ends by it, whatever the test runner blocks or ignores
+/// and whatever another thread of this process starts meanwhile.
 #[test]
 fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
     let case = Case::new();
     let file = case.dir.join("stream.err");
     fs::write(&file, "").expect("the stream's file is made");
     let missing = case.dir.join("no-program");
-    let entry = |errors: File, limited: bool| {
+    let entry = |errors: File, setup: fn() -> io::Result<()>| {
         let mut command = Command::new(BINARY);
         command
             .arg(tree())
@@ -4463,16 +4480,21 @@ fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(errors);
-        if limited {
-            // SAFETY: `limit_file_size` makes async-signal-safe system calls alone and touches no
-            // memory the parent shares.
-            unsafe { command.pre_exec(limit_file_size) };
-        }
+        // SAFETY: `setup` is `default_sigpipe` or `limit_file_size` of this file, each of which
+        // makes async-signal-safe system calls alone and touches no memory the parent shares.
+        unsafe { command.pre_exec(setup) };
         command.status().expect("the entry starts")
     };
     let (read_end, write_end) = pipe();
     drop(read_end);
-    let unread = entry(write_end, false);
+    // Another thread of this process can hold a copy of the read end from a start of its own
+    // until that start's replacement: a write to the pipe moves its bytes while such a copy
+    // stands, and raises no signal.
+    until(
+        || readerless(&write_end).then_some(()),
+        "a copy of the pipe's read end stayed open",
+    );
+    let unread = entry(write_end, default_sigpipe);
     let full = case.dir.join("full");
     File::create(&full)
         .and_then(|made| made.set_len(FILE_LIMIT))
@@ -4481,7 +4503,7 @@ fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
         .append(true)
         .open(&full)
         .expect("the file at the limit is opened");
-    let limited = entry(at_limit, true);
+    let limited = entry(at_limit, limit_file_size);
     assert_eq!(
         (unread.code(), limited.code()),
         (Some(126), Some(126)),
