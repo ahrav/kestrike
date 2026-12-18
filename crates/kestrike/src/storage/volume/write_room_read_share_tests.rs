@@ -176,9 +176,13 @@ fn a_waiting_read_takes_the_read_slot_a_lent_write_terminal_frees() {
     for placed in &records {
         place(&storage, &control, placed);
     }
-    let occupant = volume.read_raw(&records[0].read, u64::MAX).expect("admitted");
+    let occupant = volume
+        .read_raw(&records[0].read, u64::MAX)
+        .expect("admitted");
     control.hold(last_submitted(&control));
-    let waiter = volume.read_raw(&records[1].read, u64::MAX).expect("admitted");
+    let waiter = volume
+        .read_raw(&records[1].read, u64::MAX)
+        .expect("admitted");
     assert_eq!(
         (
             volume.read_free,
@@ -234,8 +238,12 @@ fn a_terminals_call_marks_a_read_that_waits_unmarked_while_lent_writes_fill_the_
     let refused = volume.report().reads_refused;
     control.refuse_next(queue_full());
     control.refuse_next(queue_full());
-    let first = volume.read_raw(&records[0].read, u64::MAX).expect("admitted");
-    let second = volume.read_raw(&records[1].read, u64::MAX).expect("admitted");
+    let first = volume
+        .read_raw(&records[0].read, u64::MAX)
+        .expect("admitted");
+    let second = volume
+        .read_raw(&records[1].read, u64::MAX)
+        .expect("admitted");
     assert_eq!(
         (
             volume.report().reads_refused - refused,
@@ -262,14 +270,13 @@ fn a_terminals_call_marks_a_read_that_waits_unmarked_while_lent_writes_fill_the_
     control.tick(8);
     volume.poll_terminals(0, &out);
     assert_eq!(
-        (
-            volume.share_full(),
-            volume.waiting.shares(second.slot)
-        ),
+        (volume.share_full(), volume.waiting.shares(second.slot)),
         (false, true),
         "the terminals call marked the waiting read at the full share and then freed the kept slot"
     );
-    let later = volume.read_raw(&records[2].read, u64::MAX).expect("admitted");
+    let later = volume
+        .read_raw(&records[2].read, u64::MAX)
+        .expect("admitted");
     assert_eq!(
         (volume.report().reads_submitted, volume.waiting.members()),
         (1, 2),
@@ -432,8 +439,8 @@ fn delayed_history() -> Delayed {
         }
     }
     seen.refused = volume.report().reads_refused - refused;
-    let ready = (writes.sets.iter())
-        .all(|set| volume.write_progress(*set).is_some_and(|p| p.is_ready()));
+    let ready =
+        (writes.sets.iter()).all(|set| volume.write_progress(*set).is_some_and(|p| p.is_ready()));
     seen.settled = (ready, volume.write_held, volume.write_room());
     drop(writes);
     seen
