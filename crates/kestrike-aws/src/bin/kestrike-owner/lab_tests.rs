@@ -281,9 +281,12 @@ fn own_file(path: &Path) -> bool {
 /// few hundred bytes.
 const OWN_BYTES: u64 = 1 << 16;
 
-/// The bytes of `path` where it names the fixture's own file ([`own_file`]) at this look, and `None` for any
-/// other entry, which is not opened: each read of a file by its name takes the look anew. The file the open
-/// then returns is held to the look's file, by its device and inode, and to a regular file with one link,
+/// The bytes of `path` where it names the fixture's own file ([`own_file`]) at this look, and `None` for an
+/// entry that is no such file at the look, which is not opened: each read of a file by its name takes the
+/// look anew. The open that follows is by the name again, and it is a plain one: an entry that another
+/// party exchanged for the file between the look and the open is opened, a FIFO there would be waited on,
+/// and no case of this file has such a party. The file the open
+/// returns is held to the look's file, by its device and inode, and to a regular file with one link,
 /// and the read takes at most [`OWN_BYTES`] of it: a longer file reads as `None`.
 fn read_own(path: &Path) -> Option<Vec<u8>> {
     let looked = std::fs::symlink_metadata(path).ok()?;
