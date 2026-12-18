@@ -571,7 +571,11 @@ can write, and takes the file only as a regular file of its own
 user that has one name. These checks bind a program's standard error to the
 stream's file against a link and against another user's entry alone: the
 binding holds against no writer of the same user or of root, which can put
-another file at that name and can write the streams' files themselves. The runner word names the tools binary by its path,
+another file at that name and can write the streams' files themselves. The
+entry takes an owner's id as the kernel reports it in its own user namespace:
+an owner that a user namespace or an ID-mapped mount shows as the entry's
+user passes as that user, as an owner with no mapping there does where that
+user is the kernel's overflow id. The runner word names the tools binary by its path,
 so the binary stands there until the last test program of a run has started;
 a start that finds none fails, and its call ends above 0. The judged text of
 such a call so holds Cargo's lines and the

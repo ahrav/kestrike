@@ -267,7 +267,10 @@
 //! can write, and in it a regular file of the tool's user with one name under its file's name. The
 //! entry's checks so bind a test program's standard error to the stream's file against a link and
 //! against another user's entry alone: the binding holds against no writer of the same user or of
-//! root, which can put another file at that name and can write the streams' files themselves.
+//! root, which can put another file at that name and can write the streams' files themselves. The
+//! entry takes an owner's id as the kernel reports it in its own user namespace, as the tool does for
+//! the parent: an owner that a user namespace or an ID-mapped mount shows as the entry's user passes
+//! as that user, as an owner with no mapping there does where that user is the kernel's overflow id.
 //!
 //! A caller that has stopped reading does not hold a stop back where the stream is a pipe that the tool
 //! alone writes. The tool writes to its two streams in

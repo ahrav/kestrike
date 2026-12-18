@@ -31,6 +31,10 @@
 //! They follow the links of the path above FILE's directory, which the tool trusts. And they do not
 //! tie FILE to the run that named it: where a directory of the entry's user that passes them stands
 //! at the directory's name, with such a file under FILE's last name, the entry appends to that file.
+//! The entry takes an owner's id as the kernel reports it in the entry's own user namespace, and it
+//! does not read how a file system is mounted: an owner that a user namespace or an ID-mapped mount
+//! shows as the entry's effective user passes as that user, as an owner with no mapping in that
+//! namespace does where the entry's user is the kernel's overflow id.
 //!
 //! FILE takes the standard error of every test program of its stream, one program's behind another's.
 //! Where FILE holds a byte and its last byte ends no line, being none of the line breaks of one byte
