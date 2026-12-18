@@ -2858,6 +2858,24 @@ fn the_fifo_row_s_wait_leaves_a_reader_for_a_writer_that_opens_behind_its_bound(
     drop(kept);
 }
 
+/// Where its bound passes and no writer has opened the FIFO, the FIFO row's wait still fails
+/// inside the bound of the cases: its open of the FIFO for reading waits for no writer. The wait
+/// is given a channel whose sender stands until the wait has returned and sends nothing, a FIFO
+/// that no process has open, for writing or for reading, and a bound of no time. It fails by the
+/// words of the bound that passed, which a wait that read the thread as ended does not say. A
+/// wait whose open waits for a writer does not return there: the case then fails at the bound of
+/// the cases, and the one thread left in that open ends with the failed test process.
+#[test]
+fn the_fifo_row_s_wait_fails_at_its_bound_where_no_writer_has_opened_the_fifo() {
+    let case = Case::new();
+    let fifo = fifo_of(&case);
+    let (live, wait) = mpsc::channel::<()>();
+    let (keep, _kept) = mpsc::channel();
+    let failed = unanswered(wait, fifo, Duration::ZERO, keep);
+    drop(live);
+    assert_eq!(failed.as_deref(), Some(BOUND_PASSED));
+}
+
 /// The made program of the runner's case. By the path its first argument gives, it records its
 /// environment as the kernel handed it over, its arguments, its working directory and the process that
 /// started it, and then it writes a line to standard output and one to standard error and ends 7.
