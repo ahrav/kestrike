@@ -257,6 +257,7 @@ impl FormatSet {
                 }
             }
             Family::CheckpointUnit => Versions {
+                // Read form 1 covers compact slots within the slot's row charge.
                 reads: (
                     crate::storage::CHECKPOINT_LEAST_READ_FORM,
                     crate::storage::CHECKPOINT_READ_FORM,
