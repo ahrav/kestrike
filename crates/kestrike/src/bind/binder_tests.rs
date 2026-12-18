@@ -280,12 +280,13 @@ fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_boun
     let record = mappings_path(&fixture.state_dir());
     fs::write(&record, "no record\n").unwrap();
     let manifest = Fixture::manifest_of(&binder.host);
-    for (device, of_volume) in [
+    for (device, requested, of_volume) in [
         (
             Some(DeviceRequest::ebs(UNLISTED)),
+            Some(UNLISTED),
             format!(" of volume {UNLISTED:?}"),
         ),
-        (None, String::new()),
+        (None, None, String::new()),
     ] {
         let request = BindRequest {
             device,
@@ -294,8 +295,20 @@ fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_boun
             wc: &manifest,
             others: &[],
         };
+        let refusal = binder.bind(&request).unwrap_err();
+        // The variant and its two fields, ahead of the text: another refusal that printed the same
+        // words would not pass.
+        assert!(
+            matches!(
+                &refusal,
+                BindError::AlreadyBound { state_dir, requested_volume }
+                    if *state_dir == fixture.state_dir()
+                        && requested_volume.as_deref() == requested
+            ),
+            "{refusal:?}"
+        );
         assert_eq!(
-            binder.bind(&request).unwrap_err().to_string(),
+            refusal.to_string(),
             format!(
                 "AlreadyBound: a mappings record exists in {:?}; the requested bind{of_volume} \
                  was not performed",
