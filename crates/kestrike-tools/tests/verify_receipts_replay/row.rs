@@ -68,6 +68,7 @@ const ASSUMES: &str = "e-assumes-the-interpreter";
 const ASSUMES_NONE: &str = "e-assumes-no-record";
 const ASSUMES_PROVED: &str = "e-assumes-while-proved";
 const ASSUMES_TEXT: &str = "e-assumes-in-a-text";
+const ASSUMES_ENTRIES: &str = "e-assumes-an-id-of-two-entries";
 const NO_PROJECT: &str = "e-names-a-project-no-commit-holds";
 const NO_MUTANT: &str = "e-holds-no-mutant";
 const NAMED: &str = "e-names-its-project";
@@ -84,6 +85,10 @@ const OF_BINARY: &str = "e-selects-tests-of-a-binary";
 const LATER: &str = "verification/e/later.md";
 const ASSUMED: &str = r#"["one caller", "verification/obligations.json, record ledger-one"]"#;
 const UNRESOLVED: &str = r#"["verification/obligations.json, record no-such-record"]"#;
+/// An assumption whose id holds the mark that parts a detail's entries, behind which it spells
+/// an entry of a test.
+const TWO_ENTRIES: &str =
+    r#"["verification/obligations.json, record ledger-one; unit::two ... ok"]"#;
 /// The project files: the one beside the ledger, whose item names the mutant's target alone;
 /// one a judge names, whose item is a directory above the target; one that covers the
 /// ledger's directory and no file of the crate; and one whose item is a directory of the
@@ -109,7 +114,8 @@ const PROJECTS: [(&str, &str); 4] = [
 
 /// `ledger` is the fixture's ledger with `mutant` as each row's old and new text: two rows on
 /// records of the workspace lane, two on exact tests of the library target, one on a record of
-/// another job, three that assume a record and one whose assumptions are a text, one whose
+/// another job, three that assume a record, one whose assumptions are a text and one that
+/// assumes an id of two entries, one whose
 /// mutant holds no expected text, two whose judge names its project file and one that names a
 /// project file no commit holds, one whose statement file no commit holds, one of a lane no
 /// arm serves, one whose judge holds a word that is none of the form, one whose project file
@@ -141,6 +147,7 @@ fn ledger(mutant: [&str; 2]) -> String {
         assumes(ASSUMES_NONE, "sampled", UNRESOLVED),
         assumes(ASSUMES_PROVED, "proved", ASSUMED),
         assumes(ASSUMES_TEXT, "sampled", r#""one caller""#),
+        assumes(ASSUMES_ENTRIES, "sampled", TWO_ENTRIES),
         plain(NO_PROJECT, project(NO_PROJECT, "verification/none.yaml")),
         plain(NO_MUTANT, record(NO_MUTANT, "unit-one"))
             .replace(r#""expect": "the counter moved by 2""#, r#""expect": """#),
@@ -162,13 +169,15 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// The stand-in of the lane's recipe, behind the declarations the verifier reads from the lane
 /// script. Started as the lane, it requires a clean worktree in a directory `tree` of a scratch
 /// copy under the case's temporary directory, the home directory, the evidence directory and
-/// a temporary directory of its own beside it, the workflow's count of Cargo's jobs and of
+/// a temporary directory of its own beside it, the home and the temporary directory open to
+/// their owner alone, the workflow's count of Cargo's jobs and of
 /// test threads and no step summary, and writes the recorded evidence; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
 /// this script, and waits to be stopped; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
 /// lane did not run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
-/// command judges, which changes no file and no index entry, and writes the evidence.
+/// command judges, which changes no file and no index entry, and writes the evidence; with
+/// `ROW_STANDIN=move-copy-head` it adds such a commit to the scratch copy it runs in.
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
@@ -179,6 +188,7 @@ case "${1-}:${ROW_STANDIN-}" in
   workspace:*)
     [ "$HOME" = "${PWD%/tree}/home" ] && [ "$EVIDENCE" = "${PWD%/tree}/evidence" ] || exit 1
     [ "$TMPDIR" = "${PWD%/tree}/tmp" ] && [ -d "$TMPDIR" ] || exit 1
+    [ "$(stat -c %a "$HOME")" = 700 ] && [ "$(stat -c %a "$TMPDIR")" = 700 ] || exit 1
     case "$PWD" in */tmp/verify-receipts-row-*/tree) ;; *) exit 1 ;; esac
     [ "${CARGO_BUILD_JOBS-}" = 2 ] && [ "${RUST_TEST_THREADS-}" = 4 ] || exit 1
     [ -z "${GITHUB_STEP_SUMMARY-}" ] || exit 1
@@ -187,6 +197,10 @@ case "${1-}:${ROW_STANDIN-}" in
     if [ "${ROW_STANDIN-}" = move-head ]; then
       git -C "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" -c user.name=lane -c user.email=lane@example.invalid \
         commit -q --allow-empty -m "a commit behind the run's start" || exit 1
+    fi
+    if [ "${ROW_STANDIN-}" = move-copy-head ]; then
+      git -c user.name=lane -c user.email=lane@example.invalid \
+        commit -q --allow-empty -m "a commit in the scratch copy" || exit 1
     fi ;;
 esac
 "#;
@@ -938,6 +952,9 @@ const CASES: &[Case] = &[
     Case { name: "an assumed record the catalog lacks",
         shows: "an assumed record that does not resolve; exit 2",
         row: ASSUMES_NONE, said: "assumes the record no-such-record, which the catalog lacks", ..REFUSED },
+    Case { name: "an assumed record whose id holds the mark that parts a detail's entries",
+        shows: "an assumed record: an id that a detail would hold as two entries, one of them a test's, is refused by its form ahead of the catalog; exit 2",
+        row: ASSUMES_ENTRIES, said: "assumes a record whose id is no word of [A-Za-z0-9_./:-], which a detail holds as one entry", ..REFUSED },
     Case { name: "an assumed record on a row that is not sampled",
         shows: "an assumed record: a row of strength sampled alone may name one",
         row: ASSUMES_PROVED, said: "which a row of strength sampled alone may", ..REFUSED },
@@ -1108,6 +1125,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a checkout whose head moves during the lane's run",
         shows: "one full commit: the checkout's head is held to the judged commit behind the run as ahead of it; exit 2",
         stored: false, standin: "move-head", said: "HEAD names another commit than at the run's start", ..REFUSED },
+    Case { name: "a scratch copy whose head moves during the lane's run",
+        shows: "one full commit: the copy's head is held to the judged commit behind the lane's steps, with its files as they stood; exit 2",
+        stored: false, standin: "move-copy-head", said: "the scratch copy's HEAD names", ..REFUSED },
     Case { name: "a temporary directory that another user can write",
         shows: "RW4: a scratch copy under a directory another user can write, where a build reads that user's Cargo configuration and the removal goes by a name that user can replace; exit 2 ahead of the copy",
         stored: false, standin: "shared-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },

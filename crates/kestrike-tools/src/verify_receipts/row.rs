@@ -30,7 +30,9 @@ use super::evidence::named;
 use super::fault::Fault;
 use super::pointer_frozen::frozen_paths;
 use super::pointer_ledgers::{Kind, beside, entry, held};
-use super::pointer_links::{JUDGE_FORM, Judge, Selection, assumed, judge, record, text, texts};
+use super::pointer_links::{
+    JUDGE_FORM, Judge, Selection, assumed, judge, record, text, texts, valued,
+};
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated};
@@ -438,7 +440,9 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
 /// `asked`; the row lacks a statement path below the top or a mutant of such a path, an old,
 /// a new and an expected text that holds a character other than white space and no control
 /// character; the mutant's old or new text holds a
-/// line feed, where a mutant is one line; its assumptions are no list of texts; or it assumes
+/// line feed, where a mutant is one line; its assumptions are no list of texts; it assumes a
+/// record by an id that is no word of a judge's values, which a detail would hold as other
+/// than one entry; or it assumes
 /// a record and is not of strength `sampled`.
 fn stated<'a>(
     doc: &'a Value,
@@ -491,6 +495,11 @@ fn stated<'a>(
             "the assumptions of the row {id} are no list of texts"
         ))
     })?;
+    if let Some(named) = assumed.iter().find(|named| !valued(named)) {
+        return Err(refusal(format!(
+            "the row {id} assumes a record whose id is no word of [A-Za-z0-9_./:-], which a detail holds as one entry: {named:?}"
+        )));
+    }
     if !assumed.is_empty() && text(row, "strength") != Some("sampled") {
         return Err(refusal(format!(
             "the row {id} assumes a record, which a row of strength sampled alone may"

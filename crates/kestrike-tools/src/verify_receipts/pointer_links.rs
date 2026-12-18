@@ -126,10 +126,7 @@ impl<'a> Judge<'a> {
     /// selection of exact tests holds a test, each an id of `[A-Za-z0-9_:]+` that it holds
     /// once.
     pub(super) fn whole(&self) -> bool {
-        let of = |word: &str, marks: &str| {
-            let named = |c: char| c.is_ascii_alphanumeric() || marks.contains(c);
-            !word.is_empty() && word.chars().all(named)
-        };
+        let of = worded;
         let mut values = vec![self.ledger, self.row, self.job];
         values.extend(self.project);
         let tests = match &self.selection {
@@ -150,8 +147,24 @@ impl<'a> Judge<'a> {
                         .all(|test| of(test, "_:") && seen.insert(*test))
             }
         };
-        tests && values.iter().all(|value| of(value, "_./:-")) && taken_as_values(&values)
+        tests && values.iter().all(|value| of(value, VALUE_MARKS)) && taken_as_values(&values)
     }
+}
+
+/// The marks that a value of a judge may hold beside ASCII letters and digits.
+const VALUE_MARKS: &str = "_./:-";
+
+/// `worded` holds where `word` is one or more ASCII letters, digits and characters of `marks`.
+fn worded(word: &str, marks: &str) -> bool {
+    let named = |c: char| c.is_ascii_alphanumeric() || marks.contains(c);
+    !word.is_empty() && word.chars().all(named)
+}
+
+/// `valued` holds where `id` is a record's id in the form a judge names one by, a word of
+/// `[A-Za-z0-9_./:-]+`: such an id is one entry of a detail line, which parts its entries at
+/// `; ` and holds no control character.
+pub(super) fn valued(id: &str) -> bool {
+    worded(id, VALUE_MARKS)
 }
 
 /// `judge_of` reads `written` where it has [`JUDGE_FORM`], its words one space apart, and is

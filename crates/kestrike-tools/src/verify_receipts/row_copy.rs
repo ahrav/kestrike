@@ -24,6 +24,7 @@ use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use sha1::Sha1;
@@ -94,11 +95,13 @@ fn unmade(why: &dyn std::fmt::Display) -> Fault {
     refusal(format!("no scratch copy: {why}"))
 }
 
-/// A run's scratch directory with the worktree `tree` in it.
+/// A run's scratch directory with the worktree `tree` in it, and the judged commit the
+/// worktree was added at.
 pub(super) struct Scratch<'a> {
     top: &'a Path,
     environ: &'a Environ,
     scratch: PathBuf,
+    commit: String,
     entries: Entries,
     open: bool,
     /// Whether the copy stays behind the run: set by [`Scratch::kept`] alone.
@@ -163,6 +166,7 @@ impl<'a> Scratch<'a> {
             top,
             environ,
             scratch,
+            commit: commit.to_owned(),
             entries,
             open: true,
             keep: Cell::new(false),
@@ -209,6 +213,41 @@ impl<'a> Scratch<'a> {
     /// The path of `name` in the scratch directory, beside the worktree.
     pub(super) fn beside(&self, name: &str) -> PathBuf {
         self.scratch.join(name)
+    }
+
+    /// `made` is the directory `name` beside the worktree, made where it does not stand, with
+    /// no access for another user whatever the caller's umask gives a new directory: a home or
+    /// a temporary directory that a group can write is one a lane's own checks refuse.
+    ///
+    /// # Errors
+    ///
+    /// The directory cannot be made.
+    pub(super) fn made(&self, name: &str) -> Result<PathBuf, Fault> {
+        let path = self.beside(name);
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                Err(Fault::system(&path, &error))
+            }
+            _ => Ok(path),
+        }
+    }
+
+    /// `held` holds the copy's `HEAD` to the judged commit behind a child's run in the copy.
+    /// The comparison of the copy's files reads no `HEAD`, so a child that moved it, with the
+    /// files as they stood, leaves a copy that is none of the one commit a receipt names.
+    ///
+    /// # Errors
+    ///
+    /// Git cannot read the copy's `HEAD`, or it names another commit than the judged one.
+    pub(super) fn held(&self) -> Result<(), Fault> {
+        let head = git(&self.tree(), self.environ, &["rev-parse", "HEAD"])?;
+        match head == self.commit {
+            true => Ok(()),
+            false => Err(refusal(format!(
+                "the scratch copy's HEAD names {head} behind a child's run in it, not the judged commit {}",
+                self.commit
+            ))),
+        }
     }
 
     /// `kept` marks the copy as one that stays behind the run and returns the refusal that

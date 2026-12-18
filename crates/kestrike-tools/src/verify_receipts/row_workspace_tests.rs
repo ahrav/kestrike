@@ -220,6 +220,33 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     assert!(reason.contains("is no directory"), "{reason}");
 }
 
+/// RW3: a rejection's line holds the row's text whole in a part of the line that the detail
+/// keeps. A line that holds the text only inside the worktree's path, which the detail cuts,
+/// and again only across the place of that cut, where the two parts beside the path spell it
+/// together, is no rejection: the test printed the text in no part of its line. A line that
+/// holds the text beside such a path is one, published without the path.
+#[test]
+fn a_text_spelled_across_the_cut_of_the_copy_s_path_is_no_rejection() {
+    let scratch = Directory::new("row-cut");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    fs::write(&stderr, "").expect("the standard error is written");
+    let (test, expect) = ("unit::one", "tree");
+    let across = format!("tr{}/ee", tree.display());
+    fs::write(&stdout, failure(test, &across)).expect("the standard output is written");
+    let found = stored(&artifacts, &tree, test, expect).expect("both streams read");
+    assert_eq!(
+        found, None,
+        "the text stands in the cut path and across the cut alone"
+    );
+    let beside = format!("the tree at {}/src moved", tree.display());
+    fs::write(&stdout, failure(test, &beside)).expect("the standard output is written");
+    let found = stored(&artifacts, &tree, test, expect).expect("both streams read");
+    assert_eq!(found.as_deref(), Some("the tree at src moved"));
+}
+
 /// The arm reads the supervisor's outcome for a child as one of three: the child ran and is
 /// gone (its exit, or a signal that stopped it where its leader reads as exited or reaped
 /// behind the stop), no child ran (a failed spawn, a refusal ahead of it), or the child was
@@ -323,11 +350,13 @@ fn a_child_not_seen_to_stop_keeps_its_copy_and_one_that_never_ran_does_not() {
 }
 
 /// The reproducer takes `lib` as a package's library and every other target as an integration
-/// test of the package. Of a package's targets the mutant run therefore takes its library,
-/// whatever kind of library it is, and its integration tests by their names; a binary, an
-/// example, a bench, a build script, the library under its own name, a target the package
-/// lacks and a package Cargo does not list are each refused with the package, the target and
-/// the reason.
+/// test of the package, and it finds a library's test executable among a build's artifacts by
+/// the target kind `lib` alone. Of a package's targets the mutant run therefore takes a
+/// library whose kinds hold `lib`, beside another crate type or alone, and its integration
+/// tests by their names; a library of another crate type alone (a procedural macro, an
+/// `rlib`), a binary, an example, a bench, a build script, the library under its own name, a
+/// target the package lacks and a package Cargo does not list are each refused with the
+/// package, the target and the reason.
 #[test]
 fn the_mutant_run_takes_a_library_or_an_integration_test_and_no_other_kind_of_target() {
     let listing = crate::json::parse(
@@ -340,14 +369,12 @@ fn the_mutant_run_takes_a_library_or_an_integration_test_and_no_other_kind_of_ta
                 {"kind": ["bench"], "name": "timed"},
                 {"kind": ["custom-build"], "name": "build-script-build"}]},
             {"name": "macros", "targets": [{"kind": ["proc-macro"], "name": "macros"}]},
+            {"name": "plain", "targets": [{"kind": ["rlib"], "name": "plain"}]},
+            {"name": "both", "targets": [{"kind": ["cdylib", "lib"], "name": "both"}]},
             {"name": "tool", "targets": [{"kind": ["bin"], "name": "tool"}]}]}"#,
     )
     .expect("the listing is JSON");
-    for (package, target) in [
-        ("replay", "lib"),
-        ("replay", "replay_it"),
-        ("macros", "lib"),
-    ] {
+    for (package, target) in [("replay", "lib"), ("replay", "replay_it"), ("both", "lib")] {
         assert_eq!(
             unrerunnable(&listing, package, target),
             None,
@@ -385,7 +412,21 @@ fn the_mutant_run_takes_a_library_or_an_integration_test_and_no_other_kind_of_ta
             "absent",
             "the package replay holds no integration test absent: ",
         ),
-        ("tool", "lib", "the package tool holds no library: "),
+        (
+            "tool",
+            "lib",
+            "the package tool holds no library of the kind lib, ",
+        ),
+        (
+            "macros",
+            "lib",
+            "the package macros holds no library of the kind lib, ",
+        ),
+        (
+            "plain",
+            "lib",
+            "the package plain holds no library of the kind lib, ",
+        ),
         (
             "tool",
             "tool",

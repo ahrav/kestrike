@@ -69,10 +69,10 @@ const STREAM_LIMIT: u64 = 16 << 20;
 /// which holds a text for each line, and the most bytes of the line that a detail takes from
 /// the stream.
 const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
-/// The target by which the reproducer takes a package's library, and the kinds of a Cargo
-/// target that is one.
+/// The target by which the reproducer takes a package's library, and the one kind of a Cargo
+/// target by which it finds that library's test executable among a build's artifacts: a
+/// library of another crate type alone, an `rlib` or a `proc-macro` say, is none it reruns.
 const LIBRARY: &str = "lib";
-const LIBRARY_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
 
 /// The arm of the job `workspace`.
 pub(super) struct Workspace;
@@ -141,7 +141,8 @@ fn settled(copy: &Scratch<'_>, name: &str, held: Held) -> Result<Ended, Fault> {
 }
 
 /// `child` runs `argv` in the worktree of `copy` as the leader of a session of its own with
-/// `environ` and the temporary directory `tmp` beside the worktree, its streams in the files
+/// `environ` and the temporary directory `tmp` beside the worktree, made for the caller alone,
+/// its streams in the files
 /// `<name>.stdout` and `<name>.stderr` beside the worktree, and stops its group at a signal
 /// recorded for this process, one recorded ahead of its start among them. The temporary
 /// directory is the copy's own, so what a child leaves there goes with the copy, and the
@@ -161,8 +162,7 @@ fn child(
     let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
     let [stdout, stderr] =
         ["stdout", "stderr"].map(|stream| copy.beside(&format!("{name}.{stream}")));
-    let (tree, tmp) = (copy.tree(), copy.beside("tmp"));
-    fs::create_dir_all(&tmp).map_err(|error| Fault::system(&tmp, &error))?;
+    let (tree, tmp) = (copy.tree(), copy.made("tmp")?);
     let mut environ = environ.clone();
     environ::set(&mut environ, "TMPDIR", tmp.into());
     let mut started = None;
@@ -283,9 +283,12 @@ fn selected<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
 /// `stored` is the line of a failed test's stored output, in the one run directory under
 /// `artifacts`, that holds `expect` outside the lines the harness prints around a failure, as
 /// the detail publishes it: with the worktree's own path cut from it and the white space at
-/// its ends. A line that holds the text only through what the detail leaves out is none, so a
-/// detail that names a rejection holds the row's text. `None` where no such line holds the
-/// text. Each stream of the attempt is read as the reproducer's own reader takes it, by the
+/// its ends. A line that holds the text only through what the detail leaves out is none, and
+/// so is one that holds it only across the place of that cut, where the parts beside the
+/// worktree's path spell it together: the text stands whole in a part the detail keeps, so a
+/// detail that names a rejection holds the row's text as the test printed it. `None` where no
+/// such line holds the text. Each stream of the attempt is read as the reproducer's own reader
+/// takes it, by the
 /// stream's name, through the verifier's bounded reader, by its name below `artifacts` with no
 /// link followed, the run directory's own name among the names that are no link.
 ///
@@ -332,9 +335,13 @@ fn stored(
                 .any(|part| part == expect.as_bytes())
         };
         let published = |line: &[u8]| {
-            let line = String::from_utf8_lossy(line).replace(&format!("{}/", tree.display()), "");
+            let line = String::from_utf8_lossy(line);
+            let copy = format!("{}/", tree.display());
+            let kept: Vec<&str> = line.split(copy.as_str()).collect();
+            let stands = kept.iter().any(|part| part.contains(expect));
+            let line = kept.concat();
             let line = line.trim();
-            line.contains(expect).then(|| line.to_owned())
+            (stands && line.contains(expect)).then(|| line.to_owned())
         };
         let lines = kept.as_bytes().split(|byte| *byte == b'\n');
         match lines.filter(holds).find_map(published) {
@@ -400,9 +407,10 @@ fn listing(run: &Run<'_>, copy: &Scratch<'_>) -> Result<Result<Value, String>, F
 
 /// `unrerunnable` says why the reproducer cannot rerun a test of the target `target` of
 /// `package`, by `listing`, Cargo's metadata of the judged commit's packages, and `None` for a
-/// target it takes: [`LIBRARY`] where the package holds a library, and the name of an
-/// integration test of the package. The reproducer reads every other name as an integration
-/// test's, so the test target of a binary, an example or a bench is none it can rerun.
+/// target it takes: [`LIBRARY`] where the package holds a library of that kind, and the name
+/// of an integration test of the package. The reproducer reads every other name as an
+/// integration test's, so the test target of a binary, an example or a bench is none it can
+/// rerun.
 fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> {
     let held = |value: &Value, name: &str| match value {
         Value::Object(members) => members.get(name).cloned(),
@@ -431,11 +439,15 @@ fn unrerunnable(listing: &Value, package: &str, target: &str) -> Option<String> 
     let targets = listed(held(found, "targets"));
     let taken = "the mutant run reruns a test of a package's library, as the target lib, or of one of its integration tests";
     if target == LIBRARY {
-        let library = |kind: &String| LIBRARY_KINDS.contains(&kind.as_str());
+        let library = |kind: &String| kind == LIBRARY;
         let held = targets
             .iter()
             .any(|target| kinds(target).iter().any(library));
-        return (!held).then(|| format!("the package {package} holds no library: {taken}"));
+        return (!held).then(|| {
+            format!(
+                "the package {package} holds no library of the kind lib, by which the reproducer finds a library's tests: {taken}"
+            )
+        });
     }
     let same = |listed: &&Value| named(listed).as_deref() == Some(target);
     let found: Vec<Vec<String>> = targets.iter().filter(same).map(kinds).collect();
@@ -554,7 +566,8 @@ fn step(
 /// # Errors
 ///
 /// The mutant's old text does not stand exactly once in its target; the copy differs from the
-/// judged commit in another file than the target, before or after the rerun; the reproducer
+/// judged commit in another file than the target, or its `HEAD` names another commit, before
+/// or after the rerun; the reproducer
 /// gives no verdict on a test; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
 fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdict, Fault> {
@@ -564,11 +577,14 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
     let before = fs::read_to_string(&file).map_err(unread)?;
     let changed = run.mutant.applied(&before)?;
     fs::write(&file, &changed).map_err(unread)?;
-    let alone = || match copy.differs(Some((path, changed.as_bytes())))? {
-        None => Ok(()),
-        Some(other) => Err(refusal(format!(
-            "the scratch copy differs from the judged commit at {other}, beside {path}"
-        ))),
+    let alone = || {
+        copy.held()?;
+        match copy.differs(Some((path, changed.as_bytes())))? {
+            None => Ok(()),
+            Some(other) => Err(refusal(format!(
+                "the scratch copy differs from the judged commit at {other}, beside {path}"
+            ))),
+        }
     };
     alone()?;
     let environ = children(run, copy);
@@ -619,19 +635,18 @@ impl Arm for Workspace {
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
     /// workflow's count of Cargo's jobs and of test threads, none of the caller's step files and a home directory
-    /// beside the worktree, under which the lane script keeps its build directory; the
+    /// beside the worktree, made for the caller alone whatever the caller's umask, under which the lane script keeps its build directory; the
     /// toolchain and Cargo homes stay the caller's, and so do the workflow's pins of the
     /// toolchains and of the native install, which name a host's own places. A step's status decides nothing: the
     /// evidence states the run's end, and the receipt step saves the lane's receipt from it,
-    /// read from the copy.
+    /// read from the copy, whose `HEAD` is held to the judged commit behind the lane's steps.
     fn recipe(
         &self,
         run: &Run<'_>,
         copy: &Scratch<'_>,
         evidence: &Path,
     ) -> Result<Option<String>, Fault> {
-        let home = copy.beside("home");
-        fs::create_dir(&home).map_err(|error| Fault::system(&home, &error))?;
+        let home = copy.made("home")?;
         let mut environ = run.environ.clone();
         let stood = environ::get(run.environ, "HOME")
             .cloned()
@@ -654,6 +669,7 @@ impl Arm for Workspace {
                 return Ok(Some(format!("signal {signal} stopped the lane's run")));
             }
         }
+        copy.held()?;
         let tree = copy.tree();
         let checkout = Checkout::read(&tree)?;
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
