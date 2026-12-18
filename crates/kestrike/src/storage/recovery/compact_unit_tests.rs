@@ -1005,6 +1005,7 @@ fn a_compact_slot_past_its_room_decodes_within_its_charged_bytes() {
                 true => fed.land(at, &[]),
                 false => fed.land(at, &slot.units[at][..]),
             }
+            assert_eq!(fed.decode.released(), at + 1, "unread {unread}, unit {at}");
         }
         let load = fed.finish();
         let peak = crate::instrument::peak_bytes().wrapping_sub(live);
