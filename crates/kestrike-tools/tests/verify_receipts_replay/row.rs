@@ -51,12 +51,20 @@ const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\"\n  SPDK_COMMIT: 44b23be7\n  SPDK_VERSION: \"25.5.1\"\n  DPDK_COMMIT: cf36799c\n  DPDK_VERSION: \"25.03.0\"\n  SPDK_PKG_CONFIG_PATH: /opt/spdk/lib/pkgconfig\n";
 /// What the caller's environment holds beside the fixture's own under a value of
 /// `ROW_STANDIN`: under `caller-pins` a toolchain and a version of the native install that the
-/// workflow does not state, and a place of the caller's host.
-const CALLER: [(&str, &str, &str); 3] = [
+/// workflow does not state, and a place of the caller's host; under `startup-file` the
+/// start-up file of a shell, [`STARTUP`], under both names by which a shell is given one.
+const CALLER: [(&str, &str, &str); 5] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
+    ("startup-file", "BASH_ENV", "{work}/startup.sh"),
+    ("startup-file", "ENV", "{work}/startup.sh"),
 ];
+/// The start-up file of the caller's shell: a shell that runs it leaves a file in the
+/// receipts' directory and exports the caller's step summary, which no child of the command
+/// may hold.
+const STARTUP: &str =
+    ": > '{out}/a-child-ran-the-start-up-file'\nexport GITHUB_STEP_SUMMARY='{work}/summary.md'\n";
 
 /// `row` is one row of the fixture's ledger: its id, the words of its judge behind the ledger's
 /// path, its strength, its assumptions as a JSON array, and its mutant's old and new text.
@@ -264,8 +272,14 @@ exec "$git" "$@"
 /// build that requires the build directory beside that tree, fails where the target's line
 /// holds the step 7, and else puts the stand-in test executable there; with
 /// `ROW_STANDIN=trace` a build leaves a file in the receipts' directory, so a case that holds
-/// that directory to its one receipt shows that no rerun was built.
+/// that directory to its one receipt shows that no rerun was built. Started in a scratch copy
+/// with the name of a shell's start-up file in its environment, it leaves a file in the
+/// receipts' directory that says so.
 const CARGO: &str = r#"#!/bin/sh
+case "$PWD:${BASH_ENV-}${ENV-}" in
+  */tmp/verify-receipts-row-*/tree:) ;;
+  */tmp/verify-receipts-row-*/tree:*) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-start-up-file" ;;
+esac
 case "$1" in
   -V) echo "cargo 1.99.0 (stand-in)" ;;
   metadata)
@@ -643,6 +657,11 @@ fn ran(case: &Case) -> Ran {
             .replace("{git}", &path(&git_directory))
             .replace("{work}", &path(&work))
     };
+    planted(
+        &work,
+        "startup.sh",
+        Value::String(placed(STARTUP).as_str().into()),
+    );
     let receipt = out.join("r.json");
     if case.receipt == RECEIPT {
         fs::write(&receipt, "a receipt of an earlier run").expect("the stale receipt is written");
@@ -678,7 +697,7 @@ fn ran(case: &Case) -> Ran {
     let held = CALLER
         .iter()
         .filter(|(standin, ..)| *standin == case.standin);
-    environ.extend(held.map(|(_, name, value)| (name.into(), value.into())));
+    environ.extend(held.map(|(_, name, value)| (name.into(), placed(value).into())));
     if case.standin == "empty-evidence" {
         environ.push(("EVIDENCE".into(), OsString::new()));
     } else if case.standin == "named-work-tree" {
@@ -1260,6 +1279,12 @@ const SCRATCH: &[Case] = &[
         shows: "the lane's own recipe: a pin in a form the workflow's reader does not take is refused as a pin the workflow lacks; exit 2 ahead of the lane's run",
         committed: OPEN_PIN, stored: false, standin: "trace",
         said: "the env block of .github/workflows/agent-checks.yml at the judged commit states no NIGHTLY", ..REFUSED },
+    Case { name: "a caller whose shell names a start-up file, with no stored lane run",
+        shows: "the lane's own recipe: the lane's script is run by a Bash that is not interactive, which runs the file BASH_ENV names ahead of the script's first line; no child of the lane inherits the name, so none runs the caller's file, which would give the lane the caller's step summary back",
+        stored: false, standin: "startup-file", said: CREDITED, ..GOOD },
+    Case { name: "a caller whose shell names a start-up file, under --mutant",
+        shows: "the mutant: the children of a rerun inherit the name of no start-up file",
+        standin: "startup-file", said: REJECTION, ..REJECTED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

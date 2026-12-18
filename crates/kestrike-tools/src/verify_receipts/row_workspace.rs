@@ -67,10 +67,15 @@ const STEP_FILES: [&str; 5] = [
     "GITHUB_PATH",
     "GITHUB_STATE",
 ];
-/// What a rerun's children do not inherit beside [`STEP_FILES`]: the workflow run's id and
+/// What a rerun's children do not inherit beside what [`inherited`] leaves out: the workflow run's id and
 /// attempt, by which the reproducer names its run directory, and the stored lane run's
 /// evidence.
 const RUN_NAMES: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "EVIDENCE"];
+/// The start-up files of a shell that the caller's environment may name. A Bash that is not
+/// interactive runs the file `BASH_ENV` names ahead of its script's first line, as the lane's
+/// script is run, and an interactive `sh` the file `ENV` names. No child of the arm inherits
+/// them: such a file can export each variable the arm took out or set, a step file among them.
+const STARTUP_FILES: [&str; 2] = ["BASH_ENV", "ENV"];
 /// The run id each rerun is given, so that the reproducer's run directory is one plain name
 /// under the artifacts directory beside the copy's worktree.
 const RUN_ID: &str = "row";
@@ -369,17 +374,27 @@ fn stored(
     Ok(None)
 }
 
-/// `children` is the environment of a mutant run's children in `copy`: the run's own, with a
-/// build directory beside the copy's worktree and without the caller's step files, run names
-/// and evidence.
+/// `inherited` is the caller's environment as each child of the arm inherits it: `environ`
+/// without [`STEP_FILES`] and [`STARTUP_FILES`].
+fn inherited(environ: &Environ) -> Environ {
+    let mut inherited = environ.clone();
+    for name in STEP_FILES.iter().chain(&STARTUP_FILES) {
+        environ::remove(&mut inherited, name);
+    }
+    inherited
+}
+
+/// `children` is the environment of a mutant run's children in `copy`: what each child of the
+/// arm inherits, by [`inherited`], with a build directory beside the copy's worktree and
+/// without the caller's run names and evidence.
 fn children(run: &Run<'_>, copy: &Scratch<'_>) -> Environ {
-    let mut environ = run.environ.clone();
+    let mut environ = inherited(run.environ);
     environ::set(
         &mut environ,
         "CARGO_TARGET_DIR",
         copy.beside("target").into(),
     );
-    for name in STEP_FILES.iter().chain(&RUN_NAMES) {
+    for name in RUN_NAMES {
         environ::remove(&mut environ, name);
     }
     environ
@@ -570,7 +585,7 @@ fn step(
 
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
 /// the reproducer, with a build directory beside the copy's worktree and without the caller's
-/// step files, run names and evidence. It ends as a mismatch at
+/// step files, start-up files, run names and evidence. It ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
 /// reproducer's watchdog.
@@ -672,7 +687,7 @@ impl Arm for Workspace {
     }
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
-    /// workflow's count of Cargo's jobs and of test threads, none of the caller's step files and a home directory
+    /// workflow's count of Cargo's jobs and of test threads, none of the caller's step files or start-up files and a home directory
     /// beside the worktree, made for the caller alone whatever the caller's umask, under which the lane script keeps its build directory. The
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
     /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
@@ -696,7 +711,7 @@ impl Arm for Workspace {
         evidence: &Path,
     ) -> Result<Option<String>, Fault> {
         let home = copy.made("home")?;
-        let mut environ = run.environ.clone();
+        let mut environ = inherited(run.environ);
         let stood = environ::get(run.environ, "HOME")
             .cloned()
             .unwrap_or_default();
@@ -715,9 +730,6 @@ impl Arm for Workspace {
             &mut environ,
             &String::from_utf8(workflow).map_err(|_| unstated())?,
         )?;
-        for name in STEP_FILES {
-            environ::remove(&mut environ, name);
-        }
         for (at, step) in RECIPE.iter().enumerate() {
             let argv = ["/bin/sh", "-c", step].map(OsStr::new);
             if let Ended::Signal(signal) = child(copy, &format!("lane-{at}"), &argv, &environ)? {

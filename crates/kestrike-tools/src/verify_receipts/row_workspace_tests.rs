@@ -10,8 +10,8 @@ use std::path::Path;
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
 use super::{
-    Ended, Held, JOBS, LINE_BOUNDS, PINS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held, pinned,
-    settled, stored, unrerunnable,
+    Ended, Held, JOBS, LINE_BOUNDS, PINS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held,
+    inherited, pinned, settled, stored, unrerunnable,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -200,6 +200,31 @@ fn the_lane_s_version_pins_are_the_judged_workflow_s_and_its_places_the_caller_s
             "{text:?}: {reason}"
         );
     }
+}
+
+/// No child of the arm inherits the name of a file that a step of the caller's workflow writes
+/// or that a shell runs at its start: what a child inherits holds no step file and neither
+/// `BASH_ENV` nor `ENV`, and every other variable of the caller in its order, a name that only
+/// opens with one of those among them.
+#[test]
+fn no_child_inherits_a_step_file_or_a_shell_s_start_up_file() {
+    let names = [
+        "PATH",
+        "GITHUB_STEP_SUMMARY",
+        "BASH_ENV",
+        "HOME",
+        "ENV",
+        "GITHUB_ENV",
+        "GITHUB_OUTPUT",
+        "GITHUB_PATH",
+        "GITHUB_STATE",
+        "ENVIRONMENT",
+    ];
+    let value = |name: &&str| (name.into(), "a caller's value".into());
+    let environ: environ::Environ = names.iter().map(value).collect();
+    let kept = inherited(&environ).into_iter().map(|(name, _)| name);
+    let kept: Vec<_> = kept.collect();
+    assert_eq!(kept, ["PATH", "HOME", "ENVIRONMENT"]);
 }
 
 /// `failure` is the output of the test harness for `test`, failed with `message`.
