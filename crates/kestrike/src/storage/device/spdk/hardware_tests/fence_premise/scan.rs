@@ -295,7 +295,9 @@ impl Scans {
     /// fails the trial. A scan that starts inside the window can end behind it, and its row holds both times. A
     /// change that persists behind the last admitted scan belongs to the closing comparison, which reads the
     /// region against the window's last image. Where the interval divides the window the last slot is planned at
-    /// the window's end, so on a clock that wakes behind its target that slot reads as missed.
+    /// the window's end, so on a clock that wakes behind its target that slot reads as missed: a change inside
+    /// the window's last interval is then found by the closing comparison alone, and a trial with no closing scan
+    /// is counted apart as unclosed.
     ///
     /// # Safety
     ///
