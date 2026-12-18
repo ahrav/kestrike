@@ -38,14 +38,27 @@ static PIN_LINE: LazyLock<Regex> = LazyLock::new(|| {
 /// The ordered pins of a workflow.
 pub(crate) type Pins = Vec<(String, String)>;
 
-/// `scalars` reads the scalars of the top-level `env` block of the workflow `text`, the text before its
-/// first `\njobs:`: each name with its value, bare or in matched quotes, a later line of a name taking
-/// its value, in the order of the names' first lines. A name whose line holds its value in another form,
-/// with an unmatched quote or with white space outside quotes, is none it returns.
+/// `scalars` reads the scalars of the top-level `env` mapping of the workflow `text`, ahead of its first
+/// `\njobs:`: each name with its value, bare or in matched quotes, a later line of a name taking its
+/// value, in the order of the names' first lines. The mapping is the lines behind the first line that
+/// holds the key `env:` at column 0 with nothing behind it but blanks and a comment, up to the next line
+/// that holds anything but a comment at column 0; a line ends at a line feed or a carriage return. A
+/// line in a pin's form outside the mapping, in a block scalar of another key among them, is none it
+/// reads. A name whose line holds its value in another form, with an unmatched quote or with white space
+/// outside quotes, is none it returns.
 pub(crate) fn scalars(text: &str) -> Pins {
     let block = text.split_once("\njobs:").map_or(text, |(block, _)| block);
+    let opens = |line: &&str| {
+        line.strip_prefix("env:").is_some_and(|rest| {
+            let said = rest.trim_start_matches([' ', '\t']);
+            said.is_empty() || (said.starts_with('#') && said.len() < rest.len())
+        })
+    };
+    let within = |line: &&str| line.is_empty() || line.starts_with([' ', '\t', '#']);
+    let mapping = block.split(['\n', '\r']).skip_while(|line| !opens(line));
+    let mapping = mapping.skip(1).take_while(within);
     let mut pins: Pins = Vec::new();
-    for found in PIN_LINE.captures_iter(block) {
+    for found in mapping.filter_map(|line| PIN_LINE.captures(line)) {
         let value = (2..=4)
             .find_map(|group| found.get(group))
             .map_or("", |value| value.as_str());

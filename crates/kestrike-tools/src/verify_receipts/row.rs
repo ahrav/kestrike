@@ -268,7 +268,8 @@ fn asked(values: &Values) -> Result<Judge<'_>, Fault> {
 /// bit, through the pointer rule's comparison ([`Side::departs`]), which reads no index and
 /// applies no filter: a change that a clean filter, a mode setting or the index's record of a
 /// file's times hides from the status is refused, and a file the commit does not name is
-/// passed over.
+/// passed over. An entry of the commit that the comparison does not read, a submodule's
+/// among them, is refused as one the command has not compared, by its name and the reason.
 fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
     let head = git(top, environ, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     let status = [
@@ -301,7 +302,10 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
         (None, None) => {
             let departs = Tree::new(top, environ).at(&head).departs()?;
             match departs {
-                Some(file) => Err(refusal(format!(
+                Some((file, Some(unread))) => Err(refusal(format!(
+                    "the commit lists {file}, which {unread}: the command has not compared the entry with the checkout, so the checkout's files are not known to be the commit's"
+                ))),
+                Some((file, None)) => Err(refusal(format!(
                     "the checkout holds {file} otherwise than the commit lists it, by its bytes, its kind or its execute bit, where Git's status shows no change: its files are not the commit's"
                 ))),
                 None => Ok(head),

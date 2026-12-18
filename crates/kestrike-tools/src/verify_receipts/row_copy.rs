@@ -285,12 +285,16 @@ impl<'a> Scratch<'a> {
     ///
     /// # Errors
     ///
-    /// A file of the copy is not held as the commit lists it, or cannot be compared.
+    /// A file of the copy is not held as the commit lists it, or cannot be compared, or the
+    /// commit lists an entry that the comparison does not read, a submodule's among them.
     pub(super) fn entire(&self) -> Result<(), Fault> {
         let tree = self.tree();
         match Tree::new(&tree, self.environ).at(&self.commit).departs()? {
             None => Ok(()),
-            Some(file) => Err(refusal(format!(
+            Some((file, Some(unread))) => Err(refusal(format!(
+                "the judged commit lists {file}, which {unread}: the command has not compared the entry with the scratch copy, behind a child's run in it"
+            ))),
+            Some((file, None)) => Err(refusal(format!(
                 "the scratch copy holds {file} otherwise than the judged commit lists it, behind a child's run in it"
             ))),
         }

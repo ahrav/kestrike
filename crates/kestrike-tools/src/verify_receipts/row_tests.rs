@@ -1,8 +1,12 @@
 //! The row command's unit cases: the inventory's hold on the name under which a lane's run
-//! reports the target a judge names.
+//! reports the target a judge names, and the refusal of a commit that lists an entry the
+//! comparison does not read.
 
-use super::reported;
+use std::fs;
+
+use super::{commit, reported};
 use crate::json::{self, Value};
+use crate::measurement_frame::tracked_tree::{self, environ, git, repository};
 
 /// An inventory of three packages: one with a library, a binary and an integration test, one
 /// whose name holds a `-`, and one that lists an integration test of the first one's name.
@@ -99,4 +103,29 @@ fn an_unknown_or_ambiguous_target_is_refused() {
             "{reason}"
         );
     }
+}
+
+/// A commit that lists a submodule's entry is one the command compares nothing of at that
+/// name: the entry's files stand in a repository of their own, and Git's status of the
+/// checkout shows no change there. The checkout is refused by the entry's name, as one whose
+/// entry the command has not compared and in no words of a file that differs; the commit
+/// ahead of the entry is the checkout's.
+#[test]
+fn a_commit_that_lists_a_submodule_s_entry_is_refused_as_not_compared() {
+    let scratch = repository("row-commit-submodule", &[("plain.txt", b"text\n")]);
+    let (top, environ) = (scratch.0.as_path(), environ());
+    let judged = || commit(top, &environ).map_err(|refused| refused.reason().to_string());
+    let plain = tracked_tree::commit(top, "a file");
+    assert_eq!(judged(), Ok(plain.clone()));
+
+    fs::create_dir(top.join("sub")).expect("the submodule's directory is made");
+    let entry = format!("160000,{plain},sub");
+    git(top, &["update-index", "--add", "--cacheinfo", &entry]);
+    let listed = tracked_tree::commit(top, "a submodule's entry");
+    let entries = git(top, &["ls-tree", &listed, "sub"]).stdout;
+    assert!(entries.starts_with(b"160000 commit "), "{entries:?}");
+    assert_eq!(
+        judged(),
+        Err("the commit lists \"sub\", which is a submodule's entry, whose files no comparison reads: the command has not compared the entry with the checkout, so the checkout's files are not known to be the commit's".to_owned())
+    );
 }
