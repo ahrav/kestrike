@@ -31,7 +31,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     words that name another judge than the row's. It reads the ledger, the project file and the\n\
     row's files as HEAD holds them, and the lane run whose evidence directory EVIDENCE names,\n\
     with the receipt the lane's receipt step saved there; with no EVIDENCE it runs the lane's\n\
-    own recipe in a clean scratch copy of HEAD. An exact test is held to an ok outcome in the\n\
+    own recipe in a clean scratch copy of HEAD, under the toolchains and the versions of the\n\
+    native install that HEAD's workflow states. An exact test is held to an ok outcome in the\n\
     lane's receipt and under the judge's own target in the lane's run, the library's for lib; a\n\
     target that scripts/test-inventory.json does not list for the package, or lists for another\n\
     as well, is exit 2. The mutant run takes a test by its package and target, the library as\n\
