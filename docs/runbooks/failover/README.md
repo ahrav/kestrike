@@ -394,9 +394,20 @@ decodes the `val` that `base64 -d` gives it on standard input:
 
 ```sh
 pk='<pk>'
-reply=$(aws dynamodb get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
-  --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" --query 'Item.[ver.N, val.B]' --output text) || echo 'read failed'
-read -r ver val <<< "$reply"; echo "ver: $ver"; printf '%s' "$val" | base64 -d | kestrike-record "$pk"
+(
+  reply=$(aws dynamodb get-item --profile {store_read_profile} --region {region} --table-name {store_table} \
+    --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" --query 'Item.[ver.N, val.B]' --output text) ||
+    { echo 'read failed'; exit 2; }
+  [ "$reply" != None ] || { echo 'no item'; exit 2; }
+  IFS=$'\t' read -r ver val <<< "$reply"
+  case $ver in ''|*[!0-9]*|0*|?????????????????????*) echo 'item unreadable'; exit 2;; esac
+  [ ${#ver} -lt 20 ] || [ "$ver" \< 18446744073709551616 ] || { echo 'item unreadable'; exit 2; }
+  case $val in ''|None) echo 'item unreadable'; exit 2;; esac
+  raw=$(mktemp) || exit 2
+  trap 'rm -f -- "$raw"' EXIT
+  printf '%s' "$val" | base64 -d > "$raw" || { echo 'item unreadable'; exit 2; }
+  echo "ver: $ver"; kestrike-record "$pk" < "$raw"
+)
 ```
 
 The commands print `ver:`, then the decoder's `key:` line, its `format:` line,
@@ -421,16 +432,16 @@ record's own decoder accepts it: `Record::decode` of
 coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
 (the receipt). It reads standard input alone, and no store, file or credential.
 
-Three outcomes leave the record unread or undecoded, and a step takes each as
+Four outcomes leave the record unread or undecoded, and a step takes each as
 unknown and never as evidence of what the record holds: a read that fails
-prints `read failed` beside the CLI's error, and the decoder then reads no byte
-and exits 2; a value that names another shard, volume or zone than the key
-exits 1 and names both keys; a value that does not decode as the key's kind
-exits 1 and names the decoder's refusal. None of them prints a field. A reply
-that holds no item prints `ver: None`, and the decoder then reads no byte and
-exits 2: the strongly consistent read shows that no item stands under the key.
-A step that states a rule for that absence follows it, and every other step
-takes the reply as it takes a record that cannot be read. Build the decoder in a
+prints `read failed`; a reply whose version or value is not one the store
+writes prints `item unreadable`; a value that names another shard, volume or
+zone than the key exits 1 and names both keys; a value that does not decode as
+the key's kind exits 1 and names the decoder's refusal. None of them prints a
+field. A reply that holds no item prints `no item`: the strongly consistent read
+shows that no item stands under the key. A step that states a rule for that
+absence follows it, and every other step takes the reply as it takes a record
+that cannot be read. Build the decoder in a
 clean checkout of `main`'s head with
 `cargo build --release -p kestrike --bin kestrike-record`, record that
 checkout's commit (`git rev-parse HEAD`) when it builds, run the binary as
