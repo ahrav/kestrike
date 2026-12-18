@@ -307,17 +307,21 @@ write from the device. A `-landed` state passes it on behind its `write` line, p
 withholds it from the cache where it states a whole transfer. Once the hold stands the wrapper appends the
 `held` line, replaces `cell-trip` in one synced act, the cell's publish of a record, and parks: the owner's
 unit stays at the hold until the interruption or a `stop` ends it. The record is latched from the `held`
-line on, so no later command reaches the device and no completion reaches the cache. Where the read at the
-hold is refused or fails, where the driver refuses a landed write and where a landed write's completion
-states no whole transfer, the arming ends behind its `unheld` line with no trip record, the write or its
-completion passes on, and the tenure runs on as one that holds nothing. A trip record that does not
+line on, so no later command reaches the device and no write's completion reaches the cache. Where the read
+at the hold is refused or fails, where the driver refuses a landed write, where a landed write's completion
+states no whole transfer, and where the driver stops ahead of that completion or its token is submitted
+again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record, the write
+or its completion passes on, and the tenure runs on as one that holds nothing. The writes count as the cache
+submits them, whether or not the driver takes them. The read at the hold waits on the driver under no bound
+of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
+its unit. A trip record that does not
 publish leaves the latched record and no park: the owner ends 1.
 
 `cell-trip` is one line, a JSON object: `record` (`cell-trip`), `form` (1), `run`, `cycle`, `ordinal` and
 `started` as the header of `cell-writes` states them, `authority` (`gated`), `coverage` (`store`), `instant`,
 `kept`, `start` and `len` of the held write, and `old` and `new`, one SHA-256 for each piece of what the
-range held at the hold and of the write's own bytes. It stands only behind a hold that stands, so a command
-that prints a line for the hold prints it behind this record.
+range held at the hold and of the write's own bytes. A park is called only behind this record, so a command
+that prints a line for the hold prints it behind the record.
 
 A cycle arms once. A tenure arms only as the cycle's first, beside no `cell-writes`; a later tenure finds the
 record and records and holds nothing; under `control`, and with no instant, nothing is recorded or held. A
@@ -762,12 +766,12 @@ the case prints `ok` false with that fact as `reason_code`:
 | --- | --- |
 | `check:reading` | the state directory is not one the cell's rule admits; the cell's own invocation was not seen, by the note of its seams, to judge the held directory and its last start; the cell's check left no report of the held directory's last start with its printed result since the case opened the directory, as a check that judged another directory or another start does not, or a later start stands there; no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or does not replay to the count of the pieces due, the count of pieces under two unresolved writes, the lists of the writes compared whole, of those among them over one image and of those compared by piece, and the profiles the report states, or to its count of unjudged pieces less the pieces it read as neither image, of which it states more than the pieces it read hold under a write the profile does not qualify, or states as failed a piece that is none of the pieces of the replay's plan that it counts read (a report cut to its readers' bound is held to none of these lists and counts, and instead to its failed piece being one the replay has the reading read), or another instant than the check's words name, or a writer that left no start record or no tenure record, or whose start record is not the one the record's header states; the report's file holds no line of kept reads, or the report keeps fewer reads than the pieces the replay has the reading read, or reads that are not of the replay's pieces in their order; its line's counts of the pieces read or its failed piece are not what the comparison of the kept reads with the replay gives; or neither road gave a read of a piece the reading must read, at the most bytes a write of the record named there |
 | `check:completed-write` | by the reads the report keeps, compared with the check's own replay, whatever the report's line states: a piece the reading reads, a settled one or one of a judged unit that no completed write stands under, read short of the longest image the record admits for it; a settled piece read with other bytes than the record admits for it; or a judged unit read as a mix of its two writes' pieces; also where the report passed its readers' bound and was published cut to it with that piece. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged |
-| `check:held-unit` | no `cell-trip` stands and the report states no unit: the cycle held none, as where the instant's state was not reached or its arming ended; a kept unit did not read whole as it stood at the hold; or a landed unit did not read whole as the held write's. The classes are derived again from the reads the report keeps of the unit and the digests of the trip record the check finds, and the report's `pieces` and `whole` are held to them |
+| `check:held-unit` | no `cell-trip` stands and the report states no unit: the cycle held none, as where the instant's state was not reached or its arming ended; a kept unit did not read whole as it stood at the hold; a landed unit did not read whole as the held write's; or the unit's two images are one in every piece, as where the write's range already held the write's bytes, and so can show neither a kept write nor a landed one: a cycle whose pattern repeats an earlier cycle's bytes over a device that was not cleared between them reads so. The classes are derived again from the reads the report keeps of the unit and the digests of the trip record the check finds, and the report's `pieces` and `whole` are held to them |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
 unread, and that a piece of the held unit that fails the comparison of the completed writes, as a unit over a
 settled piece that reads as neither image does, reads `check:held-unit` where the unit does not read as its
-hold requires. The check reads `check:reading` as well where the trip record is none the reading takes, as
+hold requires and no piece outside the unit fails that comparison. The check reads `check:reading` as well where the trip record is none the reading takes, as
 stated above, where the report states a unit and no trip record stands or the reverse, and where the
 report's unit is not of the trip record that stands or states other classes than its reads give. Where the
 cell's `ok` is false, the cell's `reason_code` stands, and the `READING` line still states the held unit.

@@ -499,10 +499,7 @@ fn parked(line: &Value) -> Option<Parked> {
         Value::Null => None,
         status => Some(status_stated(status)?.classify(len)),
     };
-    let stands = match kept {
-        true => withheld.is_none(),
-        false => withheld == Some(Classification::Success),
-    };
+    let stands = withheld == (!kept).then_some(Classification::Success);
     (held.len() == 5 && stands).then_some(Parked {
         instant: Instant::parse(held.get("instant")?.as_str()?)?,
         kept,
@@ -1273,9 +1270,10 @@ fn unit(trip: &Trip) -> Vec<Judged> {
 /// unit's own: old or new where every piece read so, and torn otherwise. A piece reads as old where the
 /// read gave it whole with the digest of what it held at the hold, as new where it gave the held write's,
 /// and as torn where it gave neither, a short read among them. A piece whose two images are one reads as
-/// the image its hold requires: old for a kept write and new for a landed one. `None` where `seen` is not
-/// one read of each piece of the unit, in the device's order.
-pub(crate) fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static str)> {
+/// the image its hold requires: old for a kept write and new for a landed one; a unit whose every piece is
+/// such shows neither, and [`Report::unit`] passes none. `None` where `seen` is not one read of each piece
+/// of the unit, in the device's order.
+fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static str)> {
     let [old, new, torn] = CLASSES;
     let pieces = unit(trip);
     let placed = |(piece, seen): (&Judged, &Seen)| piece.start == seen.start;
@@ -1857,9 +1855,10 @@ impl Report {
     /// states no unit: the cycle held none. [`UNREAD`] where the trip record is none the check takes
     /// ([`tripped`]), where the report states a unit and no trip record stands or the reverse, and where
     /// the report's unit is not of that trip record, by its line's digest and its hold, or states other
-    /// classes than its kept reads give against the record's digests ([`classes`]): the line's word is
-    /// taken for no class. Then [`UNHELD`] for a kept unit that did not read whole as it stood, and for a
-    /// landed one that did not read whole as its write's; a torn unit is neither.
+    /// classes than its kept reads give against the record's digests ([`Unit::read`]): the line's word is
+    /// taken for no class. Then [`UNHELD`] for a kept unit that did not read whole as it stood, for a
+    /// landed one that did not read whole as its write's, a torn unit being neither, and for a unit whose
+    /// two images are one in every piece, which can show neither a kept write nor a landed one.
     pub(crate) fn unit(&self, dir: &Path, replay: &Replay) -> (Option<&'static str>, Range<u64>) {
         let (trip, unit) = match (tripped(dir, replay), &self.held) {
             (Ok(None), None) => return (Some(UNHELD), 0..0),
@@ -1867,13 +1866,11 @@ impl Report {
             _ => return (Some(UNREAD), 0..0),
         };
         let held = trip.start..trip.start + u64::from(trip.len);
-        let stated = unit.trip == sha256_of(trip.line().as_bytes())
-            && unit.hold == Parked::of(&trip)
-            && classes(&trip, &unit.seen) == Some((unit.pieces.clone(), unit.whole));
+        let stated = Unit::read(&trip, unit.seen.clone()).as_ref() == Some(unit);
         let [old, new, _] = CLASSES;
         let required = if trip.kept { old } else { new };
         let fact = match stated {
-            true => (unit.whole != required).then_some(UNHELD),
+            true => (unit.whole != required || trip.old == trip.new).then_some(UNHELD),
             false => Some(UNREAD),
         };
         (fact, held)
