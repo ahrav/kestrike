@@ -48,7 +48,7 @@ pub(crate) fn on_stack(bytes: usize, body: impl FnOnce() + Send + 'static) {
 mod scratch;
 
 pub(crate) use scratch::{Scratch, private_dir};
-use scratch::{exposed, exposes, kernel_owner, made_private, on_procfs, root_id};
+use scratch::{exposed, exposes, kernel_owner, made_private, on_procfs, one_user, root_id};
 
 impl Scratch {
     /// `made` makes the directory in `parent` as `new` and `within` do behind their checks, and
@@ -1452,6 +1452,19 @@ fn role_that_makes_a_scratch() {
     fs::File::create_new(Path::new(&parent).join("made"))
         .and_then(|mut made| made.write_all(name.as_bytes()))
         .expect("the note is written");
+}
+
+/// The checking entries check a lineage for one user, the real one, and `mkdir` makes the scratch
+/// for the effective one. With the two ids apart the helper refuses, by the sentence that names
+/// both; with the two equal it reads that id.
+#[test]
+fn a_process_whose_real_and_effective_user_ids_differ_is_refused() {
+    let said = refusal(Path::new("the ids 7 and 8"), || one_user(7, 8));
+    let sentence = "the real user id 7 and the effective user id 8 differ, so the lineage would be \
+                    checked for one account and the scratch made for the other; run the tests \
+                    with the real and effective user ids equal";
+    assert_eq!(said, sentence);
+    assert_eq!(one_user(7, 7), 7);
 }
 
 /// The walk refuses a member for its owner. For a simulated user that is not 0 and owns no member

@@ -16,13 +16,15 @@
 //! it reads no access list, which can give another account the right to add and delete entries in
 //! a directory whose owner and mode pass the rule. It trusts three owner ids: this user's, the one
 //! [`root_id`] returns, and 0, which in a user namespace is that namespace's root even where it
-//! does not denote the initial root. The id [`root_id`] returns comes from the kernel alone: it is
-//! the owner of the overflow file under `/proc/sys/kernel`, read from the opened descriptor and
-//! only where that descriptor lies on a procfs, and 0, which adds no id, wherever the file is
-//! absent, does not open or lies on another file system. In a user namespace every unmapped
-//! account reads as the overflow id. Where that id is this user's, 0 or the one [`root_id`]
-//! returns, as it is where the namespace leaves the initial root unmapped, the check does not tell
-//! such an account from a trusted one.
+//! does not denote the initial root. This user's id is the real user id, and the checking entries
+//! refuse, ahead of any `mkdir`, a process whose effective user id differs from it: the lineage
+//! would pass for one account and `mkdir` would make the scratch for the other. The id [`root_id`]
+//! returns comes from the kernel alone: it is the owner of the overflow file under
+//! `/proc/sys/kernel`, read from the opened descriptor and only where that descriptor lies on a
+//! procfs, and 0, which adds no id, wherever the file is absent, does not open or lies on another
+//! file system. In a user namespace every unmapped account reads as the overflow id. Where that id
+//! is this user's, 0 or the one [`root_id`] returns, as it is where the namespace leaves the
+//! initial root unmapped, the check does not tell such an account from a trusted one.
 //!
 //! Two builds compile this text. The library's unit tests include it from `src/paths_tests.rs`,
 //! which re-exports its names, and the `tools` test executable includes it from
@@ -67,7 +69,24 @@ use super::SHARED;
 pub(crate) struct Scratch(pub(crate) PathBuf, Option<PathBuf>);
 
 fn real_uid() -> u32 {
-    rustix::process::getuid().as_raw()
+    let effective = rustix::process::geteuid().as_raw();
+    one_user(rustix::process::getuid().as_raw(), effective)
+}
+
+/// `one_user` returns the id `real` where it is the id `effective` too.
+///
+/// # Panics
+///
+/// `one_user` panics, naming both ids, where they differ: the lineage is checked for the real
+/// user id and `mkdir` makes the scratch for the effective one.
+pub(super) fn one_user(real: u32, effective: u32) -> u32 {
+    assert!(
+        real == effective,
+        "the real user id {real} and the effective user id {effective} differ, so the lineage \
+         would be checked for one account and the scratch made for the other; run the tests with \
+         the real and effective user ids equal"
+    );
+    real
 }
 
 /// `root_id` returns the id under which this process reads the initial user namespace's root:
