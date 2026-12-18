@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
-//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`] and the endpoint's shape by [`EndpointConfig::validate`], the validators the bring-up and the engine themselves run. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool for the puts' source slots, a table of at least the request slots, and a mappings path that names a `mappings` file.
+//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`] and the endpoint's shape by [`EndpointConfig::validate`], the validators the bring-up and the engine themselves run. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], a table of at least the request slots, and a mappings path that names a `mappings` file.
 //! - THE TABLE'S BUFFERS ARE THE START'S FIRST CHARGE: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and charges it `entries × (metadata_cap + body_cap)` bytes, the bytes of the buffers the completion table then allocates from the same values, ahead of that allocation and of any native step. A product that overflows or passes the limit is refused as the configuration's, naming `entries`, with nothing allocated. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges the buffers a second time.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //!
@@ -15,11 +15,13 @@ use std::time::Duration;
 
 use super::super::bringup::DataplaneConfig;
 use super::super::dma::DmaPolicy;
+use super::super::ena::holds_frame;
+use super::super::mempool::mbuf_room;
 use crate::net::driver::table::Table;
 use crate::net::driver::{INVALIDATED_INBOX, Limits};
 use crate::net::{
     CONFIRM_REPEATS, ClientConfig, ClientRequest, EndpointConfig, EndpointConfigError,
-    PacketPoolError, ValidEndpointConfig,
+    FRAGMENT_LEN, PacketPoolError, ValidEndpointConfig,
 };
 use crate::storage::{
     BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded, HugepageSize, NodeMask,
@@ -138,8 +140,10 @@ pub enum ConfigError {
     Endpoint(EndpointConfigError),
     /// The client's bootstrap resends do not exceed the engine's CONFIRM repeats, so a handshake that an owner's restart interrupted could never start afresh.
     BootstrapAttempts,
-    /// The arena holds no `ReadResponse` buffer. A hosted client puts, and its uploads leave from source slots of that pool: one slot for each of its buffers, up to the 65,536 a frame's slot index names. The engine itself admits a client with no source slot, which can only read.
+    /// The arena holds no `ReadResponse` buffer a put can send from: no buffer of that kind, or buffers shorter than one fragment. A hosted client puts, and its uploads leave from source slots of that pool: one slot for each of its buffers, up to the 65,536 a frame's slot index names. The engine itself admits a client with no source slot, which can only read.
     Sources,
+    /// A packet pool's buffers have a room the native code refuses behind the reservation: their stride has no packet layout, the data room of that layout with the native headroom passes the room an mbuf holds, or, for the receive kind, the room holds no frame of the port's MTU. The native pool and the port's start refuse the same strides at their own stages; this refusal comes ahead of any native step, from their own predicates.
+    PacketRoom(PoolKind),
     /// Fewer entries than the client's request slots.
     Entries,
     /// The entries' buffers do not fit the start's budget: `entries × (metadata_cap + body_cap)` bytes overflow, where `requested` reads `usize::MAX`, or pass what `dataplane.engine_bytes` leaves.
@@ -166,7 +170,7 @@ impl ConfigError {
             ) => "dataplane.pools",
             Self::Endpoint(_) => "clients.caps",
             Self::BootstrapAttempts => "clients.bootstrap_attempts",
-            Self::Sources => "dataplane.pools",
+            Self::Sources | Self::PacketRoom(_) => "dataplane.pools",
             Self::Entries | Self::EntryBytes(_) => "entries",
         }
     }
@@ -249,8 +253,18 @@ impl Config {
         if client.bootstrap_attempts <= CONFIRM_REPEATS {
             return Err(ConfigError::BootstrapAttempts);
         }
-        if arena.pool(PoolKind::ReadResponse).count == 0 {
+        // A put sends from a `ReadResponse` buffer of one fragment or more, the bound the engine's own source slots hold a buffer to behind the stages.
+        let sources = arena.pool(PoolKind::ReadResponse);
+        if sources.count == 0 || sources.buffer_len < FRAGMENT_LEN {
             return Err(ConfigError::Sources);
+        }
+        // The native code states each packet buffer's room to the device and refuses a stride behind the reservation by two predicates of its own: the pool's construction a room it cannot state, and the port's start a receive room that holds no frame of its MTU. The same two, ahead of the stages.
+        for kind in [PoolKind::PacketReceive, PoolKind::PacketHeader] {
+            let room = mbuf_room(arena.pool(kind).buffer_len as usize);
+            let framed = |room| kind != PoolKind::PacketReceive || holds_frame(room);
+            if !room.is_some_and(framed) {
+                return Err(ConfigError::PacketRoom(kind));
+            }
         }
         if self.entries < client.caps.slots {
             return Err(ConfigError::Entries);

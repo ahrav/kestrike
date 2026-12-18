@@ -6,8 +6,8 @@ use super::super::bringup_tests;
 use super::config::{Config, ConfigError, Dataplane, RESERVE_UNJUDGED, Valid};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::{
-    CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FetchConfig, PacketPool,
-    PacketPoolError, UploadConfig,
+    CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchConfig,
+    PacketPool, PacketPoolError, UploadConfig,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -107,6 +107,21 @@ pub(super) const ROWS: &[Row] = &[
         },
     },
     Row {
+        bound: "read-response buffers shorter than one fragment",
+        field: "dataplane.pools",
+        change: |config| resize(config, PoolKind::ReadResponse, FRAGMENT_LEN / 2),
+    },
+    Row {
+        bound: "receive buffers whose room passes an mbuf's",
+        field: "dataplane.pools",
+        change: |config| resize(config, PoolKind::PacketReceive, 128 << 10),
+    },
+    Row {
+        bound: "header buffers whose room passes an mbuf's",
+        field: "dataplane.pools",
+        change: |config| resize(config, PoolKind::PacketHeader, 128 << 10),
+    },
+    Row {
         bound: "a relative mappings path",
         field: "mappings",
         change: |config| config.mappings = PathBuf::from("bind/mappings"),
@@ -192,6 +207,16 @@ pub(super) const ROWS: &[Row] = &[
 /// The bytes of the completion table's buffers under `config`, by the case's own arithmetic.
 fn entry_bytes(config: &Config) -> usize {
     config.entries as usize * (config.metadata_cap as usize + config.body_cap as usize)
+}
+
+/// Gives every buffer of `config`'s pool of `kind` `buffer_len` bytes.
+pub(super) fn resize(config: &mut Config, kind: PoolKind, buffer_len: u32) {
+    let pool = config
+        .dataplane
+        .pools
+        .iter_mut()
+        .find(|pool| pool.kind == kind);
+    pool.expect("a pool of the kind").buffer_len = buffer_len;
 }
 
 /// The row a negative control lets through: a reserve the receive pool's count does not exceed.
