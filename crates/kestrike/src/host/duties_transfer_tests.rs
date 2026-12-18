@@ -1351,6 +1351,43 @@ fn control_a_mutation_acknowledged_after_the_seal_fails_the_cut_check() {
     handed_over(1).unwrap_or_else(|failure| panic!("the unplanted seed passes: {failure}"));
 }
 
+/// The exit of the standby's restart over the reservation a committed transfer left, `None` for a tenure, and the
+/// reservation commands that restart issued. `released` clears the table at the predecessor's exit, as a release
+/// would remove its registration.
+fn restarted_behind_the_transfer(released: bool) -> (Option<Exit>, Vec<&'static str>) {
+    use crate::host::recover::Recovery;
+    use crate::host::recover_tests::Identity;
+    let left = requested(
+        (warm(), transfer_request, at_open),
+        Answer::Commit,
+        super::roll_tests::deadline(),
+        |_| {},
+    );
+    assert_eq!(left.exit, Exit::Stopped);
+    if released {
+        left.registry.borrow_mut().entries.clear();
+    }
+    let before = crate::host::fencer_tests::commands(&left.registry).len();
+    let standby = Identity::standby();
+    let (disk, _control) =
+        crate::host::serve::tests::host_over(&left.registry, &left.volume.1, standby.pair);
+    let arena = crate::storage::gate_fixture::arena_with(16, 9);
+    let clock = crate::storage::gate_fixture::Ticking::default();
+    let recovery = crate::host::recover_tests::restarted_as(
+        standby,
+        &left.volume.0,
+        (disk, &arena, &clock),
+        Box::new(crate::storage::gate_fixture::ZeroClock),
+    );
+    let exit = match recovery {
+        Recovery::Tenure(_) => None,
+        Recovery::Ended(ended) => Some(ended.exit),
+        Recovery::Waits => panic!("the record names the standby owner"),
+    };
+    let issued = crate::host::fencer_tests::commands(&left.registry)[before..].to_vec();
+    (exit, issued)
+}
+
 /// The standby's restart over the reservation a committed transfer left, with the predecessor's registration kept
 /// or, in the control, removed at its exit as a release would remove it. Kept, the restart returns a tenure; removed,
 /// nobody holds at Report #1, the restart refuses `Unheld`, issues no command after that Report, and the incarnation
@@ -1358,50 +1395,30 @@ fn control_a_mutation_acknowledged_after_the_seal_fails_the_cut_check() {
 #[test]
 fn control_a_predecessor_that_releases_its_registration_stops_the_standby_at_report_one() {
     use crate::failover::restart::Check;
-    use crate::host::recover::Recovery;
-    use crate::host::{Refusal, recover_tests::Identity};
-    let restart = |released: bool| {
-        let left = requested(
-            (warm(), transfer_request, at_open),
-            Answer::Commit,
-            super::roll_tests::deadline(),
-            |_| {},
-        );
-        assert_eq!(left.exit, Exit::Stopped);
-        if released {
-            left.registry.borrow_mut().entries.clear();
-        }
-        let before = crate::host::fencer_tests::commands(&left.registry).len();
-        let standby = Identity::standby();
-        let (disk, _control) =
-            crate::host::serve::tests::host_over(&left.registry, &left.volume.1, standby.pair);
-        let arena = crate::storage::gate_fixture::arena_with(16, 9);
-        let clock = crate::storage::gate_fixture::Ticking::default();
-        let recovery = crate::host::recover_tests::restarted_as(
-            standby,
-            &left.volume.0,
-            (disk, &arena, &clock),
-            Box::new(crate::storage::gate_fixture::ZeroClock),
-        );
-        let exit = match recovery {
-            Recovery::Tenure(_) => None,
-            Recovery::Ended(ended) => Some(ended.exit),
-            Recovery::Waits => panic!("the record names the standby owner"),
-        };
-        let issued = crate::host::fencer_tests::commands(&left.registry)[before..].to_vec();
-        (exit, issued)
-    };
-    let (kept, _) = restart(false);
+    use crate::host::Refusal;
+    let (kept, _) = restarted_behind_the_transfer(false);
     assert_eq!(
         kept, None,
         "the kept registration lets the standby activate"
     );
-    let (released, issued) = restart(true);
+    let (released, issued) = restarted_behind_the_transfer(true);
     assert_eq!(
         released,
         Some(Exit::Refused(Refusal::Restart(Check::Unheld)))
     );
     assert_eq!(issued, ["report"], "no command after Report #1");
+}
+
+/// Release clears the predecessor's registration, so the standby's fencer can acquire the unheld reservation.
+#[test]
+fn a_standby_behind_a_released_registration_acquires_and_activates_where_its_fencer_offers_the_acquire()
+ {
+    use crate::host::fencer::ACQUIRES_UNHELD;
+    ACQUIRES_UNHELD.with(|acquires| acquires.set(true));
+    let (released, issued) = restarted_behind_the_transfer(true);
+    ACQUIRES_UNHELD.with(|acquires| acquires.set(false));
+    assert_eq!(released, None);
+    assert_eq!(issued, ["report", "register", "acquire", "report"]);
 }
 
 /// While a roll runs, the owner's report entry, which the published status carries, reads `roll_due` and
