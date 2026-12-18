@@ -1181,7 +1181,9 @@ impl Seen {
 
 /// What a reading read of the unit a hold left: the trip record it read, by the SHA-256 of that record's
 /// line, the hold that record states, what the read of each piece of the unit gave, in the device's order,
-/// and the class each piece read as with the unit's own ([`CLASSES`]). The check derives the classes again
+/// the class each piece read as with the unit's own ([`CLASSES`]), and whether the record's two images are
+/// one in every piece (`same`): such a unit reads as its hold requires and shows nothing, which is a fault
+/// of the exercise's pattern and no torn unit. The check derives the classes again
 /// from the reads and the trip record it finds, and holds the stated ones to them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unit {
@@ -1190,6 +1192,7 @@ pub(crate) struct Unit {
     pub(crate) seen: Vec<Seen>,
     pub(crate) pieces: Vec<&'static str>,
     pub(crate) whole: &'static str,
+    pub(crate) same: bool,
 }
 
 impl Unit {
@@ -1202,6 +1205,7 @@ impl Unit {
             seen,
             pieces,
             whole,
+            same: trip.old == trip.new,
         })
     }
 
@@ -1216,6 +1220,7 @@ impl Unit {
             "read": read,
             "pieces": self.pieces,
             "whole": self.whole,
+            "same": self.same,
         })
     }
 
@@ -1236,6 +1241,7 @@ impl Unit {
                 .map(class)
                 .collect::<Option<_>>()?,
             whole: class(&value["whole"])?,
+            same: value["same"].as_bool()?,
         })
     }
 }

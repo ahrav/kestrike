@@ -8655,7 +8655,7 @@ fn a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires(
             let unit = report.held.clone().expect("the held unit");
             let result = checked_at(dir, instant, &passing_cell()).0;
             let (ok, code) = verdict(&result);
-            (unit.pieces, unit.whole, (ok, code.to_owned()))
+            (unit.pieces, (unit.whole, unit.same), (ok, code.to_owned()))
         };
         let read = |ok: bool| (ok, if ok { "Warm" } else { held }.to_owned());
         for (first, second) in (0..3).flat_map(|first| (0..3).map(move |second| (first, second))) {
@@ -8668,7 +8668,7 @@ fn a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires(
             };
             let row = format!("{}: {first} {second}", instant.name());
             assert_eq!(pieces, [CLASSES[first], CLASSES[second]], "{row}");
-            assert_eq!(whole, class, "{row}");
+            assert_eq!(whole, (class, false), "{row}");
             assert_eq!(verdict, read(class == CLASSES[usize::from(!kept)]), "{row}");
             let (.., beside) = judged([&images[0], &images[1], &unit], 0x77);
             assert_eq!(beside, (false, "check:completed-write".to_owned()), "{row}");
@@ -8682,8 +8682,11 @@ fn a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires(
             (vec![class; 2], read(true)),
             "one image at a piece"
         );
-        let (.., same) = judged([&images[0], &images[0], &images[0]], 3);
-        assert_eq!(same, read(false), "one image at every piece");
+        // The reading says so itself: the unit reads whole as its hold requires, with `same` set, and is
+        // no torn unit.
+        let (_, (whole, same), ended) = judged([&images[0], &images[0], &images[0]], 3);
+        assert_eq!((whole, same), (class, true), "one image at every piece");
+        assert_eq!(ended, read(false), "one image at every piece");
     }
 }
 
