@@ -688,10 +688,19 @@ fn the_fence_sends_no_detach_over_a_displaced_or_spare_record_that_names_another
             Foreign::Spare => spare,
         };
         plant_record(&cell, volume, |held| held.shard = Some(shard(2)));
+        let keys = [
+            Key::Shard(shard(1)),
+            Key::Volume(lost.active),
+            Key::Volume(spare),
+        ];
+        let before = versions(&cell, &keys);
+        let refusal = Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume));
         for _ in 0..4 {
             let refused = turn(&mut cell);
+            assert_eq!(verdict(&refused), Some(refusal), "{foreign:?}");
             assert!(refused.detaches.is_empty(), "{foreign:?}");
             assert!(!flipped(&cell, &lost), "{foreign:?}");
+            assert_eq!(versions(&cell, &keys), before, "{foreign:?}");
         }
         assert_eq!(cell.zone.fence_kept(shard(1)), None, "{foreign:?}");
     }
@@ -881,15 +890,31 @@ fn a_fence_gives_an_unsent_instance_its_call_ahead_of_a_repeat() {
     };
     cell.zone.detached.insert((lost.active, first), sent);
     let mut due = vec![first, second, first];
-    cell.zone.fence_turns(lost.active, &mut due, now);
+    cell.zone.fence_turns(shard(1), lost.active, &mut due, now);
     assert_eq!(due, [second, first]);
     cell.zone
         .detached
         .insert((lost.active, second), Sent { at_us: now, ..sent });
     let mut due = vec![second, first];
     cell.zone
-        .fence_turns(lost.active, &mut due, now + SETTLE_US);
+        .fence_turns(shard(1), lost.active, &mut due, now + SETTLE_US);
     assert_eq!(due, [first, second]);
+    cell.zone.detached.clear();
+    let both = turn(&mut cell);
+    assert_eq!(both.detaches.len(), 2);
+    let record = cell.shard(1);
+    let gate = StandbyGate::qualified();
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let witness = peer(&cell)
+        .displacement(&gate, shard(1), target, named, &[])
+        .unwrap();
+    let again = cell.now_us + SETTLE_US;
+    cell.zone.fence_sent(&witness, first, again);
+    cell.zone.detached.clear();
+    let mut due = vec![first, second];
+    cell.zone
+        .fence_turns(shard(1), lost.active, &mut due, again + 4 * SETTLE_US);
+    assert_eq!(due, [second, first], "the fence keeps its own turns");
 }
 
 #[test]
@@ -1021,4 +1046,40 @@ fn a_fence_designates_only_on_a_tick_whose_survey_lists_the_displaced_volume_cle
     }
     assert!(designated, "the flip's own tick designates");
     generation_once(&cell, &lost);
+}
+
+#[test]
+fn a_binding_that_lands_after_the_flip_s_own_read_refuses_its_displaced_write() {
+    let (mut cell, lost) = flip_tick();
+    let spare = cell.shard(1).spare.unwrap().0;
+    let gained = rebound(cell.store().clone(), lost.active);
+    *cell.hook.borrow_mut() = Some((Key::Volume(spare), gained));
+    let refused = turn(&mut cell);
+    assert!(cell.hook.borrow().is_none(), "the hook ran");
+    assert!(!flipped(&cell, &lost));
+    assert_ne!(
+        refused.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    assert!(cell.store().0.borrow().flips.is_empty());
+}
+
+#[test]
+fn a_survey_that_shows_an_unbound_instance_alarms_foreign_over_a_failed_listing() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let world = &mut cell.fixture.world;
+    let row = world
+        .volumes
+        .iter_mut()
+        .find(|row| row.volume == lost.active);
+    row.unwrap()
+        .attachments
+        .push(instance(9).as_str().to_owned());
+    world.faults.unlisted.insert(lost.active);
+    for _ in 0..4 {
+        let alarmed = turn(&mut cell);
+        assert_eq!(verdict(&alarmed), Some(Verdict::Alarm(Reason::Foreign)));
+        assert!(alarmed.detaches.is_empty());
+        assert!(!flipped(&cell, &lost));
+    }
 }

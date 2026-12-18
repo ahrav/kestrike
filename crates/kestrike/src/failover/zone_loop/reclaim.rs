@@ -90,6 +90,7 @@ pub(crate) struct Fencing {
     from_us: Option<u64>,
     last: Option<Sent>,
     kept: Option<(u64, Vec<String>)>,
+    sent: BTreeMap<InstanceId, u64>,
 }
 
 impl Fencing {
@@ -99,6 +100,7 @@ impl Fencing {
             from_us: None,
             last: None,
             kept: None,
+            sent: BTreeMap::new(),
         }
     }
 
@@ -498,7 +500,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let fresh = match effects.attachments(&volume) {
             Ok(fresh) => fresh,
-            Err(Unlisted) => return stopped(fencing, Reason::Unlisted),
+            Err(Unlisted) => {
+                let rows = tick.view.volumes.as_ref().ok().into_iter().flatten();
+                let mut rows = rows.filter(|row| row.volume == volume);
+                let sighted = tick.fresh.get(&volume).into_iter().flatten();
+                let mut ids = sighted.chain(rows.by_ref().flat_map(|row| &row.attachments));
+                let unbound =
+                    |id: &String| InstanceId::new(id).is_some() && witness.bound(id).is_none();
+                if ids.any(unbound) {
+                    fencing.reach(reached);
+                    fencing.kept = None;
+                    return Fenced::Stop(Verdict::Alarm(Reason::Foreign));
+                }
+                return stopped(fencing, Reason::Unlisted);
+            }
         };
         self.saw(&mut tick.fresh, volume, &fresh);
         let surveyed = listing(tick.view, volume);
@@ -523,7 +538,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fencing.kept = None;
             let listed = fresh.iter().filter_map(|id| witness.bound(id));
             let mut due: Vec<InstanceId> = listed.map(|bound| bound.instance()).collect();
-            self.fence_turns(volume, &mut due, tick.now_us);
+            self.fence_turns(shard, volume, &mut due, tick.now_us);
             return Fenced::Listed { due, overdue };
         }
         if surveyed.is_none() || !ids().all(readable) {
@@ -560,10 +575,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// Orders `due` for the fence's calls: each instance with no detach request first, then by its last request,
     /// oldest first, so first detach requests take priority over retries.
-    pub(super) fn fence_turns(&self, volume: VolumeId, due: &mut Vec<InstanceId>, now_us: u64) {
+    pub(super) fn fence_turns(
+        &self,
+        shard: Shard,
+        volume: VolumeId,
+        due: &mut Vec<InstanceId>,
+        now_us: u64,
+    ) {
+        let fenced = self.fences.get(&shard).map(|fencing| &fencing.sent);
         let last = |instance: &InstanceId| {
-            let sent = self.detached.get(&(volume, *instance));
-            sent.map(|sent| sent.at_us)
+            let sent = self
+                .detached
+                .get(&(volume, *instance))
+                .map(|sent| sent.at_us);
+            sent.max(fenced.and_then(|fenced| fenced.get(instance).copied()))
         };
         due.sort_by(|a, b| (last(a), a.as_str()).cmp(&(last(b), b.as_str())));
         due.dedup();
@@ -598,6 +623,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Some(fencing) = self.fences.get_mut(&witness.shard()) {
             fencing.last = Some(sent);
             fencing.kept = None;
+            fencing.sent.insert(instance, now_us);
         }
     }
 

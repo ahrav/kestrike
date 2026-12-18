@@ -2456,6 +2456,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
             return Err(ReconcileError::Conflict);
         }
+        let named = active.value().state >= VolumeState::Active && active.value().shard == shard;
+        if entries.is_some() && named {
+            self.client.replace(&active, active.value().clone())?;
+        }
         if active.value().state < VolumeState::Active || active.value().shard != shard {
             let mut displaced = active.value().clone();
             displaced.state = displaced.state.max(VolumeState::Active);
