@@ -408,8 +408,10 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   blocked and escalate to `{escalation_owner}` with this step's output and that read's. The file is new and root's alone: the capture opens no name that
   stood before it and writes over no earlier read's output. Its first line is the read's time, and its
   last line is `exit` and the script's own exit status, behind every line the script printed on either
-  stream. Where `mktemp` printed an error, or the file's last line is no `exit` line, no read ran to its
-  end: route nothing from the file, and run the commands again. A
+  stream. Where `mktemp` printed an error, or the file's last line is no `exit` line, the capture is
+  not whole: route nothing from the file, and run the commands once more. Where the second capture
+  ends the same way, make no third: keep the bind blocked and escalate to `{escalation_owner}` with
+  this step's output. A
   stop is asked of a confirmed
   holder alone. A
   line that starts `device confirmed: ` shows a process that holds a device of the namespace, by its device
