@@ -13,10 +13,13 @@
 //! it reads no access list, which can give another account the right to add and delete entries in
 //! a directory whose owner and mode pass the rule. It trusts three owner ids: this user's, the one
 //! [`root_id`] returns, and 0, which in a user namespace is that namespace's root even where it
-//! does not denote the initial root. In a user namespace every unmapped account reads as the
-//! overflow id. Where that id is this user's, 0 or the one [`root_id`] returns, as it is where the
-//! namespace leaves the initial root unmapped, the check does not tell such an account from a
-//! trusted one.
+//! does not denote the initial root. The id [`root_id`] returns comes from the kernel alone: it is
+//! the owner of the overflow file under `/proc/sys/kernel`, read from the opened descriptor and
+//! only where that descriptor lies on a procfs, and 0, which adds no id, wherever the file is
+//! absent, does not open or lies on another file system. In a user namespace every unmapped
+//! account reads as the overflow id. Where that id is this user's, 0 or the one [`root_id`]
+//! returns, as it is where the namespace leaves the initial root unmapped, the check does not tell
+//! such an account from a trusted one.
 //!
 //! Two builds compile this text. The library's unit tests include it from `src/paths_tests.rs`,
 //! which re-exports its names, and the `tools` test executable includes it from
@@ -53,13 +56,44 @@ fn real_uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
-/// `root_id` returns the id under which this process reads the initial user namespace's root: the
-/// owner of the kernel's overflow file, which that root owns, or 0 where the file gives no status.
+/// `root_id` returns the id under which this process reads the initial user namespace's root:
+/// [`kernel_owner`] of the kernel's overflow file, which that root owns, so 0 where the kernel
+/// serves no such file.
 /// In a user namespace that maps this user alone, the directories of root read as the overflow id,
 /// and directories owned by other unmapped accounts report the same ID. `exposed` trusts that owner
 /// ID but still flags group- or other-writable members that lack the sticky bit.
 pub(super) fn root_id() -> u32 {
-    fs::metadata("/proc/sys/kernel/overflowuid").map_or(0, |status| status.uid())
+    kernel_owner(Path::new("/proc/sys/kernel/overflowuid"))
+}
+
+/// `kernel_owner` returns the owner of the file at `path` where the kernel serves that file: it
+/// opens the file and reads the owner from the opened descriptor, and only where [`on_procfs`]
+/// holds for that descriptor. In every other case it returns 0, which adds no id to the ones
+/// [`exposes`] trusts: the file is absent, does not open, or lies on another file system. An
+/// ordinary file that an account placed at the path, in a root directory it can write, is such a
+/// file, and its owner is not read.
+pub(super) fn kernel_owner(path: &Path) -> u32 {
+    let Ok(file) = fs::File::open(path) else {
+        return 0;
+    };
+    if !on_procfs(&file) {
+        return 0;
+    }
+    file.metadata().map_or(0, |status| status.uid())
+}
+
+/// `on_procfs` holds where the open `file` lies on a procfs: `fstatfs` on the descriptor reads the
+/// procfs magic as the file system's type. It reads the opened file and no path, so it judges the
+/// file whose owner [`kernel_owner`] then reads.
+#[cfg(target_os = "linux")]
+pub(super) fn on_procfs(file: &fs::File) -> bool {
+    rustix::fs::fstatfs(file).is_ok_and(|system| system.f_type == rustix::fs::PROC_SUPER_MAGIC)
+}
+
+/// A host that is not Linux serves no procfs this text knows, so no file lies on one.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn on_procfs(_: &fs::File) -> bool {
+    false
 }
 
 /// `exposes` holds for a directory of `status` that an account other than `uid`, `root` and 0
@@ -67,7 +101,8 @@ pub(super) fn root_id() -> u32 {
 /// owner, group and others rename their own entries alone. The rule reads the ids as this process
 /// sees them and reads no uid map: it trusts 0 as the user namespace's root, even where 0 does not
 /// denote the initial root, and it does not tell an unmapped account from a trusted one where the
-/// overflow id is one of the three.
+/// overflow id is one of the three. The entries pass [`root_id`] as `root`: the owner of a file
+/// the kernel serves on a procfs, or 0.
 pub(super) fn exposes(status: &fs::Metadata, uid: u32, root: u32) -> bool {
     let open = status.mode() & SHARED != 0 && status.mode() & 0o1000 == 0;
     ![uid, root, 0].contains(&status.uid()) || open

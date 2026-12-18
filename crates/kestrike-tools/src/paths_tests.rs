@@ -48,7 +48,7 @@ pub(crate) fn on_stack(bytes: usize, body: impl FnOnce() + Send + 'static) {
 mod scratch;
 
 pub(crate) use scratch::{Scratch, private_dir};
-use scratch::{exposed, exposes, made_private, root_id};
+use scratch::{exposed, exposes, kernel_owner, made_private, on_procfs, root_id};
 
 impl Scratch {
     /// `made` makes the directory in `parent` as `new` and `within` do behind their checks, and
@@ -1353,6 +1353,38 @@ fn role_that_makes_a_scratch() {
     fs::File::create_new(Path::new(&parent).join("made"))
         .and_then(|mut made| made.write_all(name.as_bytes()))
         .expect("the note is written");
+}
+
+/// The further root id comes from a file that the kernel serves and from no other. An ordinary
+/// file of this user, in a scratch, stands in for the sysctl: its descriptor lies on no procfs,
+/// so its owner is not read and the id is 0, which adds no id to the ones the rule trusts. With
+/// that id in the root's place, a simulated other user still finds this user's directory exposed.
+/// Where the test runs as the id 0, the stand-in's owner is 0, which the rule trusts for itself:
+/// there the two assertions on the id hold for either reading, and the assertion on the predicate
+/// alone shows that the stand-in is not read. An absent file gives 0 as well. The kernel's own
+/// file, where it opens, lies on a procfs, and `root_id` is the owner of that file.
+#[test]
+fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
+    let scratch = Scratch::new("paths-root-id");
+    let stand_in = scratch.0.join("overflowuid");
+    fs::write(&stand_in, "65534\n").expect("the stand-in is written");
+    let opened = fs::File::open(&stand_in).expect("the stand-in opens");
+    assert!(!on_procfs(&opened), "an ordinary file lies on no procfs");
+    let read = kernel_owner(&stand_in);
+    assert_eq!(read, 0, "an ordinary file's owner is taken as the root");
+    let (uid, other) = (real_uid(), real_uid() + 1);
+    let status = fs::symlink_metadata(&scratch.0).expect("the directory reads");
+    assert_eq!(
+        exposes(&status, other, read),
+        uid != 0,
+        "the stand-in's owner gains the trust of the root"
+    );
+    assert_eq!(kernel_owner(&scratch.0.join("absent")), 0);
+    if let Ok(kernel) = fs::File::open("/proc/sys/kernel/overflowuid") {
+        assert!(on_procfs(&kernel), "the kernel's file lies on a procfs");
+        let owner = kernel.metadata().expect("the kernel's file reads").uid();
+        assert_eq!(root_id(), owner);
+    }
 }
 
 /// The directory is this user's. Where this user is not 0, the rule of the lineage check holds
