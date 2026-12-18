@@ -36,6 +36,7 @@ enum Reads {
 struct Row {
     hits: u64,
     last_hit: Option<u64>,
+    exposed: usize,
     misses: u64,
     first_miss: Option<u64>,
     others: u64,
@@ -115,12 +116,17 @@ fn pump(
         (Some(at), Fetched::Complete) if exact => {
             row.hits += 1;
             row.last_hit = Some(now - at);
+            row.exposed += bytes.len();
         }
         (Some(at), Fetched::Missing) => {
             row.misses += 1;
             row.first_miss.get_or_insert(now - at);
+            row.exposed += bytes.len();
         }
-        (Some(_), _) => row.others += 1,
+        (Some(_), _) => {
+            row.others += 1;
+            row.exposed += bytes.len();
+        }
         (None, _) => {}
     }
 }
@@ -248,9 +254,13 @@ fn a_displaced_tenure_behind_a_settled_detach_returns_no_byte_behind_the_flip() 
         let fenced = displaced_under(true, phase, reads, jump, horizon);
         println!("ROW detached {reads:?} phase={phase} {fenced:?}");
         assert_eq!(
-            (fenced.hits, fenced.last_hit),
-            (0, None),
+            (fenced.hits, fenced.last_hit, fenced.exposed),
+            (0, None, 0),
             "{reads:?} phase {phase}: {fenced:?}"
+        );
+        assert!(
+            fenced.misses + fenced.others > 0,
+            "{reads:?} phase {phase}: no GET behind the flip: {fenced:?}"
         );
     }
 }
