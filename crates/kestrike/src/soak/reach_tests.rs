@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::bound::tenure;
 use super::monitor_tests::{SimSoak, fixture};
 use super::store::tests::{remove, state};
-use super::store::{Opened, open};
+use super::store::{Shared, open_shared as open};
 use super::{AbortSite, Aborted, PLANT_NO_READ, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
@@ -19,6 +19,8 @@ use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, config_for, fac
 use crate::storage::{
     EngineBudget, FormatId, LookupError, MetadataOutcome, Operation, Readiness, Volume,
 };
+
+type Opened = super::store::Opened<Shared>;
 
 const CONFIG: SoakConfig = SoakConfig {
     seed: 0x5EED,
@@ -953,9 +955,9 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
     ] {
         let _assumed = crate::storage::device::assume_supplies(assumed);
         let (state, mut lock) = scratch(name);
-        let Opened {
+        let super::store::Opened {
             mut client, read, ..
-        } = open(&mut lock, &bound).unwrap();
+        } = super::store::open(&mut lock, &bound).unwrap();
         assert_eq!(super::store::reach(&bound), reach, "{name}");
         let bumped = read.read().clone();
         let (records, kept) = super::bound::composed(reach, &mut client, read, Some(limits));

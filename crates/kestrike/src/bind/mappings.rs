@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
@@ -148,7 +148,6 @@ pub(crate) enum Unconfirmed {
 
 impl Unconfirmed {
     /// The cause `error` carries, if a record write built it.
-    #[cfg(test)]
     pub(crate) fn of(error: &io::Error) -> Option<Self> {
         error.get_ref()?.downcast_ref::<Self>().copied()
     }
@@ -177,7 +176,6 @@ impl std::error::Error for Unconfirmed {}
 pub(crate) struct Unsynced(io::Error);
 
 impl Unsynced {
-    #[cfg(test)]
     pub(crate) fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
@@ -603,8 +601,10 @@ impl Mappings {
         let file = step(RecordStep::Create, || {
             directory.entry(&staging, flags, 0o600)
         })?;
-        let renamed = StepWriter(&file)
-            .write_all(bytes)
+        // The create's mode passes through the process's umask. The mode change gives the file 0600 under any umask.
+        let renamed = file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .and_then(|()| StepWriter(&file).write_all(bytes))
             .and_then(|()| step(RecordStep::FileSync, || file.sync_all()))
             .and_then(|()| match directory.links(&staging, &file)? {
                 true => step(RecordStep::Rename, || directory.rename(&staging, name)),
