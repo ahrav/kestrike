@@ -752,13 +752,14 @@ fn spend<T>(f: impl FnOnce(&mut WorkBudget) -> T) -> T {
     out
 }
 
-/// Judges one slot service call over a storage of `slots` slots: it ran,
-/// and its report counts all `slots` positions covered by each of its two
-/// passes, the count the call holds its passes to when it sets its
-/// exhaustion flag. Coverage is the report's count of positions: a state
-/// read behind the call stands behind a report that counts every position
-/// covered by both passes, and a pass whose set is empty counts them all
-/// and reads none.
+/// Judges one slot service call over a storage of `slots` slots by three
+/// conditions: it ran, its report's exhaustion flag is clear, and its
+/// report counts all `slots` positions covered by each of its two passes.
+/// The call sets the flag against its own table's length and `slots` is
+/// the caller's count, so the two are judged apart. Coverage is the
+/// report's count of positions: a state read behind the call stands behind
+/// a report that counts every position covered by both passes, and a pass
+/// whose set is empty counts them all and reads none.
 fn covered_every_slot(served: Result<ServiceReport, ServiceError>, slots: usize) {
     let report = served.expect("slot service refused its call");
     assert!(
@@ -1737,10 +1738,11 @@ impl Churn {
         );
     }
 
-    /// One service call that ran and whose report counts every slot
-    /// position of the churn's geometry covered by each of its two passes.
-    /// A slot state read behind it stands behind two passes that each
-    /// count the slot's position covered.
+    /// One service call that ran, whose report's exhaustion flag is clear
+    /// and whose report counts every slot position of the churn's geometry
+    /// covered by each of its two passes. A slot state read behind it
+    /// stands behind two passes that each count the slot's position
+    /// covered.
     fn service_every_slot(&self) {
         let storage = self.storage;
         covered_every_slot(spend(|b| storage.service(b)), self.geometry.slots);
