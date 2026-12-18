@@ -14,6 +14,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::declarations::{PATH, spaces};
+use super::roots::crate_roots;
 use super::{ExpectedPanic, Reader};
 use crate::classes::{compiled, is_word};
 use crate::paths::tests::Scratch;
@@ -871,6 +872,24 @@ fn apart_paths(source: &str) -> Vec<usize> {
     signs.map(|(at, _)| at).collect()
 }
 
+/// Whether the mask of `text`, a root's, parts below its interpreter line from the mask of the
+/// text behind that line: whether the line opens a comment or a literal that runs on below it.
+fn runs_on(text: &str) -> bool {
+    let line = shebang_end(text);
+    rust_text::code(text)[line..] != rust_text::code(&text[line..])
+}
+
+/// The text of the crate's root at `path` as the walk reads it, with each included sibling in
+/// the place of its `include!` call, by the reader's own splice; `None` where the reader gives
+/// no such text. A literal that the root's interpreter line opens can end inside a sibling, so
+/// the root's own text can pass [`runs_on`] where the text the walk masks does not.
+fn spliced_root(path: &Path) -> Option<String> {
+    let roots = crate_roots(path.parent()?.parent()?).ok()?;
+    let name = path.file_name()?;
+    let own = roots.into_iter().find(|(root, _)| OsStr::new(root) == name);
+    own.map(|(_, text)| text)
+}
+
 /// The count of the `.rs` files below `directory`, and one line for each thing among them that
 /// the read of an expected panic text rests on the absence of, in the lines' order: a source
 /// that holds a carriage return with no line feed behind it, with the offset of the first; a
@@ -878,7 +897,8 @@ fn apart_paths(source: &str) -> Vec<usize> {
 /// outside this scan would come under the reader; a source other than the root of a crate that
 /// opens with an interpreter line, which stands at no file's head where a root includes the
 /// source; the root of a crate whose interpreter line opens a comment or a literal that runs
-/// on below it, where the reader's mask of the root, which reads the line, parts from the
+/// on below it, in the root's own text or in the text with its included siblings spliced, as
+/// the walk reads it, where the reader's mask of the root, which reads the line, parts from the
 /// compiler's; and a link to a directory, which the scan
 /// does not enter. Each line opens with the path below `directory`. A link to a file is read.
 /// A line also names each `include!` call of a source whose literal holds a backslash, with the
@@ -919,11 +939,12 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
                 let root = depth == 2
                     && below.parent().is_some_and(|source| source.ends_with("src"))
                     && (below.ends_with("lib.rs") || below.ends_with("main.rs"));
-                let line = shebang_end(&text);
                 if interpreted(&text) {
                     if !root {
                         held.push(format!("{shown}: an interpreter line"));
-                    } else if rust_text::code(&text)[line..] != rust_text::code(&text[line..]) {
+                    } else if runs_on(&text)
+                        || spliced_root(&path).is_none_or(|whole| runs_on(&whole))
+                    {
                         held.push(format!(
                             "{shown}: an interpreter line that opens a comment or a literal"
                         ));
@@ -963,7 +984,9 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// line of an included file for a line of its root, so the case holds that no Rust source there
 /// but the root of a crate opens with one. The reader masks a root with its interpreter line,
 /// which the compiler discards, so the case also holds that no root's interpreter line opens a
-/// comment or a literal that runs on below it: there the walk, the splice and the selection
+/// comment or a literal that runs on below it, in its own text or in the text with its included
+/// siblings spliced, where a literal that the line opens can end inside a sibling: there the
+/// walk, the splice and the selection
 /// would read another text than the compiler. A root's `include!` call names its sibling by a
 /// literal whose escapes the compiler decodes and the reader does not: the reader still splices
 /// the file that the literal spells, another file than the compiler's where both stand, so the
@@ -998,7 +1021,10 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// opens with an interpreter line is named where it is no root of a crate, also one that bears
 /// a root's name in a directory `src` deeper below the crate; an inner attribute at
 /// a file's head is no such line. The root of a crate is named where its interpreter line opens
-/// a comment that runs on below it, and a root with a line that opens none is not. A path that
+/// a comment that runs on below it, and a root with a line that opens none is not. A root whose
+/// interpreter line opens a raw string that ends only inside an included sibling is named as
+/// well, and a root with a plain interpreter line that includes a sibling with such an end in
+/// a comment is not. A path that
 /// opens with `./` is judged as the path behind it. A link to a
 /// directory is named and not entered, and a link to a file is read as the file by the link's
 /// own name, also where the file it leads to is no Rust source by its name. An `include!` call
@@ -1067,9 +1093,27 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
                     my_include!(\"long\\x65r.rs\");\n\
                     ::core::include!(\"qu\\x61lified.rs\");\n";
     fs::write(other.join("lib.rs"), included).unwrap();
+    for (krate, line, sibling) in [
+        ("h", "#!/usr/bin/env tool", "// \"##\nfn x() {}\n"),
+        (
+            "i",
+            "#!/usr/bin/env tool r##\"x\"",
+            "#[path = \"y.rs\"]\n// \"##\nmod x;\n",
+        ),
+    ] {
+        let source = top.0.join(krate).join("src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("lib.rs"),
+            format!("{line}\ninclude!(\"mods.rs\");\n"),
+        )
+        .unwrap();
+        fs::write(source.join("mods.rs"), sibling).unwrap();
+    }
     std::os::unix::fs::symlink(top.0.join("k"), top.0.join("linked")).unwrap();
     std::os::unix::fs::symlink(source.join("notes.txt"), source.join("again.rs")).unwrap();
     let held = [
+        "i/src/lib.rs: an interpreter line that opens a comment or a literal",
         "j/src/lib.rs: include!(\"c\\x61ses.rs\")",
         "j/src/lib.rs: include!(\"qu\\x61lified.rs\")",
         "j/src/main.rs: an interpreter line that opens a comment or a literal",
@@ -1093,6 +1137,6 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (15, held.map(str::to_owned).to_vec())
+        (19, held.map(str::to_owned).to_vec())
     );
 }
