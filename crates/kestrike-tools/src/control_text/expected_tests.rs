@@ -1,6 +1,7 @@
 //! The rows and cases of [`Reader::expected_panic`]. Each row's source is the root of a crate
 //! `k`, and its answer is what the attributes of the `fn t` the reader selects there say; the
 //! row of two definitions of one name selects none, and its answer is no text for that. The
+//! rows of a module stand behind them, each with the files of its crate and the id it reads. The
 //! cases of the scope, the crate and the module that hold the item plant crates and roots of
 //! their own, and the last two cases hold the premise of the read on a carriage return in this
 //! checkout's own sources.
@@ -563,6 +564,48 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         // Every row but one selects `t`, so its answer is read from the attributes of `t`.
         let selected = !reader.control_text("t", any).unwrap().is_empty();
         assert_eq!(selected, what != "two definitions of one name", "{what}");
+    }
+    // The rows of a module. The body of an inline module opens no file, so the compiler discards
+    // no line of it, and a body can open with `#!` and a word as the input of a macro that drops
+    // the two. A module file opens one, wherever its declaration stands.
+    let commented = "mod m {#! marker /*\n#[should_panic(expected = \"commented\")]\n// */\n#[test]\nfn t() {}\n}\n";
+    let written =
+        "mod m {#! marker #[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n}\n";
+    let headed = "#!/usr/bin/env tool /*\n#[should_panic(expected = \"a text\")]\n// */\n#[test]\nfn t() {}\n";
+    let of_a_module = [
+        (
+            "in a comment that the first line of an inline module's body opens, which is no interpreter line",
+            "m::t",
+            vec![("k/src/lib.rs", commented)],
+            NoText,
+        ),
+        (
+            "behind `#!` and a word on the first line of an inline module's body, which is no interpreter line",
+            "m::t",
+            vec![("k/src/lib.rs", written)],
+            text("a text"),
+        ),
+        (
+            "in such a comment of an inline module's body in a module file, whose first line is no interpreter line",
+            "f::m::t",
+            vec![("k/src/lib.rs", "mod f;\n"), ("k/src/f.rs", commented)],
+            NoText,
+        ),
+        (
+            "below the interpreter line of a module file that an inline module declares, which the compiler discards with the comment it opens",
+            "f::m::t",
+            vec![
+                ("k/src/lib.rs", "mod f {\n    mod m;\n}\n"),
+                ("k/src/f/m.rs", headed),
+            ],
+            text("a text"),
+        ),
+    ];
+    for (what, id, files, expected) in of_a_module {
+        let top = checkout(&files);
+        let mut reader = Reader::new(&top.0);
+        assert_eq!(reader.expected_panic(id, any).unwrap(), expected, "{what}");
+        assert!(!reader.control_text(id, any).unwrap().is_empty(), "{what}");
     }
 }
 
