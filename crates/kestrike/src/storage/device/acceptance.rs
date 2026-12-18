@@ -374,7 +374,7 @@ const _: () = assert!(
         && !unjudged(DeviceKind::Ebs)
         && !unjudged(DeviceKind::Nvme)
         && !unjudged(DeviceKind::Hdd),
-    "only the crate's tests select a kind whose supplies are assumed"
+    "only the crate's tests and the measure build select a kind whose supplies are assumed"
 );
 
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.

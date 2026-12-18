@@ -666,7 +666,7 @@ fn open_typed(
         }
     }
     let mut client = Client::open(store, log).map_err(unopened)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     if reach != Reach::Shared {
         client.admit_single_reach_creates();
     }
