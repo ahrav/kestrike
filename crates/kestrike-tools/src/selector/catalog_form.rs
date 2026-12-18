@@ -18,9 +18,12 @@
 //! The line is the cure only where it writes every value as the layout does. It keeps a number as
 //! the file spells it, writes a lone surrogate as another character and keeps the last of two
 //! members of one name, so a text that holds one of those is refused for it, with no line: its
-//! writer repairs the value first.
+//! writer repairs the value first. Past [`MAX_REGISTRY_DEPTH`] levels of lists and maps, the depth
+//! to which the check loads a catalog, a build of `jq` writes a marker in a value's place and
+//! exits 0, so a text out of the form that nests deeper is refused for its depth, with no line.
 
 use super::check::{at, fault};
+use super::registry::{MAX_REGISTRY_DEPTH, depth};
 use super::{CATALOG, Error};
 use crate::json::{self, Value};
 use crate::text::{Text, text};
@@ -68,10 +71,16 @@ pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, E
 /// `form_problem` returns `None` for a text that stands in the catalog's form, and otherwise the
 /// first reason it does not, in this order: the text is no JSON or holds no list of records; a
 /// record holds no text id to sort it by; a record, or a member outside the records, holds a
-/// number or a lone surrogate; an object repeats a member's name; a record stands behind a record
-/// whose id sorts after its own; a line differs from the line the layout writes there. The last
-/// two hold the line of `jq` that writes the catalog in its form, and the others hold no line,
-/// since the line would change their value or leave it refused.
+/// number or a lone surrogate; the text nests past [`MAX_REGISTRY_DEPTH`] levels of lists and
+/// maps; an object repeats a member's name; a record stands behind a record whose id sorts after
+/// its own; a line differs from the line the layout writes there. The last two hold the line of
+/// `jq` that writes the catalog in its form, and the others hold no line, since the line would
+/// change their value or leave it refused.
+///
+/// The line is given for a text of at most [`MAX_REGISTRY_DEPTH`] levels, the depth to which the
+/// check loads a catalog: a build of `jq` writes a marker in the place of a value nested deeper
+/// and exits 0. A text that is out of order or off the layout and nests deeper is refused for
+/// its depth alone. A text in the form passes at every depth the reader takes.
 ///
 /// The order is judged ahead of the layout: a text whose records stand in the order of their ids
 /// equals the writing of its sorted document exactly when it equals the writing of the document
@@ -96,9 +105,9 @@ pub fn form_problem(text: &str) -> Result<Option<Text>, Error> {
 /// `judged` is the judgment of [`form_problem`] for `text` and `document`: the document read from
 /// `text`, or the one the check loaded before the rule read `text`. The values that the line of
 /// [`REWRITE`] does not keep are judged in `document`, so a refusal of the order or the layout
-/// holds the line only where a second reading of `text` gives `document`, members in their order.
-/// Where it gives another document or no JSON, `text` is not the text `document` was read from,
-/// and the refusal is [`CHANGED`].
+/// holds the line only where `text` nests at most [`MAX_REGISTRY_DEPTH`] levels and a second
+/// reading of `text` gives `document`, members in their order. Where it gives another document
+/// or no JSON, `text` is not the text `document` was read from, and the refusal is [`CHANGED`].
 fn judged(text: &str, document: &Value) -> Result<Option<Text>, Error> {
     let Some(Value::Array(records)) = at(document, &["records"]) else {
         return Ok(Some(Text::from("the catalog holds no list of records")));
@@ -120,6 +129,14 @@ fn judged(text: &str, document: &Value) -> Result<Option<Text>, Error> {
     let Some(found) = found else {
         return Ok(None);
     };
+    if depth(text) > MAX_REGISTRY_DEPTH {
+        return Ok(Some(text!(
+            "the catalog nests past ",
+            MAX_REGISTRY_DEPTH,
+            " levels of lists and maps, the depth `check` loads; bring it within that depth by \
+             hand, since a build of `jq` writes a marker in the place of a deeper value"
+        )));
+    }
     // A text in the form repeats no member, since the layout writes each member once. A text
     // outside it is read once more: a repeated member is refused for itself, and the line's cure
     // is given for the judged document alone.

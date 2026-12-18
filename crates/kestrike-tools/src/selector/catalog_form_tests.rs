@@ -1,4 +1,6 @@
 use super::{REWRITE, form_problem};
+use crate::json;
+use crate::selector::registry::MAX_REGISTRY_DEPTH;
 use crate::selector::{CATALOG, Error};
 
 const BASELINE: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -305,6 +307,49 @@ fn a_repeated_member_is_refused_with_no_line_of_the_cure() {
     ] {
         assert_eq!(refusal(&catalog(&records)), repeated);
     }
+}
+
+/// A record of the id `c-third` whose member `deep` holds empty lists nested on one line, so that
+/// the catalog that holds it nests `levels` deep: the document, its list of records and the
+/// record are the first three levels. The catalog is off the layout at that member's line.
+fn nested(levels: usize) -> String {
+    let lists = levels - 3;
+    format!(
+        "    {{\n      \"id\": \"c-third\",\n      \"deep\": {}{}\n    }}",
+        "[".repeat(lists),
+        "]".repeat(lists)
+    )
+}
+
+/// A text at the depth to which the check loads a catalog is one the line can cure: its refusal
+/// of the layout holds the line.
+#[test]
+fn a_text_at_the_depth_the_check_loads_keeps_the_line_of_the_cure() {
+    let found = refusal(&catalog(&[
+        FIRST,
+        SECOND,
+        &nested(MAX_REGISTRY_DEPTH),
+        FOURTH,
+    ]));
+    assert!(found.starts_with("the catalog's line 19 holds "), "{found}");
+    assert!(found.ends_with(&cure()), "{found}");
+}
+
+/// One level deeper, a build of `jq` writes a marker in a value's place and exits 0, so the same
+/// text gets a refusal that names the depth and holds no line. Written in the layout it passes:
+/// the depth is refused only where the line would be given.
+#[test]
+fn a_text_one_level_deeper_than_the_check_loads_gets_no_line_of_the_cure() {
+    let deeper = catalog(&[FIRST, SECOND, &nested(MAX_REGISTRY_DEPTH + 1), FOURTH]);
+    assert_eq!(
+        refusal(&deeper),
+        "the catalog nests past 256 levels of lists and maps, the depth `check` loads; bring it \
+         within that depth by hand, since a build of `jq` writes a marker in the place of a \
+         deeper value"
+    );
+    let document = json::parse(&deeper).expect("the text is JSON");
+    let formed = format!("{}\n", json::indented_in_order(&document));
+    assert_eq!(judged(&formed), None);
 }
 
 /// A list of short items nested 200 deep has a layout a hundred times its text. Under a limit
