@@ -326,11 +326,21 @@ pub(crate) fn staged_restart_as<R>(
     (volume, registry): ((Shared, Media), Control),
     body: impl for<'w> FnOnce(Stage<'w>) -> R,
 ) -> R {
+    staged_restart_as_on(identity, (volume, registry), || storage(1), body)
+}
+
+/// [`staged_restart_as`] over the storage `make` builds.
+pub(crate) fn staged_restart_as_on<R>(
+    identity: crate::host::recover_tests::Identity,
+    (volume, registry): ((Shared, Media), Control),
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Stage<'w>) -> R,
+) -> R {
     let recovered = volume.0.clone();
     staged_by(
         (registry, identity.pair, false),
         volume,
-        (|| storage(1), 0),
+        (make, 0),
         move |disk, arena, fencing_clock, serving| {
             tenure(crate::host::recover_tests::restarted_as(
                 identity,

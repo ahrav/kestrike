@@ -3099,17 +3099,18 @@ fn the_tree_digest_of_this_checkout_is_the_builds_digest() {
     }
 }
 
-/// `scratch` makes a directory of the checked helper under the scratch root, in whose lineage the
-/// helper's strict look names no directory: none whose owner reads as another id than this user's
-/// and 0, and none that group or others can write. The look reads owner ids as this process sees
-/// them, with the limits the helper's doc states for a user namespace.
+/// `scratch` makes a directory of the checked helper under the resolved scratch root, in whose
+/// lineage the library's `shared_directories` lists no directory: none whose owner reads as
+/// another id than this user's and 0, and none that group or others can write. The listing reads
+/// owner ids as this process sees them.
 #[cfg(target_os = "linux")]
 fn scratch() -> Scratch {
     let root = crate::scratch_support::scratch_root();
     let parent = root
         .canonicalize()
         .unwrap_or_else(|error| panic!("{}: {error}", root.display()));
-    let shared = crate::paths::tests::shared_above(&parent);
+    let shared = kestrike_tools::ownership::shared_directories(&parent)
+        .unwrap_or_else(|error| panic!("{error}"));
     assert!(
         shared.is_empty(),
         "{shared:?}: another user can write a directory above the scratch root"

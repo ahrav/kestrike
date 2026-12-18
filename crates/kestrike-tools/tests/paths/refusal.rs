@@ -2,15 +2,15 @@
 //! directory that group or others can write with no sticky bit. The helper's text is one for both
 //! builds, and the library's unit tests hold its rules, among them the refusal of the temporary
 //! directory by `new`, which they read from a child process. This case holds what this build adds
-//! to the text: the `SHARED` that the includer supplies, by which the lineage check and the strict
-//! look above a parent know such a directory, for each of its two bits.
+//! to the text: the `SHARED` that the includer supplies, by which the lineage check knows such a
+//! directory, for each of its two bits.
 
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use crate::paths::tests::{Scratch, shared_above};
+use crate::paths::tests::{Scratch, private_dir};
 use crate::scratch_support::scratch_root;
 
 fn set_mode(path: &Path, mode: u32) {
@@ -21,20 +21,20 @@ fn set_mode(path: &Path, mode: u32) {
 /// A private directory inside a directory that group, others or both can write is refused as a
 /// parent by the sentence that names both, ahead of any `mkdir`: the private directory stays empty
 /// and keeps the modification time the row gave it, which an entry made and removed there would
-/// move. The strict look names the open directory in each row, and names it too where it is
-/// sticky, which the lineage check passes. The case makes its directories under the scratch root,
-/// whose lineage the strict rule passes, so the open directory is the first member from the root
-/// that either rule refuses.
+/// move. Where the open directory is sticky, the lineage check passes the private directory
+/// inside it. The case makes its directories under the scratch root, whose lineage the check
+/// passes, so the open directory is the first member from the root that it refuses. It makes them
+/// by the helper's `private_dir`, which sets the mode behind the `mkdir`, so a umask that clears
+/// an owner bit does not fail the making of the inner directory ahead of the refusal. The case
+/// ends by handing its scratch to the helper's `removed`, which returns the removal's error: this
+/// build's own case of the helper calls that entry on every host.
 #[test]
 fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_mkdir() {
     let scratch = Scratch::within(scratch_root(), "paths-refusal");
     let open = scratch.0.join("open");
     let inner = open.join("inner");
     for path in [&open, &inner] {
-        DirBuilder::new()
-            .mode(0o700)
-            .create(path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        private_dir(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     }
     let listing =
         fs::File::open(&inner).unwrap_or_else(|error| panic!("{}: {error}", inner.display()));
@@ -51,12 +51,10 @@ fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_m
             .unwrap_or_else(|error| panic!("{}: {error}", inner.display()));
         set_mode(&open, mode);
         let refused = std::panic::catch_unwind(|| Scratch::within(&inner, "paths-refusal-inner"));
-        let strict = shared_above(&inner);
         set_mode(&open, 0o700);
-        assert_eq!(strict, std::slice::from_ref(&open), "{mode:o}");
         let panic = refused
             .err()
-            .unwrap_or_else(|| panic!("{mode:o}: {} is refused", inner.display()));
+            .unwrap_or_else(|| panic!("{mode:o}: the making in {} went through", inner.display()));
         assert_eq!(panic.downcast_ref::<String>(), Some(&sentence), "{mode:o}");
         let entries = fs::read_dir(&inner)
             .unwrap_or_else(|error| panic!("{}: {error}", inner.display()))
@@ -72,9 +70,13 @@ fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_m
         );
     }
     set_mode(&open, 0o1777);
-    let strict = shared_above(&inner);
     let passed = std::panic::catch_unwind(|| Scratch::within(&inner, "paths-refusal-inner"));
     set_mode(&open, 0o700);
-    assert_eq!(strict, [open], "1777");
     assert!(passed.is_ok(), "1777: the lineage check passes {inner:?}");
+    drop(passed);
+    drop(listing);
+    let root = scratch.0.clone();
+    if let Err(error) = scratch.removed() {
+        panic!("{} is not removed: {error}", root.display());
+    }
 }
