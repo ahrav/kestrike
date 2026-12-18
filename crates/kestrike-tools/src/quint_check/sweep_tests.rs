@@ -158,10 +158,21 @@ pub(super) fn source_text(top: &Path, path: &str) -> String {
 pub(super) fn staged(from: &Path, file: &str, into: &Path) -> Result<(), String> {
     let entry =
         fs::symlink_metadata(from.join(file)).map_err(|error| format!("{file}: {error}"))?;
-    if entry.file_type().is_symlink() {
+    if !entry.is_file() {
         return Err(format!("{file}: not a regular file"));
     }
-    let bytes = read_bytes(from, file)?;
+    unfollowed(from, file, into)
+}
+
+/// The entry at `from/file` can change between [`staged`]'s regular-file check and the open.
+fn unfollowed(from: &Path, file: &str, into: &Path) -> Result<(), String> {
+    let full = from.join(file);
+    let opened = match super::traces::open_for_read(&full) {
+        Ok(opened) => Ok(Opened::File(opened)),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Ok(Opened::Other),
+        Err(error) => Err(PathError::new(&full, error)),
+    };
+    let bytes = held(&full, file, opened, |_| None, |bytes| bytes)?;
     let target = into.join(file);
     let mut copy = OpenOptions::new()
         .write(true)
@@ -438,6 +449,12 @@ fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
     std::os::unix::fs::symlink("model.qnt", scratch.0.join("link.qnt")).unwrap();
     assert_eq!(
         staged(&scratch.0, "link.qnt", &into),
+        Err("link.qnt: not a regular file".into())
+    );
+    assert!(!into.join("link.qnt").exists());
+    // The source entry can change between `staged`'s regular-file check and `unfollowed`'s open.
+    assert_eq!(
+        unfollowed(&scratch.0, "link.qnt", &into),
         Err("link.qnt: not a regular file".into())
     );
     assert!(!into.join("link.qnt").exists());
