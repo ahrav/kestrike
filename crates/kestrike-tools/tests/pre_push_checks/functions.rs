@@ -327,6 +327,13 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
         suite: false,
         ..Held::default()
     };
+    for path in [
+        "crates/kestrike-tools/tests/stand_in",
+        "crates/kestrike-tools/tests/stand_in/mod.rs",
+        "crates/kestrike-tools/tests/restart/sigchld.rs",
+    ] {
+        assert!(selected(path, unheld).contains(&Check::Suite), "{path}");
+    }
     for path in inputs {
         assert!(!selected(path, unheld).contains(&Check::Suite), "{path}");
     }
@@ -345,6 +352,9 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
         "verification/control-less.json",
         "crates/kestrike-tools/src/tools/suite_with_selection_other.rs",
         "crates/kestrike-tools/tests/suite_with_selection.rs.orig",
+        "crates/kestrike-tools/tests/stand_ins/mod.rs",
+        "crates/kestrike-tools/tests/restart/token.rs",
+        "crates/kestrike-tools/tests/restart/sigchld.rs.orig",
     ] {
         assert!(
             !selected(path, Held::default()).contains(&Check::Suite),
@@ -354,7 +364,7 @@ fn a_suite_tool_input_runs_its_cases_at_a_tip_that_holds_them() {
 }
 
 /// `Check::TlaCheck` runs the unit cases of `tla_check` and `judge_tlc` by two `cargo test` filters,
-/// built into the launcher's target directory, and stands last in the run order. A change at or under
+/// built into the launcher's target directory. A change at or under
 /// either module's directory selects the check at any tip. A change to a file the cases read from the
 /// tree selects it where the tip holds `crates/kestrike-tools/src/tla_check/mod.rs`: the runner script
 /// and the inputs that the runner module's recorded documents name, the base configuration of each
@@ -381,7 +391,8 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         ]
     );
     let order = &kestrike_tools::hook::ORDER;
-    assert_eq!(Check::TlaCheck as usize, order.len() - 1);
+    assert_eq!(Check::TlaCheck as usize, order.len() - 2);
+    assert_eq!(Check::CellStarts as usize, order.len() - 1);
     let row = &order[Check::TlaCheck as usize];
     assert_eq!(row.check, Check::TlaCheck);
     assert!(row.tools_target);
@@ -504,6 +515,92 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
     ] {
         assert!(
             !selected(path, Held::default()).contains(&Check::TlaCheck),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_cell_start_scan_input_runs_its_cases_at_a_tip_that_holds_them() {
+    assert_eq!(
+        argv(Check::CellStarts),
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "cell_start_scan::",
+        ]
+    );
+    let row = &kestrike_tools::hook::ORDER[Check::CellStarts as usize];
+    assert_eq!(row.check, Check::CellStarts);
+    assert!(row.tools_target);
+    assert!(!row.image);
+    assert_eq!(
+        row.held,
+        Some("crates/kestrike-tools/tests/cell_start_scan/mod.rs")
+    );
+    let own = [
+        "crates/kestrike-tools/tests/cell_start_scan",
+        "crates/kestrike-tools/tests/cell_start_scan/mod.rs",
+        "crates/kestrike-tools/tests/cell_start_scan/scan.rs",
+    ];
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let cases = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cell_start_scan/mod.rs"),
+    )
+    .expect("the module of the scan's cases reads");
+    let joined = cell
+        .strip_prefix("crates/")
+        .expect("the cell's directory stands under crates/");
+    assert!(
+        cases.contains(&format!("\"../{joined}\"")),
+        "the directory case reads {cell}"
+    );
+    let spawner = "crates/kestrike/src/exact_child.rs";
+    let joined = spawner
+        .strip_prefix("crates/")
+        .expect("the spawner stands under crates/");
+    assert!(
+        cases.contains(&format!("\"../{joined}\"")),
+        "the spawner's case reads {spawner}"
+    );
+    let inputs = [
+        cell.to_owned(),
+        format!("{cell}/tools.rs"),
+        format!("{cell}/binding/kinds_tests.rs"),
+        spawner.to_owned(),
+    ];
+    for path in own.iter().copied().chain(inputs.iter().map(String::as_str)) {
+        assert_eq!(
+            selected(path, Held::default()),
+            [Check::CellStarts],
+            "{path}"
+        );
+    }
+    let unheld = Held {
+        cell_starts: false,
+        ..Held::default()
+    };
+    for path in own {
+        assert_eq!(selected(path, unheld), [Check::CellStarts], "{path}");
+    }
+    for path in &inputs {
+        assert_eq!(selected(path, unheld), [], "{path}");
+    }
+    for path in [
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/cell_other.rs",
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/warm_cycle.rs",
+        "crates/kestrike/src/exact_child_tests.rs",
+        "crates/kestrike-tools/tests/cell_start_scan.rs.orig",
+        "docs/agents/ci.md",
+    ] {
+        assert!(
+            !selected(path, Held::default()).contains(&Check::CellStarts),
             "{path}"
         );
     }
@@ -635,6 +732,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
                         | Check::Suite
                         | Check::LinksSelfTest
                         | Check::TlaCheck
+                        | Check::CellStarts
                         | Check::Judges
                 ))
     );

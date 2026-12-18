@@ -324,8 +324,10 @@ fn tenure_writer_replays_the_frozen_command_and_refusals() {
     );
 }
 
+/// With an empty `PATH`, the writer resolves a bare `q` relative to the job's trace directory.
 #[test]
 fn empty_path_refuses_a_bare_quint_even_when_the_lookup_directory_has_it() {
+    const FIRST: &str = "fresh_activates";
     let scratch = Kept::new();
     crate::restart::executable(
         &scratch.0.join("q"),
@@ -351,11 +353,28 @@ fn empty_path_refuses_a_bare_quint_even_when_the_lookup_directory_has_it() {
         .unwrap();
     assert_eq!(refused.status.code(), Some(1));
     assert!(refused.stdout.is_empty());
-    assert_eq!(
-        refused.stderr,
-        b"tenure_fixtures: q: no executable of that name on PATH\n"
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    let start = format!("tenure_fixtures: {FIRST}: Quint did not start: ");
+    assert!(stderr.starts_with(&start), "{stderr}");
+    assert!(
+        !stderr.contains("ran-local-q"),
+        "the writer's own q ran: {stderr}"
     );
-    assert!(!output.try_exists().unwrap());
+    assert!(
+        !output.join(format!("{FIRST}.itf.json")).exists(),
+        "the writer published a trace"
+    );
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            stderr,
+            format!("{start}No such file or directory (os error 2)\n")
+        );
+        let entries: Vec<_> = fs::read_dir(&output)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [FIRST]);
+    }
 }
 
 #[cfg(target_os = "linux")]
