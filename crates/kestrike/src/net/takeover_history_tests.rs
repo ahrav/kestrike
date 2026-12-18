@@ -450,7 +450,8 @@ struct World {
     /// rows wherever a history sets a row later. The image holds the seeded checkpoint and A's
     /// payloads, so a repair counts for a load whose warm source carried that checkpoint and for no other,
     /// whatever number the history gave the checkpoint's cut. A tenure takes a copy of the repairs where its
-    /// bootstrap starts ([`Serving::started`]), and [`activate`] notes the tenure's load with that copy.
+    /// bootstrap starts ([`Serving::started`]), and [`activate`] notes the tenure's load with that copy and stops a
+    /// tenure whose world gained a repair since.
     repairs: Vec<(u32, usize)>,
     /// The media as the world's build found them ([`World::assemble`]): one copy of every byte, taken once, behind
     /// every write of A's volume and ahead of every flip, tear, lie and landing the world makes. A unit is
@@ -1826,8 +1827,9 @@ struct Serving<'w> {
     /// The world's record of when each checkpoint slot of the media last took new bytes ([`Serving::note_units`]).
     landed: Rc<RefCell<Landed>>,
     /// The world's repairs as they stood when the tenure's bootstrap started ([`World::repairs`]), each ahead of
-    /// every read of the tenure's load. [`activate`] notes the load with these, so a landing made while the
-    /// bootstrap is open, or behind its end and ahead of the activation, is no repair of that load's note.
+    /// every read of the tenure's load. [`activate`] notes the load with these and stops a tenure whose world
+    /// gained a repair since: a landing made while the bootstrap is open, or behind its end and ahead of the
+    /// activation, is not ordered against the load's read of the unit by any row.
     repairs: Vec<(u32, usize)>,
     /// The number of unit damage rows the world's history held when the tenure's bootstrap started. [`activate`]
     /// stops a tenure whose history gained one since.
@@ -2772,10 +2774,13 @@ impl<'w> Serving<'w> {
 /// # Panics
 ///
 /// When a tenure activates behind another whose bootstrap took a lie, when the history gained a unit damage row
-/// while the tenure's bootstrap was open, when the bootstrap left a lie listed or an
+/// or the world a repair while the tenure's bootstrap was open, when the bootstrap left a lie listed or an
 /// armed lie unspent, and when the device's write count contradicts `source`. A damage row written between the
 /// bootstrap's start and this call stands ahead of the `Activate` row, where the legs read it as damage the load
-/// found, and the rows do not tell whether the load read the unit ahead of it. An armed lie is unspent where the
+/// found, and the rows do not tell whether the load read the unit ahead of it. A repair recorded in that time
+/// is not ordered against the load's reads either: the load read the unit whole where the landing came ahead
+/// of its read and as it stood before where the landing came behind, and the rows do not tell which, so the
+/// tenure is stopped and no load is noted. An armed lie is unspent where the
 /// device's capture held every event and shows no delivery of the lied read with success, or where the bytes on
 /// the media of the lied unit or of a misdirected read's copy changed. The overflow of the capture is sampled
 /// ahead of that check: under a capture that
@@ -2796,6 +2801,12 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     assert!(
         late.is_empty(),
         "the history gained damage rows of the units {late:?} while the bootstrap of tenure {tenure:?} was open"
+    );
+    let landed = world.repairs.iter().skip(serving.repairs.len());
+    let landed: Vec<(u32, usize)> = landed.copied().collect();
+    assert!(
+        landed.is_empty(),
+        "the world gained the repairs {landed:?} while the bootstrap of tenure {tenure:?} was open"
     );
     // A capture that passed its bound shows no delivery behind the bound. The world's flag takes the overflow
     // here, ahead of the check of the lies, which reads their deliveries from the capture: a judgment made while
