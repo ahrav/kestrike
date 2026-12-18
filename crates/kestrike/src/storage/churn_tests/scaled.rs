@@ -173,8 +173,9 @@ fn geometry_witnesses(name: &str, w: &Witnesses) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs the geometry run of `scaled` and returns its report lines: one
-/// per member, then one per geometry.
+/// Runs the geometry run of `scaled` and returns its report lines,
+/// geometry by geometry: one line for each member of a geometry, then
+/// that geometry's own line.
 ///
 /// # Errors
 ///
