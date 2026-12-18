@@ -89,7 +89,7 @@ macro_rules! forward_located {
 }
 pub(super) use forward_located;
 
-/// `serial_shown` opens `path` with `O_NOFOLLOW` and reads from the descriptor it verifies as a regular file on the same mount as `sys`. If `sys` is a mount root, the mount must be sysfs. The attribute must contain valid UTF-8 and fit within 4,096 bytes. A failed check or I/O error yields `None`. Callers compare the serial exactly, so `serial_shown` removes one final line feed if present, then trims trailing ASCII spaces.
+/// `serial_shown` opens `path` with `O_NOFOLLOW` and reads from the descriptor it verifies as a regular file on the same mount as `sys`. If `sys` is a mount root, the mount must be sysfs. The two records the checks read, of `statx` and of `fstatfs`, start zeroed: a call that returns 0 and wrote nothing leaves a record whose mask names no mount id and whose type is no file system's, so the check fails and nothing unwritten is read. The attribute must contain valid UTF-8 and fit within 4,096 bytes. A failed check or I/O error yields `None`. Callers compare the serial exactly, so `serial_shown` removes one final line feed if present, then trims trailing ASCII spaces.
 pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
     use std::fs::File;
     use std::io::Read;
@@ -97,7 +97,7 @@ pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
     use std::os::unix::fs::OpenOptionsExt;
     /// `mount` returns the mount ID of `file` and whether `file` is the root of that mount.
     fn mount(file: &File) -> Option<(u64, bool)> {
-        let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+        let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
         let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
         let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
         // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
@@ -105,19 +105,19 @@ pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
         if result != 0 {
             return None;
         }
-        // SAFETY: a zero result means the kernel filled the whole record.
+        // SAFETY: all-zero bytes are a valid `statx` record, so the zeroed record is initialized whether or not the call wrote to it.
         let found = unsafe { found.assume_init() };
         let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
         let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
         known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
     }
     fn on_sysfs(file: &File) -> bool {
-        let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
         // SAFETY: `found` is writable for one `statfs` record.
         if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
             return false;
         }
-        // SAFETY: a zero result means the kernel filled the whole record.
+        // SAFETY: all-zero bytes are a valid `statfs` record, so the zeroed record is initialized whether or not the call wrote to it.
         let found = unsafe { found.assume_init() };
         found.f_type == libc::SYSFS_MAGIC
     }

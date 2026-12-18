@@ -455,6 +455,21 @@ fn the_start_form_s_scratch_rule_takes_its_owner_from_the_calling_thread_s_effec
     assert!(named.is_empty(), "a code line names the file: {named:?}");
 }
 
+/// The start commit's form of the serial's read starts its two records, of `statx` and of `fstatfs`, zeroed, so `assume_init` reads no byte that was never written where a call returns 0 and wrote nothing: such a record names no mount id and no file system, and the read gives no serial. No build of this tree compiles that form, so its text is held: each record is made by `MaybeUninit::zeroed()`, and no code line of the read makes one by `uninit()`.
+#[test]
+fn the_start_form_s_serial_read_starts_its_two_records_zeroed() {
+    let start = include_str!("cell_form.start.rs");
+    let opened = "\npub(super) fn serial_shown(";
+    let body = &start[start.find(opened).expect("the read")..];
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let lines: Vec<&str> = body.lines().filter(code).collect();
+    let made = |form: &str| lines.iter().filter(|line| line.contains(form)).count();
+    assert_eq!(made("MaybeUninit::<libc::statx>::zeroed()"), 1);
+    assert_eq!(made("MaybeUninit::<libc::statfs>::zeroed()"), 1);
+    assert_eq!(made("uninit()"), 0, "no record starts unwritten");
+    assert_eq!(made(".assume_init()"), 2, "the two records alone");
+}
+
 /// The start commit's form of the scratch rule holds the text of the kernel's overflow user as the crate's rule holds it for the form this build compiles: one user ID in digits, followed by one newline. Its code takes the text's one final newline off and no other byte, takes what stands ahead of that newline where it is digits alone, and trims nothing, so a text with a space, a tab or a sign, with no newline or with two, is refused with the overflow user's file. No build of this tree compiles that form, so the case holds it by its text, the code lines of the body of its `scratch_checked` alone: no such line calls a `trim`, the text is read once and handed as it was read to the one chain that parses it, and that chain is the four lines below. A comment may name a trim, so the lines that are comments are left out.
 #[test]
 fn the_start_form_s_scratch_rule_trims_nothing_of_the_overflow_user_s_text() {
