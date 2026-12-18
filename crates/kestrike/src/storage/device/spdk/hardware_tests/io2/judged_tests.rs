@@ -559,6 +559,7 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
     let reason = |change: &dyn Fn(&mut Value)| {
         let mut record = whole.clone();
         change(&mut record);
+        recounted(&mut record, &whole["measures"]);
         if record["arms"]["none"]["targets"] == json!([]) {
             record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
         }
@@ -624,19 +625,34 @@ fn a_cut_or_an_exit_comes_ahead_of_the_share_rule_and_that_ahead_of_a_missing_li
     assert_eq!(more, (json!(true), json!("Unloadable")));
 }
 
-/// `changed` uses the published record's newline-terminated JSON format. It returns the checker's exit code and the `RESULT` line's `(ok, reason_code)` pair, or `None` for the pair if the checker emits no line.
+/// States as `record`'s `measures` the count of the target ids its two arms state as relayed, as a run's end counts the lines it relays, where `measures` still reads `stood`, the count the record stated ahead of a case's change: a case that changes an arm's relayed ids changes the count of lines with them, and a case that states a count of its own keeps it.
+fn recounted(record: &mut Value, stood: &Value) {
+    if record.get("measures") != Some(stood) {
+        return;
+    }
+    let ids = |arm: &str| {
+        record["arms"][arm]["targets"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    record["measures"] = (ids("none") + ids("capture")).into();
+}
+
+/// `changed` uses the published record's newline-terminated JSON format, with the count of lines brought to the changed arms' relayed ids ([`recounted`]). It returns the checker's exit code and the `RESULT` line's `(ok, reason_code)` pair, or `None` for the pair if the checker emits no line.
 fn changed(state: &Path, change: &dyn Fn(&mut Value)) -> (i32, Option<(Value, Value)>) {
     let mut record = whole();
+    let stood = record["measures"].clone();
     change(&mut record);
+    recounted(&mut record, &stood);
     std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
     let (exit, result) = checked(state);
     let read = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
     (exit, result.map(read))
 }
 
-/// For an exit-0 record, the checker requires `measures` to be an unsigned JSON integer at least as large as the number of arms marked `printed` and as the number of target ids the two arms list under `targets`.
+/// For an exit-0 record, the checker requires `measures` to be an unsigned JSON integer equal to the number of target ids the two arms list under `targets`: the measure case counts the lines it relays, and each states one id. A count below the ids is refused, and so is a count above them, eleven beside ten ids, where ten beside ten stands.
 #[test]
-fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
+fn a_record_of_exit_0_whose_measures_is_not_the_count_of_its_relayed_ids_is_refused() {
     let dir = holding();
     let state = dir.path();
     let whole = whole();
@@ -658,7 +674,9 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
         assert_eq!(short, (1, None), "{lines} lines beside ten relayed ids");
     }
     let more = changed(state, &|record| record["measures"] = 11.into());
-    assert_eq!(more, ok, "a line more than the relayed ids");
+    assert_eq!(more, (1, None), "a line more than the relayed ids");
+    let ten = changed(state, &|record| record["measures"] = 10.into());
+    assert_eq!(ten, ok, "ten lines beside ten relayed ids");
     let missing = (0, Some((json!(false), json!("judged:lines"))));
     let sparse = |lines: u64| {
         changed(state, &|record| {
@@ -668,6 +686,7 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
     };
     assert_eq!(sparse(6), missing, "six lines beside three ids an arm");
     assert_eq!(sparse(5), (1, None), "five lines beside three ids an arm");
+    assert_eq!(sparse(7), (1, None), "seven lines beside three ids an arm");
 
     let share = (0, Some((json!(false), json!("judged:capture-withheld"))));
     let one_arm = |lines: u64| {
@@ -677,7 +696,7 @@ fn a_record_of_exit_0_with_fewer_lines_than_its_printed_arms_is_refused() {
             record["measures"] = lines.into();
         })
     };
-    for lines in [0, 1, 6] {
+    for lines in [0, 1, 6, 8] {
         let short = one_arm(lines);
         assert_eq!(short, (1, None), "{lines} lines beside one arm's seven ids");
     }
@@ -1437,10 +1456,12 @@ fn unlisted(record: &mut Value, id: &str) {
     ids.retain(|listed| listed != id);
 }
 
-/// The return value pairs the checker's exit code with the `RESULT` fields `(first_hit_ms, refill_s)`. `None` denotes a missing `RESULT` line.
+/// The return value pairs the checker's exit code with the `RESULT` fields `(first_hit_ms, refill_s)`. `None` denotes a missing `RESULT` line. The count of lines follows the changed arms' relayed ids ([`recounted`]).
 fn figured(state: &Path, change: Change) -> (i32, Option<(Value, Value)>) {
     let mut record = whole();
+    let stood = record["measures"].clone();
     change(&mut record);
+    recounted(&mut record, &stood);
     std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
     let (exit, result) = checked(state);
     let read = |result: Value| (result["first_hit_ms"].clone(), result["refill_s"].clone());

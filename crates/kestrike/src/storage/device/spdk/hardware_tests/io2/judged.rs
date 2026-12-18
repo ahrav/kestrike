@@ -93,8 +93,8 @@ with no targets file, or one row twice. Exit 1 as
 well for a record whose own members contradict its exit 0: a teardown, unstopped, release, judge, limit,
 undelivered or unsynced that is not null, where an absent unsynced reads as null; a measures, the record's
 count of lines,
-that is no unsigned whole number or is less than the number of arms the record states as printed or than the
-number of target ids its two arms state as relayed; a
+that is no unsigned whole number or is another number than the target ids its two arms state as relayed,
+since each relayed line states one id; a
 verdict that is not null beside such an arm; a kernel_read that is not a text; or, under
 gets_reported_from_draining, a phase with a hit or with no count of them. A record of another exit is held
 to none of these contradictions of exit 0 and, where no other rule of this text refuses it, reads judged:cut:
@@ -266,7 +266,7 @@ fn digest(value: &Value) -> bool {
     value.as_str().is_some_and(formed)
 }
 
-/// For exit 0, `consistent` requires null failure marks in [`MARKS`], a string `kernel_read`, and an unsigned integer `measures` at least as large as `max(printed, relayed)`. If `printed > 0`, `verdict` must be null. Under `gets_reported_from_draining`, each of the five phases must have 0 hits. An arm "none" stated as printed requires at the record's top level a `samples_sha256` that [`digest`] takes.
+/// For exit 0, `consistent` requires null failure marks in [`MARKS`], a string `kernel_read`, and an unsigned integer `measures` equal to `relayed`, the count of the target ids the two arms state as relayed: the measure case counts the lines it relays, each relayed line states one id, and no road of a run that ends with exit 0 states another count. A printed arm states one id or more, so the count is no less than the number of printed arms. If `printed > 0`, `verdict` must be null. Under `gets_reported_from_draining`, each of the five phases must have 0 hits. An arm "none" stated as printed requires at the record's top level a `samples_sha256` that [`digest`] takes.
 fn consistent(record: &Value, printed: u64, relayed: u64) -> Result<(), String> {
     for mark in MARKS {
         let value = match mark {
@@ -279,13 +279,9 @@ fn consistent(record: &Value, printed: u64, relayed: u64) -> Result<(), String> 
     }
     let lines = (stated(record, "measures")?.as_u64())
         .ok_or("the record's measures is no count of lines")?;
-    if lines < printed {
-        let below = format!("is below the number of its printed arms, {printed}");
-        return Err(format!("the record's measures, {lines}, {below}"));
-    }
-    if lines < relayed {
-        let below = format!("is below the {relayed} ids its arms state as relayed");
-        return Err(format!("the record's measures, {lines}, {below}"));
+    if lines != relayed {
+        let other = format!("is not the count of the {relayed} ids its arms state as relayed");
+        return Err(format!("the record's measures, {lines}, {other}"));
     }
     if printed > 0 && !stated(record, "verdict")?.is_null() {
         return Err("the record states exit 0 and a verdict beside a printed arm".to_owned());
