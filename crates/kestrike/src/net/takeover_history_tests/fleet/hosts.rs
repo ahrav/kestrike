@@ -6013,8 +6013,7 @@ impl<'c> Fleet<'c> {
         self.fence_committed(at, member);
         if let Some(deposed) = live[at].take() {
             live.push(Some(deposed));
-            self.deposed.push((at, self.cells[at].holder));
-            self.depose_child(self.cells[at].holder, at);
+            self.depose(at, self.cells[at].holder);
             self.successive_deposed(live, at);
         }
         let serving_own = self.serves_own(live, member);

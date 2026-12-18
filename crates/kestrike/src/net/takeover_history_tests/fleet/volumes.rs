@@ -1182,8 +1182,7 @@ impl Fleet<'_> {
             && let Some(deposed) = live[at].take()
         {
             live.push(Some(deposed));
-            self.deposed.push((at, holder));
-            self.depose_child(holder, at);
+            self.depose(at, holder);
         }
     }
 

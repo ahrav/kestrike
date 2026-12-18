@@ -540,6 +540,72 @@ fn an_owner_a_committed_transfer_stopped_ends_at_once_and_its_host_s_next_proces
     }
 }
 
+/// A deposed tenure's withdrawal ends the child that ran it and no child that started behind it. On a seeded
+/// fleet H0's supervisor for s1 starts a child, and a takeover deposes the tenure it runs: the tenure's slot
+/// keeps that child's handle. The host's next process for the cell takes a start of its own, where the
+/// supervisor reads the first child's end, and a takeover deposes that tenure too. The first tenure then
+/// withdraws: the supervisor's child is the second one, which runs on, and it reads no end. The second
+/// tenure's withdrawal ends the second child, once, under the label `Deposed`. In the owner-isolation run of
+/// root 1 a standby takes each of H0's three shards over and H0's deposed tenures withdraw: the first end H0's
+/// supervisor reads for each shard is its boot child's, under `Deposed` and with no final status.
+#[test]
+fn a_deposed_tenure_s_withdrawal_ends_the_child_that_ran_it_and_no_child_behind_it() {
+    let config = Config::supervised_kill(1);
+    let mut fleet = hosted(&config);
+    let host = fleet.topology.members[0].host;
+    let first = fleet.start_run(0, KILLED);
+    fleet.depose(KILLED, 0);
+    let second = fleet.start_run(0, KILLED);
+    fleet.depose(KILLED, 0);
+    assert!(second.1 > first.1, "{second:?} follows {first:?}");
+    let kept = |slot: usize| fleet.deposed_children.get(&slot).copied();
+    assert_eq!([kept(0), kept(1)], [Some(first.1), Some(second.1)]);
+    let logged = fleet.cells[KILLED].supervised.borrow().len();
+    fleet.end_deposed(0, KILLED, kept(0), &Exit::Deposed);
+    assert_eq!(
+        fleet.cells[KILLED].supervised.borrow()[logged..],
+        [],
+        "the first tenure's withdrawal ends no child that started behind its own"
+    );
+    let ended = Supervised::End {
+        host,
+        incarnation: second.1,
+        label: Some(Ended::Deposed),
+        unpublished: false,
+    };
+    for _ in 0..2 {
+        fleet.end_deposed(0, KILLED, kept(1), &Exit::Deposed);
+        assert_eq!(fleet.cells[KILLED].supervised.borrow()[logged..], [ended]);
+    }
+
+    let report = run_shared(&Config::owner_isolation(1)).expect("a run inside the limits");
+    assert_eq!(starting_order(&report), None, "{}", report.summary());
+    for shard in &report.shards[..3] {
+        let own: Vec<Supervised> = (shard.supervised.iter())
+            .filter(|entry| entry.host().get() == H0)
+            .copied()
+            .collect();
+        let [
+            Supervised::Start {
+                incarnation: boot, ..
+            },
+            Supervised::Starting { .. },
+            Supervised::Recovered { .. },
+            Supervised::End {
+                incarnation: ended,
+                label: Some(Ended::Deposed),
+                unpublished: false,
+                ..
+            },
+            ..,
+        ] = own[..]
+        else {
+            panic!("the boot child's end under Deposed: {own:?}");
+        };
+        assert_eq!(ended, boot);
+    }
+}
+
 /// ONE-CORE-A-VOLUME across a replacement. On a seeded fleet H0's supervisors start a child for s1 and for s2,
 /// and s1's child exits `Rerun`. The cell's supervisors then end with its volume
 /// ([`Fleet::retire_supervisors`]): s1's holds an idle core that assigned no incarnation, an empty keeper, an

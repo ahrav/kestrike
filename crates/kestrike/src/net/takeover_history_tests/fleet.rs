@@ -3895,6 +3895,9 @@ struct Fleet<'c> {
     reader: crate::failover::report::Reader,
     /// Each `live` slot past the cells holds a deposed tenure: its cell and its host.
     deposed: Vec<(usize, usize)>,
+    /// The child that runs each deposed tenure, by the tenure's index in `deposed`: the handle its
+    /// supervisor's core gave it at its start ([`Fleet::depose`]). A slot a case lists by hand keeps none.
+    deposed_children: std::collections::BTreeMap<usize, crate::host::link::Incarnation>,
     /// Each resumed host and the round it resumed in.
     resumed: Vec<(usize, u64)>,
     reconcilers: Vec<ReconcilerActor>,
@@ -4254,6 +4257,7 @@ impl<'c> Fleet<'c> {
             host_start: 0,
             reader: crate::failover::report::Reader::default(),
             deposed: Vec::new(),
+            deposed_children: std::collections::BTreeMap::new(),
             resumed: Vec::new(),
             reconcilers: Vec::new(),
             step_commits: 0,
@@ -4855,9 +4859,11 @@ impl<'c> Fleet<'c> {
                 continue;
             };
             // The deposed tenure's process is over: its supervisor reads the end at once, under the label of
-            // its exit, where its child is still the one that tenure ran.
+            // its exit, where its child is still the one that tenure ran, by the handle its slot keeps.
             let deposed = crate::host::Exit::Deposed;
-            self.end_deposed(member, at, serving.duty_exit.as_ref().unwrap_or(&deposed));
+            let exit = serving.duty_exit.as_ref().unwrap_or(&deposed);
+            let child = self.deposed_children.get(&index).copied();
+            self.end_deposed(member, at, child, exit);
             self.tear_down(at, serving);
             let resumed = self.resumed.iter().rev().find(|(of, _)| *of == member);
             let rounds = resumed.map_or(0, |&(_, round)| self.round - round);

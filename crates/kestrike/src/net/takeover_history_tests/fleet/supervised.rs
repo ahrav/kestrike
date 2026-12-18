@@ -185,9 +185,6 @@ struct Child {
     /// The label of the child's own exit once the fleet read one ([`Fleet::note_exit`]): none while the child
     /// runs, and none at its end for a child a kill ended.
     exit: Option<Ended>,
-    /// Whether a takeover deposed the tenure the child runs ([`Fleet::depose_child`]): the end the fleet reads
-    /// where that tenure withdraws is this child's, and no child's that started behind it.
-    deposed: bool,
     /// Whether a view period of the child's wait ended with the exit noted ([`Fleet::note_waited`]): the
     /// process ended there, and the host's next run of it takes a start of its own.
     waited: bool,
@@ -413,7 +410,6 @@ impl Fleet<'_> {
             stamp,
             behind,
             exit: None,
-            deposed: false,
             waited: false,
         });
         drop(supervisors);
@@ -528,29 +524,46 @@ impl Fleet<'_> {
         }
     }
 
-    /// Marks the child of `member`'s supervisor for cell `at` as the one whose tenure a takeover deposed. The
-    /// tenure steps on under its host until it withdraws, and [`Fleet::end_deposed`] then ends this child and no
-    /// other.
-    pub(super) fn depose_child(&self, member: usize, at: usize) {
-        let mut supervisors = self.supervisors.borrow_mut();
-        let child = supervisors.get_mut(&(member, at));
-        if let Some(child) = child.and_then(|of| of.child.as_mut()) {
-            child.deposed = true;
+    /// Lists the tenure of cell `at` that a takeover deposes on `holder`'s host in the deposed slots, and keeps
+    /// the handle of the child that runs it with the slot ([`Fleet::depose_child`]). The tenure's withdrawal
+    /// ends that child and no other ([`Fleet::end_deposed`]).
+    pub(super) fn depose(&mut self, at: usize, holder: usize) {
+        let slot = self.deposed.len();
+        self.deposed.push((at, holder));
+        if let Some(child) = self.depose_child(holder, at) {
+            self.deposed_children.insert(slot, child);
         }
     }
 
+    /// The handle of the child of `member`'s supervisor for cell `at` whose tenure a takeover deposes: the
+    /// incarnation its core's start gave it, and none where the supervisor holds no child. The tenure steps on
+    /// under its host until it withdraws, and the fleet keeps the handle with the tenure's deposed slot, so
+    /// [`Fleet::end_deposed`] ends this child and no other.
+    pub(super) fn depose_child(&self, member: usize, at: usize) -> Option<Incarnation> {
+        let supervisors = self.supervisors.borrow();
+        let child = supervisors.get(&(member, at))?.child.as_ref()?;
+        Some(child.incarnation)
+    }
+
     /// The end of the process of `member`'s deposed tenure of cell `at`, which withdrew with `exit`
-    /// ([`Fleet::end_process`]). The supervisor reads it where its child is the one that tenure ran
-    /// ([`Fleet::depose_child`]). A child that started behind the deposed one is another process: the supervisor
-    /// read the deposed child's end at that start, and this exit is not that child's.
-    pub(super) fn end_deposed(&self, member: usize, at: usize, exit: &Exit) {
+    /// ([`Fleet::end_process`]). The supervisor reads it where its child is still `deposed`, the one that
+    /// tenure ran ([`Fleet::depose_child`]). A child that started behind the deposed one is another process,
+    /// whether or not a takeover deposed its tenure too: the supervisor read the deposed child's end at that
+    /// start, and this exit is not that child's.
+    pub(super) fn end_deposed(
+        &self,
+        member: usize,
+        at: usize,
+        deposed: Option<Incarnation>,
+        exit: &Exit,
+    ) {
         let supervisors = self.supervisors.borrow();
         let child = supervisors
             .get(&(member, at))
             .and_then(|of| of.child.as_ref());
-        let deposed = child.is_some_and(|child| child.deposed);
+        let held = child.map(|child| child.incarnation);
         drop(supervisors);
-        if deposed {
+        if deposed.is_some() && held == deposed {
             self.end_process(member, at, exit);
         }
     }
