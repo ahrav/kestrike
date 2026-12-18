@@ -187,8 +187,8 @@ fn the_arm_serves_the_quint_job_and_judges_records_alone() {
 /// A case's entry is its name with the outcome the lane pins for it: the expected word, and
 /// for a case that TLC checks that word with the case's property, so a type check and a
 /// sampled run read `ok` and no more. A name the runner does not list has no entry, and
-/// neither has a name it lists twice, so no detail holds a case that the checkout's runner
-/// does not declare once.
+/// neither has a name it lists twice, so no detail holds a case that the command's image
+/// does not list once over the checkout's models.
 #[test]
 fn a_case_s_entry_is_its_name_with_its_declared_outcome() {
     let scratch = Scratch::new("row-quint-entry");
@@ -419,7 +419,7 @@ fn the_arm_runs_no_recipe_and_names_the_stored_lane_run_a_row_needs() {
 /// is an incomplete run, whose detail ends at the code; and a run that did not judge the
 /// record, one with passed-over refusals alone and one with refusals under another record
 /// alone are tool failures, so no credit rests on a record the run refused or did not judge.
-/// A credited record with a case that the checkout's runner does not list has no detail.
+/// A credited record with a case that the command's image does not list has no detail.
 #[test]
 fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
     let scratch = Scratch::new("row-quint-outcomes");

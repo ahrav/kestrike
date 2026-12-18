@@ -5,12 +5,26 @@
 //! The entry of a case in a credited detail line is `<case>: <declared outcome>`, the outcome
 //! that the lane pins for the case and holds its run to: `ok` or `violation`, and for a case
 //! that TLC checks that word, a space and the case's property, which is the text the catalog
-//! holds a control's violation to. The arm reads a case from the listing of the runner's cases
-//! that the command's own image prints over the checkout's models, as the admission and
-//! `credit` read it. The arm runs no recipe of its lane, so a row of the lane names its lane
-//! run's evidence with `EVIDENCE`. The read-only path of `credit` starts the lane's judge in
-//! the caller's environment, so a lane run that is a join of shards is judged as the run that
-//! environment names, which is the join's own run where the caller states it as the join did.
+//! holds a control's violation to. The arm runs no recipe of its lane, so a row of the lane
+//! names its lane run's evidence with `EVIDENCE`. The read-only path of `credit` starts the
+//! lane's judge in the caller's environment, so a lane run that is a join of shards is judged
+//! as the run that environment names, which is the join's own run where the caller states it
+//! as the join did.
+//!
+//! The image that runs the command lists the Quint cases from the declarations compiled into
+//! it, over the checkout's models, as the admission and `credit` read them. From that one
+//! listing, each case through the pointer rule's reading of a record's case, the arm gives
+//! each entry of a detail line and chooses the mutant's control, and the read-only path of
+//! `credit` derives the stored run's lane receipt by the judge compiled into the same image.
+//! The checkout supplies the models, the catalog and the evidence, and not the declarations.
+//! So a row is judged at a commit whose Quint lane sources are the
+//! image's: the judge's hashed files under `crates/kestrike-tools/src/judge_quint/` and the
+//! runner's declarations under `crates/kestrike-tools/src/quint_check/`. The commit the image
+//! was built from is one such commit. At a commit where they conflict in what the lane's
+//! judge checks, a changed roster of cases, a case's command, the bytes of an input or the
+//! judge's digest, the command ends at exit 2, writes no receipt and credits nothing. That
+//! exit is the tool's refusal and no verdict on the row or on the evidence, and an exit 0
+//! shows that those checks passed, not that every source of the lane is the image's.
 //!
 //! A stored run states the commit it was made at in the `results.json` that the lane's runner
 //! writes at its end, and the lane's judge holds a run of every ending to the judged commit by
@@ -160,10 +174,12 @@ impl Arm for Quint {
 
     /// The entry is `<case>: <declared outcome>`, the outcome that the lane pins for the case:
     /// its expected word, and for a case that TLC checks that word with the case's property.
+    /// The case is read from the listing of the image that runs the command, which the
+    /// module's text holds to the commits it judges.
     ///
     /// # Errors
     ///
-    /// The runner's cases cannot be listed, or the runner lists `name` not once: a detail
+    /// The image's cases cannot be listed, or its listing holds `name` not once: a detail
     /// holds the declared outcome of one case, and of no one of two under a name.
     fn entry(&self, checkout: &Checkout<'_>, name: &str) -> Result<String, Fault> {
         match listed_case(checkout.quint.cases()?, &Text::from(name)) {
