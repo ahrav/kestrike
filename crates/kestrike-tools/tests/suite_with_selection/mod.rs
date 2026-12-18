@@ -81,7 +81,8 @@ const LONG: u32 = 600;
 /// process that
 /// holds its standard output, waits for the path in `late`, writes the text of `late_text` there and
 /// makes the path in `late_done`). A wait for a path ends 97 after
-/// the limit. A step that
+/// the limit, the wait of the process left behind among them, which then writes no text and makes
+/// no path. A step that
 /// waits ends 98 once the process that started it is gone, so no case has a process to end by its number.
 /// Each wait runs builtins and `sleep` alone: bash runs the trap of a SIGINT that arrives while it waits
 /// for `sleep`, and drops one that arrives while it waits for a command substitution.
@@ -188,7 +189,7 @@ if [ -e "$plan/$step/late" ]; then
   late=$(cat "$plan/$step/late"); late_done=$(cat "$plan/$step/late_done")
   (
     end=$((SECONDS + STAND_IN_LIMIT))
-    until [ -e "$late" ] || [ "$SECONDS" -gt "$end" ]; do sleep 0.01; done
+    until [ -e "$late" ]; do [ "$SECONDS" -gt "$end" ] && exit 97; sleep 0.01; done
     cat "$plan/$step/late_text" && : > "$late_done"
   ) &
 fi
@@ -3747,6 +3748,53 @@ fn a_stand_in_suite_ends_itself_once_the_tool_is_gone() {
         sorted_steps(&case.records()),
         ["build-tools", "build-others", "library", "others", "tools"]
     );
+}
+
+/// The process that a step of the stand-in Cargo leaves behind writes its late text only once its
+/// release stands. A wait for the release that reaches the stand-in's limit ends that process with
+/// no write and no mark, as the stand-in's other waits end at the limit: a case that waits for the
+/// mark then fails at its own limit, and reads no text that an expired wait wrote. This case
+/// starts the stand-in alone, with the words of the first stream's call, a limit of one second
+/// and a plan whose one step leaves such a process behind, and it makes no release. It reads the
+/// call's two streams to their end, which comes once the process left behind has ended: the call
+/// ended 0 and printed its chunk and no byte of the late text, and neither the mark nor the
+/// release stands. A stand-in that reads the expired wait as a release writes the late text and
+/// makes the mark.
+#[test]
+fn a_late_writer_of_the_stand_in_whose_wait_expires_writes_nothing_and_makes_no_mark() {
+    let case = Case::new();
+    let place = case.dir.join("plan");
+    let [release, done] = ["late-release", "late-done"].map(|name| case.dir.join(name));
+    let (printed, late) = (
+        "a line of the call\n",
+        "a line written behind the call's end\n",
+    );
+    let step = Step {
+        chunks: vec![out(printed.to_owned())],
+        late: Some((release.clone(), late.to_owned(), done.clone())),
+        ..Step::default()
+    };
+    step.write(&place.join("tools"));
+    let mut command = Command::new(case.dir.join("bin").join("cargo"));
+    command
+        .args(["test", "-p", "kestrike-tools", "--test", "tools"])
+        .env("STAND_IN_PLAN", &place)
+        .env("STAND_IN_CALLS", case.dir.join("calls"))
+        .env("STAND_IN_LIMIT", "1");
+    let (status, held, errors) = ran(command, "the stand-in did not end");
+    assert_eq!(
+        (status.code(), held.as_str(), errors.as_str()),
+        (Some(0), printed, "")
+    );
+    for mark in [&done, &release] {
+        let stands = fs::symlink_metadata(mark).map(|_| ());
+        assert_eq!(
+            stands.map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound),
+            "{}",
+            mark.display()
+        );
+    }
 }
 
 /// The stand-in Cargo writes what a test program writes to standard error only to a file that
