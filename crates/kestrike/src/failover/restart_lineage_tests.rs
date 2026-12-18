@@ -655,6 +655,36 @@ fn control_a_restart_with_no_lineage_arm_holds_the_handoff_target() {
     assert_eq!(shard_now(&store), shard_record(5));
 }
 
+/// Control of `Plant::ShardRereadBeforeVolume` itself: the planted shard reread is the arm's first request after
+/// its Register and is judged where it runs. A store that fails that read refuses the arm as `Lineage::Reread` at
+/// the bumped target, and the shard read is the run's last request: no volume reread and no preempt follow it.
+#[test]
+fn control_a_planted_shard_reread_that_fails_ends_the_arm_before_its_volume_reread() {
+    let store = seeded(shard_record(5), handed());
+    let mut card = predecessor_holds();
+    let failing = store.clone();
+    card.after_register = Some(Box::new(move |_| failing.schedule(Arm::Unavailable)));
+    let (result, trace) = with_plant(Plant::ShardRereadBeforeVolume, || traced(&store, &mut card));
+    assert_eq!(
+        result.unwrap_err(),
+        Refused {
+            check: Check::Lineage(Lineage::Reread(StoreError::Unavailable)),
+            flip: None,
+            recovery: Some(Target::of(&shard_record(6))),
+        }
+    );
+    let register = trace
+        .iter()
+        .position(|request| *request == Request::Device("register"))
+        .expect("the arm registered");
+    assert_eq!(
+        trace[register + 1..],
+        [Request::Read(Key::Shard(shard()))],
+        "{trace:?}"
+    );
+    assert!(card.preempted.is_empty());
+}
+
 /// Control: an arm that preempts with no bump, and one that registers and preempts before its bump, each issue the
 /// planted commands with a shard read before each preempt, so the reread check passes and only the own-bump order
 /// `own_bump_first` rejects them. The unplanted arm passes both checks.
