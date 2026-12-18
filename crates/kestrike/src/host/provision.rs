@@ -23,7 +23,13 @@
 //!   is no staging file of the writer's, and it stands as it was. A reset holds the local records it
 //!   removes to the same rule ahead of its first removal.
 //! - ONLY-WHEN-ABSENT: [`Provision::written`] writes a file only where its name links nothing, the two files of
-//!   the state directory under the owner lock, and replaces no file, so a second run changes no byte. It
+//!   the state directory under the owner lock, and replaces no file, so a second run changes no byte. The
+//!   publication holds the rule itself: each file is published by the record writer's create-only form, a
+//!   rename that leaves a standing entry, so a name that an entry took between the look and the publication,
+//!   under the lock or outside it, ends the provision there (`Taken`): that entry stands byte for byte as it
+//!   stood, no staging file is left, nothing is written behind it, and the provision neither loads that
+//!   entry nor goes on with it. On a file system that refuses that rename the write ends with the rename's
+//!   error and no replacing rename follows. It
 //!   creates no directory. The lock it writes under is the lock of the state directory whose places were
 //!   admitted; under another directory's lock it writes nothing.
 //! - KEPT-LOADS: a file that stands is kept only where a start accepts it. Ahead of the first write the key
@@ -34,8 +40,9 @@
 //!   file with the loader's own refusal and writes nothing, so a run that ends with every file written or kept
 //!   left three files a start loads.
 //! - ONE-WRITER: each file goes through the bind module's record writer: a staging file beside its place,
-//!   created exclusively and closed to group and others ahead of its first byte, synced, renamed into place,
-//!   and the directory synced behind the rename. The principal key file is written first.
+//!   created exclusively and closed to group and others ahead of its first byte, synced, renamed into place
+//!   only where its name links nothing, and the directory synced behind the rename. The principal key file
+//!   is written first.
 //! - WHAT-STANDS: a write that failed is reported by what its name links behind it. A name that links nothing is
 //!   a file not written. A name that links a file is a publication that is unconfirmed: the file stands and is
 //!   not reported as absent. A name whose look fails otherwise than by finding nothing is reported as unread,
@@ -71,7 +78,7 @@ use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, Host, LOCK_NAME, MAPPINGS_NAME, Mappings,
-    MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
+    MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX,
     check_record_name, private_canonical_outside_proc,
 };
 use crate::entropy::EntropyError;
@@ -371,9 +378,9 @@ impl fmt::Display for File {
     }
 }
 
-/// Why a provision under the owner lock ended short. Every variant but the last three stands ahead of the
-/// first write; each of the last three carries the text of the error its write or its sync returned, and the
-/// last the text of the look's error behind it.
+/// Why a provision under the owner lock ended short. Every variant but the last four stands ahead of the
+/// first write; `Taken` is a publication that found its name taken; each of the last three carries the text
+/// of the error its write or its sync returned, and the last the text of the look's error behind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unprovisioned {
     /// The lock is of another directory than the state directory whose places were admitted, by the identity
@@ -406,6 +413,10 @@ enum Unprovisioned {
     Entropy(EntropyError),
     /// The signer refused the assignment's fields.
     Assignment(AssignmentError),
+    /// ONLY-WHEN-ABSENT: an entry took this file's name between the look that found it absent and the
+    /// publication. The entry stands as it stood, the write's staging file is unlinked, and nothing is
+    /// written behind it.
+    Taken(File),
     /// WHAT-STANDS: the write failed and the file's name links nothing.
     Unwritten(File, String),
     /// WHAT-STANDS: the write or the sync failed and the file's name links a file, whose publication is
@@ -444,6 +455,10 @@ impl fmt::Display for Unprovisioned {
             Self::HostKey => f.write_str("the host key is no private file of 32 bytes"),
             Self::Entropy(refusal) => write!(f, "the host key's entropy failed: {refusal:?}"),
             Self::Assignment(refusal) => write!(f, "the assignment is not signed: {refusal:?}"),
+            Self::Taken(file) => write!(
+                f,
+                "{file} is not written: a file took its name during the run and is kept as it stands; nothing replaced it and nothing is written behind it"
+            ),
             Self::Unwritten(file, error) => write!(f, "{file} is not written: {error}"),
             Self::Unconfirmed(file, error) => write!(
                 f,
@@ -468,7 +483,8 @@ fn linked(look: io::Result<std::fs::Metadata>) -> Option<bool> {
 }
 
 /// ONE-WRITER and WHAT-STANDS for one file: `write` where the file is `absent`, and otherwise `sync`, the sync
-/// of the kept file's directory. An error is reported by what `look`, the look at the file's name, finds
+/// of the kept file's directory. A write that found the file's name taken is reported as `Taken`
+/// (ONLY-WHEN-ABSENT); every other error is reported by what `look`, the look at the file's name, finds
 /// behind it. Returns whether the file was written.
 fn settled(
     file: File,
@@ -481,6 +497,9 @@ fn settled(
     let Err(error) = done else {
         return Ok(absent);
     };
+    if Taken::of(&error) {
+        return Err(Unprovisioned::Taken(file));
+    }
     let error = error.to_string();
     let looked = look();
     let unread = looked.as_ref().err().map(io::Error::to_string);
@@ -633,8 +652,8 @@ impl Provision {
     /// file, the host key and the assignment; `Orphaned`; `Staged` for a file to write whose staging name
     /// links an entry that is no regular file (REMOVES-RECORDS-ALONE); `KeptKeys` for a key file that stands and
     /// `KeptAssignment` for an assignment that stands (KEPT-LOADS); `Entropy` for a host key to draw, or
-    /// `HostKey` for one to read; `Assignment`. Then, for each file in the order written, `Unwritten`,
-    /// `Unconfirmed` or `Unread`.
+    /// `HostKey` for one to read; `Assignment`. Then, for each file in the order written, `Taken` for a name
+    /// that an entry took behind the look, or `Unwritten`, `Unconfirmed` or `Unread`.
     fn written(
         &self,
         lock: &OwnerLock,
@@ -736,21 +755,21 @@ impl Provision {
             settled(
                 File::Keys,
                 keys_absent,
-                || Mappings::write_bytes(&self.keys, &self.text),
+                || Mappings::create_bytes(&self.keys, &self.text),
                 || Mappings::sync_directory_of(&self.keys),
                 look(File::Keys),
             )?,
             settled(
                 File::HostKey,
                 host_key_absent,
-                || Mappings::write_bytes_in(directory, host_key, &key),
+                || Mappings::create_bytes_in(directory, host_key, &key),
                 kept,
                 look(File::HostKey),
             )?,
             settled(
                 File::Assignment,
                 unassigned,
-                || Mappings::write_bytes_in(directory, assignment, &signed),
+                || Mappings::create_bytes_in(directory, assignment, &signed),
                 kept,
                 look(File::Assignment),
             )?,

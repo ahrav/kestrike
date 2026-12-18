@@ -21,7 +21,10 @@ use std::io::{self, Write};
 /// [`Mappings::write_bytes_in`](super::Mappings::write_bytes_in)) unlinks a
 /// stale temporary file, best effort, creates the temporary file
 /// exclusively, writes it, syncs it, renames it onto the record's path, and
-/// opens and syncs the directory holding that path. Its removal
+/// opens and syncs the directory holding that path. A create-only write
+/// (`Mappings::create_bytes`, `Mappings::create_bytes_in`) takes the same
+/// steps, and its [`RecordStep::Rename`] is a rename that leaves an entry
+/// standing under the record's name. Its removal
 /// ([`Mappings::remove_in`](super::Mappings::remove_in),
 /// [`Mappings::discard_in`](super::Mappings::discard_in)) unlinks the record,
 /// then opens and syncs its directory.

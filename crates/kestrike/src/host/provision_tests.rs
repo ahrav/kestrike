@@ -430,6 +430,74 @@ fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_fir
     assert_eq!(*staged.borrow(), expected);
 }
 
+/// ONLY-WHEN-ABSENT at the publication itself, for `file`, whose publication is the provision's rename
+/// number `at`, counted from the key file's: another party's file takes the name as that rename is reached,
+/// behind the look that found the name absent. The file stays byte for byte, the provision ends there with
+/// the name reported as taken and the file as kept, no staging file is left, nothing is written behind it,
+/// `stand` is what stands and `standing` the files the line names.
+fn taken_in_the_window(file: File, at: usize, stand: [Option<bool>; 3], standing: &str) {
+    const OTHER: &[u8] = b"another party's file";
+    let rig = Rig::new();
+    let (provision, config) = rig.provision();
+    let lock = rig.lock();
+    let taken = match file {
+        File::Keys => config.keys.clone(),
+        _ => rig.state.path("host.key"),
+    };
+    let (plant, mut renames) = (taken.clone(), 0);
+    // Another party's write, by the name alone: it takes no lock and runs no step of the record writer.
+    let observe = move |step| {
+        renames += usize::from(step == RecordStep::Rename);
+        if step == RecordStep::Rename && renames == at {
+            fs::write(&plant, OTHER).unwrap();
+        }
+    };
+    let written = || provision.written(&lock, HOST, draws());
+    let (ended, reached) = scripted_run(&[], observe, written);
+    assert_eq!(ended, Err(Unprovisioned::Taken(file)));
+    assert_eq!(fs::read(&taken).unwrap(), OTHER, "byte for byte");
+    assert_eq!(provision.stand(&lock), stand);
+    let staged = |(name, _, _): &(OsString, u32, Vec<u8>)| {
+        name.to_str().is_some_and(|name| name.ends_with(".tmp"))
+    };
+    let left = rig.entries();
+    assert!(
+        !left.iter().flatten().any(staged),
+        "no staging file is left: {left:?}"
+    );
+    assert_eq!(
+        reached.last(),
+        Some(&(RecordStep::Rename, None)),
+        "nothing is written behind the taken name"
+    );
+    assert_eq!(
+        line(ended, || provision.stand(&lock)),
+        Err(format!(
+            "{file} is not written: a file took its name during the run and is kept as it stands; \
+             nothing replaced it and nothing is written behind it; of the three files these stand: \
+             {standing}"
+        ))
+    );
+}
+
+/// A file that takes the key file's name between the look and the key file's publication is kept, and the
+/// provision writes neither file of the state directory.
+#[test]
+fn a_file_that_takes_the_key_file_s_name_behind_the_look_is_kept_and_ends_the_provision() {
+    let stand = [Some(true), Some(false), Some(false)];
+    taken_in_the_window(File::Keys, 1, stand, "the principal key file");
+}
+
+/// A file that takes the host key's name in the state directory between the look and the host key's
+/// publication is kept: the key file written ahead of it stands, and no assignment is signed under another
+/// party's key.
+#[test]
+fn a_file_that_takes_the_host_key_s_name_behind_the_look_is_kept_and_ends_the_provision() {
+    let stand = [Some(true), Some(true), Some(false)];
+    let standing = "the principal key file, the host key";
+    taken_in_the_window(File::HostKey, 2, stand, standing);
+}
+
 /// WHAT-STANDS: a staging file that cannot be created, a file sync that fails and a rename that fails each
 /// leave the key file's name linking nothing and are reported as not written. A directory sync that fails
 /// behind the key file's rename leaves the file standing and is reported as unconfirmed, with nothing written

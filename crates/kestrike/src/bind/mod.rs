@@ -298,6 +298,9 @@ mod next_hop_refusal_tests;
 mod other_format_tests;
 #[cfg(test)]
 mod reading_order_tests;
+// The record writer's create-only form has its callers in tests and in the lab build's provision.
+#[cfg(any(test, kestrike_lab))]
+mod record_create;
 #[cfg(test)]
 mod record_removal_tests;
 pub(crate) mod record_step;
@@ -394,5 +397,7 @@ pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, stag
 #[cfg(test)]
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use record_create::Taken;
 pub(crate) use tool::{Word, raw};
 pub use wc::{WcError, WcManifest, WcModule};
