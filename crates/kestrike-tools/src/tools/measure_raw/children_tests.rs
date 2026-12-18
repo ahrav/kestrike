@@ -411,6 +411,12 @@ fn a_start_that_passes_its_bound_is_left_on_its_thread_which_stops_the_child_it_
         Some(()),
         "the child the late start handed back is stopped and reaped"
     );
+    settled(&starts);
+    assert_eq!(
+        starts.unstopped(),
+        Vec::<String>::new(),
+        "a stop that ended the child behind SIGTERM leaves no reason"
+    );
 }
 
 /// `reaped` waits for the end of the child `id` that a case made and left unreaped, and reaps
@@ -755,6 +761,11 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
         &mut wait,
     );
     assert_eq!(alone, Ok(0));
+    assert_eq!(
+        starts.unstopped(),
+        Vec::<String>::new(),
+        "a stop that ended the child behind SIGTERM leaves no reason"
+    );
 }
 
 /// A gate error makes `held_true` reap `true`, which exits by itself, and return that error.
@@ -984,6 +995,10 @@ fn one_waiter<T>(reused: impl FnOnce(&Starts, u32) -> T) -> T {
     )
     .expect_err("the start is out at the bound");
     assert!(out.starts_with(STILL_OUT), "{out}");
+    assert!(
+        matches!(made.held(), Ok(Some(Held::Ended(_)))),
+        "the child stays unreaped while its start is held"
+    );
     let _ = release.send(());
     let planted = reused(&starts, made.id().expect("the start pinned its child"));
     let mut wait = || {
@@ -1017,6 +1032,11 @@ fn one_waiter<T>(reused: impl FnOnce(&Starts, u32) -> T) -> T {
         made.held().expect("the kernel answers"),
         Some(Held::Gone),
         "the thread reaped the child it held"
+    );
+    assert_eq!(
+        starts.unstopped(),
+        Vec::<String>::new(),
+        "the thread's stop of the child it held leaves no reason"
     );
     planted
 }
