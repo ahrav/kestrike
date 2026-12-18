@@ -7,11 +7,12 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::{
-    Deltas, Fired, Input, Matched, Reference, at, catalog, controls, evaluate, field, fired,
-    report, row, series_of, with_value,
+    Deltas, Fired, Input, Matched, Reference, at, catalog, controls, evaluate, field, fired, part,
+    report, retime, row, series_of, tagged, with_value,
 };
 use crate::failover::records::VolumeId;
 use crate::failover::report::Watermark;
+use crate::failover::report::status::StoreAlarm;
 use crate::net::ownership::Shard;
 
 /// Whether `row` is a row whose firing names what matched: its condition is `in` and its window is one report.
@@ -195,32 +196,44 @@ fn two_entries_of_one_record_each_name_the_label_their_own_series_reads() {
     assert_eq!(reference(first), reference(second), "one record");
 }
 
-/// Two writer boots of one host each seal a first report, sequence 1, that reads a refusal on the same entry, and
-/// the first boot's second report reads none between them. `load-refused` fires at two onsets of the entry's one
-/// series: the report with no refusal ends the run and clears the latch, and the second boot's report is accepted
-/// under that boot's own highest sequence. The two firings name references that differ in the boot alone, so a
-/// writer host and a sequence without the boot name two records.
+/// Two writer boots of one host each seal a first report, sequence 1, that reads a refusal on the same entry,
+/// `limits` under the first boot and `unrestorable` under the second, and the first boot's second report reads none
+/// between them. `load-refused` fires at two onsets of the entry's one series: the report with no refusal ends the
+/// run and clears the latch, and the second boot's report is accepted under that boot's own highest sequence. Each
+/// firing names its own report and the label that report reads, so the second onset names nothing of the first.
+/// The two firings name references that differ in the boot alone, so a writer host and a sequence without the boot
+/// name two records.
 #[test]
 fn two_boots_that_count_from_one_give_two_references_that_differ_in_the_boot() {
+    let row = row(&catalog(), "load-refused");
     let boot = |boot| controls::Step::Boot { host: 1, boot };
     let reads = |refusal| {
         let mut entry = controls::owner();
         entry.load_refusal = refusal;
         report(entry)
     };
-    let refusal = controls::load_refused().fault;
+    let (unrestorable, _) = controls::load_refused_clock().fault;
     let steps = [
         boot(1),
-        reads(refusal),
+        reads(controls::load_refused().fault),
         reads(None),
         boot(2),
-        reads(refusal),
+        reads(unrestorable),
     ];
-    let fired = fired(&row(&catalog(), "load-refused"), &steps);
+    let (inputs, unaccepted) = controls::sealed(&steps);
+    assert_eq!(unaccepted, [], "every report is accepted");
+    let fired = evaluate(&row, &inputs, Deltas::ResetAware);
     let [first, second] = &fired[..] else {
         panic!("one firing at each onset: {fired:?}");
     };
     assert_eq!(first.series, second.series, "one series");
+    let labels =
+        [first, second].map(|firing| names_its_record(&row, &inputs, firing).value.as_str());
+    assert_eq!(
+        labels,
+        [Some("limits"), Some("unrestorable")],
+        "each onset's own label"
+    );
     let (first, second) = (reference(first), reference(second));
     assert_eq!(
         (&first.host, first.sequence),
@@ -229,6 +242,45 @@ fn two_boots_that_count_from_one_give_two_references_that_differ_in_the_boot() {
     assert_eq!(first.sequence, 1, "each boot counts from 1");
     assert_eq!(first.boot, format!("\"{}\"", "01".repeat(16)));
     assert_eq!(second.boot, format!("\"{}\"", "02".repeat(16)));
+}
+
+/// Two writer hosts under one boot nonce each seal a first report, sequence 1, that reads a refusal on an entry of
+/// the same shard and volume. `load-refused` fires once on each host's series: the evaluator keeps a highest
+/// sequence for each pair of writer host and writer boot, so the second host's report is accepted beside the
+/// first's. Each firing names its own report, and the two references differ in the host alone, so a writer boot
+/// and a sequence without the host name two records.
+#[test]
+fn two_hosts_under_one_boot_nonce_give_two_references_that_differ_in_the_host() {
+    let row = row(&catalog(), "load-refused");
+    let mut refused = controls::owner();
+    refused.load_refusal = controls::load_refused().fault;
+    let sealed_by = |host| controls::Step::Report {
+        host,
+        state: Box::new(controls::host_state()),
+        entries: vec![refused],
+    };
+    let steps = [
+        controls::Step::Boot { host: 2, boot: 1 },
+        sealed_by(1),
+        sealed_by(2),
+    ];
+    let (inputs, unaccepted) = controls::sealed(&steps);
+    assert_eq!(unaccepted, [], "both reports are accepted");
+    let fired = evaluate(&row, &inputs, Deltas::ResetAware);
+    let [first, second] = &fired[..] else {
+        panic!("one firing on each host's series: {fired:?}");
+    };
+    assert_ne!(first.series, second.series, "two series");
+    for firing in [first, second] {
+        names_its_record(&row, &inputs, firing);
+    }
+    let (first, second) = (reference(first), reference(second));
+    assert_eq!(
+        (&first.boot, first.sequence),
+        (&second.boot, second.sequence)
+    );
+    assert_eq!(first.sequence, 1, "each host counts from 1");
+    assert_eq!((first.host.as_str(), second.host.as_str()), ("1", "2"));
 }
 
 /// Every shipped row that is no `in` row over one report fires once on its control history and names nothing that
@@ -258,6 +310,26 @@ fn a_firing_of_every_other_kind_names_nothing_that_matched() {
     ] {
         assert!(kinds.contains(&kind), "{kind:?}: {kinds:?}");
     }
+}
+
+/// `status-absent` fires on its control history at an instant with no record, where the evaluator has no record to
+/// name. Over two statuses of one zone, the second received more than the row's window behind the first, it fires
+/// at the second status: the evaluator judges the zone's absence before the arriving status refreshes it. That
+/// firing is raised with an accepted record at hand and names nothing either.
+#[test]
+fn an_absence_that_an_arriving_record_raises_names_nothing() {
+    let absent = row(&catalog(), "status-absent");
+    let window = absent["window"]["us"].as_u64().unwrap();
+    let (mut inputs, unaccepted) = controls::sealed(&[tagged(1, 0), tagged(2, 0)]);
+    assert_eq!((inputs.len(), unaccepted), (2, vec![]), "two statuses");
+    let late = at(&inputs[0]) + window + 1;
+    retime(&mut inputs[1], late);
+    let firings = evaluate(&absent, &inputs, Deltas::ResetAware);
+    let [raised] = &firings[..] else {
+        panic!("one firing, at the late status: {firings:?}");
+    };
+    assert_eq!(raised.at_us, late, "the status that arrives late");
+    assert_eq!(raised.matched, None);
 }
 
 /// Two `in` rows over one report, each with its `missing` policy planted as `breach`: a firing on a listed value
@@ -335,5 +407,51 @@ fn a_planted_breach_row_names_a_listed_value_and_nothing_on_a_firing_without_a_v
         (matched.field.as_str(), &matched.value),
         ("entries.watermark", &json!("log")),
         "the present entry's own label"
+    );
+}
+
+/// `store-regression-reconciler` with a guard planted on the completeness flag `zones.flags.store`, over three
+/// statuses of one zone: a tick that read the store in part and reads `log`, a tick that read it in part and reads
+/// `clear`, and a whole tick that reads `log`. The row fires once, on the first status: a record the guard matches
+/// that reads a listed value is evaluated as any other record, and its firing names the field, `log` and that
+/// status. The second status, which the guard matches and whose value the row does not list, is held and leaves
+/// the run as it stands, so the third starts no second firing. The shipped row, which has no guard, ends its run on
+/// the second status and fires again on the third.
+#[test]
+fn a_planted_completeness_guard_evaluates_a_listed_value_and_its_firing_names_what_matched() {
+    let shipped = row(&catalog(), "store-regression-reconciler");
+    assert!(one_report_in(&shipped));
+    let mut guarded = shipped.clone();
+    guarded["guard"] = json!([{"field": "zones.flags.store", "in": [false]}]);
+    let status = |tick, alarm, whole| {
+        let mut part = part(1, tick);
+        part.store.alarm = alarm;
+        part.flags.store = whole;
+        controls::Step::Status(vec![part])
+    };
+    let steps = [
+        status(1, StoreAlarm::Log, false),
+        status(2, StoreAlarm::Clear, false),
+        status(3, StoreAlarm::Log, true),
+    ];
+    let (inputs, unaccepted) = controls::sealed(&steps);
+    assert_eq!((inputs.len(), unaccepted), (3, vec![]), "three statuses");
+    let firings = evaluate(&guarded, &inputs, Deltas::ResetAware);
+    let [in_part] = &firings[..] else {
+        panic!("one firing, on the first status: {firings:?}");
+    };
+    assert_eq!(in_part.at_us, at(&inputs[0]), "the tick that read in part");
+    let matched = names_its_record(&guarded, &inputs, in_part);
+    assert_eq!(
+        (matched.field.as_str(), &matched.value),
+        ("zones.store.alarm", &json!("log")),
+        "a guarded record that reads a listed value"
+    );
+    let unguarded = evaluate(&shipped, &inputs, Deltas::ResetAware);
+    let on: Vec<u64> = unguarded.iter().map(|firing| firing.at_us).collect();
+    assert_eq!(
+        on,
+        [at(&inputs[0]), at(&inputs[2])],
+        "the row with no guard"
     );
 }
