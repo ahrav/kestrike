@@ -21,7 +21,11 @@
 //! through the host's fencer, whose self Preempt-and-Abort is the fence, and scans through the released driver.
 //! The cache has no barrier inside a tenure, so this form is a fence the owner sends against its own key: it
 //! sends its self-preempt with the writes its earlier incarnation left outstanding at its disable, and the run
-//! does not observe whether any of them was still pending at the provider at the self-preempt.
+//! does not observe whether any of them was still pending at the provider at the self-preempt. The witness of
+//! a counted trial differs with the form. In the other keys' form it is a write in flight at the fence's
+//! meeting that the fence aborted. In this form the meeting is the earlier incarnation's disable, which ends
+//! the writes in flight with no status, so the witness is a write with no end there: it shows a write that
+//! was outstanding at the disable, and no status of the fence.
 //!
 //! Each case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
 //! under another host identifier came first: a host keeps the host identifier of its first attach for a boot, so
