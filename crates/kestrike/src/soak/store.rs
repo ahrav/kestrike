@@ -23,6 +23,10 @@
 //! slot's version, and every later open refuses the record as a regression. The watermark's reload rewrites the
 //! watermark file in place at every open and relies on atomic sector writes in the same way.
 //!
+//! SETTLED-READ holds for one store value over a directory at a time: a settling read writes the record file, so
+//! its write-back interleaved with a commit through another store value can replace that commit's slot. Each store
+//! value tracks its own reads and writes in `settled`.
+//!
 //! The store stays with the volume for the volume's whole life. The first run over a state directory with no
 //! shard record and no watermark creates shard 1 at `g = 1`, `E = 0`, and so does a run that finds an absent shard
 //! record beside a watermark holding no mark for it, the state a first run leaves when it stops before its shard
@@ -399,7 +403,7 @@ impl Store for LocalStore {
         // SETTLED-READ: a committed write's own sync put its slot on the device. After `NotCommitted` or `Unknown` the
         // device may lack the record's current slot. While `key` is outside `settled`, `read_settled` must write back
         // and sync the slot before returning `Ok(Some(item))`.
-        self.settled.remove(key);
+        let settled = self.settled.remove(key);
         let path = self.path(key);
         let file = match self.open(&path, true) {
             Ok(file) => file,
@@ -440,6 +444,16 @@ impl Store for LocalStore {
                 }
                 if !standing(&path, &file) {
                     return Outcome::NotCommitted(Refusal::Denied);
+                }
+                // SETTLED-READ: an unsettled base slot may exist only in clean cache pages while the target slot
+                // holds the device's only copy of the record. The base slot reaches the device before the write
+                // overwrites the target slot.
+                let based = settled
+                    || write_slot(&file, &slot(at, &held), at)
+                        .and_then(|()| sync_slots(&file))
+                        .is_ok();
+                if !based {
+                    return Outcome::NotCommitted(Refusal::Rejected);
                 }
                 write_slot(&file, &bytes, target)
                     .and_then(|()| sync_slots(&file))

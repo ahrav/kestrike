@@ -344,6 +344,13 @@ fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_th
     seen.push(("failed read", format!("{:?}", read(&mut store)), heard()));
     seen.push(("read", format!("{:?}", read(&mut store)), heard()));
     seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+
+    model.borrow_mut().fails = Some(4);
+    let unknown = store.write(&key, &exact(3, "abc"));
+    seen.push(("failed sync", format!("{unknown:?}"), heard()));
+    let unread = store.write(&key, &exact(4, "xyz"));
+    seen.push(("unread base", format!("{unread:?}"), heard()));
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
     drop(SLOT_STEPS.take());
 
     let text = |outcome: &str| outcome.to_owned();
@@ -375,11 +382,22 @@ fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_th
             ),
             ("read", text("Ok(Some(3))"), vec![sync, wrote(0), sync]),
             ("read", text("Ok(Some(3))"), vec![sync]),
+            (
+                "failed sync",
+                text("Unknown"),
+                vec![sync, wrote(SECOND), sync]
+            ),
+            (
+                "unread base",
+                text("Committed(Version(5))"),
+                vec![sync, wrote(SECOND), sync, wrote(0), sync]
+            ),
+            ("read", text("Ok(Some(5))"), vec![sync]),
         ]
     );
     assert_eq!(
         (rewritten, before, behind, model.borrow().failed.clone()),
-        (true, 2, 3, vec![3, 3]),
+        (true, 2, 3, vec![3, 3, 4]),
         "(the first read's write-back keeps the file's bytes, the device image's version before and behind the \
          read that follows the failed sync, the syncs the model failed)"
     );
