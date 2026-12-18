@@ -1506,6 +1506,7 @@ fn a_record_whose_seen_agrees_with_its_own_members_reads_its_figures() {
     assert_eq!(rows, reads(Value::Null, Value::Null), "the five rows alone");
 }
 
+/// `restarted` sets the record's `spans` to the five phases' entries, with `hits` as the hits of the `restart` entry.
 fn restarted(record: &mut Value, hits: u64) {
     let span = |phase: &str, hits: u64| {
         json!({
@@ -1709,6 +1710,7 @@ fn an_arm_withheld_with_lines_beside_an_empty_owed_reads_judged_lines() {
     assert_eq!(read(empty(), capture(), 3), lines, "the arm none");
 }
 
+/// A `targets_sha256` that is a number, a boolean, a list or an object is refused at exit 0 and at exit 1, beside the class of a run with no targets file and beside the class `candidate`. The same records with a `targets_sha256` of null, or of a digest's text, are read.
 #[test]
 fn a_targets_sha256_that_is_neither_null_nor_a_text_is_refused_beside_either_class() {
     let dir = holding();
