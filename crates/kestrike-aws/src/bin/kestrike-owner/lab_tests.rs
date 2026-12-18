@@ -312,12 +312,55 @@ fn read_own(path: &Path) -> Option<Vec<u8>> {
     (read as u64 <= OWN_BYTES).then_some(bytes)
 }
 
+/// What the lab client's case reads and does behind an open of the store ([`behind_an_open`]): the store's
+/// names with the watermark's bytes, a second open, both reads again, the open over a damaged watermark, and
+/// the watermark's bytes behind it.
+type Behind = (
+    (Result<Vec<String>, ErrorKind>, Option<Vec<u8>>),
+    Result<(), String>,
+    (Result<Vec<String>, ErrorKind>, Option<Vec<u8>>),
+    Result<(), String>,
+    Option<Vec<u8>>,
+);
+
+/// The answer of [`behind_an_open`] for a watermark it did not damage.
+const UNDAMAGED: &str = "the watermark is not damaged behind this second open";
+
+/// The steps of the lab client's case behind an open of the store, with `open` as a further open of it. They
+/// run only where `admitted` holds, which the case sets where its row expects an admission, its open
+/// returned a client and the store is a directory: beside any other open nothing is read, opened or
+/// written, and the answer is `None`. Each read of the watermark by its name stands behind a look, taken
+/// anew, that finds the fixture's own file there ([`read_own`]), and the write that damages it behind such a
+/// look ([`own_file`]) and behind a second open that returned a client: an open that left another entry
+/// there is not read or truncated through. [`fixture_rules`] holds each of the three gates.
+fn behind_an_open(
+    admitted: bool,
+    store: &Path,
+    watermark: &Path,
+    mut open: impl FnMut() -> Result<(), String>,
+) -> Option<Behind> {
+    admitted.then(|| {
+        let seeded = (stored(store), read_own(watermark));
+        let second = open();
+        let kept = (stored(store), read_own(watermark));
+        let damaged = match (&second, own_file(watermark)) {
+            (Ok(()), true) => std::fs::write(watermark, DAMAGED)
+                .map_err(|error| error.to_string())
+                .and_then(|()| open()),
+            _ => Err(UNDAMAGED.to_owned()),
+        };
+        (seeded, second, kept, damaged, read_own(watermark))
+    })
+}
+
 /// The fixture's own rules, which the cases rest on. The scratch base is the home where it is absolute and
 /// the package's directory otherwise. Two calls of [`state_dir`] for one row give two directories, and the
 /// second call and its directory's removal leave a file of the first as it was. [`own_file`] takes a regular
 /// file with one link and refuses a link to it, the file once it has a second name, a directory and an
 /// absent name, and [`read_own`] reads the file's bytes and opens neither a link to it nor the file once it
-/// has a second name, nor a FIFO, which an open would wait on, and reads no file past its bound.
+/// has a second name, nor a FIFO, which an open would wait on, and reads no file past its bound. The steps
+/// behind an open ([`behind_an_open`]) run nothing beside an open that is not the admitted one, and write
+/// nothing behind a refused second open or over a link or a FIFO in the watermark's place.
 fn fixture_rules() {
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for home in [None, Some(""), Some("relative/home")] {
@@ -351,12 +394,55 @@ fn fixture_rules() {
         read_own(&fifo),
         read_own(&long).map(|bytes| bytes.len()),
     );
+    // The steps behind an open, over a link to the sentinel, the FIFO and a file of the fixture's own in the
+    // watermark's place, with a counted stand-in for the further open.
+    let plain = first.join("plain");
+    std::fs::write(&plain, b"kept").expect("a file of the fixture's own");
+    let opens = std::cell::Cell::new(0);
+    let open = |answer: Result<(), String>| {
+        let opens = &opens;
+        move || {
+            opens.set(opens.get() + 1);
+            answer.clone()
+        }
+    };
+    let standing = || [&sentinel, &plain].map(|path| std::fs::read(path).ok());
+    let kept = Some(b"kept".to_vec());
+    let undamaged = || Err::<(), _>(UNDAMAGED.to_owned());
+    // Beside an open that is not the admitted one: nothing is read, opened or written.
+    let idle =
+        [&link, &fifo, &plain].map(|at| behind_an_open(false, &first, at, open(Ok(()))).is_none());
+    assert_eq!(
+        (idle, opens.get(), standing()),
+        ([true; 3], 0, [kept.clone(), kept.clone()]),
+        "beside an open that is not the admitted one"
+    );
+    // Behind an admitted open whose second open is refused: the fixture's own file is not written.
+    let closed = behind_an_open(true, &first, &plain, open(Err("refused".to_owned())));
+    assert_eq!(
+        (closed.map(|steps| steps.3), standing()),
+        (Some(undamaged()), [kept.clone(), kept.clone()]),
+        "behind a refused second open"
+    );
+    // Behind an admitted open that left a link in the watermark's place: the link's target is as it stood.
+    let linked = behind_an_open(true, &first, &link, open(Ok(())));
+    assert_eq!(
+        (linked.map(|steps| (steps.3, steps.4)), standing()),
+        (Some((undamaged(), None)), [kept.clone(), kept.clone()]),
+        "over a link in the watermark's place"
+    );
+    // And one that left a FIFO there: no step opens it, so none waits on it.
+    let piped = behind_an_open(true, &first, &fifo, open(Ok(())));
+    assert_eq!(
+        piped.map(|steps| (steps.3, steps.4)),
+        Some((undamaged(), None)),
+        "over a FIFO in the watermark's place"
+    );
     std::fs::hard_link(&sentinel, &twin).expect("a second name");
     let shared = [&sentinel, &twin].map(|path| own_file(path));
     let unread = [&sentinel, &twin].map(|path| read_own(path));
     std::fs::remove_dir_all(&first).expect("the first directory's removal");
     assert_ne!(first, second, "two calls for one row");
-    let kept = Some(b"kept".to_vec());
     assert_eq!((beside, behind), (kept.clone(), kept.clone()));
     assert_eq!(
         own,
@@ -523,17 +609,9 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         // its name stands behind a look, taken anew, that finds the fixture's own file there ([`read_own`]),
         // and the write that damages it behind such a look and behind a second open that returned a client:
         // an open that left another entry there is not read or truncated through, and the row fails below.
-        let reopened = (refusal.is_none() && first.is_ok() && made == Ok(true)).then(|| {
-            let seeded = (stored(&store), read_own(&watermark));
-            let second = lab_client(&mut lock, &nvme).map(drop);
-            let kept = (stored(&store), read_own(&watermark));
-            let damaged = match (&second, own_file(&watermark)) {
-                (Ok(()), true) => std::fs::write(&watermark, DAMAGED)
-                    .map_err(|error| error.to_string())
-                    .and_then(|()| lab_client(&mut lock, &nvme).map(drop)),
-                _ => Err("the watermark is not damaged behind this second open".to_owned()),
-            };
-            (seeded, second, kept, damaged, read_own(&watermark))
+        let admitted = refusal.is_none() && first.is_ok() && made == Ok(true);
+        let reopened = behind_an_open(admitted, &store, &watermark, || {
+            lab_client(&mut lock, &nvme).map(drop)
         });
         drop(lock);
         std::fs::remove_dir_all(&state).expect("the state directory's removal");
