@@ -3525,9 +3525,13 @@ fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind
 /// delivers two terminals where one is owed beside a write still held. The
 /// helper fails by its text: a terminal of a sibling released ahead of the
 /// round does not pass for the terminal the next custody reading stands
-/// behind. The fixture ends a write through the same helper, so a panic
-/// of the fixture would carry the plant's text: the control holds the
-/// fixture to pass under a text of its own.
+/// behind. The helper fails by that text for every rise of the volume's
+/// write-end count other than one, so the control reads the count ahead of
+/// the planted call and behind it and asserts, under a text of its own,
+/// that it rose by two: a round that ended no write fails the control and
+/// does not stand for the plant. The fixture ends a write through the same
+/// helper, so a panic of the fixture would carry the plant's text: the
+/// control holds the fixture to pass under a text of its own.
 #[test]
 #[should_panic(expected = "one write terminal arrives beside the held writes")]
 fn a_second_terminal_in_its_round_fails_the_end_of_one_held_write() {
@@ -3536,7 +3540,16 @@ fn a_second_terminal_in_its_round_fails_the_end_of_one_held_write() {
     };
     let token = held.pop().unwrap();
     churn.dev.control.release(held[0]);
-    churn.end_held_write(token, held.len());
+    let before = churn.dev.volume.write_ends();
+    let ended = catch_unwind(AssertUnwindSafe(|| churn.end_held_write(token, held.len())));
+    assert_eq!(
+        churn.dev.volume.write_ends() - before,
+        2,
+        "the planted round ended two writes"
+    );
+    if let Err(refusal) = ended {
+        std::panic::resume_unwind(refusal);
+    }
 }
 
 /// A fresh churn and a fill on it that was offered one small body in one
