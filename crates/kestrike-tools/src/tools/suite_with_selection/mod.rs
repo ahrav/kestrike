@@ -123,7 +123,11 @@
 //! ahead of the parser. Other terminal formatting stays in the line, for the tool and for the judge
 //! alike: it hides a marker that has to start its line or to be the whole line, as `##[error]`,
 //! `Killed` and `Terminated` have to, and a line that holds `(signal: N, SIGKILL` or
-//! `(signal: N, SIGTERM` behind it is still found. Ahead of that reader the tool does one thing that
+//! `(signal: N, SIGTERM` behind it is still found, with one exception. A line that has the form of
+//! Cargo's `Running` header of a target, once the control sequences are out of it and the space
+//! around it is off, is a header to the selector's parser, which reads a line as a header ahead of
+//! its look for a marker: such a line is no marker, whatever signal text its path holds, and the
+//! tool does not carry it. Ahead of that reader the tool does one thing that
 //! the judge does not do for a run's text: it reads each byte sequence of a standard-error line
 //! that is no UTF-8 text as the replacement character, where the judge refuses a text that holds
 //! such bytes. A line is
