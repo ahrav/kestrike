@@ -22,8 +22,10 @@
 //! wait whose view period ended with another exit than `Stopped` is a process that ended: the next period of
 //! the wait is its next incarnation, and the supervisor reads the end there and starts a child for it
 //! ([`Fleet::note_waited`], [`Fleet::run_or_start`]). A process that ended at a rerun exit whose next
-//! incarnation the fleet queued is marked the same way, and its wait runs no period ahead of that incarnation
-//! ([`Fleet::awaits_rerun`]): one start follows the exit. A
+//! incarnation the fleet queued is marked the same way. Where that incarnation is queued as the process's next
+//! role read ([`Fleet::queue_rerun`]), its wait runs no period ahead of it ([`Fleet::awaits_rerun`]): one start
+//! follows the exit. Where it is the rerun of a tenure the fleet tore down, which runs as the owner's restart
+//! alone, a wait the host runs ahead of its turn is the process's next incarnation and takes that start. A
 //! host's stop ends its supervisors with its processes: its boot builds idle cores that assigned no incarnation
 //! ([`Fleet::reset_supervisors`]), and gives no end. The fleet gives a core its ticks, its ends and the answers
 //! to its publish tries, and no status event of a child: the core therefore reads no incarnation as having

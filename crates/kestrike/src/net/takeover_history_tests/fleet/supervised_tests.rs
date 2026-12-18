@@ -1080,11 +1080,8 @@ fn the_restart_witness_needs_the_killed_run_s_successor_to_serve_on_its_own_host
     }));
     // The shard's last recovery ran no sweep.
     assert!(missing(&|shard| {
-        let mut unswept = shard
-            .recoveries
-            .last()
-            .expect("the restart's recovery")
-            .clone();
+        let last = shard.recoveries.last();
+        let mut unswept = *last.expect("the restart's recovery");
         unswept.sweep = None;
         shard.recoveries.push(unswept);
     }));
