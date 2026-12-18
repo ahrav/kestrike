@@ -3795,16 +3795,47 @@ const BARRIERS: &str = "verification/barriers/expected.json";
 
 const ORDERINGS: &str = "verification/orderings/expected.json";
 
+/// `continuing` returns the ranges of a bracketed class of the characters that continue a Rust
+/// identifier: `XID_Continue` by `unicode_ident`, the table the crate's Rust token reader takes an
+/// identifier's characters from, with `_` and each character that starts an identifier among
+/// them. The `regex` crate as this crate builds it holds no class of that property.
+fn continuing() -> String {
+    let mut ranges: Vec<(char, char)> = Vec::new();
+    for character in
+        ('\0'..=char::MAX).filter(|character| unicode_ident::is_xid_continue(*character))
+    {
+        match ranges.last_mut() {
+            Some((_, last)) if u32::from(*last) + 1 == u32::from(character) => *last = character,
+            _ => ranges.push((character, character)),
+        }
+    }
+    ranges
+        .iter()
+        .map(|(first, last)| {
+            format!(
+                r"\x{{{:x}}}-\x{{{:x}}}",
+                u32::from(*first),
+                u32::from(*last)
+            )
+        })
+        .collect()
+}
+
 /// Group 1 of `PLACED_TEST` captures a path whose first segment is `storage` or `host`, the trees
-/// whose rules read the names of [`script_names`]. A path of `storage` holds two segments or more
-/// behind that one: a broader filter of `storage` selects tests that the library's target builds.
+/// whose rules read the names of [`script_names`]. Its left edge and its segments follow Rust's
+/// identifier rule by [`continuing`]: a path starts at the text's start or behind a character that
+/// is no `:` and continues no identifier, and a segment is one or more characters that continue
+/// one, behind an optional `r#`. A path of `storage` holds two segments or more behind that one.
+/// That depth is a limit of the scan: a shorter path of `storage`, a module filter or a test
+/// directly under `storage`, is captured by neither alternative and reaches no rule.
 /// The library's target builds no test of `host`, so a path of `host` is captured at every depth:
 /// the root filter `host::`, a module, a module filter that ends in `::`, a test directly under
 /// `host` and every longer name.
 static PLACED_TEST: LazyLock<Regex> = LazyLock::new(|| {
-    let segment = format!("(?:r#)?{WORD}+");
+    let word = continuing();
+    let segment = format!("(?:r#)?[{word}]+");
     compiled(&format!(
-        r"(?:^|[^:\p{{L}}\p{{N}}_])(storage::{segment}(?:::{segment})+|host::(?:{segment}(?:::{segment})*(?:::)?)?)"
+        r"(?:^|[^:{word}])(storage::{segment}(?:::{segment})+|host::(?:{segment}(?:::{segment})*(?:::)?)?)"
     ))
 });
 
@@ -3972,7 +4003,10 @@ fn shell_code(line: &str) -> &str {
 }
 
 /// `script_names` returns each path that [`PLACED_TEST`] captures in the lane script, outside the
-/// comment of each line by [`shell_code`], and in the string literals of the keyops driver.
+/// comment of each line by [`shell_code`], and in the string literals of the keyops driver. It
+/// reads the lane script through [`read`] and ends a line at a line feed alone, as Bash does: a
+/// carriage return is a character of its line, so it closes no quote and a `#` behind it starts
+/// no comment.
 fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
     let found = |text: &str| -> Vec<Text> {
         PLACED_TEST
@@ -3981,7 +4015,7 @@ fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
             .collect()
     };
     let mut names = Vec::new();
-    for line in source(&top.join(LANE_SCRIPT))?.lines() {
+    for line in read(&top.join(LANE_SCRIPT))?.split('\n') {
         names.extend(found(shell_code(line)));
     }
     let path = top.join(KEYOPS_DRIVER);

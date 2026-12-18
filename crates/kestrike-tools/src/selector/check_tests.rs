@@ -4227,6 +4227,44 @@ fn a_script_name_with_a_reserved_module_segment_is_read_whole() {
     assert_eq!(found, expected);
 }
 
+/// The script readers capture a path of `storage` at two segments or more behind `storage`, a
+/// limit of their scan. A shorter path reaches no rule in the lane script or in a string of the
+/// keyops driver: a module, a module filter that ends in `::` and a test directly under
+/// `storage` pass, though `storage_unit` alone builds the tests of `storage::hit_tests`. The
+/// longer name under that module is refused.
+#[test]
+fn a_path_of_storage_one_segment_deep_reaches_no_rule_of_the_script_readers() {
+    const SCRIPT: &str = "scripts/rust-lane.sh";
+    const DRIVER: &str = "crates/kestrike-tools/src/quint_check/keyops.rs";
+    let deep = "storage::hit_tests::a_case_no_source_defines";
+    let rows = [
+        (SCRIPT, "storage::hit_tests::", None),
+        (SCRIPT, "storage::hit_tests", None),
+        (SCRIPT, "storage::a_case_no_source_defines", None),
+        (DRIVER, "storage::hit_tests::", None),
+        (SCRIPT, deep, Some(deep)),
+        (DRIVER, deep, Some(deep)),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, path, captured) in rows {
+        let scratch = Top::new();
+        with_storage(&scratch);
+        let named = match file {
+            SCRIPT => format!("TSAN_EXTRA={path}\n"),
+            _ => format!("const EXTRA: &str = \"{path}\";\n"),
+        };
+        append_to(&scratch.scratch.0.join(file), &named);
+        found.push((file, path, rule(&scratch, super::storage_unit_cited)));
+        let moved = captured.map(|name| {
+            format!(
+                "the test {name} of storage that a lane runs in the library's target by name builds in storage_unit"
+            )
+        });
+        expected.push((file, path, Vec::from_iter(moved)));
+    }
+    assert_eq!(found, expected);
+}
+
 #[test]
 fn a_moved_test_the_catalog_adds_to_the_asan_entry_s_library_tests_is_a_problem() {
     let scratch = Top::new();
@@ -6462,73 +6500,56 @@ fn a_test_of_host_named_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
 
 /// The library's target builds no test of `host`, so the readers of the lane script and of the
 /// keyops driver take a path of `host` at every depth: the root filter, a module, a module filter
-/// that ends in `::` and a test directly under `host`, in an operand the lane consumes as in any
-/// other word. The readers' left boundary stands: `host` behind another segment or inside a
+/// that ends in `::` and a test directly under `host`, in an append to the lane's list of filters
+/// as in any other word. Each row holds its selector on a line of its own, behind the script's
+/// last line. The readers' left boundary stands: `host` behind another segment or inside a
 /// longer word starts no path of the tree.
 #[test]
 fn a_short_selector_of_host_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
     const SCRIPT: &str = "scripts/rust-lane.sh";
     const DRIVER: &str = "crates/kestrike-tools/src/quint_check/keyops.rs";
-    const FILTERS: &str = "\nTSAN_FILTERS=(storage:: index:: net::client::route)\n";
-    let consumed =
-        |filter: &str| format!("\nTSAN_FILTERS=(storage:: index:: {filter} net::client::route)\n");
     let direct = "host::a_case_no_source_defines";
     let rows = [
         (
             SCRIPT,
-            Some(FILTERS),
-            consumed("host::exit_tests::"),
+            "TSAN_FILTERS+=(host::exit_tests::)\n".to_owned(),
             Some("host::exit_tests::"),
         ),
-        (SCRIPT, Some(FILTERS), consumed("host::"), Some("host::")),
         (
             SCRIPT,
-            None,
-            format!("MOUNT_EXTRA={direct}\n"),
-            Some(direct),
+            "TSAN_FILTERS+=(host::)\n".to_owned(),
+            Some("host::"),
         ),
+        (SCRIPT, format!("MOUNT_EXTRA={direct}\n"), Some(direct)),
         (
             DRIVER,
-            None,
             format!("const EXTRA: &str = \"{direct}\";\n"),
             Some(direct),
         ),
         (
             SCRIPT,
-            None,
             "MOUNT_EXTRA=host::exit_tests\n".to_owned(),
             Some("host::exit_tests"),
         ),
         (
             SCRIPT,
-            None,
             "MOUNT_EXTRA=host::r#type\n".to_owned(),
             Some("host::r#type"),
         ),
         (
             SCRIPT,
-            None,
             "MOUNT_EXTRA=bind::host::batch_tests::a_case\n".to_owned(),
             None,
         ),
-        (
-            SCRIPT,
-            None,
-            "MOUNT_EXTRA=localhost::a_case\n".to_owned(),
-            None,
-        ),
+        (SCRIPT, "MOUNT_EXTRA=localhost::a_case\n".to_owned(), None),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (file, replaced, text, captured) in rows {
+    for (file, text, captured) in rows {
         let scratch = Top::new();
         if file == DRIVER {
             with_module(&scratch, "host");
         }
-        let path = scratch.scratch.0.join(file);
-        match replaced {
-            Some(operand) => replace_in(&path, operand, &text),
-            None => append_to(&path, &text),
-        }
+        append_to(&scratch.scratch.0.join(file), &text);
         found.push((text.clone(), rule(&scratch, super::host_cited)));
         let placed = captured.map(|name| {
             format!(
@@ -6565,15 +6586,112 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
         ),
         (format!("x=$(true)#{HOSTED}\n"), true),
     ];
+    let (found, expected) = lane_lines(rows);
+    assert_eq!(found, expected);
+}
+
+/// `lane_lines` appends each row's line to the lane script of a scratch top of its own and
+/// returns what [`super::host_cited`] gives there beside what the row expects: the placement of
+/// `HOSTED` where the row says the line's name is read, and no problem where it says the name is
+/// unread.
+fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
     let placed = format!(
         "the test {HOSTED} of host that a lane runs in the library's target by name builds in failover_unit"
     );
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (line, read) in rows {
+    for (at, (line, read)) in rows.into_iter().enumerate() {
         let scratch = Top::new();
         append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
-        found.push((line.clone(), rule(&scratch, super::host_cited)));
-        expected.push((line, Vec::from_iter(read.then(|| placed.clone()))));
+        found.push((at, rule(&scratch, super::host_cited)));
+        expected.push((at, Vec::from_iter(read.then(|| placed.clone()))));
+    }
+    (found, expected)
+}
+
+/// The lane script's reader ends a line at a line feed alone, as Bash does, so a carriage return
+/// is a character of its line. One inside a quoted word closes no quote: the `#` behind it in that
+/// word starts no comment, and the selector behind the word is read. A comment behind the closed
+/// word still ends the line, and a carriage return ahead of the line feed changes no name.
+#[test]
+fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
+    let rows = [
+        (
+            format!("label='build\rphase # a'; TSAN_FILTERS+=({HOSTED})\n"),
+            true,
+        ),
+        (format!("label='build\rphase' # {HOSTED}\n"), false),
+        (format!("MOUNT_EXTRA={HOSTED}\r\n"), true),
+    ];
+    let (found, expected) = lane_lines(rows);
+    assert_eq!(found, expected);
+}
+
+/// Two ends of a segment whose last character continues a Rust identifier and is no letter, no
+/// number and no `_`: the middle dot U+00B7 and the Devanagari vowel sign U+093E.
+const CONTINUED: [&str; 2] = ["a\u{b7}", "\u{915}\u{93e}"];
+
+/// The script readers' left boundary follows Rust's identifier rule: `host` or `storage` behind a
+/// character that continues an identifier is the end of a longer segment and starts no path of
+/// its tree. The name of `storage` so stays unread, and its module keeps the problem of a module
+/// that no lane names.
+#[test]
+fn a_tree_s_name_behind_a_character_that_continues_an_identifier_starts_no_path_of_the_tree() {
+    for before in CONTINUED {
+        let scratch = Top::new();
+        let line = format!("MOUNT_EXTRA=index::{before}host::checks::sample\n");
+        append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+        assert_eq!(rule(&scratch, super::host_cited), [""; 0], "{line}");
+        let scratch = Top::new();
+        with_storage(&scratch);
+        scratch.edit("scripts/test-registry.json", |registry| {
+            rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
+        });
+        let line = format!("TSAN_EXTRA=index::{before}storage::churn_tests::a_name\n");
+        append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+        assert_eq!(
+            rule(&scratch, super::storage_unit_cited),
+            [format!(
+                "the module storage::churn_tests:: of storage{NO_LANE}"
+            )],
+            "{line}"
+        );
+    }
+}
+
+/// The script readers' segments follow Rust's identifier rule: a segment that holds a character
+/// which continues an identifier and is no letter, no number and no `_`, the middle dot or a
+/// Devanagari vowel sign, is read to its end, so the path is refused under its whole name, in
+/// the lane script and in a string of the keyops driver.
+#[test]
+fn a_segment_with_a_character_that_continues_an_identifier_is_read_whole() {
+    const SCRIPT: &str = "scripts/rust-lane.sh";
+    const DRIVER: &str = "crates/kestrike-tools/src/quint_check/keyops.rs";
+    let marked = "\u{915}\u{93f}\u{924}\u{93e}\u{92c}";
+    let rows = [
+        (SCRIPT, "host", "host::a\u{b7}b::case".to_owned()),
+        (SCRIPT, "host", format!("host::{marked}::reads")),
+        (DRIVER, "host", "host::a\u{b7}b::case".to_owned()),
+        (SCRIPT, "storage", format!("storage::{marked}::reads")),
+        (SCRIPT, "storage", "storage::a\u{b7}b::reads".to_owned()),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, tree, name) in rows {
+        let scratch = Top::new();
+        with_module(&scratch, tree);
+        let (cited, target): (super::Rule, _) = match tree {
+            "host" => (super::host_cited, "failover_unit"),
+            _ => (super::storage_unit_cited, "storage_unit"),
+        };
+        let named = match file {
+            SCRIPT => format!("MOUNT_EXTRA={name}\n"),
+            _ => format!("const EXTRA: &str = \"{name}\";\n"),
+        };
+        append_to(&scratch.scratch.0.join(file), &named);
+        found.push((file, rule(&scratch, cited)));
+        let placed = format!(
+            "the test {name} of {tree} that a lane runs in the library's target by name builds in {target}"
+        );
+        expected.push((file, vec![placed]));
     }
     assert_eq!(found, expected);
 }
@@ -6607,6 +6725,7 @@ fn the_shell_reader_ends_a_line_at_the_first_hash_that_starts_a_word_outside_quo
         ("x=$(true)#b", "x=$(true)#b"),
         ("(true)#b", "(true)#b"),
         ("x=$(true) # b", "x=$(true) "),
+        ("a\r# b", "a\r# b"),
         ("a=b", "a=b"),
     ];
     let found: Vec<&str> = rows
