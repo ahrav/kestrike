@@ -422,9 +422,17 @@ fn fixture(name: &str) -> &'static str {
         .1
 }
 
-/// Whether a trace retires a buffer, which only planted incarnations reach.
+/// Whether a state of the trace holds a buffer in the model's class `Retired`, which only planted incarnations reach.
+///
+/// # Panics
+///
+/// If the text is no ITF trace of the model: no JSON, no `states` array, or a state with no buffer rows.
 fn retires(json: &str) -> bool {
-    json.contains("Retired")
+    let trace: Value = serde_json::from_str(json).unwrap();
+    trace["states"].as_array().unwrap().iter().any(|state| {
+        let rows = state[STATE]["bufs"]["#map"].as_array().unwrap();
+        rows.iter().any(|row| row[1]["set"] == "Retired")
+    })
 }
 
 #[test]
@@ -652,6 +660,17 @@ fn edited(
     let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
     edit(&mut trace);
     replay(&trace.to_string(), base, Driver::Faithful)
+}
+
+/// Whether a trace retires a buffer is read from its states. A trace that retires none and holds the word `Retired` in its metadata alone reads as not retiring, the reading on which `committed_pool_traces_replay_and_reach_every_step_choice` replays a trace from incarnation 0 as well.
+#[test]
+fn a_trace_that_names_retired_in_its_metadata_alone_reads_as_not_retiring() {
+    let mut trace: Value = serde_json::from_str(fixture("heldThroughDrop")).unwrap();
+    trace["#meta"]["pool"]["note"] = "Retired".into();
+    let json = trace.to_string();
+    assert!(json.contains("Retired"), "premise: the text holds the word");
+    assert!(!retires(&json));
+    assert!(retires(fixture("retire")));
 }
 
 #[test]

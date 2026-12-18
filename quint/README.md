@@ -5387,6 +5387,9 @@ incarnation `i` is production incarnation `base + i`. Each trace replays at
 `base = u64::MAX - 3`, which puts the model's last incarnation on
 `u64::MAX`, and every committed trace but `retire`, the one trace that
 retires a buffer, also replays at `base = 0` with the same outcomes. The
+test reads whether a trace retires a buffer from its states, a buffer of
+the class `Retired` in one of them: a trace that retires none and holds
+the word in its metadata alone reads as not retiring. The
 model's `lent` and `raw` counts stand for the replay's own holds and raw
 references, which the device reference count shows as their sum, and its
 `issued` and `reissued` history stays inside the model. Together the traces
@@ -5595,7 +5598,16 @@ one. `bash scripts/tool.sh grace_fixtures` writes the traces
 with `quint run --mbt`: seven directed recipes and six traces of sixteen
 steps of the model's own `step` under pinned seeds, which together reach
 `init` and every choice of `step` with each outcome; the test asserts that
-set. Each trace names the model's sha256. Controls: a driver that releases
+set, and it requires the model's text to hold the `step` line that list is
+written for, through a function of that text: a text whose `step` holds
+one more choice is refused. Each trace names the model's sha256. The replay
+refuses, before any state replays, a trace that holds no state or whose
+state count differs from its recorded steps plus one; recorded steps of
+-1, of null or of no member are refused there, with or without a state. It
+fails a trace whose first state is another action than `init`, and a state
+whose pin rows name other readers than 0 and then 1: a missing row, a
+doubled row and two rows of one reader fail at their state.
+Controls: a driver that releases
 at a stamp equal to the certified era, one that skips the second visit and
 one that skips the unpin each fail at the step they change, and a trace
 with a raised certified era fails at its state. A state's label is its
@@ -5877,8 +5889,21 @@ whole calls, with the orderings inside a call left to the loom kernel
 `bash scripts/tool.sh reclaim_fixtures` writes the traces with
 `quint run --mbt`: five directed recipes and six traces of eighteen steps
 of the model's own `step` under pinned seeds, which together reach `init`
-and every choice of `step` with each outcome; the test asserts that set.
-Each trace names the model's sha256. Controls: a driver that keeps a guard
+and every choice of `step` with each outcome; the test asserts that set,
+and it requires the model's text to hold the `step` line that list is
+written for, through a function of that text: a text whose `step` holds one
+more choice is refused. Each trace names the model's sha256. The replay
+refuses, before any state replays, a trace that holds no state or whose
+state count differs from its recorded steps plus one; recorded steps of
+-1, of null or of no member are refused there, with or without a state. It
+fails a trace whose first state is another action than `init`, a state
+whose pin rows name other readers than 0 and then 1 (a missing row, a
+doubled row and two rows of one reader fail at their state), and a state
+whose recorded incarnation lies outside `u32`: neither 2^32 + 1 nor
+1 - 2^32 reads as incarnation 1. It fails as well a state whose pass
+records a negative smallest pin: -1 does not read as the `u64::MAX` that
+the cursor reports while its pass has seen no pin, for which the model
+records 1000. Controls: a driver that keeps a guard
 past its exit, one that keeps a dropped lease and one that skips the
 certification call that completes a pass each fail at the step they
 change, and a trace with a raised certified era fails at its state. A
