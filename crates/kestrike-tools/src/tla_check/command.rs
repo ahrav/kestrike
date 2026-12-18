@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::documents::emitted;
 use super::run::{
-    Java, LIMITS, Paths, at, check_interrupt, normalized, progress, read_limited, run_with, string,
-    strings, write_with_close,
+    Java, LIMITS, Paths, at, check_interrupt, normalized, progress, read_limited, run_with,
+    sole_entry, string, strings, write_with_close,
 };
 use super::{Case, PROFILES, RunFailure, cases, member};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
@@ -94,10 +94,14 @@ fn jar(values: &Values, environ: &Environ) -> Result<PathBuf, Unselected> {
         .map(pure)
         .ok_or_else(absent)?;
     match crate::ownership::is_file(&jar) {
-        Ok(true) => Ok(jar),
-        Ok(false) => Err(absent()),
-        Err(error) => Err(Unselected::Lookup(at(&jar)(error.into_error()))),
+        Ok(true) => {}
+        Ok(false) => return Err(absent()),
+        Err(error) => return Err(Unselected::Lookup(at(&jar)(error.into_error()))),
     }
+    let resolved =
+        crate::paths::resolve(&jar).map_err(|error| Unselected::Lookup(at(&jar)(error)))?;
+    sole_entry(&resolved).map_err(|refusal| Unselected::Usage(refusal.to_string()))?;
+    Ok(resolved)
 }
 
 fn pure(path: &OsStr) -> PathBuf {
@@ -395,12 +399,12 @@ fn execute(
     let evidence = output(selection.output.as_deref(), facts.environ)?;
     let source = top.join("tla");
     let source = crate::paths::resolve(&source).map_err(at(&source))?;
-    let jar = crate::paths::resolve(&selection.jar).map_err(at(&selection.jar))?;
+    let jar = &selection.jar;
     out.write_all(b"Evidence: ")
         .and_then(|()| out.write_all(evidence.as_os_str().as_encoded_bytes()))
         .map_err(RunFailure::Stream)?;
     progress(out, "")?;
-    let mut summary = record(&jar, facts)?;
+    let mut summary = record(jar, facts)?;
     let mut results = Vec::new();
     let ran = selection.selected.iter().try_for_each(|case| {
         let result = run_with(
@@ -408,7 +412,7 @@ fn execute(
             Paths {
                 source: &source,
                 output: &evidence,
-                jar: &jar,
+                jar,
             },
             &selection.workers,
             facts.environ,

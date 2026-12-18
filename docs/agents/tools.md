@@ -1308,7 +1308,11 @@ functions of `crates/kestrike-tools/src/tla_check/command.rs`. A jar whose looku
 `ENOTDIR`, `EBADF` or `ELOOP`, a jar path that holds a NUL byte, and a jar path that names no
 regular file, are a usage error; any other failed lookup of the jar, `EACCES` and `ENAMETOOLONG`
 among them, ends the command with exit 1 and the path's error ahead of the checks that `--workers`
-is positive and that each `--case` is known.
+is positive and that each `--case` is known. The runner resolves the jar's path at selection and
+gives Java the resolved path. Java on Linux splits a class path at each colon, so a resolved path
+that holds a colon is a usage error that names the path, ahead of the same two checks, the
+evidence directory, the jar's digest and every Java start. `run_case` gives Java the jar path its
+caller names and refuses one that holds a colon as `Invalid`, ahead of the case's directory.
 The runner prints the evidence directory first, retains model and configuration copies and logs,
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
 120 if a standard-stream write fails, and 129, 130 or 143 for a recorded SIGHUP,

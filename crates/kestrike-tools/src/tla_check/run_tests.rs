@@ -3260,6 +3260,62 @@ fn run_case_refuses_an_occupied_case_directory_and_a_missing_output_parent() {
 }
 
 #[test]
+fn run_case_refuses_a_jar_path_that_holds_a_colon_ahead_of_the_case_directory_and_of_java() {
+    let scratch = Scratch::new("tlc-colon-jar-case");
+    let source = scratch.0.join("source");
+    let output = scratch.0.join("output");
+    directory(&source);
+    directory(&output);
+    new_file(
+        &source.join("Small.tla"),
+        b"---- MODULE Small ----\nSpec == TRUE\nTypeOK == TRUE\n====\n",
+    )
+    .unwrap();
+    new_file(
+        &source.join("Small.cfg"),
+        b"SPECIFICATION Spec\nINVARIANT TypeOK\n",
+    )
+    .unwrap();
+    let case = Case::new("bounded", "Small.cfg", "Small", "Small.tla", &[]);
+    let mut env = java(
+        &scratch.0,
+        "#!/bin/sh\n: > \"$STARTED\"\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module Small';; tlc2.TLC) printf '%s\\n' 'Model checking completed. No error has been found.';; *) exit 98;; esac\n",
+    );
+    let started = scratch.0.join("started");
+    env.push(("STARTED".into(), started.clone().into_os_string()));
+    let run = |jar: &str, out: &mut Vec<u8>| {
+        run_case(
+            &case,
+            &source,
+            &output,
+            Path::new(jar),
+            &Integer::from(1_u64),
+            &env,
+            out,
+        )
+    };
+    let mut printed = Vec::new();
+    let error = run("held:apart/made.jar", &mut printed).unwrap_err();
+    assert_eq!(
+        (error.class(), error.to_string().as_str()),
+        (
+            "ValueError",
+            "the jar path held:apart/made.jar holds a colon, which splits a Java class path"
+        )
+    );
+    assert!(printed.is_empty(), "no progress line");
+    assert!(names_in(&output).is_empty(), "no case directory");
+    assert!(!started.exists(), "no Java start");
+
+    let result = run("made.jar", &mut printed).unwrap();
+    assert!(started.is_file(), "the stand-in marks a Java start");
+    let Value::Array(command) = result.get("command").unwrap() else {
+        panic!("command is no array");
+    };
+    assert_eq!(command[3..5], [string("-cp"), string("made.jar")]);
+}
+
+#[test]
 fn an_anchor_that_stands_twice_stops_a_non_killing_mutation_before_java() {
     let scratch = Scratch::new("tlc-twice-anchor");
     let (source, output) = made_source(&scratch.0);

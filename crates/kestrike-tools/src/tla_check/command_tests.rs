@@ -1306,6 +1306,125 @@ fn composed_refusals_name_the_first_fault_ahead_of_the_run() {
 }
 
 #[test]
+fn a_jar_whose_resolved_path_holds_a_colon_is_refused_ahead_of_its_digest_and_of_each_java_start() {
+    use std::os::unix::fs::symlink;
+
+    let records = rows("command_recorded.json", DOCUMENT);
+    let mut arguments = records[0].arguments.clone();
+    arguments[1] = string(
+        "#!/bin/sh\n: > \"$STARTED\"\ncase $1 in -version) printf '%s\\n' 'Java'; exit 0;; esac\ncase $5 in tla2sany.SANY) printf '%s\\n' 'Semantic processing of module Small';; tlc2.TLC) printf '%s\\n' 'Model checking completed. No error has been found.';; *) exit 98;; esac\n",
+    );
+    let scratch = Scratch::new("tlc-colon-jar");
+    let top = &scratch.0;
+    let Invocation {
+        mut env, output, ..
+    } = placed(top, &arguments);
+    let fallback = Scratch::new("tlc-colon-jar-temporary");
+    let started = top.join("started");
+    env.push(("STARTED".into(), started.clone().into_os_string()));
+    env.push(("TMPDIR".into(), fallback.0.clone().into_os_string()));
+    let plain = top.join("tlc.jar");
+    let bytes = fs::read(&plain).unwrap();
+    let parted = top.join("held:apart");
+    directory(&parted);
+    let colon = parted.join("tlc.jar");
+    new_file(&colon, &bytes).unwrap();
+    let inward = top.join("inward.jar");
+    symlink(&colon, &inward).unwrap();
+    let outward = top.join("out:ward.jar");
+    symlink(&plain, &outward).unwrap();
+    let mut named = env.clone();
+    named.push(("TLA_TOOLS_JAR".into(), colon.clone().into_os_string()));
+    let refusal = format!(
+        "{USAGE}\ntla-check: error: the jar path {} holds a colon, which splits a Java class path\n",
+        colon.display()
+    );
+    let available = available();
+    let names = names_in(top);
+    for (label, jar, environ, workers) in [
+        (
+            "a jar under a directory whose name holds a colon",
+            Some(&colon),
+            &env,
+            "8",
+        ),
+        ("such a jar ahead of the workers", Some(&colon), &env, "0"),
+        (
+            "a link whose target stands under such a directory",
+            Some(&inward),
+            &env,
+            "8",
+        ),
+        (
+            "a jar that TLA_TOOLS_JAR names under such a directory",
+            None,
+            &named,
+            "8",
+        ),
+    ] {
+        let mut args: Vec<OsString> = vec![
+            "--output".into(),
+            output.clone().into_os_string(),
+            "--workers".into(),
+            workers.into(),
+        ];
+        if let Some(jar) = jar {
+            args.extend(["--jar".into(), jar.clone().into_os_string()]);
+        }
+        let facts = made_facts(&available, environ);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = command(top, &args, &facts, &mut out, &mut err);
+        assert_eq!(
+            (code, String::from_utf8(err).unwrap()),
+            (2, refusal.clone()),
+            "{label}"
+        );
+        assert!(out.is_empty(), "{label}: no evidence line");
+        assert_eq!(
+            names_in(top),
+            names,
+            "{label}: no evidence directory, no result file and no Java start"
+        );
+        assert!(
+            names_in(&fallback.0).is_empty(),
+            "{label}: no evidence under TMPDIR"
+        );
+    }
+    let args = [
+        "--jar".into(),
+        outward.into_os_string(),
+        "--output".into(),
+        output.clone().into_os_string(),
+    ];
+    let facts = made_facts(&available, &env);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = command(top, &args, &facts, &mut out, &mut err);
+    assert_eq!((code, String::from_utf8(err).unwrap()), (0, String::new()));
+    assert!(started.is_file(), "the stand-in marks a Java start");
+    let kept =
+        json::parse_unique(&fs::read_to_string(output.join("results.json")).unwrap()).unwrap();
+    let kept = object_of(&kept);
+    assert_eq!(
+        member(kept, "jar_sha256"),
+        &string(python::hexdigest(&bytes))
+    );
+    let Value::Array(results) = member(kept, "results") else {
+        panic!("results is no array");
+    };
+    assert_eq!(results.len(), 3);
+    for result in results {
+        let Value::Array(command) = member(object_of(result), "command") else {
+            panic!("command is no array");
+        };
+        assert_eq!(
+            command[3..5],
+            [string("-cp"), string(plain.to_str().unwrap())],
+            "a link whose name holds a colon reaches Java by its resolved path"
+        );
+    }
+}
+
+#[test]
 fn output_and_temporary_paths_read_in_their_lexical_form() {
     use std::os::unix::fs::symlink;
 

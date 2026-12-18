@@ -149,6 +149,18 @@ fn component(name: &str) -> Result<&Path, RunFailure> {
     }
 }
 
+/// Java on Linux splits the `-cp` operand at each colon, so a jar path that holds a colon names
+/// other entries than the one file whose digest the run records.
+pub(super) fn sole_entry(jar: &Path) -> Result<(), RunFailure> {
+    if jar.as_os_str().as_encoded_bytes().contains(&b':') {
+        return Err(RunFailure::Invalid(format!(
+            "the jar path {} holds a colon, which splits a Java class path",
+            shown(jar)
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn read_limited(
     reader: impl Read,
     limit: u64,
@@ -938,6 +950,7 @@ pub(super) fn run_with(
     interrupt: Option<&process::Interrupt>,
 ) -> Result<Object, RunFailure> {
     check_interrupt(interrupt)?;
+    sole_entry(paths.jar)?;
     case.clone().checked()?;
     let directory = paths.output.join(component(&case.name)?);
     component(&case.module)?;
