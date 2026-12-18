@@ -6,23 +6,6 @@
 //! - STATE-PATH-AT-THE-OPEN: the soak refuses a receipt, ahead of its create or truncation, where the state
 //!   directory's path names another directory than the one the owner lock holds, so a receipt addressed through
 //!   the path is compared with the records it can reach.
-//! - CREATED-ONLY-REMOVAL: if validation fails for a receipt created by this open, cleanup uses the receipt's
-//!   name in the directory [`Entry`] holds and the created file's device and inode, read by `fstat` of the
-//!   created descriptor. Cleanup stays bound to that directory even if a link in the receipt path changes.
-//!   Cleanup renames the entry at the name to `<name>.<pid>.aside` with `RENAME_NOREPLACE` and unlinks the aside
-//!   entry only if its device and inode both match. If either differs or the metadata lookup fails, cleanup
-//!   attempts to restore the receipt name with `RENAME_NOREPLACE`. The first rename frees the receipt name before
-//!   the metadata lookup, and another entry can claim it then. That entry keeps the name, and the entry set aside
-//!   stays at the aside name if the restore encounters that entry. The aside name carries this process's ID. The
-//!   lookup compares the entry it observes, and a successful unlink removes whichever entry occupies the aside
-//!   name at unlink time; the restore likewise moves whichever entry occupies the aside name at restore time. A
-//!   receipt name that leaves no room for the suffix under the file system's name limit fails the first rename
-//!   with `ENAMETOOLONG`, which leaves the entry at the receipt name unchanged. If the process exits after the
-//!   first rename and before the unlink or the restore, the entry set aside can remain at the aside name. The
-//!   refusal diagnostic identifies the receipt by `Entry`'s path and the aside entry by that path with the aside
-//!   name. Both names stand in the directory `Entry` holds, so after a link in the receipt path changes, the
-//!   printed paths can resolve in another directory. The directory sync follows a completed unlink or restore, so
-//!   a host crash before that sync can leave the entry set aside at either name.
 //! - FIRST-OPEN-NONBLOCKING: the soak holds the owner lock across `open_receipt`, so the first open of an existing
 //!   receipt takes `O_NONBLOCK` and returns without waiting for a FIFO's reader or for a lease break. A FIFO with
 //!   no reader and a socket fail that open with `ENXIO`. A file under a conflicting lease fails it with
@@ -83,22 +66,20 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
     if let Some(pause) = BEHIND_PARENT.take() {
         pause();
     }
-    let (file, created) = match entry.open(libc::O_WRONLY | libc::O_NONBLOCK) {
-        Ok(file) => (blocking(file)?, false),
+    let (file, staged) = match entry.open(libc::O_WRONLY | libc::O_NONBLOCK) {
+        Ok(file) => (blocking(file)?, None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Some(record) = entry.record(state, store, None)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
             still_named(state)?;
             entry.still_parent()?;
-            let file = entry
-                .open(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
-                .map_err(|_| cannot())?;
+            let (file, staging) = entry.stage().map_err(|_| cannot())?;
             #[cfg(test)]
             if let Some(pause) = BEHIND_CREATE.take() {
                 pause();
             }
-            (file, true)
+            (file, Some(staging))
         }
         Err(error) if error.raw_os_error() == Some(libc::ENXIO) && entry.fifo_or_socket() => {
             return Err(NO_READER.to_owned());
@@ -125,7 +106,9 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
                 pause();
             }
             still_named(state)?;
-            still_target(path, &own)?;
+            if staged.is_none() {
+                still_target(path, &own)?;
+            }
             still_store(state, scanned.as_ref())?;
             #[cfg(test)]
             if let Some(pause) = BEHIND_STILL_STORE.take() {
@@ -135,31 +118,31 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             if let Some(record) = entry.record(state, store, scanned.as_ref())? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
-            if own.is_file()
+            if let Some(staging) = &staged {
+                entry.still_parent()?;
+                entry.publish(staging, &file)?;
+            } else if own.is_file()
                 && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
             {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
             Ok(own)
         });
-    let own = match checked {
-        Ok(own) => own,
-        Err(error) if created => {
+    let own = match (checked, &staged) {
+        (Ok(own), _) => own,
+        (Err(error), Some(staging)) => {
             #[cfg(test)]
             if let Some(pause) = BEFORE_REMOVAL.take() {
                 pause();
             }
-            let own = file
-                .metadata()
-                .map_err(|failed| format!("{error}; receipt: {failed}"))?;
-            return Err(match entry.remove(&own) {
+            return Err(match entry.unstage(staging, &file) {
                 Ok(()) => error,
-                Err(failed) => format!("{error}; removing the receipt: {failed}"),
+                Err(failed) => format!("{error}; removing the receipt's staged file: {failed}"),
             });
         }
-        Err(error) => return Err(error),
+        (Err(error), None) => return Err(error),
     };
-    if own.is_file() {
+    if staged.is_none() && own.is_file() {
         file.set_len(0)
             .map_err(|error| format!("receipt: {error}"))?;
     }
@@ -224,106 +207,77 @@ impl<'p> Entry<'p> {
         Ok(())
     }
 
-    /// `remove` renames the receipt entry aside. If lookup at the aside name finds `own`'s device and inode,
-    /// `remove` unlinks whichever entry then occupies that name.
-    ///
-    /// # Errors
-    ///
-    /// `remove` returns the cleanup's diagnostic, which [`open_receipt`] joins to the check's refusal. If the receipt
-    /// name is absent, the aside name is occupied, or the aside name passes the file system's name limit, the
-    /// initial rename leaves all entries unchanged. If the no-replace rename is refused with `EINVAL`, the receipt
-    /// name retains the created receipt or its replacement. If the aside entry disappears after the metadata check,
-    /// the unlink returns `NotFound`. If the device or inode differs from `own`, or the metadata lookup fails,
-    /// `remove` renames the entry at the aside name back to the receipt name under no-replace. If another entry
-    /// occupies the receipt name, it keeps that name and the set-aside entry keeps the aside name. If the aside entry
-    /// has disappeared, the restoration rename returns `NotFound`. A directory sync error can follow a successful
-    /// unlink or restoration.
-    fn remove(&self, own: &Metadata) -> Result<(), String> {
-        let mut aside = self.name.to_os_string();
-        aside.push(format!(".{}.aside", std::process::id()));
-        let named = self.path.display();
-        let aside_path = self.path.with_file_name(&aside);
-        let shown = aside_path.display();
-        if let Err(error) = self.directory.rename_noreplace(self.name, &aside) {
-            return Err(unmoved(&error, self.path, &aside_path));
+    fn staging() -> io::Result<OsString> {
+        let task = std::fs::read_link("/proc/thread-self")?;
+        let id = task.file_name().ok_or(io::ErrorKind::NotFound)?;
+        let mut name = OsString::from(STAGED);
+        name.push(".");
+        name.push(id);
+        name.push(".staged");
+        Ok(name)
+    }
+
+    fn stage(&self) -> io::Result<(File, OsString)> {
+        let staging = Self::staging()?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+        let file = self.directory.entry(&staging, flags, 0o666)?;
+        Ok((file, staging))
+    }
+
+    fn publish(&self, staging: &OsStr, file: &File) -> Result<(), String> {
+        let shown = self.path.with_file_name(staging);
+        let failed = |error: io::Error| format!("receipt: {}: {error}", shown.display());
+        if !self.directory.links(staging, file).map_err(failed)? {
+            return Err(format!(
+                "receipt: {} links another file than the staged one",
+                shown.display()
+            ));
         }
-        let created = self
-            .directory
-            .link_metadata(&aside)
-            .map(|taken| (taken.dev(), taken.ino()) == (own.dev(), own.ino()));
+        match self.directory.rename_noreplace(staging, self.name) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(format!("{} cannot be created", self.path.to_string_lossy()));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "receipt: publishing {}: {error}",
+                    self.path.display()
+                ));
+            }
+        }
+        let published =
+            (self.directory.links(self.name, file)).map_err(|error| format!("receipt: {error}"))?;
+        if !published {
+            return Err(MOVED.to_owned());
+        }
+        Ok(())
+    }
+
+    fn unstage(&self, staging: &OsStr, file: &File) -> Result<(), String> {
+        let shown = self.path.with_file_name(staging);
+        let shown = shown.display();
+        match self.directory.links(staging, file) {
+            Ok(true) => {}
+            Ok(false) => return Err(format!("{shown} links another file, which stays")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("{shown}: {error}")),
+        }
         #[cfg(test)]
         if let Some(pause) = BEHIND_COMPARE.take() {
             pause();
         }
-        let (why, back) = match created {
-            Ok(true) => {
-                if let Err(error) = self.directory.unlink(&aside) {
-                    return Err(match error {
-                        error if error.kind() == io::ErrorKind::NotFound => {
-                            format!("{shown} names no entry at the unlink")
-                        }
-                        error => format!(
-                            "{error}; the entry at {shown}, which the lookup read as the created receipt, \
-                             stays"
-                        ),
-                    });
-                }
-                return sync_directory(&self.readable).map_err(|error| {
-                    format!(
-                        "the entry at {shown}, which the lookup read as the created receipt, is unlinked; \
-                         syncing the receipt's directory: {error}"
-                    )
-                });
-            }
-            Ok(false) => (
-                "the entry set aside is another file than the created receipt".to_owned(),
-                "its name links another file, which stays".to_owned(),
-            ),
-            Err(error) => {
-                let why = format!("{shown}: {error}");
-                let back = format!("{why}; the entry at {shown} is renamed back to {named}");
-                (why, back)
-            }
-        };
-        let refusal = match self.directory.rename_noreplace(&aside, self.name) {
-            Ok(()) => match sync_directory(&self.readable) {
-                Ok(()) => back,
-                Err(error) => format!("{back}; syncing the receipt's directory: {error}"),
-            },
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                format!(
-                    "{why}, and another entry took {named}, so the entry set aside stays at {shown}"
-                )
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                format!("{why}, and {shown} names no entry, so nothing returns to {named}")
-            }
-            Err(error) => format!("{why}; the entry set aside stays at {shown}: {error}"),
-        };
-        Err(refusal)
+        match self.directory.unlink(staging) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("{error}; the staged file stays at {shown}")),
+        }
+        sync_directory(&self.readable).map_err(|error| {
+            format!("{shown} is unlinked; syncing the receipt's directory: {error}")
+        })
     }
 }
 
-/// `unmoved` describes why the initial rename failed: an absent receipt name, a taken aside name, an `EINVAL`
-/// refusal of the no-replace rename, or another error, whose text it carries. `EINVAL` comes from a file system
-/// that refuses `RENAME_NOREPLACE`, or from a C library that reports a kernel's `ENOSYS` as `EINVAL`.
-fn unmoved(error: &io::Error, receipt: &Path, aside: &Path) -> String {
-    let (named, shown) = (receipt.display(), aside.display());
-    match error.kind() {
-        io::ErrorKind::NotFound => {
-            format!("{named} names no entry, so the cleanup removes nothing")
-        }
-        io::ErrorKind::AlreadyExists => {
-            format!("{shown} names an entry, so it and the entry at {named} stay")
-        }
-        _ if error.raw_os_error() == Some(libc::EINVAL) => format!(
-            "a no-replace rename is refused ({error}), so the created receipt, or an entry that replaced it, \
-             stays at {named}"
-        ),
-        _ => format!("{error}; the cleanup moved no entry"),
-    }
-}
-
+const STAGED: &str = "kestrike-soak-receipt";
 const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";
 const NO_READER: &str = "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket";
 
