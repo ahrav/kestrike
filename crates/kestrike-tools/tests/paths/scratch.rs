@@ -25,8 +25,10 @@
 //! that namespace's root even where it does not denote the initial root. This user's id is the
 //! real user id, and the checking entries refuse, ahead of any `mkdir`, a process whose effective
 //! user id differs from it. `mkdir` makes the scratch for the thread's file system user id, which
-//! the helper does not read: behind the making and the mode step it reads the owner of the
-//! directory that was made, and it removes and refuses one whose owner is not the real user id.
+//! the helper does not read: behind the making and the mode step it reads the made entry once,
+//! with no link followed, and refuses one that is no directory of mode 0700 or whose owner is not
+//! the real user id. Behind a refusal it tries once to remove the directory it made, by a removal
+//! of an empty directory whose failure it ignores, and returns the refusal.
 //! The id [`root_id`] returns comes from the kernel alone: it is the owner of the overflow file
 //! under `/proc/sys/kernel`, read from a descriptor that is opened name by name beneath `/proc`,
 //! with no link followed and no wait for a writer, and only where `/proc` is the root of a procfs
@@ -43,8 +45,10 @@
 //! crate: each includer supplies `SHARED` of the library's `ownership` module by `super::`, and the
 //! text reads the real user id itself. Of the entries that make a directory, the `tools`
 //! executable has the two checking ones alone: the items this text marks `pub(super)`,
-//! `Scratch::unchecked` among them, end at the module that includes it. The entries that end a
-//! value, `Scratch::removed`, `Scratch::released` and `Scratch::disowned`, stand in both builds.
+//! `Scratch::unchecked` among them, end at the module that includes it. The three entries that
+//! give a made path up, `Scratch::removed`, which removes by it, `Scratch::released` and
+//! `Scratch::disowned`, stand in both builds, and so does `private_dir`, which makes a directory
+//! at a path its caller names, checks no lineage and builds no value.
 //! The library's unit tests add `Scratch::made` and `Scratch::under` in `src/paths_tests.rs`, which
 //! check no lineage and trust the parent their caller passes.
 
@@ -72,8 +76,10 @@ use super::SHARED;
 /// path up ahead of its first act, through [`Scratch::released`], which consumes the value, or
 /// through [`Scratch::disowned`], which leaves it in place to read. The two are alternatives: a
 /// value given up through `disowned` goes to neither consuming entry afterward, since each
-/// panics where the path was taken. A removal of a tree that still stands at the made path goes
-/// through [`Scratch::removed`], which removes the tree and returns the removal's error. A
+/// panics where the path was taken. A removal of a whole tree that still stands at the made path
+/// goes through [`Scratch::removed`], which removes the tree and returns the removal's error; a
+/// case that removes its intact directory itself, as an empty one, releases the path directly
+/// ahead of that removal. A
 /// directory that stands at a name given up through any of the three is not removed by this
 /// value.
 ///
@@ -119,7 +125,10 @@ pub(super) fn root_id() -> u32 {
 }
 
 /// `kernel_owner` returns the owner of the file that `names` lead to beneath `root`, where the
-/// kernel serves that file. It opens `root` as a directory, following no link, and requires it to
+/// kernel serves that file. Each of `names` is one plain name, with no `/` in it and neither `.`
+/// nor `..`: the function hands each to the open as it stands, so a name of more components
+/// would follow a link above its last. It opens `root` as a directory, following no link, and
+/// requires it to
 /// be the root of a procfs: [`on_procfs`] holds for the descriptor and its inode is 1. It opens
 /// each name beneath the descriptor before it, following no link and never waiting for a writer,
 /// and reads the owner from the last descriptor, only where that is a regular file for which
@@ -186,8 +195,9 @@ pub(super) fn exposes(status: &fs::Metadata, uid: u32, root: u32) -> bool {
 /// a link. It reads each member's own status, following no link and passing over no member: it
 /// reads a member only behind every member above it, and it reads nothing below the member it
 /// returns or panics at. What it returns is a reading of each member's reported owner id and mode
-/// bits. It holds while the owners that [`exposes`] passes rename no member of the lineage and
-/// relax no mode, and it reads no access list on a member; the walk shows no more. A member above
+/// bits. It holds while the owners that [`exposes`] passes rename no member of the lineage,
+/// relax no mode and give no member to another owner, and it reads no access list on a member;
+/// the walk shows no more. A member above
 /// `parent` that is absent or no directory stands in a resolved path only where the lineage
 /// changed behind the resolution, and the account that changed it can put a directory of its own
 /// there next.
@@ -261,7 +271,8 @@ impl Scratch {
 
     /// `checked` is [`Scratch::within`] with the words by which its resolution failure and its
     /// three refusals name `parent`, and the words those refusals begin their advice with. Its
-    /// other panics, of the lineage's read, of the label and of the making, take neither.
+    /// other panics, of a process whose effective user id differs from its real one, of the
+    /// lineage's read, of the label and of the making, take neither.
     fn checked(parent: &Path, label: &str, named: &str, advice: &str) -> Self {
         let parent = parent
             .canonicalize()
@@ -304,11 +315,12 @@ impl Scratch {
     ///
     /// # Errors
     ///
-    /// `unchecked` returns the error of a `mkdir`, a mode step, the made entry's read or the
-    /// owner's read that fails for another reason than a taken name, and the refusals of
-    /// [`narrow`] and of [`foreign`], each made again from its
-    /// kind and a text: the path, a colon and the error's text. Behind the making it removes the
-    /// directory it made. The error it returns holds no system error code.
+    /// `unchecked` returns the error of a `mkdir`, a mode step or the one read of the made entry
+    /// that fails for another reason than a taken name, and the refusals of [`narrow`] and of
+    /// [`foreign`], which judge the status that one read returned, each made again from its
+    /// kind and a text: the path, a colon and the error's text. Behind the making it tries once
+    /// to remove the directory it made, by a removal of an empty directory whose failure it
+    /// ignores. The error it returns holds no system error code.
     ///
     /// # Panics
     ///
@@ -370,7 +382,10 @@ impl Scratch {
     /// that renames or replaces its directory by hand, and needs the value no more, hands its
     /// value in here ahead of that act, and removes the tree itself or with the scratch it moves
     /// the tree into. A type of a suite that removes its directory itself takes the path here
-    /// at the making, and its own drop is then the directory's one removal.
+    /// at the making, and its own drop is then the directory's one removal. A case that must
+    /// show its intact directory empty hands its value in here directly ahead of its own
+    /// removal of an empty directory, whose result it asserts. Behind this entry no value
+    /// removes the directory, on an unwinding either.
     ///
     /// # Panics
     ///
