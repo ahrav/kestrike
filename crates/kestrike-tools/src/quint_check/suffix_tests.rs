@@ -158,7 +158,7 @@ fn each_case_s_input_texts_are_the_recorded_texts() {
 
 #[test]
 fn a_model_with_another_blob_holds_each_case_text_and_passes_over_its_digest_and_mutations() {
-    let tree = fs::read_to_string(source().join("suffix.qnt")).unwrap();
+    let tree = crate::quint_check::sweep_tests::source_text(&source(), "suffix.qnt");
     let appended = Scratch::new("quint-suffix-appended");
     fs::write(
         appended.0.join("suffix.qnt"),
@@ -423,7 +423,7 @@ fn state_case(at: usize) -> Case {
 /// The tree's model as another blob that holds no mutation target of a `mutation` row recorded as
 /// `ok`: each of those rows refuses its mutations on this model.
 fn drifted_model() -> String {
-    let tree = fs::read_to_string(source().join("suffix.qnt")).unwrap();
+    let tree = crate::quint_check::sweep_tests::source_text(&source(), "suffix.qnt");
     let mut drifted = format!("{tree}// another blob\n");
     for at in mutation_rows("ok") {
         for (target, _) in &state_case(at).fields().mutations {
@@ -875,7 +875,9 @@ fn a_model_served_in_pipe_packets_is_read_whole() {
     // SAFETY: `name` is a NUL-terminated path that lives across the call.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
-    let model = fs::read(source().join("suffix.qnt")).unwrap()[..9000].to_vec();
+    let model = crate::quint_check::sweep_tests::read_bytes(&source(), "suffix.qnt").unwrap()
+        [..9000]
+        .to_vec();
     // The writer's open waits for `inputs` to open the FIFO for reading.
     let writer = thread::spawn({
         let (path, model) = (path.clone(), model.clone());

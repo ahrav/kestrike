@@ -103,8 +103,7 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
-    let path = file.to_str().expect("a UTF-8 path");
-    let found = super::sweep_tests::read_blob(Path::new(""), path, |_| None).unwrap();
+    let found = super::sweep_tests::path_blob(file).unwrap();
     (found != id).then_some(found)
 }
 
@@ -1077,7 +1076,7 @@ pub(super) fn retired(document: &str, name: &str, count: usize) {
     models.sort_unstable();
     models.dedup();
     for file in models {
-        fs::copy(tree().join(file), quint.join(file)).unwrap();
+        copied(file, &quint);
     }
     let module = format!("quint/{name}_check.py");
     assert!(!dir.0.join(&module).exists(), "{module}");
@@ -1284,7 +1283,7 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
         if let Some(WitnessModel { file, .. }) = family.module.witness_model
             && !MODELS.iter().any(|(model, ..)| *model == name)
         {
-            fs::copy(tree().join(file), dir.0.join(file)).unwrap();
+            copied(file, &dir.0);
         }
     }
     let write =
@@ -1394,10 +1393,7 @@ fn each_recipe_mutant_that_declares_an_earlier_trace_declares_a_state_inside_its
 
 /// `copied` copies the regular file `file` of the checkout's `quint/` into `quint`.
 fn copied(file: &str, quint: &Path) {
-    let source = tree().join(file);
-    let kind = fs::symlink_metadata(&source).unwrap().file_type();
-    assert!(kind.is_file(), "{} is no regular file", source.display());
-    fs::copy(source, quint.join(file)).unwrap();
+    super::sweep_tests::staged(&tree(), file, quint).unwrap_or_else(|refusal| panic!("{refusal}"));
 }
 
 /// `modelled` makes `quint/` under `dir` with each witness model and each file of `own`.
@@ -1504,7 +1500,7 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
     models.sort_unstable();
     models.dedup();
     for file in models {
-        fs::copy(tree().join(file), quint.join(file)).unwrap();
+        copied(file, &quint);
     }
     let listed: Vec<_> = fs::read_dir(&quint)
         .unwrap()
@@ -1711,7 +1707,7 @@ fn a_row_recorded_with_null_texts_rejects_inputs_and_a_different_refusal() {
         .iter()
         .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     for file in models {
-        fs::copy(tree().join(file), quint.join(file)).unwrap();
+        copied(file, &quint);
     }
     let model = quint.join("creation.qnt");
     fs::write(&model, b"module creation {}\n\xff\n").unwrap();

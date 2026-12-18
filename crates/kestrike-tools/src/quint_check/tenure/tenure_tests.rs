@@ -47,8 +47,12 @@ fn source() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
 }
 
-static TREE: LazyLock<String> =
-    LazyLock::new(|| newlines(fs::read_to_string(source().join("tenure.qnt")).unwrap()));
+static TREE: LazyLock<String> = LazyLock::new(|| {
+    newlines(super::super::sweep_tests::source_text(
+        &source(),
+        "tenure.qnt",
+    ))
+});
 
 fn model_gate(document: &str, source: &Path) -> bool {
     let recorded = blobs(document).unwrap();
@@ -793,7 +797,7 @@ fn a_changed_model_that_lacks_a_mutation_s_target_still_holds_the_row_s_case_tex
 
 #[test]
 fn the_model_gate_reads_true_on_the_recorded_model_and_false_on_a_changed_copy() {
-    let tree = fs::read_to_string(source().join("tenure.qnt")).unwrap();
+    let tree = super::super::sweep_tests::source_text(&source(), "tenure.qnt");
     let recorded = blobs(RECORDED).unwrap();
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
     let holds = blob_id::<sha1::Sha1>(tree.as_bytes()) == *recorded;

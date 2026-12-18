@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -137,6 +137,41 @@ pub(super) fn read_bytes(top: &Path, path: &str) -> Result<Vec<u8>, String> {
     held(&full, path, open_regular(&full), |_| None, |bytes| bytes)
 }
 
+/// `path_blob` hashes the regular file at `file` as [`read_blob`] does and returns an error if
+/// `file` is missing. Error messages identify `file` by its lossy UTF-8 representation.
+pub(super) fn path_blob(file: &Path) -> Result<String, String> {
+    blob_of(file, &file.to_string_lossy(), open_regular(file), |_| None)
+}
+
+pub(super) fn path_bytes(file: &Path) -> Result<Vec<u8>, String> {
+    let path = file.to_string_lossy();
+    held(file, &path, open_regular(file), |_| None, |bytes| bytes)
+}
+
+pub(super) fn source_text(top: &Path, path: &str) -> String {
+    let bytes = read_bytes(top, path).unwrap_or_else(|refusal| panic!("{refusal}"));
+    String::from_utf8(bytes).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// `staged` copies a checkout file into scratch through the bounded reader: it refuses a FIFO, a
+/// symbolic link or a file past [`LIMIT`] at `from/file` before attempting to create `into/file`.
+pub(super) fn staged(from: &Path, file: &str, into: &Path) -> Result<(), String> {
+    let entry =
+        fs::symlink_metadata(from.join(file)).map_err(|error| format!("{file}: {error}"))?;
+    if entry.file_type().is_symlink() {
+        return Err(format!("{file}: not a regular file"));
+    }
+    let bytes = read_bytes(from, file)?;
+    let target = into.join(file);
+    let mut copy = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|error| format!("{}: {error}", target.display()))?;
+    copy.write_all(&bytes)
+        .map_err(|error| format!("{}: {error}", target.display()))
+}
+
 fn blob_of(
     full: &Path,
     path: &str,
@@ -148,6 +183,11 @@ fn blob_of(
     })
 }
 
+/// `held` passes the bytes of the open regular file to `read`. It refuses `Opened::Other` as
+/// `{path}: not a regular file`, and [`whole`] refuses a file past [`LIMIT`], bytes past the measured
+/// size and a failed read. After `Opened::Absent` or a `NotFound` open, `held` calls `missing(path)`
+/// only if `fs::symlink_metadata` of `full` also reports `NotFound`; an entry that stands at that
+/// check, a dangling link included, is an error.
 fn held<T>(
     full: &Path,
     path: &str,
@@ -199,12 +239,16 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
     let (sent, received) = mpsc::channel();
     let top = scratch.0.clone();
+    let into = scratch.0.join("staged");
+    fs::create_dir(&into).unwrap();
+    let empty = into.clone();
     let worker = std::thread::spawn(move || {
         let _ = sent.send(Err(Instant::now()));
         let reads = [
             source_blob(&top, "fifo.qnt"),
             read_blob(&top, "fifo.qnt", recorded),
             read_bytes(&top, "fifo.qnt").map(|bytes| format!("{} bytes", bytes.len())),
+            staged(&top, "fifo.qnt", &into).map(|()| "staged".to_owned()),
         ];
         let _ = sent.send(Ok(reads));
     });
@@ -215,19 +259,45 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
         }
     };
     let left = (started + FIFO_READS).saturating_duration_since(Instant::now());
-    let Ok(Ok(reads)) = received.recv_timeout(left) else {
-        let _ = OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&path);
-        panic!(
-            "a_source_that_is_a_fifo_fails_before_its_read: the reads of fifo.qnt gave no result \
-             within {FIFO_READS:?} of the worker's start"
-        );
+    let reads = match received.recv_timeout(left) {
+        Ok(Ok(reads)) => reads,
+        Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
+            Err(payload) => std::panic::resume_unwind(payload),
+            Ok(()) => panic!("a_source_that_is_a_fifo_fails_before_its_read: no reads"),
+        },
+        other => {
+            let released = released(&path, &worker);
+            panic!(
+                "a_source_that_is_a_fifo_fails_before_its_read: the reads of fifo.qnt gave no result \
+                 within {FIFO_READS:?} of the worker's start ({other:?}); the worker ended within \
+                 {FIFO_RELEASE:?} of the release: {released}"
+            );
+        }
     };
     worker.join().unwrap();
     let refused = Err("fifo.qnt: not a regular file".to_owned());
-    assert_eq!(reads, [refused.clone(), refused.clone(), refused]);
+    assert_eq!(
+        reads,
+        [refused.clone(), refused.clone(), refused.clone(), refused]
+    );
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+}
+
+/// After the `FIFO_READS` timeout, `FIFO_RELEASE` sets the deadline for release attempts.
+const FIFO_RELEASE: Duration = Duration::from_secs(10);
+
+/// A successful writer open lets `worker` complete a blocked FIFO open; closing the last writer
+/// lets a read from the empty FIFO return EOF.
+fn released(path: &Path, worker: &std::thread::JoinHandle<()>) -> bool {
+    let end = Instant::now() + FIFO_RELEASE;
+    while !worker.is_finished() && Instant::now() < end {
+        let _ = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    worker.is_finished()
 }
 
 #[test]
@@ -312,6 +382,32 @@ fn a_blob_past_the_bound_or_longer_than_its_size_is_refused() {
         source_blob(&scratch.0, "big.qnt"),
         Err(format!("big.qnt holds more than {LIMIT} bytes"))
     );
+    assert_eq!(
+        read_bytes(&scratch.0, "big.qnt"),
+        Err(format!("big.qnt holds more than {LIMIT} bytes"))
+    );
+    let into = scratch.0.join("staged");
+    fs::create_dir(&into).unwrap();
+    assert_eq!(
+        staged(&scratch.0, "big.qnt", &into),
+        Err(format!("big.qnt holds more than {LIMIT} bytes"))
+    );
+    assert_eq!(fs::read_dir(&into).unwrap().count(), 0);
+    big.set_len(LIMIT).unwrap();
+    assert_eq!(
+        read_bytes(&scratch.0, "big.qnt").map(|bytes| bytes.len()),
+        Ok(bound.len())
+    );
+    // A descriptor opened for writing alone passes the size check and fails at its read.
+    let full = scratch.0.join("model.qnt");
+    fs::write(&full, b"module m {}\n").unwrap();
+    let shut = fs::OpenOptions::new().write(true).open(&full).unwrap();
+    let refused = io::Error::from_raw_os_error(libc::EBADF).to_string();
+    let refused = refused.split(" (os error").next().unwrap();
+    assert_eq!(
+        blob_of(&full, "model.qnt", Ok(Opened::File(shut)), |_| None),
+        Err(format!("model.qnt cannot be read: {refused}"))
+    );
     // `/proc/self/status` reports a size of 0 but yields bytes when read.
     #[cfg(target_os = "linux")]
     if fs::metadata("/proc/self/status").is_ok_and(|status| status.len() == 0) {
@@ -322,6 +418,31 @@ fn a_blob_past_the_bound_or_longer_than_its_size_is_refused() {
             Err("status grew while it was read".into())
         );
     }
+}
+
+#[test]
+fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
+    let scratch = Scratch::new("staged-copy");
+    let into = scratch.0.join("staged");
+    fs::create_dir(&into).unwrap();
+    fs::write(scratch.0.join("model.qnt"), b"module m {}\n\xff").unwrap();
+    assert_eq!(staged(&scratch.0, "model.qnt", &into), Ok(()));
+    assert_eq!(
+        fs::read(into.join("model.qnt")).unwrap(),
+        b"module m {}\n\xff"
+    );
+    std::os::unix::fs::symlink("model.qnt", scratch.0.join("link.qnt")).unwrap();
+    assert_eq!(
+        staged(&scratch.0, "link.qnt", &into),
+        Err("link.qnt: not a regular file".into())
+    );
+    assert!(!into.join("link.qnt").exists());
+    let missing = staged(&scratch.0, "missing.qnt", &into).unwrap_err();
+    assert!(missing.starts_with("missing.qnt: "), "{missing}");
+    assert_eq!(
+        staged(&scratch.0, "model.qnt", &into).map_err(|refusal| refusal.contains("exists")),
+        Err(true)
+    );
 }
 
 #[test]
