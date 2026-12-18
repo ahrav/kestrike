@@ -14,6 +14,9 @@ use crate::bind::fixture::{Live, run_body};
 use crate::failover::records::Record;
 use crate::storage::store::Tracked;
 
+#[path = "store_failed_sync_tests.rs"]
+pub(super) mod failed_sync;
+
 /// A fresh private state directory: created exclusively, so the test owns everything under it.
 pub(in crate::soak) fn state(name: &str) -> PathBuf {
     // The state directory check refuses a parent writable by others, as a shared temporary directory is.

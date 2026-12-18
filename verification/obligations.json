@@ -4787,6 +4787,21 @@
         }
       ],
       "reference": "the reader's outcome, terminal and bytes against the object the uploading client holds; the frames on the reader's link, read after each poll of either end and apart from both cores: the CANCEL frames the reader queued and each PARKED frame the owner sent, once by its session sequence; the owner's and the reader's counters, compared with the frames the case injected or the ladder's arithmetic as the case states it; and, on the fetch core, the times at which the core resent the GET, read at a clock step of 250 microseconds. Each control plants one break on its thread (an owner that queues no answer, an owner that answers every duplicate of a live request, a reader that restarts every waiting GET's count on any PARKED frame of its session, an owner that leaves a GET frame that found its answer queued out of its counts, an owner that queues an answer for each GET frame) and its case fails with the stated words; the owner that queues no answer also fails the case of the full share, since its parked GETs end as silent and give up their places. The runs are over the simulated link and owner with the scene's fixed timing; no device, no hosted client and no request driver takes part"
+    },
+    {
+      "id": "soak-store-read-returns-a-slot-the-device-holds",
+      "property": "soak-store-read-returns-a-slot-the-device-holds; SETTLED-READ",
+      "transition": "a soak run over the host-local file store on Instance, Attached and Shared reach, under the cases' model of each record file's device image, fed by the store's slot hook (a slot write dirties the pages it covers, a passing data sync sends the file's dirty pages to the image, an injected data sync failure returns EIO, sends none and leaves the pages clean): each record slot write of a life (the first run's bump, on single reach the pending label and the label's commit, and the bumps of two more runs) with its data sync failed, then the next run's open with a cut ahead of each of its slot steps and behind its last; and one store's create, exact-version writes and reads of a record, a second store's reads of it, a write whose data sync fails, a write refused on its condition and a write-back whose data sync fails",
+      "invariant": "the store returns, and the client marks durable, only a record slot that the device holds: at every cut the watermark's mark of the shard is at or below the highest version among the record slots of the device image, and the open over the cut accepts the store; a store writes a record's current slot back, with the bytes the file holds, and syncs the file's data on its first read of the record and on the first read behind a write that returned Unknown or NotCommitted or behind a failed read; a write-back whose sync fails returns Unavailable and the next read repeats it; a read behind the store's own committed write or behind a completed write-back runs one data sync and no write",
+      "job": "workspace",
+      "tests": [
+        "soak::store::tests::failed_sync::each_cut_behind_a_failed_slot_sync_leaves_a_mark_the_device_holds_and_opens_again",
+        "soak::store::tests::failed_sync::a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_that_failed"
+      ],
+      "controls": [
+        {"test": "soak::store::tests::failed_sync::negative_control_a_settling_read_that_only_syncs_marks_a_version_the_device_lacks", "violation": "the watermark marks version {version} and the device holds version {}; the next open: Err({REGRESSION:?})"}
+      ],
+      "reference": "the cases' model of the device image, which takes a record file's bytes only from a passing data sync behind a write of their pages, read beside the watermark file's bytes in the store directory, and the production open over each cut's files"
     }
   ]
 }

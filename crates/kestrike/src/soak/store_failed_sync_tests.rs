@@ -1,0 +1,388 @@
+//! The tests model a failed slot data sync that leaves the slot's pages clean.
+//!
+//! The model uses the store's slot hook to track each record file's device image:
+//!
+//! - A slot write makes the pages it covers dirty.
+//! - A data sync that passes copies each dirty page of its file into the device image and leaves the page clean.
+//! - An injected sync failure returns `EIO`, preserves the file's device image, and leaves its pages clean.
+//! - A cut leaves each record file with the bytes of its device image, beside the watermark with the bytes it has
+//!   in the store directory at that step.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use super::super::*;
+use super::{Held, lock, owner, remove, state};
+use crate::storage::FormatId;
+
+const VOLUME: &str = "vol-0a";
+const RECORD: &str = "shard-1";
+const PAGE: u64 = 4096;
+const UNKNOWN: &str = "soak store: Unknown";
+const REGRESSION: &str = "soak store: Regression(Value(Shard(Shard(1))))";
+
+thread_local! {
+    static UNWRITTEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// On the calling thread, `planted()` selects the negative control's sync-only `read_settled` path.
+pub(in crate::soak::store) fn planted() -> bool {
+    UNWRITTEN.get()
+}
+
+struct Plant;
+
+impl Plant {
+    fn set() -> Self {
+        UNWRITTEN.set(true);
+        Self
+    }
+}
+
+impl Drop for Plant {
+    fn drop(&mut self) {
+        UNWRITTEN.set(false);
+    }
+}
+
+type Files = BTreeMap<String, Vec<u8>>;
+
+struct Image {
+    device: Vec<u8>,
+    /// Page numbers written since the file's last data sync.
+    dirty: BTreeSet<u64>,
+}
+
+struct Model {
+    store: PathBuf,
+    /// Each record file's image by inode number.
+    images: BTreeMap<u64, Image>,
+    /// The record version whose slot write's data sync the model fails once.
+    fails: Option<u64>,
+    /// Each data sync the model failed, by the version it failed at.
+    failed: Vec<u64>,
+    heard: Vec<SlotStep>,
+    /// While `Some`, the store directory's files ahead of each step heard.
+    cuts: Option<Vec<Files>>,
+}
+
+fn bytes_of(file: &File) -> Vec<u8> {
+    let mut bytes = vec![0; usize::try_from(file.metadata().unwrap().len()).unwrap()];
+    file.read_exact_at(&mut bytes, 0).unwrap();
+    bytes
+}
+
+fn version_of(file: &File) -> u64 {
+    let held = |at| read_slot(file, at).unwrap().map(|item| item.version.get());
+    [0, SECOND].into_iter().filter_map(held).max().unwrap_or(0)
+}
+
+impl Model {
+    fn over(store: &Path) -> Rc<RefCell<Self>> {
+        let model = Rc::new(RefCell::new(Self {
+            store: store.to_owned(),
+            images: BTreeMap::new(),
+            fails: None,
+            failed: Vec::new(),
+            heard: Vec::new(),
+            cuts: None,
+        }));
+        let hears = Rc::clone(&model);
+        SLOT_STEPS.set(Some(Box::new(move |file, step| {
+            hears.borrow_mut().hear(file, step)
+        })));
+        model
+    }
+
+    fn hear(&mut self, file: &File, step: SlotStep) -> io::Result<()> {
+        let cut = self.cut();
+        if let Some(cuts) = &mut self.cuts {
+            cuts.push(cut);
+        }
+        self.heard.push(step);
+        let image = self
+            .images
+            .entry(file.metadata().unwrap().ino())
+            .or_insert_with(|| Image {
+                device: bytes_of(file),
+                dirty: BTreeSet::new(),
+            });
+        match step {
+            SlotStep::Write { at, len } => {
+                let last = at + u64::try_from(len).unwrap().max(1) - 1;
+                image.dirty.extend(at / PAGE..=last / PAGE);
+            }
+            SlotStep::Sync => {
+                let dirty = std::mem::take(&mut image.dirty);
+                let version = version_of(file);
+                if !dirty.is_empty() && self.fails == Some(version) {
+                    self.fails = None;
+                    self.failed.push(version);
+                    return Err(io::Error::from_raw_os_error(libc::EIO));
+                }
+                let bytes = bytes_of(file);
+                for page in dirty {
+                    let from = usize::try_from(page * PAGE).unwrap().min(bytes.len());
+                    let to = (from + PAGE as usize).min(bytes.len());
+                    if image.device.len() < to {
+                        image.device.resize(to, 0);
+                    }
+                    image.device[from..to].copy_from_slice(&bytes[from..to]);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A cut captures the store's file names and modeled contents before `hear` applies the incoming `SlotStep`.
+    fn cut(&self) -> Files {
+        fs::read_dir(&self.store)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                let bytes = match self.images.get(&entry.metadata().unwrap().ino()) {
+                    Some(image) => image.device.clone(),
+                    None => fs::read(entry.path()).unwrap(),
+                };
+                (name, bytes)
+            })
+            .collect()
+    }
+}
+
+fn put(store: &Path, held: &Files) {
+    for entry in fs::read_dir(store).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    for (name, bytes) in held {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(store.join(name))
+            .unwrap();
+        file.write_all_at(bytes, 0).unwrap();
+    }
+}
+
+fn open(lock: &mut Held, reach: Reach) -> Result<Opened, String> {
+    volume_open(lock, VOLUME, reach)
+}
+
+fn life(lock: &mut Held, reach: Reach) -> Result<(), String> {
+    let Opened {
+        session,
+        mut client,
+        read,
+    } = open(lock, reach)?;
+    if reach != Reach::Shared {
+        let failed = |error: StoreError| format!("soak store: {error:?}");
+        let id = FormatId([0x70; 16]);
+        let pending = client
+            .label_pending(&read.into_enrolled(), &session, id)
+            .map_err(failed)?;
+        client
+            .label_commit(&pending, &session, id)
+            .map_err(failed)?;
+    }
+    drop(client);
+    open(lock, reach)?;
+    open(lock, reach).map(drop)
+}
+
+/// [`life`] writes these record versions to slots for each reach.
+const LIVES: [(Reach, std::ops::RangeInclusive<u64>); 3] = [
+    (Reach::Instance, 2..=6),
+    (Reach::Attached, 2..=6),
+    (Reach::Shared, 2..=4),
+];
+
+/// `unheld` fails the data sync of the slot write of `version` in a [`life`] on `reach` and runs the next open. It
+/// returns one line for each cut of that open whose watermark marks a version above the device image's, or whose
+/// store the following open refuses.
+fn unheld(reach: Reach, version: u64) -> Vec<String> {
+    let state = state("failed-sync");
+    let store = state.join(STORE_DIR);
+    let mut lock = lock(&state);
+    let model = Model::over(&store);
+    model.borrow_mut().fails = Some(version);
+    let ended = life(&mut lock, reach);
+    assert_eq!(
+        (ended, model.borrow().failed.clone()),
+        (Err(UNKNOWN.to_owned()), vec![version]),
+        "premise: the write of version {version} ends unknown at its failed data sync"
+    );
+    model.borrow_mut().cuts = Some(Vec::new());
+    let next = open(&mut lock, reach).map(drop);
+    let mut cuts = model.borrow_mut().cuts.take().unwrap();
+    cuts.push(model.borrow().cut());
+    drop(SLOT_STEPS.take());
+    assert_eq!(
+        next,
+        Ok(()),
+        "premise: the run behind the failed sync opens"
+    );
+    cuts.dedup();
+    let shard = Shard::new(SHARD).unwrap();
+    let (mut found, mut marks) = (Vec::new(), BTreeSet::new());
+    for (at, cut) in cuts.iter().enumerate() {
+        put(&store, cut);
+        let marked = Watermark::decode(&cut["watermark"])
+            .unwrap()
+            .shard_mark(shard)
+            .map_or(0, |(version, _)| version.get());
+        let held = version_of(&File::open(store.join(RECORD)).unwrap());
+        marks.insert(marked);
+        let reopened = open(&mut lock, reach).map(drop);
+        if marked > held || reopened.is_err() {
+            found.push(format!(
+                "cut {at}: the watermark marks version {marked} and the device holds version {held}; the next open: {reopened:?}"
+            ));
+        }
+    }
+    assert!(
+        marks.contains(&version),
+        "premise: a cut follows the raise of the mark to version {version}: {marks:?}"
+    );
+    drop(lock);
+    remove(&state);
+    found
+}
+
+/// After a slot write's data sync fails, the watermark at each cut of the next run stays at or below the record
+/// version in the device image, and the open over the cut accepts the store.
+#[test]
+fn each_cut_behind_a_failed_slot_sync_leaves_a_mark_the_device_holds_and_opens_again() {
+    for (reach, versions) in LIVES {
+        for version in versions {
+            assert_eq!(
+                unheld(reach, version),
+                Vec::<String>::new(),
+                "{reach:?}, the write of version {version}"
+            );
+        }
+    }
+}
+
+/// Negative control: `Plant::set()` makes `read_settled` treat a record-file sync as sufficient to settle the read.
+#[test]
+fn negative_control_a_settling_read_that_only_syncs_marks_a_version_the_device_lacks() {
+    for (reach, versions) in LIVES {
+        for version in versions {
+            let _plant = Plant::set();
+            let found = unheld(reach, version);
+            let wanted = format!(
+                "the watermark marks version {version} and the device holds version {}; the next open: Err({REGRESSION:?})",
+                version - 1
+            );
+            assert!(
+                found.iter().any(|cut| cut.ends_with(&wanted)),
+                "{reach:?}, the write of version {version}: {found:?}"
+            );
+        }
+    }
+}
+
+/// A store writes a record's current slot back once, with the bytes the file holds, on its first read of the record
+/// and on the first read after a write returned `Unknown` or `NotCommitted` or a read failed. A read after the
+/// store's own committed write, and each repeated read, runs one sync.
+#[test]
+fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_that_failed() {
+    let state = state("settled-read");
+    let image = super::state("settled-read-device");
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let model = Model::over(&state);
+    let heard = || std::mem::take(&mut model.borrow_mut().heard);
+    let device = || {
+        put(&image, &model.borrow().cut());
+        version_of(&File::open(image.join(RECORD)).unwrap())
+    };
+    let value = |text: &str| text.as_bytes().to_vec();
+    let exact = |expect: u64, text: &str| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: value(text),
+    };
+    let (sync, len) = (SlotStep::Sync, SLOT_HEAD + 3);
+    let wrote = |at| SlotStep::Write { at, len };
+    let read = |store: &mut LocalStore| {
+        store
+            .read(&key)
+            .map(|item| item.map(|item| item.version.get()))
+    };
+    let mut seen = Vec::new();
+
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
+    let created = store.write(&key, &Write::Create(value("one")));
+    seen.push(("create", format!("{created:?}"), heard()));
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+    let written = store.write(&key, &exact(1, "two"));
+    seen.push(("write", format!("{written:?}"), heard()));
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+
+    let held = fs::read(state.join(RECORD)).unwrap();
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
+    seen.push(("first read", format!("{:?}", read(&mut store)), heard()));
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+    let rewritten = fs::read(state.join(RECORD)).unwrap() == held;
+
+    model.borrow_mut().fails = Some(3);
+    let unknown = store.write(&key, &exact(2, "six"));
+    seen.push(("failed sync", format!("{unknown:?}"), heard()));
+    let before = device();
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+    let behind = device();
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+
+    let refused = store.write(&key, &exact(1, "ten"));
+    seen.push(("refused", format!("{refused:?}"), heard()));
+    model.borrow_mut().fails = Some(3);
+    seen.push(("failed read", format!("{:?}", read(&mut store)), heard()));
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+    drop(SLOT_STEPS.take());
+
+    let text = |outcome: &str| outcome.to_owned();
+    assert_eq!(
+        seen,
+        [
+            ("create", text("Committed(Version(1))"), vec![]),
+            ("read", text("Ok(Some(1))"), vec![sync]),
+            (
+                "write",
+                text("Committed(Version(2))"),
+                vec![sync, wrote(SECOND), sync]
+            ),
+            ("read", text("Ok(Some(2))"), vec![sync]),
+            (
+                "first read",
+                text("Ok(Some(2))"),
+                vec![sync, wrote(SECOND), sync]
+            ),
+            ("read", text("Ok(Some(2))"), vec![sync]),
+            ("failed sync", text("Unknown"), vec![sync, wrote(0), sync]),
+            ("read", text("Ok(Some(3))"), vec![sync, wrote(0), sync]),
+            ("read", text("Ok(Some(3))"), vec![sync]),
+            ("refused", text("NotCommitted(Condition)"), vec![sync]),
+            (
+                "failed read",
+                text("Err(Unavailable)"),
+                vec![sync, wrote(0), sync]
+            ),
+            ("read", text("Ok(Some(3))"), vec![sync, wrote(0), sync]),
+            ("read", text("Ok(Some(3))"), vec![sync]),
+        ]
+    );
+    assert_eq!(
+        (rewritten, before, behind, model.borrow().failed.clone()),
+        (true, 2, 3, vec![3, 3]),
+        "(the first read's write-back keeps the file's bytes, the device image's version before and behind the \
+         read that follows the failed sync, the syncs the model failed)"
+    );
+    remove(&image);
+    remove(&state);
+}

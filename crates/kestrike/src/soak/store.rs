@@ -9,6 +9,20 @@
 //! that exclusion for its whole run. Each run bumps `E` through the store client and takes its session from that
 //! acknowledged bump, so no two runs that share the store share a session (`NoEpochReuse`).
 //!
+//! SETTLED-READ: a read returns a record after the device holds its slot. The store client raises its durable
+//! watermark to each version it reads. A slot whose data sync failed can remain in the page cache as clean pages,
+//! which a later sync skips. [`LocalStore::read_settled`] therefore writes the slot it returns over itself and syncs
+//! the file's data on the first read of a record through a store. It repeats the write-back on the first read of
+//! the record after a read of the same key returns `Ok(None)` or an error, or a write to that key returns
+//! `NotCommitted` or `Unknown`. A committed write's data sync establishes the slot's durability, so the next read
+//! can use the slot without a write-back. The write-back carries the bytes the read returned and relies, as the
+//! watermark log does, on the device writing a sector atomically: a crash during the write-back leaves each sector
+//! of the slot with the bytes the device held or the bytes the read returned. On a device that can leave a sector of
+//! an interrupted write with other bytes, a crash during the write-back can leave the record's current slot failing
+//! its digest. The file then loads the other slot, whose version lies below a watermark that marks the current
+//! slot's version, and every later open refuses the record as a regression. The watermark's reload rewrites the
+//! watermark file in place at every open and relies on atomic sector writes in the same way.
+//!
 //! The store stays with the volume for the volume's whole life. The first run over a state directory with no
 //! shard record and no watermark creates shard 1 at `g = 1`, `E = 0`, and so does a run that finds an absent shard
 //! record beside a watermark holding no mark for it, the state a first run leaves when it stops before its shard
@@ -29,6 +43,7 @@
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
 
+use std::collections::BTreeSet;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -112,11 +127,18 @@ impl HeldDir {
 pub(super) struct LocalStore {
     dir: HeldDir,
     owner: u32,
+    /// SETTLED-READ: each key whose current slot this store put on the device, by a completed write-back or by its
+    /// own committed write, while every later read of the key returned a record and every later write committed.
+    settled: BTreeSet<Key>,
 }
 
 impl LocalStore {
     fn over(dir: HeldDir, owner: u32) -> Self {
-        Self { dir, owner }
+        Self {
+            dir,
+            owner,
+            settled: BTreeSet::new(),
+        }
     }
 
     fn path(&self, key: &Key) -> PathBuf {
@@ -168,6 +190,42 @@ impl LocalStore {
             .map(|file| current(&file).map(|(_, item)| item))
             .transpose()
     }
+
+    /// SETTLED-READ: `read_settled` returns the record for `key` once the device holds its slot. For a key outside
+    /// `settled`, the write-back and data sync establish durability even when the slot reads from clean cache pages.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`LocalStore::open`] and [`current`]; `InvalidData` when the record's name stopped identifying
+    /// the opened file ahead of the write-back; and the error of the write-back's write or sync. After each the key
+    /// is outside `settled`.
+    fn read_settled(&mut self, key: &Key) -> io::Result<Option<Item>> {
+        let path = self.path(key);
+        if self.settled.contains(key) {
+            let loaded = self.load(&path);
+            if !matches!(loaded, Ok(Some(_))) {
+                self.settled.remove(key);
+            }
+            return loaded;
+        }
+        let Some(file) = self.open(&path, true)? else {
+            return Ok(None);
+        };
+        let (at, item) = current(&file)?;
+        if !standing(&path, &file) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        #[cfg(not(test))]
+        let back = true;
+        #[cfg(test)]
+        let back = !tests::failed_sync::planted();
+        if back {
+            write_slot(&file, &slot(at, &item), at)?;
+        }
+        sync_slots(&file)?;
+        self.settled.insert(*key);
+        Ok(Some(item))
+    }
 }
 
 /// `LinkedRecord` identifies the `InvalidData` error that [`LocalStore::open`] returns for a record file with more
@@ -202,7 +260,9 @@ fn standing(path: &Path, file: &File) -> bool {
 
 /// The offset of the slot of `file` that holds the record, and its item. Syncing the file's data before reading its
 /// slots sends a slot written by a process that exited before its own sync returned to the device before an
-/// exact-version write overwrites the other slot.
+/// exact-version write overwrites the other slot. The sync sends dirty pages. A slot whose own data sync failed can
+/// read here from clean pages, and [`LocalStore::read_settled`] puts such a slot on the device before a read returns
+/// the slot's item.
 fn current(file: &File) -> io::Result<(u64, Item)> {
     sync_slots(file)?;
     let mut held: Option<(u64, Item)> = None;
@@ -320,7 +380,7 @@ fn slot(at: u64, item: &Item) -> Vec<u8> {
 
 impl Store for LocalStore {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.load(&self.path(key)).map_err(|_| Unavailable)
+        self.read_settled(key).map_err(|_| Unavailable)
     }
 
     /// One class-wide value. The locked state directory is the soak store's instance boundary, and the watermark,
@@ -336,6 +396,10 @@ impl Store for LocalStore {
     /// record's slot failed, a crash leaves the alternate slot's previous, torn or new bytes beside the intact
     /// record, and the file loads the record before or after the write.
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        // SETTLED-READ: a committed write's own sync put its slot on the device. After `NotCommitted` or `Unknown` the
+        // device may lack the record's current slot. While `key` is outside `settled`, `read_settled` must write back
+        // and sync the slot before returning `Ok(Some(item))`.
+        self.settled.remove(key);
         let path = self.path(key);
         let file = match self.open(&path, true) {
             Ok(file) => file,
@@ -388,7 +452,10 @@ impl Store for LocalStore {
         // A failed create may leave the new record after its rename, and a failed overwrite its new slot, so a
         // failed write is an unknown outcome.
         match done {
-            Ok(version) => Outcome::Committed(version),
+            Ok(version) => {
+                self.settled.insert(*key);
+                Outcome::Committed(version)
+            }
             Err(_) => Outcome::Unknown,
         }
     }
