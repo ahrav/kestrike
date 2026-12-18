@@ -4237,11 +4237,17 @@ pub(super) fn unrepaired(inputs: &Inputs, ended: Ended) -> i32 {
 /// If the second publication and the removal both fail, the exit-0 record remains at `cell-record`. The command exits with status 1 and writes one line to its error stream that says `cell-record` can still state exit 0. The case uses a child process to capture that line.
 #[test]
 fn a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so() {
-    use std::process::{Command, Stdio};
-
-    use super::super::cell::binding::spawn_quiet;
     use super::super::cell::record::RECORD;
-    const CHILD: &str = "KESTRIKE_CELL_CASE_UNREPAIRED";
+    use crate::exact_child;
+    let id = concat!(
+        module_path!(),
+        "::a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    let child = exact_child::is_child(id);
+    if child {
+        exact_child::report(&exact_child::entered(id));
+    }
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
@@ -4254,44 +4260,25 @@ fn a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so() {
     let text = std::fs::read_to_string(name).expect("a record at the name");
     let left: Value = serde_json::from_str(&text).unwrap();
     assert_eq!((exit, left), (1, published), "the record of exit 0 stays");
-    if std::env::var_os(CHILD).is_some() {
+    if child {
         return;
     }
-    let module = module_path!().split_once("::").expect("a module").1;
-    let case =
-        format!("{module}::a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so");
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", &case, "--nocapture"]);
-    command.env(CHILD, "1").stdin(Stdio::null());
-    command.stdout(Stdio::null()).stderr(Stdio::piped());
-    let quiet = spawn_quiet();
-    let child = command.spawn();
-    drop(quiet);
-    let ran = child.unwrap().wait_with_output().unwrap();
-    let said = String::from_utf8(ran.stderr).unwrap();
-    assert!(ran.status.success(), "{said}");
+    let said = said_by_a_child(id);
     let line = format!(
-        "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, AlreadyExists: a record of exit 0 can stand at that name\n"
+        "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, AlreadyExists: a record of exit 0 can stand at that name"
     );
-    assert_eq!(said.matches(&line).count(), 1, "{said}");
+    let told = said.iter().filter(|said| **said == line).count();
+    assert_eq!(told, 1, "{said:?}");
 }
 
-/// `--nocapture` lets the cell's stderr diagnostics reach the pipe. The test uses `variable` to stop the child from spawning another child.
-fn said_by_a_child(case: &str, variable: &str) -> String {
-    use std::process::{Command, Stdio};
+/// Callers count diagnostic lines from the child run. `said_by_a_child` returns those lines only if `exact_child::credited` accepts the child's end for `id`.
+fn said_by_a_child(id: &str) -> Vec<String> {
+    use std::time::{Duration, Instant};
 
-    use super::super::cell::binding::spawn_quiet;
-    let module = module_path!().split_once("::").expect("a module").1;
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", &format!("{module}::{case}"), "--nocapture"]);
-    command.env(variable, "1").stdin(Stdio::null());
-    command.stdout(Stdio::null()).stderr(Stdio::piped());
-    let quiet = spawn_quiet();
-    let child = command.spawn();
-    drop(quiet);
-    let ran = child.unwrap().wait_with_output().unwrap();
-    let said = String::from_utf8(ran.stderr).unwrap();
-    assert!(ran.status.success(), "{said}");
+    use crate::exact_child::{self, ExactChild};
+    let child = ExactChild::spawn(id, &[]).expect("the case's own child");
+    let (ended, said) = child.finish_observed(Instant::now() + Duration::from_secs(60));
+    assert!(exact_child::credited(id, &ended), "{ended:?}");
     said
 }
 
@@ -4301,7 +4288,16 @@ fn a_removal_unsynced_behind_its_unlink_and_a_refused_install_leave_no_entry_and
     use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
     use super::super::cell::record::RECORD;
     use super::super::cell::state::REFUSED;
-    const CHILD: &str = "KESTRIKE_CELL_CASE_UNSYNCED_REMOVAL";
+    use crate::exact_child;
+    let id = concat!(
+        module_path!(),
+        "::a_removal_unsynced_behind_its_unlink_and_a_refused_install_leave_no_entry_and_say_so",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    let child = exact_child::is_child(id);
+    if child {
+        exact_child::report(&exact_child::entered(id));
+    }
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
@@ -4339,16 +4335,15 @@ fn a_removal_unsynced_behind_its_unlink_and_a_refused_install_leave_no_entry_and
     assert_eq!(exit, 1);
     let gone = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
     assert_eq!(gone.err(), Some(std::io::ErrorKind::NotFound));
-    if std::env::var_os(CHILD).is_some() {
+    if child {
         return;
     }
-    let case =
-        "a_removal_unsynced_behind_its_unlink_and_a_refused_install_leave_no_entry_and_say_so";
-    let said = said_by_a_child(case, CHILD);
+    let said = said_by_a_child(id);
     let line = format!(
-        "measure: {RECORD}: the record of a run whose lines were not delivered was removed and its amended record was not installed, StorageFull\n"
+        "measure: {RECORD}: the record of a run whose lines were not delivered was removed and its amended record was not installed, StorageFull"
     );
-    assert_eq!(said.matches(&line).count(), 1, "{said}");
+    let told = said.iter().filter(|said| **said == line).count();
+    assert_eq!(told, 1, "{said:?}");
 }
 
 /// If the removal succeeds and the install's link returns `ENOSPC`, the record's name stays vacant. If another writer puts a file at the name between the removal and the install's link, that file keeps its bytes. In both runs the command exits with status 1 and reports the removal and the failed install exactly once on its error stream, with the link's error kind or with the entry at the name.
@@ -4358,8 +4353,17 @@ fn a_removed_record_whose_amended_record_is_not_installed_says_why() {
 
     use super::super::cell::record::RECORD;
     use super::super::cell::state::{PLACING, REFUSED};
-    const CHILD: &str = "KESTRIKE_CELL_CASE_UNINSTALLED";
+    use crate::exact_child;
     const OTHER: &str = "another writer's record\n";
+    let id = concat!(
+        module_path!(),
+        "::a_removed_record_whose_amended_record_is_not_installed_says_why",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    let child = exact_child::is_child(id);
+    if child {
+        exact_child::report(&exact_child::entered(id));
+    }
     let run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
@@ -4405,16 +4409,16 @@ fn a_removed_record_whose_amended_record_is_not_installed_says_why() {
     assert_eq!(removed.take(), Some(true), "premise: the removal ran");
     let other = Ok(OTHER.to_owned());
     assert_eq!((exit, left()), (1, other), "another writer's entry");
-    if std::env::var_os(CHILD).is_some() {
+    if child {
         return;
     }
-    let case = "a_removed_record_whose_amended_record_is_not_installed_says_why";
-    let said = said_by_a_child(case, CHILD);
+    let said = said_by_a_child(id);
     for why in ["StorageFull", "an entry stands at that name"] {
         let line = format!(
-            "measure: {RECORD}: the record of a run whose lines were not delivered was removed and its amended record was not installed, {why}\n"
+            "measure: {RECORD}: the record of a run whose lines were not delivered was removed and its amended record was not installed, {why}"
         );
-        assert_eq!(said.matches(&line).count(), 1, "{why}: {said}");
+        let told = said.iter().filter(|said| **said == line).count();
+        assert_eq!(told, 1, "{why}: {said:?}");
     }
 }
 
