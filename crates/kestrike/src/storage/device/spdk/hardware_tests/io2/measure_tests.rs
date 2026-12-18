@@ -1442,6 +1442,59 @@ fn an_input_reached_through_a_link_at_a_staging_name_is_refused_by_the_link_s_nu
     assert_eq!(kept, "an operator's input\n");
 }
 
+/// An input given through a second name of a link that is a reserved entry is refused inside the probe. A link at the capture samples' staging name leads to a directory that holds the workload file, and the publication of the capture samples unlinks the entry at that name as its staging file. A hard link of the link itself, outside the state directory, is a second name of that entry, as a name that the directory folds onto the staging name is. Both checks by path pass an input given through it, since no level of its path is spelled in the state directory, and the level of the link has the numbers of the reserved entry: the run is refused by the input's variable with the device unread, and the link stands at both names. An input through a link that is no reserved entry is admitted with one read of the device.
+#[test]
+fn an_input_through_a_second_name_of_a_link_at_a_staging_name_is_refused_inside_the_probe() {
+    use super::measure::aliased_input;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    let real = outside.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("workload.json"), "an operator's input\n").unwrap();
+    let staging = held.join(format!("{CAPTURE_SAMPLES}.tmp"));
+    symlink(&real, &staging).unwrap();
+    let (second, plain) = (outside.path().join("second"), outside.path().join("plain"));
+    std::fs::hard_link(&staging, &second).unwrap();
+    symlink(&real, &plain).unwrap();
+    let entry = |path: &Path| {
+        let entry = std::fs::symlink_metadata(path).unwrap();
+        (entry.dev(), entry.ino(), entry.is_symlink())
+    };
+    assert_eq!(entry(&second), entry(&staging), "premise: one entry");
+    assert!(entry(&second).2, "premise: the entry is the link itself");
+    assert!(entry(&plain) != entry(&staging), "premise: another link");
+    let free = inputs(held, false);
+    let through = |link: &Path| Inputs {
+        workload: link.join("workload.json"),
+        ..free.clone()
+    };
+    let given = through(&second);
+    let by_path = reserved_input(&unset, &given).or_else(|| colliding_input(&unset, &given));
+    assert_eq!(by_path, None, "premise: both checks by path pass");
+    let refused = aliased_input(&unset, &given, held);
+    assert_eq!(refused, Some("KESTRIKE_CELL_WORKLOAD"), "the link's level");
+
+    let read = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        read.set(read.get() + 1);
+        Ok(probed(&free))
+    };
+    let refused = Cell::new(None);
+    let admission = probing_once_free(&given, &refused, device);
+    assert!(admission.is_err(), "the admission is refused at its probe");
+    assert_eq!(refused.get(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(read.get(), 0, "the device is not read");
+    assert_eq!(entry(&staging), entry(&second), "the link stands");
+    assert_eq!(std::fs::read_link(&staging).unwrap(), real);
+    drop(admission);
+    let given = through(&plain);
+    let refused = Cell::new(None);
+    let admission = probing_once_free(&given, &refused, device);
+    assert!(admission.is_ok(), "{:?}", admission.err());
+    assert_eq!((refused.get(), read.get()), (None, 1), "another link");
+}
+
 /// An input that is an entry of the cell's device directory is refused by its variable. That directory holds the authorization of each device's warm open, which the zeroing retires for the run's device, so every entry of its listing is reserved: the authorization file given as an input, and a hard link of it outside the directory. An input that is another file is admitted, and so is every input where no device directory stands. A device directory that cannot be listed refuses the run by the state's variable. The run's own check names the cell's device directory.
 #[test]
 fn an_input_that_is_an_entry_of_the_device_directory_is_refused() {
