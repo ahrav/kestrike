@@ -319,7 +319,10 @@ esac
 /// text beside a path outside the copy; 9 fails it with a tab in the row's line; 10 fails
 /// every test with the row's text; 11 fails the first unit's test with the row's text behind
 /// more output than the command reads of one stream; 12 fails it with the row's text behind
-/// an empty commit that it adds to the copy. The stand-in Cargo keeps 7.
+/// an empty commit that it adds to the copy. At 13 and 14 it is a harness of the target's own
+/// that runs a second test beside the one it is asked for: at 13 the first unit's test passes
+/// and the other fails with the row's text, and at 14 the first unit's test fails with the
+/// row's text and the other passes. The stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -335,6 +338,13 @@ failed() {
   printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\n%s\n" "$id" "$PWD" "$1"
   printf 'note: run with %s\n\n\n' "${2-\`RUST_BACKTRACE=1\` environment variable to display a backtrace}"
   printf 'failures:\n    %s\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
+  exit 101
+}
+harness() {
+  printf '\nrunning 2 tests\ntest %s ... ok\ntest %s ... FAILED\n\nfailures:\n\n---- %s stdout ----\n\n' "$1" "$2" "$2"
+  printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\nthe counter moved by 2\n" "$2" "$PWD"
+  printf 'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\n'
+  printf 'failures:\n    %s\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n' "$2"
   exit 101
 }
 step=$(sed -n 's/.*fetch_add(\([0-9]*\), Ordering::Relaxed).*/\1/p' src/lib.rs)
@@ -353,6 +363,8 @@ case "$step:$id" in
     git -c user.name=test -c user.email=test@example.invalid \
       commit -q --allow-empty -m "a commit during the rerun" || exit 9
     failed "the counter moved by 2" ;;
+  13:unit::one) harness "$id" unit::other ;;
+  14:unit::one) harness unit::other "$id" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -1300,6 +1312,14 @@ const SCRATCH: &[Case] = &[
     Case { name: "a caller whose environment names a lock file outside the copy",
         shows: "one full commit: neither the lane's child nor a rerun's Cargo holds the path of another lock file than its copy's, from which Cargo would resolve the dependencies of a build that a receipt names by the judged commit",
         stored: false, standin: "lock-path", said: REJECTION, ..REJECTED },
+    Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
+        shows: "RW3: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
+        mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],
+        said: "the rerun of unit::one ended as a failed attempt whose output reports unit::other as failed and unit::one as passed", ..UNJUDGED },
+    Case { name: "the selected test alone failed in a harness that ran a second test",
+        shows: "the mutant: a failed attempt whose outcomes name the selected test, and no other, as failed is that test's rejection as before",
+        mutant: [OLD, "fetch_add(14, Ordering::Relaxed)"],
+        said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {

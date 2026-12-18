@@ -4,7 +4,8 @@
 //!
 //! Invariants: every child the arm starts runs in the scratch copy's worktree with its streams
 //! and its build directory beside it. A mutant run ends as a mismatch only at a selected test
-//! that the reproducer reports as failed and whose stored output holds the row's expected text
+//! that the reproducer reports as failed, that the attempt's own outcome lines report as the
+//! one test that failed, and whose stored output holds the row's expected text
 //! outside the lines the test harness prints around a failure.
 
 use std::ffi::{OsStr, OsString};
@@ -27,7 +28,9 @@ use crate::process::{self, INTERRUPT, Leader};
 use crate::red_green::evidence::STREAMS;
 use crate::red_green::expected::unframed;
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
+use crate::selector::{self, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
+use crate::text::newlines;
 use crate::tools::weaken_orderings::scalars;
 
 #[cfg(test)]
@@ -298,6 +301,105 @@ fn selected<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
     }
 }
 
+/// `run_directory` is the name of the one run directory of the reproducer under `artifacts`.
+///
+/// # Errors
+///
+/// `artifacts` is no directory, a link to one among what is none, or holds no single run
+/// directory.
+fn run_directory(artifacts: &Path) -> Result<OsString, Fault> {
+    let unread = |error: std::io::Error| Fault::system(artifacts, &error);
+    let held = fs::symlink_metadata(artifacts).map_err(unread)?;
+    if !held.is_dir() {
+        let artifacts = artifacts.display();
+        return Err(refusal(format!(
+            "{artifacts} is no directory, so it holds no run of the reproducer"
+        )));
+    }
+    let mut runs = fs::read_dir(artifacts).map_err(unread)?;
+    let (Some(Ok(run)), None) = (runs.next(), runs.next()) else {
+        let artifacts = artifacts.display();
+        return Err(refusal(format!(
+            "{artifacts} holds no single run of the reproducer"
+        )));
+    };
+    Ok(run.file_name())
+}
+
+/// `stream` is the bytes of the stream `stream` of the one attempt in the run directory `run`
+/// under `artifacts`, read as the reproducer's own reader takes it, by the stream's name,
+/// through the verifier's bounded reader, by its name below `artifacts` with no link followed,
+/// the run directory's own name among the names that are no link.
+///
+/// # Errors
+///
+/// The stream is no regular file, stands behind a link, or holds more than [`STREAM_LIMIT`]
+/// bytes or more lines than the first of [`LINE_BOUNDS`]: such a stream is no output the arm
+/// reads, and the run leaves no receipt.
+fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<Vec<u8>, Fault> {
+    let name = Path::new(run).join(format!("attempt-1.{stream}"));
+    let output = read_once(artifacts, &name, STREAM_LIMIT)?;
+    let most = LINE_BOUNDS.0;
+    if output.iter().filter(|byte| **byte == b'\n').count() > most {
+        let name = name.display();
+        return Err(refusal(format!("{name}: it holds more than {most} lines")));
+    }
+    Ok(output)
+}
+
+/// `failed` holds a failed attempt under `artifacts` to the selected test: the attempt's
+/// standard output, read by the parser of test outcomes by which the reproducer reads a
+/// passed attempt, reports `test` as failed once, no other test as failed, and `test` as
+/// passed in no line. The reproducer's exit states a failed attempt by the failed count of
+/// the output's one summary line, whichever test failed, and holds the exact id for a passed
+/// attempt alone. A target with a harness of its own can run another test beside the selected
+/// one, so its failed attempt is the selected test's failure only where the outcomes say so.
+///
+/// # Errors
+///
+/// The refusals of [`run_directory`] and of [`stream`]; an output of more lines than the first
+/// of [`LINE_BOUNDS`] by the parser's own line breaks, or one that the parser refuses; and an
+/// output that reports another test as failed, or `test` as failed not once or as passed. The
+/// refusal names the selected test and what the output reports, and the run leaves no
+/// receipt.
+fn failed(artifacts: &Path, test: &str) -> Result<(), Fault> {
+    let run = run_directory(artifacts)?;
+    let output = stream(artifacts, &run, STREAMS[0])?;
+    let output = Text::from(newlines(String::from_utf8_lossy(&output).into_owned()));
+    let most = LINE_BOUNDS.0;
+    if output.line_ranges().count() > most {
+        return Err(refusal(format!(
+            "the output of the rerun of {test} holds more than {most} lines, which the arm does not read as test outcomes"
+        )));
+    }
+    let unparsed = |error: selector::Error| {
+        refusal(format!(
+            "the rerun of {test} ended as a failed attempt whose output does not read as test outcomes: {error}"
+        ))
+    };
+    let parsed = parse_summaries(&output).map_err(unparsed)?;
+    let named = |of: fn(&Summary) -> &[String]| {
+        let names = parsed.iter().flat_map(|(_, counts)| of(counts));
+        names.map(String::as_str).collect::<Vec<_>>()
+    };
+    let (failures, passes) = (named(Summary::failed_names), named(Summary::ok));
+    if failures == [test] && !passes.contains(&test) {
+        return Ok(());
+    }
+    let listed = |names: &[&str]| match names {
+        [] => "no test".to_owned(),
+        [first, second, third, rest @ ..] if !rest.is_empty() => {
+            format!("{first}, {second}, {third} and {} more", rest.len())
+        }
+        names => names.join(", "),
+    };
+    Err(refusal(format!(
+        "the rerun of {test} ended as a failed attempt whose output reports {} as failed and {} as passed: the selected test is not the one test that failed, so the failure is not shown to be its own",
+        listed(&failures),
+        listed(&passes)
+    )))
+}
+
 /// `stored` is the line of a failed test's stored output, in the one run directory under
 /// `artifacts`, that holds `expect` outside the lines the harness prints around a failure, as
 /// the detail publishes it: with the worktree's own path cut from it and the white space at
@@ -305,49 +407,27 @@ fn selected<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
 /// so is one that holds it only across the place of that cut, where the parts beside the
 /// worktree's path spell it together: the text stands whole in a part the detail keeps, so a
 /// detail that names a rejection holds the row's text as the test printed it. `None` where no
-/// such line holds the text. Each stream of the attempt is read as the reproducer's own reader
-/// takes it, by the
-/// stream's name, through the verifier's bounded reader, by its name below `artifacts` with no
-/// link followed, the run directory's own name among the names that are no link.
+/// such line holds the text. Each stream of the attempt is read by [`stream`]: through the
+/// verifier's bounded reader, by its name with no link followed and no wait for a writer.
+/// Those three hold for the arm's own reads alone: ahead of the arm, the reproducer has read
+/// the attempt's standard output whole, by its path.
 ///
 /// # Errors
 ///
-/// `artifacts` is no directory, a link to one among what is none, or holds no single run
-/// directory; a stream is no regular file, stands behind a
-/// link, or holds more than [`STREAM_LIMIT`] bytes or more lines than the first of
-/// [`LINE_BOUNDS`]; or the line that holds the row's text is longer than the second: such a
-/// stream is no output the arm searches and such a line none a detail holds, and the run
-/// leaves no receipt.
+/// The refusals of [`run_directory`] and of [`stream`]; or the line that holds the row's text
+/// is longer than the second of [`LINE_BOUNDS`]: such a line is none a detail holds, and the
+/// run leaves no receipt.
 fn stored(
     artifacts: &Path,
     tree: &Path,
     test: &str,
     expect: &str,
 ) -> Result<Option<String>, Fault> {
-    let unread = |path: &Path, error: std::io::Error| Fault::system(path, &error);
-    let held = fs::symlink_metadata(artifacts).map_err(|error| unread(artifacts, error))?;
-    if !held.is_dir() {
-        let artifacts = artifacts.display();
-        return Err(refusal(format!(
-            "{artifacts} is no directory, so it holds no run of the reproducer"
-        )));
-    }
-    let mut runs = fs::read_dir(artifacts).map_err(|error| unread(artifacts, error))?;
-    let (Some(Ok(run)), None) = (runs.next(), runs.next()) else {
-        let artifacts = artifacts.display();
-        return Err(refusal(format!(
-            "{artifacts} holds no single run of the reproducer"
-        )));
-    };
-    let (most, longest) = LINE_BOUNDS;
-    for stream in STREAMS {
-        let name = Path::new(&run.file_name()).join(format!("attempt-1.{stream}"));
-        let output = read_once(artifacts, &name, STREAM_LIMIT)?;
-        if output.iter().filter(|byte| **byte == b'\n').count() > most {
-            let name = name.display();
-            return Err(refusal(format!("{name}: it holds more than {most} lines")));
-        }
-        let kept = unframed(&output, &Text::from(test), stream);
+    let run = run_directory(artifacts)?;
+    let longest = LINE_BOUNDS.1;
+    for name in STREAMS {
+        let output = stream(artifacts, &run, name)?;
+        let kept = unframed(&output, &Text::from(test), name);
         let holds = |line: &&[u8]| {
             line.windows(expect.len())
                 .any(|part| part == expect.as_bytes())
@@ -517,12 +597,13 @@ fn halt(status: i32) -> Option<&'static str> {
 /// `step` reruns `selected`, the test at `at` of the selection, through the reproducer in the
 /// copy's worktree, its artifacts beside it: a mismatch where the test fails with the row's
 /// expected text in its stored output, and an incomplete run at an interruption or the
-/// reproducer's watchdog.
+/// reproducer's watchdog. The reproducer's exit for a failed attempt is taken as the selected
+/// test's failure only behind [`failed`], and the stored output is searched only behind that.
 ///
 /// # Errors
 ///
 /// The reproducer ends with no verdict on the test: a refused request, a build failure or a
-/// crash.
+/// crash; or its failed attempt is not the selected test's own failure, by [`failed`].
 fn step(
     run: &Run<'_>,
     copy: &Scratch<'_>,
@@ -568,14 +649,17 @@ fn step(
     };
     Ok(match ended {
         Ended::Exit(NOT_REPRODUCED) => Step::Passed,
-        Ended::Exit(REPRODUCED) => match stored(&artifacts, &tree, test, run.mutant.expect)? {
-            None => Step::Unrelated,
-            Some(line) => Step::Ended(Verdict {
-                outcome: Outcome::Mismatch,
-                detail: format!("{test} FAILED: {line}"),
-                said: String::new(),
-            }),
-        },
+        Ended::Exit(REPRODUCED) => {
+            failed(&artifacts, test)?;
+            match stored(&artifacts, &tree, test, run.mutant.expect)? {
+                None => Step::Unrelated,
+                Some(line) => Step::Ended(Verdict {
+                    outcome: Outcome::Mismatch,
+                    detail: format!("{test} FAILED: {line}"),
+                    said: String::new(),
+                }),
+            }
+        }
         Ended::Exit(status) => match halt(status) {
             Some(code) => stopped(code, said),
             None => {
@@ -600,7 +684,7 @@ fn step(
 /// The mutant's old text does not stand exactly once in its target; the copy differs from the
 /// judged commit in another file than the target, or its `HEAD` names another commit, before
 /// or after the rerun; the reproducer
-/// gives no verdict on a test; or a test fails without the row's expected text and none fails
+/// gives no verdict on a test; a failed attempt is not the selected test's own failure; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
 fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdict, Fault> {
     let path = run.mutant.path;

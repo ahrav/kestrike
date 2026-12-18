@@ -1,8 +1,8 @@
 //! The workspace arm's unit cases: the reading of the reproducer's exit, a child of the arm in
-//! a scratch copy, the reading of a failed attempt's streams, and the arm's recipe against the
-//! hosted workflow: the steps the arm runs in
-//! a scratch copy are the steps of the workflow's `workspace` job, under the job's count of
-//! Cargo's jobs.
+//! a scratch copy, what a child inherits of the caller's environment, the outcomes and the
+//! streams of a failed attempt, and the arm's recipe against the hosted workflow: the steps the
+//! arm runs in a scratch copy are the steps of the workflow's `workspace` job, under the job's
+//! count of Cargo's jobs and the workflow's own pins.
 
 use std::fs;
 use std::path::Path;
@@ -10,7 +10,7 @@ use std::path::Path;
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
 use super::{
-    Ended, Held, JOBS, LINE_BOUNDS, PINS, RECIPE, STREAM_LIMIT, THREADS, child, halt, held,
+    Ended, Held, JOBS, LINE_BOUNDS, PINS, RECIPE, STREAM_LIMIT, THREADS, child, failed, halt, held,
     inherited, pinned, settled, stored, unrerunnable,
 };
 use crate::environ;
@@ -251,6 +251,95 @@ fn failure(test: &str, message: &str) -> String {
     )
 }
 
+/// `harness` is the output of a target's own harness that ran two tests: `passed` passed, and
+/// `failed` failed with `message` on a line of its captured output.
+fn harness(passed: &str, failed: &str, message: &str) -> String {
+    format!(
+        "\nrunning 2 tests\ntest {passed} ... ok\ntest {failed} ... FAILED\n\nfailures:\n\n---- {failed} stdout ----\n\nthread '{failed}' (1) panicked at src/lib.rs:6:5:\n{message}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    {failed}\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n"
+    )
+}
+
+/// RW3: a failed attempt is the selected test's failure only where the attempt's outcome lines
+/// report that test, and no other, as failed. The reproducer's exit states a failed attempt by
+/// the failed count of the one summary line. A harness of the target's own that ran the
+/// selected test, which passed, beside another that failed with the row's text leaves that
+/// text in the attempt's output, where the search for a rejection's line finds it; the attempt
+/// is refused ahead of that search, with the selected test and what the output reports. So are
+/// an attempt in which the selected test failed beside another, one whose output reports no
+/// test as failed, one that reports the selected test as passed and as failed, one of more
+/// lines than the arm reads as outcomes, and one that holds the mark of a killed run. An
+/// attempt in which the selected test alone failed is the selected test's, beside a test
+/// that passed or alone.
+#[test]
+fn a_failed_attempt_is_the_selected_test_s_only_where_that_test_alone_failed() {
+    let scratch = Directory::new("row-failed");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    fs::write(&stderr, "").expect("the standard error is written");
+    let (test, other, expect) = ("unit::one", "unit::other", "moved by 2");
+    let line = "the counter moved by 2, the statement has 1";
+    let attempt = |output: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        failed(&artifacts, test).map_err(|refused| refused.reason().to_string())
+    };
+    assert_eq!(attempt(&failure(test, line)), Ok(()));
+    assert_eq!(attempt(&harness(other, test, line)), Ok(()));
+    let refused = attempt(&harness(test, other, line)).expect_err("another test failed");
+    assert_eq!(
+        refused,
+        "the rerun of unit::one ended as a failed attempt whose output reports unit::other as failed and unit::one as passed: the selected test is not the one test that failed, so the failure is not shown to be its own"
+    );
+    let found = stored(&artifacts, &tree, test, expect).expect("both streams read");
+    assert_eq!(
+        found.as_deref(),
+        Some(line),
+        "the search alone takes the other test's line for a rejection"
+    );
+    let both = failure(test, line) + &failure(other, line);
+    let unshown = "the selected test is not the one test that failed";
+    for (output, reports) in [
+        (
+            both,
+            "reports unit::one, unit::other as failed and no test as passed",
+        ),
+        (
+            failure(test, line).replace("test unit::one ... FAILED\n", ""),
+            "reports no test as failed and no test as passed",
+        ),
+        (
+            harness(test, test, line),
+            "reports unit::one as failed and unit::one as passed",
+        ),
+        (
+            (0..5)
+                .map(|at| failure(&format!("unit::t{at}"), line))
+                .collect(),
+            "reports unit::t0, unit::t1, unit::t2 and 2 more as failed",
+        ),
+    ] {
+        let refused = attempt(&output).expect_err("no failure of the selected test alone");
+        assert!(
+            refused.contains(reports) && refused.contains(unshown),
+            "{reports}: {refused}"
+        );
+    }
+    let killed = failure(test, line) + "Terminated\n";
+    let refused = attempt(&killed).expect_err("the mark of a killed run");
+    assert!(
+        refused.contains("whose output does not read as test outcomes: "),
+        "{refused}"
+    );
+    let most = LINE_BOUNDS.0;
+    let long = failure(test, line) + &"\u{c}".repeat(most);
+    let refused = attempt(&long).expect_err("more lines than the arm reads as outcomes");
+    assert!(
+        refused.contains(&format!("holds more than {most} lines")),
+        "{refused}"
+    );
+}
+
 /// A failed attempt's streams are read through the verifier's bounded reader, by their names
 /// below the artifacts directory with no link followed. A line of the test's output that holds
 /// the row's text is found; a stream past the bound is refused unread; and a link in a
@@ -260,10 +349,13 @@ fn failure(test: &str, message: &str) -> String {
 /// reader of an expected failure text is handed is refused, and so is a line with the row's
 /// text that is longer than a detail holds. A standard error past the bound is refused behind
 /// a standard output that holds no such line, and a link in the artifacts directory's own
-/// place is refused, where a listing by path would follow it to a run elsewhere.
+/// place is refused, where a listing by path would follow it to a run elsewhere. The case
+/// writes a stream past the bound only where the soft limit of a file's size admits one.
 #[test]
 fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     let scratch = Directory::new("row-streams");
+    let past = usize::try_from(STREAM_LIMIT).expect("the bound is a size") + 1;
+    crate::fixtures::fits(past).expect("the soft RLIMIT_FSIZE admits a stream past the bound");
     let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
     let run = artifacts.join("row-1-row");
     fs::create_dir_all(&run).expect("the run directory is made");
@@ -275,8 +367,7 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     let found = stored(&artifacts, &tree, test, expect).expect("both streams read");
     let line = "the counter moved by 2, the statement has 1";
     assert_eq!(found.as_deref(), Some(line));
-    let long = vec![b'x'; usize::try_from(STREAM_LIMIT).expect("the bound is a size") + 1];
-    fs::write(&stdout, long).expect("a long standard output is written");
+    fs::write(&stdout, vec![b'x'; past]).expect("a long standard output is written");
     let refused = stored(&artifacts, &tree, test, expect).expect_err("a stream past the bound");
     let reason = refused.reason().to_string();
     assert!(reason.contains("it holds more than "), "{reason}");
@@ -323,8 +414,7 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     );
     let summary = failure(test, "another text");
     fs::write(&stdout, summary).expect("a short standard output is written");
-    let long = vec![b'x'; usize::try_from(STREAM_LIMIT).expect("the bound is a size") + 1];
-    fs::write(&stderr, long).expect("a long standard error is written");
+    fs::write(&stderr, vec![b'x'; past]).expect("a long standard error is written");
     let reason = refusal("a standard error past the bound behind a short standard output");
     assert!(reason.contains("it holds more than "), "{reason}");
     fs::write(&stderr, "").expect("the standard error is emptied");
