@@ -126,8 +126,8 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) does not 
 | `dataplane.port` | This host's base UDP port. The transport sends from the 8 consecutive ports that start there. | |
 | `dataplane.hugepage_dir` | The hugepage mount the native environment uses. | |
 | `dataplane.dma` | Whether this host may run with no IOMMU (`allow_no_iommu`). | |
-| `dataplane.recovery` | The deadline of each in-place recovery of the port: the time after which the recovery's watchdog asks for containment, not the time by which the polling thread polls again ([A recovery of the client's own port](#a-recovery-of-the-clients-own-port)). | |
-| `dataplane.teardown` | The deadline of the release's watched steps together. It bounds when containment is asked, not how long a release takes or when `stop` returns. | |
+| `dataplane.recovery` | The deadline of each in-place recovery of the port: the time after which the recovery's watchdog asks for containment, not the time by which the polling thread polls again ([A recovery of the client's own port](#a-recovery-of-the-clients-own-port)). | `dataplane.recovery`: a deadline of zero, which the watchdog reads as one already passed. |
+| `dataplane.teardown` | The deadline of the release's watched steps together. It bounds when containment is asked, not how long a release takes or when `stop` returns. | `dataplane.teardown`: a deadline of zero, with which a release that runs as it should would be held at its first watched stage and containment asked for. A positive deadline is no promise that a release ends within it. |
 | `dataplane.peers` | Each peer's address and base UDP port. This runtime takes one peer. | `clients`: any count of peers but one. |
 | `dataplane.engine_bytes` | The bytes the start may charge: the limit of its one budget. | `entries`: the table's buffers do not fit ([The table's memory](#the-tables-memory)). |
 | `mappings` | The absolute path of the `mappings` file in the state directory that `kestrike-bind` wrote for this host's network device. The start holds that directory's lock while the dataplane is up. | `mappings`: a relative path, or one whose last component is not `mappings`. At the start: the lock could not be taken, the file could not be read, or it records another host's or another boot's devices. |
@@ -143,7 +143,7 @@ The program `kestrike-client` (`crates/kestrike/src/native/hosted.rs`) does not 
 | `metadata_cap`, `body_cap` | Two separate inclusive byte limits, one pair for every get and put of the runtime ([The two byte limits](#the-two-byte-limits)). Their sum sizes each entry's one buffer. | None: zero is admitted for either. |
 | `idle_sleep_us` | The longest the polling thread sleeps between two turns while it holds no request: the period at which an idle runtime services its device. Zero polls without sleeping. | |
 
-The first failing check decides, in this order: the arena, the mappings path, the count of clients and peers, the principal, the client's batch, the endpoint's shape, the bootstrap attempts, the `ReadResponse` pool, the packet buffers' room, the entries against the slots, the entries' bytes against the budget.
+The first failing check decides, in this order: the arena, the recovery deadline, the teardown deadline, the mappings path, the count of clients and peers, the principal, the client's batch, the endpoint's shape, the bootstrap attempts, the `ReadResponse` pool, the packet buffers' room, the entries against the slots, the entries' bytes against the budget.
 
 Two of these checks read the pools ahead of any native step, and each names `dataplane.pools`.
 
