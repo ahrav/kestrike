@@ -1156,9 +1156,13 @@ impl Arm for Workspace {
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
     /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
     /// commit's workflow and sets them over the caller's, by [`pinned`]. The places stay the
-    /// caller's, since they name a host's own directories: the toolchain and Cargo homes, as
-    /// [`inherited`] takes them, and
-    /// `SPDK_PKG_CONFIG_PATH`. A step's status decides one thing: a step that a signal ended,
+    /// caller's, since they name a host's own directories: `SPDK_PKG_CONFIG_PATH`, and the
+    /// toolchain and Cargo homes, as [`inherited`] takes a home that the caller names and, for
+    /// a caller whose `HOME` is set, as `.rustup` and `.cargo` below that `HOME` for a home the
+    /// caller does not name. With `HOME` unset or empty, a home that the caller does not name
+    /// is the relative path `.rustup` or `.cargo`, which a child of the lane reads inside the
+    /// scratch copy's worktree, where no toolchain stands.
+    /// A step's status decides one thing: a step that a signal ended,
     /// by its status, is an interruption, whether or not this process recorded the signal.
     /// Every other status decides nothing: the
     /// evidence states the run's end, and the receipt step saves the lane's receipt from it,

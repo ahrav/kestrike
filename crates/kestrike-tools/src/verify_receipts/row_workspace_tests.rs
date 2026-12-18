@@ -401,7 +401,7 @@ fn harness(passed: &str, failed: &str, message: &str) -> String {
     )
 }
 
-/// RW3: a failed attempt is the selected test's failure only where the attempt's outcome lines
+/// The rejection is the row's own check's: a failed attempt is the selected test's failure only where the attempt's outcome lines
 /// report that test, and no other, as failed. The reproducer's exit states a failed attempt by
 /// the failed count of the one summary line. A harness of the target's own that ran the
 /// selected test, which passed, beside another that failed with the row's text leaves that
@@ -484,7 +484,7 @@ fn a_failed_attempt_is_the_selected_test_s_only_where_that_test_alone_failed() {
     );
 }
 
-/// RW3: the identity of a failed attempt and the search for the row's text are two checks of
+/// The rejection is the row's own check's: the identity of a failed attempt and the search for the row's text are two checks of
 /// one attempt, so they judge one read of its standard output. An output that changes between
 /// the two, as a plant rewrites it here, is judged as it was read: the selected test alone
 /// failed in it, with another text than the row's, so the search finds no rejection, whatever
@@ -603,7 +603,7 @@ fn a_stream_past_the_bound_or_behind_a_link_is_no_output_the_arm_searches() {
     assert!(reason.contains("is no directory"), "{reason}");
 }
 
-/// RW3: a rejection's line holds the row's text whole in a part of the line that the detail
+/// The rejection is the row's own check's: a rejection's line holds the row's text whole in a part of the line that the detail
 /// keeps. A line that holds the text only inside the worktree's path, which the detail cuts,
 /// and again only across the place of that cut, where the two parts beside the path spell it
 /// together, is no rejection: the test printed the text in no part of its line. A line that

@@ -106,7 +106,7 @@ fn a_place_is_cleared_outside_the_closed_directories_alone() {
     }
 }
 
-/// RW4: a run removes a regular file at its receipt's place and no other kind of entry. A link
+/// The receipt is the one write: a run removes a regular file at its receipt's place and no other kind of entry. A link
 /// that stands there is refused and stays, with the file it names, and so is a directory.
 #[test]
 fn a_place_that_holds_no_regular_file_is_refused_and_left() {
@@ -158,7 +158,7 @@ fn a_path_spelled_as_a_directory_names_no_file_and_removes_none() {
     }
 }
 
-/// RW4: a receipt's directory is the caller's alone. Where the reading of the directories from
+/// The receipt is the one write: a receipt's directory is the caller's alone. Where the reading of the directories from
 /// the place's resolved directory up to the root names one that another user owns or can
 /// write, the place is refused with a sentence that names `--receipt` and that directory,
 /// and a file that stands there is left as it stood: the refusal comes ahead of the removal.

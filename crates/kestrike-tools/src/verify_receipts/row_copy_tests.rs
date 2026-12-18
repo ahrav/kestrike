@@ -25,7 +25,7 @@ impl Drop for Temporary {
     }
 }
 
-/// RW4: the receipt's place is held outside the Git directory that Git names, so the name is
+/// The receipt is the one write: the receipt's place is held outside the Git directory that Git names, so the name is
 /// read as Git prints it, less its one line feed: a Git directory whose name ends with a
 /// space keeps the space, where a reading that cut white space would name a sibling.
 #[test]
@@ -42,7 +42,7 @@ fn a_git_directory_is_read_by_its_whole_name() {
     assert!(named.to_string_lossy().ends_with("git "));
 }
 
-/// RW4: a run whose scratch copy could not be removed ends as a refusal, whatever the run
+/// The receipt is the one write: a run whose scratch copy could not be removed ends as a refusal, whatever the run
 /// said, so that no receipt is written beside a copy left behind; a removal that passed
 /// leaves the run's own end, and where both failed the refusal names both.
 #[test]
