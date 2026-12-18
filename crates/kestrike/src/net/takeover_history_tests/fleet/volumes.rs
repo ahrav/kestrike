@@ -807,8 +807,10 @@ impl Fleet<'_> {
     /// `ended`: its restart, once the record still names its host owner at that tenure, no tenure serves the cell and
     /// the host runs, on a free tenure slot of the host. It follows no loss or crash, so its recovery arms no loss
     /// plant, counts no drop and counts its rounds from `ended`. A rerun the record, the cell or the host no longer
-    /// admits, and one with no free slot, runs no incarnation and is counted. The host loop calls this for a host
-    /// that is not paused (`Fleet::rerun_due`), so a host that does not run here is a stopped one.
+    /// admits, and one with no free slot, runs no incarnation and is counted. Where the record or the cell no longer
+    /// admits the rerun of a running host, its process is over, and its supervisor reads the end there
+    /// ([`Fleet::end_dropped`]). The host loop calls this for a host that is not paused (`Fleet::rerun_due`), so a
+    /// host that does not run here is a stopped one.
     pub(super) fn rerun<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -818,8 +820,14 @@ impl Fleet<'_> {
         let record = self.record_now(at);
         let named = record.owner == self.topology.members[member].host
             && super::owners::tenure_at(crate::failover::retire::Target::of(&record)) == tenure;
-        if !named || live[at].is_some() || self.hosts[member].up != Up::Running {
+        let runs = self.hosts[member].up == Up::Running;
+        if !named || live[at].is_some() || !runs {
             self.log.rerun_dropped += 1;
+            // A dropped rerun queues no next incarnation. A stopped host's supervisors ended with its processes
+            // and read no end.
+            if runs {
+                self.end_dropped(member, at);
+            }
             return Ok(());
         }
         if !slots.free(member) {

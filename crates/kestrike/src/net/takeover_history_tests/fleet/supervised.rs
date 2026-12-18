@@ -13,7 +13,8 @@
 //!
 //! What the fleet models of a process and what it leaves out. A process ends where the fleet starts its next
 //! incarnation, where a kill drops it ([`Fleet::kill`]), where the fleet tears its tenure down and queues no next
-//! incarnation of it ([`Fleet::end_process`]), or with its host; the supervisor reads the end there,
+//! incarnation of it ([`Fleet::end_process`]), where the turn of its ended tenure's rerun drops that rerun
+//! ([`Fleet::end_dropped`]), or with its host; the supervisor reads the end there,
 //! under the label of the exit the fleet read from the incarnation ([`Fleet::note_exit`]) and under none for a
 //! kill. A hold, a park and a standby wait stand between an incarnation's exit and the next start as the fleet's
 //! own states, so the time between an exit and its end's reading is the fleet's and not the policy's backoff. A
@@ -551,6 +552,22 @@ impl Fleet<'_> {
         drop(supervisors);
         if deposed {
             self.end_process(member, at, exit);
+        }
+    }
+
+    /// The end of `member`'s process for cell `at` whose queued rerun its turn dropped ([`Fleet::rerun`]): no
+    /// next incarnation follows, so the supervisor reads the end at once ([`Fleet::end_child`]), under the label
+    /// `Rerun` the teardown noted, where its child is still the one that exit ended. A child with no rerun exit
+    /// noted is of another incarnation, one that runs or holds, and reads no end here.
+    pub(super) fn end_dropped(&self, member: usize, at: usize) {
+        let supervisors = self.supervisors.borrow();
+        let child = supervisors
+            .get(&(member, at))
+            .and_then(|of| of.child.as_ref());
+        let exited = child.is_some_and(|child| child.exit == Some(Ended::Rerun));
+        drop(supervisors);
+        if exited {
+            self.end_child(member, at, None);
         }
     }
 

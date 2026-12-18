@@ -5979,10 +5979,15 @@ impl<'c> Fleet<'c> {
                             .push(attempt(Some(super::owners::blocker(&exit, refusal))));
                     }
                     // A takeover that ends `Exit::Held` holds the shard as a held restart does, and its exit is
-                    // the shard's blocker.
+                    // the shard's blocker. The hold stands for its process until the hold's rerun. Every other
+                    // exit ended the wait's process at this period, as an idle period's does: the supervisor
+                    // reads the child's end under that label where the host next runs the process, which takes a
+                    // start of its own from the core.
                     if let crate::host::Exit::Held { .. } = exit {
                         self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
                         self.held_as_marked(at, member, super::volumes::Held::of_takeover(refusal));
+                    } else {
+                        self.note_waited(member, at, &exit);
                     }
                     // Under a record that names the member's host owner the process keeps the shard however
                     // its period ended. A period that reads the restart role ends `Rerun(RoleChanged)` ahead of
