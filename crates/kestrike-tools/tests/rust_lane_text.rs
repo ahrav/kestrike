@@ -1566,6 +1566,23 @@ fn the_suite_s_watchdog_and_the_owner_binary_s_lab_build_hold_two_to_three_times
     }
 }
 
+/// The lines of the lane function's text `lane`, outside its comment lines, that hold `return` or `exit` as a
+/// command: as the line's first word, or behind `&&`, `||`, `;`, `!`, `{`, `(`, `then`, `do` or `else`.
+fn leaving(lane: &str) -> Vec<&str> {
+    const AHEAD: [&str; 9] = ["&&", "||", ";", "!", "{", "(", "then", "do", "else"];
+    let leaves = |line: &&str| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        (0..words.len()).any(|at| {
+            ["return", "exit"].contains(&words[at].trim_end_matches(';'))
+                && (at == 0 || AHEAD.contains(&words[at - 1]) || words[at - 1].ends_with(';'))
+        })
+    };
+    lane.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter(leaves)
+        .collect()
+}
+
 /// The lab step sets the lab cfg in one flags variable and the lab guard's marker in one more. Each of its two
 /// commands stands behind `env` with `CARGO_ENCODED_RUSTFLAGS` unset, the marker, the step's `RUSTFLAGS`, color
 /// and progress off and the
@@ -1577,13 +1594,28 @@ fn the_suite_s_watchdog_and_the_owner_binary_s_lab_build_hold_two_to_three_times
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
+/// No command leaves the lane ahead of the two: comment lines alone stand between the protocol contract case's
+/// check and the step, and outside its comment lines the lane's function holds no `return` and no `exit`
+/// ([`leaving`]). A `return` and a conditional `exit` planted ahead of the step are each found.
 #[test]
 fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case() {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
-    let (_, lab) = lane
+    let (ahead, lab) = lane
         .split_once("  lab_flags=")
         .expect("workspace runs the lab step");
+    let (_, between) = ahead
+        .rsplit_once("did not run and pass; see contract.txt in the evidence\"\n")
+        .expect("the lab step stands behind the protocol contract case's check");
+    assert!(
+        between.lines().all(|line| line.starts_with("  # ")),
+        "{between}"
+    );
+    assert_eq!(leaving(lane), Vec::<&str>::new());
+    for plant in ["  return 0\n", "  [ \"$(uname -m)\" = x86_64 ] || exit 0\n"] {
+        let planted = lane.replacen("  lab_flags=", &format!("{plant}  lab_flags="), 1);
+        assert_eq!(leaving(&planted), [plant.trim_end()], "{plant}");
+    }
     let (lab, _) = lab
         .split_once("  rm -f -- \"$EVIDENCE/lab-owner.txt\" ")
         .expect("the lane case of the lab guard stands behind the lab step");
@@ -1637,7 +1669,8 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
 /// unset and the step's flags in `RUSTFLAGS`, with the marker unset and those flags in
 /// `CARGO_ENCODED_RUSTFLAGS`, and with the marker empty, and requires of each Cargo's status for a failed build
 /// and its own error line as the first error the build states. The start and the three builds run through
-/// `lab_probe`, which the script defines once: it opens the command's log once, under `noclobber` behind a
+/// `lab_probe`, which the script defines once, at column 0, and in no other form or place: it opens the
+/// command's log once, under `noclobber` behind a
 /// removal of the name, fails where it cannot create the log, reads and prints it through that descriptor alone,
 /// compares the line whole and by its
 /// bytes, and leaves 124 in `exit.txt` behind a command its deadline stopped, with a failure that names the
@@ -1706,6 +1739,9 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "  exec {log}>&-",
     );
     assert_eq!(script.matches("\nlab_probe() {").count(), 1, "{script}");
+    let defined = ["lab_probe()", "lab_probe ()", "function lab_probe"]
+        .map(|form| script.matches(form).count());
+    assert_eq!(defined, [1, 0, 0], "{script}");
     let probing = function(&script, "lab_probe");
     assert_eq!(unlimited(probing), probe);
     let ran = find_all(r"\n  deadline (\d+m) ", probing);

@@ -1601,7 +1601,8 @@ const LAB_LINE: &str = "owner: a lab build";
 
 /// `lab_probe` passes a command that ends with the status it is given and whose first line of standard error
 /// that matches the pattern is the line it is given, and fails every other ending through `fail`: another
-/// status, another first line, a line the pattern would match as a regular expression and the bytes do not, an
+/// status, another first line, a first line that holds the given line and more, a line the pattern would match
+/// as a regular expression and the bytes do not, an
 /// error the command states ahead of the expected one, and the error line of another refusal. A command that
 /// ended with 124, the deadline's stop, leaves 124 in exit.txt and fails with a sentence that names the
 /// deadline. The log holds the command's standard error alone.
@@ -1655,6 +1656,15 @@ fn the_lab_probe_passes_the_given_status_and_first_line_and_fails_every_other_en
             "a binary that prints another line first",
             format!(
                 "lab_probe lab-line 2 '^' '{LAB_LINE}' bash -c 'echo refused >&2; echo \"{LAB_LINE}\" >&2; exit 2'\n"
+            ),
+            format!(
+                "::error::lab-line exited 2, where it exits 2, or the first line of its standard error that matches '^' is not '{LAB_LINE}'; see lab-line.txt in the evidence"
+            ),
+        ),
+        (
+            "a binary whose first line holds the line and more",
+            format!(
+                "lab_probe lab-line 2 '^' '{LAB_LINE}' bash -c 'echo \"{LAB_LINE}, serving\" >&2; exit 2'\n"
             ),
             format!(
                 "::error::lab-line exited 2, where it exits 2, or the first line of its standard error that matches '^' is not '{LAB_LINE}'; see lab-line.txt in the evidence"
@@ -1718,7 +1728,9 @@ fn the_lab_probe_passes_the_given_status_and_first_line_and_fails_every_other_en
 /// `lab_probe` judges and prints the log it opened and no file that a link at the log's name reaches. A link or
 /// a FIFO left at the name is removed ahead of the open, so the link's target keeps its bytes and the open waits
 /// on no reader. A command that puts a link at the name fails the probe, though the link's target holds the
-/// expected line and the command ended with the expected status, and the lane prints no line of the target.
+/// expected line and the command ended with the expected status, and the lane prints no line of the target; so
+/// does a command that wrote the expected line itself ahead of the link, since the file at the name is then not
+/// the one the probe judged.
 /// Where the probe cannot create its log, a directory at the name here, it fails and does not run its command.
 #[test]
 fn the_lab_probe_reads_the_log_it_opened_and_no_file_that_a_link_at_its_name_reaches() {
@@ -1751,30 +1763,34 @@ fn the_lab_probe_reads_the_log_it_opened_and_no_file_that_a_link_at_its_name_rea
         let written = fs::read_to_string(&log).expect("the probe's log reads");
         assert_eq!(written, format!("{LAB_LINE}\n"), "{row}");
     }
-    let made = "echo wrong >&2; rm -f \"$EVIDENCE/lab-line.txt\"; ln -s \"$KEPT\" \"$EVIDENCE/lab-line.txt\"; exit 2";
-    let body = format!("lab_probe lab-line 2 '^' '{LAB_LINE}' bash -c '{made}'\n");
-    let (ran, _lane, path) = probed(&body, &kept);
-    assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
-    assert!(
-        !ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN),
-        "{}{}",
-        ran.stdout,
-        ran.stderr
-    );
-    let lines = lines_of(&ran.stdout);
-    assert_eq!(
-        lines[1..],
-        [
-            "lab-line: lab-line.txt in the evidence is a link or a file this command did not create; the lane prints none of its lines".to_owned(),
-            format!(
-                "::error::lab-line exited 2, where it exits 2, or the first line of its standard error that matches '^' is not '{LAB_LINE}'; see lab-line.txt in the evidence"
-            ),
-        ],
-        "{}",
-        ran.stdout
-    );
-    let target = fs::read_to_string(&path).expect("the kept file reads");
-    assert_eq!(target, kept, "the probe wrote the link's target");
+    for wrote in ["wrong", LAB_LINE] {
+        let made = format!(
+            "echo \"{wrote}\" >&2; rm -f \"$EVIDENCE/lab-line.txt\"; ln -s \"$KEPT\" \"$EVIDENCE/lab-line.txt\"; exit 2"
+        );
+        let body = format!("lab_probe lab-line 2 '^' '{LAB_LINE}' bash -c '{made}'\n");
+        let (ran, _lane, path) = probed(&body, &kept);
+        assert_eq!(ran.code, Some(1), "{wrote}: {}{}", ran.stdout, ran.stderr);
+        assert!(
+            !ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN),
+            "{wrote}: {}{}",
+            ran.stdout,
+            ran.stderr
+        );
+        let lines = lines_of(&ran.stdout);
+        assert_eq!(
+            lines[1..],
+            [
+                "lab-line: lab-line.txt in the evidence is a link or a file this command did not create; the lane prints none of its lines".to_owned(),
+                format!(
+                    "::error::lab-line exited 2, where it exits 2, or the first line of its standard error that matches '^' is not '{LAB_LINE}'; see lab-line.txt in the evidence"
+                ),
+            ],
+            "{wrote}: {}",
+            ran.stdout
+        );
+        let target = fs::read_to_string(&path).expect("the kept file reads");
+        assert_eq!(target, kept, "{wrote}: the probe wrote the link's target");
+    }
     let body = format!(
         "mkdir \"$EVIDENCE/lab-line.txt\"\nlab_probe lab-line 2 '^' '{LAB_LINE}' bash -c ': > \"$EVIDENCE/ran\"; exit 2'\n"
     );
