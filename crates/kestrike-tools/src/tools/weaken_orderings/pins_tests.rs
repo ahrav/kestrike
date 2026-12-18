@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use super::{shaping, workflow_pins};
+use super::{scalars, shaping, workflow_pins};
 use crate::paths::tests::Scratch;
 
 /// A pin reads bare, double-quoted or single-quoted with a comment after it, a later line of a name takes
@@ -122,4 +122,42 @@ fn the_lane_environment_holds_the_lanes_codegen_units_alone() {
         .filter(|(name, _)| name.starts_with("CARGO_PROFILE_"))
         .collect();
     assert_eq!(profile, [("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")]);
+}
+
+/// A pin is read in the workflow's top-level `env` mapping alone: the lines behind the key
+/// `env:` at column 0, up to the next line that holds anything but a comment at column 0, with
+/// the mapping's blank lines and comments passed over and the last entry of a name taken. A
+/// line in a pin's form outside the mapping, here in the block of a `run-name`, neither
+/// supplies a pin the mapping lacks nor takes the place of one it states, ahead of the mapping
+/// or behind it, and behind a carriage return as behind a line feed. A workflow with no such
+/// mapping ahead of its jobs states no pin.
+#[test]
+fn a_pin_is_read_in_the_top_level_env_mapping_alone() {
+    let pins = |stated: &[(&str, &str)]| -> Vec<(String, String)> {
+        let owned = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        stated.iter().map(owned).collect()
+    };
+    let planted = "run-name: |\n  DPDK_COMMIT: previous\n  SPDK_COMMIT: planted\n";
+    let stated = "env:\n  DPDK_COMMIT: real\n";
+    let real = pins(&[("DPDK_COMMIT", "real")]);
+    let ahead = format!("name: checks\n{planted}{stated}\njobs:\n  x: {{}}\n");
+    assert_eq!(scalars(&ahead), real);
+    let behind = format!("name: checks\n{stated}{planted}\njobs:\n  x: {{}}\n");
+    assert_eq!(scalars(&behind), real);
+    let returned = format!("env:\n  DPDK_COMMIT: real # held\r{planted}\njobs:\n");
+    assert_eq!(scalars(&returned), real);
+
+    let spread = "env: # the pins\n  STABLE: \"1.0.0\"\n\n# a comment at column 0\n  # and one inside\n  NIGHTLY: nightly\n  STABLE: \"1.99.0\"\non:\n  NIGHTLY: other\njobs:\n";
+    assert_eq!(
+        scalars(spread),
+        pins(&[("STABLE", "1.99.0"), ("NIGHTLY", "nightly")])
+    );
+    for none in [
+        "on:\n  STABLE: \"1.99.0\"\njobs:\n",
+        "environment:\n  STABLE: \"1.99.0\"\njobs:\n",
+        "env:#pins\n  STABLE: \"1.99.0\"\njobs:\n",
+        " env:\n  STABLE: \"1.99.0\"\njobs:\n",
+    ] {
+        assert_eq!(scalars(none), pins(&[]), "{none:?}");
+    }
 }
