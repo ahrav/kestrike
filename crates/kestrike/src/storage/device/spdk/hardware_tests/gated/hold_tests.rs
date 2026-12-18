@@ -2892,6 +2892,43 @@ fn a_record_told_another_layout_than_its_hold_s_takes_no_write_into_the_longer_p
     }
 }
 
+/// A volume record's layout is stored text, and the wrapper multiplies it into byte offsets only where
+/// each edge is a byte an offset can state. Told a layout of 2^52 units, whose payload would begin at
+/// byte 2^64, the record's hold is void and nothing unwinds: the write its instant names passes on
+/// behind an `unheld` line that says the layout is not the one the hold was armed by, no trip record
+/// stands and no park is called. A record armed by such a layout arms nothing, and the call spends the
+/// record's one arming.
+#[test]
+fn a_stored_layout_whose_regions_are_no_bytes_of_a_device_voids_the_arming_and_arms_nothing() {
+    let vast = crate::failover::records::Layout {
+        units: 1 << 52,
+        ..LAYOUT
+    };
+    assert_eq!({ vast.units }.checked_mul(UNIT), None, "the premise");
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let mut case = holding(Instant::SegmentWrite);
+    case.writes.borrow_mut().laid(&vast);
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves.
+    let passed = unsafe { case.held.submit_write(token(1), units(40, 1), memory) };
+    assert_eq!(passed, Ok(()), "the write the hold would take passes on");
+    assert_eq!(case.picked(), [1]);
+    let lines = case.lines();
+    let unheld = stated(&lines, "unheld");
+    let why = unheld.first().and_then(|line| line["why"].as_str());
+    let other = "the volume record's layout is not the layout the hold was armed by";
+    assert_eq!(why, Some(other), "{lines:?}");
+    assert_eq!((case.trip(), case.stands()), (None, (false, false, 0)));
+    case.stopped();
+    let scratch = Scratch::new();
+    let mut writes = Writes::begin(scratch.path(), &header()).unwrap();
+    let armed = writes.arm(&vast, Box::new(|| {})).is_some();
+    assert!(!armed, "a layout of no regions arms no hold");
+    let again = writes.arm(&LAYOUT, Box::new(|| {})).is_some();
+    assert!(!again, "the record's one arming is spent");
+}
+
 /// A trip record's line is taken only where its range is one a device command names, in the shape of its
 /// state's write, with one digest for each piece and the `kept` of its instant. Each row states one other
 /// thing than a hold's record and is no trip record; beside a writes record of its tenure, the admission

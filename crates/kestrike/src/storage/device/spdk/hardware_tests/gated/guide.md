@@ -313,7 +313,9 @@ sized. A store that an earlier cycle left with a longer prefix puts the payload 
 into its delta region would count as a payload write; over such a store the arming is void. The owner tells
 the wrapper the layout of the volume record its sizing read, ahead of the tenure's first driver, and where
 that is not the sized layout the hold takes no write: the first write it would take passes on behind an
-`unheld` line that says so, and the tenure runs on as one that holds nothing. The arming is void as well
+`unheld` line that says so, and the tenure runs on as one that holds nothing. A stored layout whose units
+give no byte offset a device range can state is such a layout, and arms no hold where a record is armed
+by it. The arming is void as well
 behind a write's submit that unwound in the driver ahead of the hold's write: the driver may hold that
 write, which the hold's count of the writes ahead of its own then lacks, so the first write the hold would
 take passes on behind an `unheld` line that says so. The two segment states hold

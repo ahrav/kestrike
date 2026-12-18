@@ -454,11 +454,15 @@ fn overlap((start, len): (u64, u32), (other, span): (u64, u32)) -> bool {
 }
 
 /// The first byte of the delta region and the first byte of the payload under `layout`: the delta region
-/// stands behind the checkpoint slots and the payload behind the layout's units.
-fn regions(layout: &Layout) -> (u64, u64) {
-    let slots = u64::from(layout.slots) * u64::from(layout.slot_units);
+/// stands behind the checkpoint slots and the payload behind the layout's units. `None` where an edge is
+/// no byte a device range can state: a volume record's layout is stored text, and a count of units whose
+/// bytes pass the range of an offset names no region.
+fn regions(layout: &Layout) -> Option<(u64, u64)> {
     let unit = IO_UNIT as u64;
-    ((FIRST_SLOT_UNIT + slots) * unit, { layout.units } * unit)
+    let slots = u64::from(layout.slots).checked_mul(u64::from(layout.slot_units))?;
+    let delta = FIRST_SLOT_UNIT.checked_add(slots)?.checked_mul(unit)?;
+    let payload = { layout.units }.checked_mul(unit)?;
+    Some((delta, payload))
 }
 
 impl Writes {
@@ -512,10 +516,12 @@ impl Writes {
     /// returns it: `park` runs once the hold stands. A record arms once: the call takes the record's
     /// directory and header with it, so a second call arms nothing, returns `None` and leaves the hold as it
     /// stands, a landed write that waits for its completion included, and ended as it ended. A record that
-    /// was begun in no directory names no trip record, arms nothing and returns `None`.
+    /// was begun in no directory names no trip record, arms nothing and returns `None`. A layout whose
+    /// regions are no bytes of a device ([`regions`]) arms nothing either: the call spends the record's one
+    /// arming and returns `None`.
     pub(crate) fn arm(&mut self, layout: &Layout, park: Box<dyn FnMut()>) -> Option<&mut Hold> {
         let (dir, of) = self.of.take()?;
-        let (delta, payload) = regions(layout);
+        let (delta, payload) = regions(layout)?;
         self.hold = Some(Box::new(Hold {
             dir,
             of,
@@ -541,10 +547,11 @@ impl Writes {
     /// owner sizes, which is the tenure's where the tenure seeds its store; a store that stands with a
     /// longer prefix puts the payload further out, and a write into its delta region would then count as
     /// a payload write. Where the regions differ the arming is void: the hold takes no write, and the
-    /// first write it would take passes on behind an `unheld` line that says so.
+    /// first write it would take passes on behind an `unheld` line that says so. A layout whose regions
+    /// are no bytes of a device ([`regions`]) differs from every layout a hold was armed by.
     pub(crate) fn laid(&mut self, layout: &Layout) {
         if let Some(hold) = self.hold.as_mut()
-            && (hold.delta, hold.payload) != regions(layout)
+            && Some((hold.delta, hold.payload)) != regions(layout)
         {
             hold.void = Some("the volume record's layout is not the layout the hold was armed by");
         }
