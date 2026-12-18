@@ -3,17 +3,20 @@
 //! The first cut takes the whole document text, and each later cut takes the preceding cut's result.
 //! A heading, field, header row, line or decision row that a cut names must occur exactly once, a mark
 //! that a cut uses must occur at least once, and each text result must be nonempty; otherwise the cut
-//! fails with its name and its word. A `member` cut parses a text region as JSON and rejects duplicate
-//! keys. An entries row's first cut walks the `member` path from its element; on any other JSON value
-//! region, `flat` over a list of texts is the one cut that applies.
+//! fails with its name and its word. A `member` cut parses a text region as JSON, rejects duplicate
+//! keys and refuses a region that holds a veiled character. An entries row's first cut walks the
+//! `member` path from its element; on any other JSON value region, `flat` over a list of texts is the
+//! one cut that applies.
 
 use std::fmt;
+use std::ops::Range;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
 use kestrike_tools::text::{self, Text};
 use kestrike_tools::tools::activation_records::{field_span, step_span};
 
+use super::markdown;
 use super::texts::{joined, table_lines};
 
 /// One step of a `member` path: a key of an object, an index of a list (negative from its end), the
@@ -43,6 +46,7 @@ pub(crate) enum Cut {
     Before(String),
     AfterLast(String),
     Flat,
+    Written,
 }
 
 /// The region a cut gives. A `member` cut refuses a reached JSON string that holds a lone surrogate,
@@ -81,6 +85,7 @@ impl fmt::Display for Cut {
             Self::Before(mark) => write!(f, "cut before {mark:?}"),
             Self::AfterLast(mark) => write!(f, "cut after_last {mark:?}"),
             Self::Flat => f.write_str("cut flat"),
+            Self::Written => f.write_str("cut written"),
         }
     }
 }
@@ -118,11 +123,180 @@ impl Failure {
     }
 }
 
-pub(super) fn cut_all(text: &str, cuts: &[Cut]) -> Result<Region, String> {
-    cut_from(Region::Text(text.to_owned()), cuts).map_err(|failure| failure.line)
+const MASKED: &str = "the region holds a literal's content, a link's destination or a fence's info \
+                      string, which a member cut reads as no JSON";
+
+/// A text that a row's cuts and keys read, with its mask. The mask holds the text's bytes, with a
+/// blank in place of each byte of a literal's content, of a link's destination or of a fence's
+/// info string. The place of a mark holds where the mask holds a character other than white space
+/// inside it, and at every place of a mark of white space alone.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Reading {
+    text: String,
+    mask: String,
 }
 
-fn cut_from(mut region: Region, cuts: &[Cut]) -> Result<Region, Failure> {
+impl Reading {
+    pub(super) fn plain(text: String) -> Self {
+        Self {
+            mask: text.clone(),
+            text,
+        }
+    }
+
+    /// `veiled` blanks in the mask each character of `text` that starts inside a range of `veils`
+    /// and keeps each line feed. The ranges rise and none overlaps another.
+    pub(super) fn veiled(text: String, veils: &[Range<usize>]) -> Self {
+        let mut mask = String::with_capacity(text.len());
+        let mut veils = veils.iter().peekable();
+        for (at, each) in text.char_indices() {
+            while veils.peek().is_some_and(|veil| veil.end <= at) {
+                veils.next();
+            }
+            if each != '\n' && veils.peek().is_some_and(|veil| veil.start <= at) {
+                mask.extend(std::iter::repeat_n(' ', each.len_utf8()));
+            } else {
+                mask.push(each);
+            }
+        }
+        Self { text, mask }
+    }
+
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(super) fn into_text(self) -> String {
+        self.text
+    }
+
+    /// `json` requires `self.text == self.mask` because parsing discards character-mask
+    /// information.
+    pub(super) fn json(&self) -> Result<Value, String> {
+        if self.text != self.mask {
+            return Err(MASKED.to_owned());
+        }
+        json::parse_unique(&self.text).map_err(|error| format!("the document is no JSON: {error}"))
+    }
+
+    fn holds(&self, at: usize, mark: &str) -> bool {
+        let inked = |text: &str| text.chars().any(|each| !text::is_space(u32::from(each)));
+        !inked(mark) || inked(&self.mask[at..at + mark.len()])
+    }
+
+    /// The first place of `mark` at or behind `from` that holds.
+    fn place(&self, mark: &str, mut from: usize) -> Option<usize> {
+        loop {
+            let at = from + self.text.get(from..)?.find(mark)?;
+            if self.holds(at, mark) {
+                return Some(at);
+            }
+            from = at + self.text[at..].chars().next()?.len_utf8();
+        }
+    }
+
+    pub(super) fn find(&self, mark: &str) -> Option<usize> {
+        self.place(mark, 0)
+    }
+
+    /// The last place of `mark` that holds.
+    fn rfind(&self, mark: &str) -> Option<usize> {
+        let mut last = None;
+        let mut from = 0;
+        while let Some(at) = self.place(mark, from) {
+            last = Some(at);
+            match self.text[at..].chars().next() {
+                Some(first) => from = at + first.len_utf8(),
+                None => break,
+            }
+        }
+        last
+    }
+
+    /// The count of the places of `mark` that hold, left to right, none overlapping another.
+    pub(super) fn count(&self, mark: &str) -> usize {
+        let (mut count, mut from) = (0, 0);
+        while let Some(at) = self.place(mark, from) {
+            count += 1;
+            from = at + mark.len().max(1);
+        }
+        count
+    }
+
+    pub(super) fn starts_with(&self, mark: &str) -> bool {
+        self.text.starts_with(mark) && self.holds(0, mark)
+    }
+
+    pub(super) fn ends_with(&self, mark: &str) -> bool {
+        self.text.ends_with(mark) && self.holds(self.text.len() - mark.len(), mark)
+    }
+
+    fn slice(&self, range: Range<usize>) -> Self {
+        Self {
+            text: self.text[range.clone()].to_owned(),
+            mask: self.mask[range].to_owned(),
+        }
+    }
+
+    /// The text with each run of white space as one blank and none at either end, as `joined`
+    /// gives it, and the mask's bytes of the characters kept.
+    fn joined(&self) -> Self {
+        let (mut text, mut mask) = (String::new(), String::new());
+        let mut gap = false;
+        for (at, each) in self.text.char_indices() {
+            if text::is_space(u32::from(each)) {
+                gap = !text.is_empty();
+                continue;
+            }
+            if gap {
+                text.push(' ');
+                mask.push(' ');
+                gap = false;
+            }
+            text.push(each);
+            mask.push_str(&self.mask[at..at + each.len_utf8()]);
+        }
+        Self { text, mask }
+    }
+}
+
+/// The region the row check carries from cut to cut: a text with its mask, or a JSON value.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Found {
+    Text(Reading),
+    Value(Value),
+}
+
+impl From<Found> for Region {
+    fn from(found: Found) -> Self {
+        match found {
+            Found::Text(reading) => Self::Text(reading.into_text()),
+            Found::Value(value) => Self::Value(value),
+        }
+    }
+}
+
+pub(super) fn cut_all(text: &str, cuts: &[Cut]) -> Result<Region, String> {
+    cut_reading(&Reading::plain(text.to_owned()), cuts).map(Region::from)
+}
+
+/// `cut_reading` applies `cuts` in order to the whole of `reading`.
+///
+/// # Errors
+///
+/// `cut_reading` returns the first failure of a cut as `{cut}: {reason}`.
+pub(super) fn cut_reading(reading: &Reading, cuts: &[Cut]) -> Result<Found, String> {
+    let Some((first, rest)) = cuts.split_first() else {
+        return Ok(Found::Text(reading.clone()));
+    };
+    cut_text(reading, first)
+        .and_then(filled)
+        .map_err(|failure| failure.of(first))
+        .and_then(|found| cut_from(found, rest))
+        .map_err(|failure| failure.line)
+}
+
+fn cut_from(mut region: Found, cuts: &[Cut]) -> Result<Found, Failure> {
     for each in cuts {
         region = apply(region, each).map_err(|failure| failure.of(each))?;
     }
@@ -136,7 +310,7 @@ fn cut_from(mut region: Region, cuts: &[Cut]) -> Result<Region, Failure> {
 ///
 /// `cut_element` returns the first failure of a cut, whose line is `{cut}: {reason}`, and a refusal
 /// where the first cut is no `member` cut.
-pub(super) fn cut_element(item: &Value, region: &[Cut]) -> Result<Region, Failure> {
+pub(super) fn cut_element(item: &Value, region: &[Cut]) -> Result<Found, Failure> {
     let Some((first @ Cut::Member(path), rest)) = region.split_first() else {
         return Err("an entries row's region opens with a member cut"
             .to_owned()
@@ -144,16 +318,16 @@ pub(super) fn cut_element(item: &Value, region: &[Cut]) -> Result<Region, Failur
     };
     let found = walk(item, path)
         .map_err(Failure::from)
-        .and_then(to_region)
+        .and_then(to_found)
         .and_then(filled)
         .map_err(|failure| failure.of(first))?;
     cut_from(found, rest)
 }
 
-fn apply(region: Region, each: &Cut) -> Result<Region, Failure> {
+fn apply(region: Found, each: &Cut) -> Result<Found, Failure> {
     let cut = match region {
-        Region::Text(text) => cut_text(&text, each)?,
-        Region::Value(Value::Array(items)) if matches!(each, Cut::Flat) => {
+        Found::Text(reading) => cut_text(&reading, each)?,
+        Found::Value(Value::Array(items)) if matches!(each, Cut::Flat) => {
             let mut texts = Vec::with_capacity(items.len());
             for item in &items {
                 match item {
@@ -161,46 +335,49 @@ fn apply(region: Region, each: &Cut) -> Result<Region, Failure> {
                     _ => return Err("the region is a list that holds no text".to_owned().into()),
                 }
             }
-            Region::Text(joined(&texts.join(" ")))
+            Found::Text(Reading::plain(joined(&texts.join(" "))))
         }
-        Region::Value(_) => return Err("the region is no text".to_owned().into()),
+        Found::Value(_) => return Err("the region is no text".to_owned().into()),
     };
     filled(cut)
 }
 
-fn filled(region: Region) -> Result<Region, Failure> {
+fn filled(region: Found) -> Result<Found, Failure> {
     match region {
-        Region::Text(text) if text.is_empty() => {
+        Found::Text(reading) if reading.text().is_empty() => {
             Err("the cut leaves an empty text".to_owned().into())
         }
         region => Ok(region),
     }
 }
 
-fn cut_text(text: &str, each: &Cut) -> Result<Region, Failure> {
-    Ok(Region::Text(match each {
+fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
+    let text = reading.text();
+    Ok(Found::Text(match each {
         Cut::Member(path) => {
-            let value = json::parse_unique(text)
-                .map_err(|error| format!("the document is no JSON: {error}"))?;
-            return to_region(walk(&value, path)?);
+            return to_found(walk(&reading.json()?, path)?);
         }
-        Cut::Flat => joined(text),
-        Cut::Step(step) => {
-            let span = step_span(text, step).map_err(|opened| opened.to_string())?;
-            joined(&text[span])
+        Cut::Flat => reading.joined(),
+        Cut::Written => {
+            return Err("the cut opens the region of a row over a `.rs` document"
+                .to_owned()
+                .into());
         }
+        Cut::Step(step) => reading.slice(step_at(reading, step)?).joined(),
         Cut::Field { step, field } => {
-            let step = &text[step_span(text, step).map_err(|opened| opened.to_string())?];
-            let span = field_span(step, field).map_err(|opened| opened.to_string())?;
-            joined(&step[span])
+            let step = reading.slice(step_at(reading, step)?);
+            let span = field_span(&step.mask, field).map_err(|opened| opened.to_string())?;
+            step.slice(span).joined()
         }
         Cut::Section(heading) => {
-            let start = heading_line(text, heading)?;
-            joined(&text[start..next_line(text, start + heading.len(), "## ")])
+            let start = heading_line(reading, heading)?;
+            reading
+                .slice(start..next_line(reading, start + heading.len(), "## "))
+                .joined()
         }
         Cut::Row(row) => {
             let lead = format!("| {row} |");
-            let opened = lines_opening(text, &lead);
+            let opened = lines_opening(reading, &lead);
             let [start] = opened[..] else {
                 return Err(Failure::from(if opened.is_empty() {
                     "no line opens with it".to_owned()
@@ -218,9 +395,12 @@ fn cut_text(text: &str, each: &Cut) -> Result<Region, Failure> {
             if line.len() < mark.len() + 2 || !line.ends_with(" |") {
                 return Err("its line has no closing \" |\"".to_owned().into());
             }
-            line[mark.len()..line.len() - 2].to_owned()
+            reading.slice(start + mark.len()..start + line.len() - 2)
         }
-        Cut::Line(mark) => line_at(text, opening(text, mark)?).to_owned(),
+        Cut::Line(mark) => {
+            let start = opening(reading, mark)?;
+            reading.slice(start..start + line_at(text, start).len())
+        }
         Cut::Cells { id, cell } => {
             let lines: Vec<&str> = table_lines(text)
                 .into_iter()
@@ -230,24 +410,25 @@ fn cut_text(text: &str, each: &Cut) -> Result<Region, Failure> {
             let [line] = lines[..] else {
                 return Err(format!("{} decision rows lead with it", lines.len()).into());
             };
-            let cells: Vec<&str> = text::strip_str(line)
-                .trim_matches('|')
-                .split('|')
-                .map(text::strip_str)
-                .collect();
+            let row = text::strip_str(line);
+            // `row` is a part of `text`, so the distance between their starts is its offset.
+            let start = row.as_ptr().addr() - text.as_ptr().addr();
+            let cells = markdown::cells(row);
             if cells.len() != 5 {
                 return Err(
                     format!("its row holds {} cells, and five are asked", cells.len()).into(),
                 );
             }
-            cells
+            let found = cells
                 .get(*cell)
-                .ok_or_else(|| format!("cell {cell} lies beyond the row's five cells"))?
-                .to_string()
+                .ok_or_else(|| format!("cell {cell} lies beyond the row's five cells"))?;
+            let kept = text::strip_str(&row[found.clone()]);
+            let start = start + kept.as_ptr().addr() - row.as_ptr().addr();
+            reading.slice(start..start + kept.len())
         }
-        Cut::After(mark) => text[found(text.find(mark.as_str()))? + mark.len()..].to_owned(),
-        Cut::Before(mark) => text[..found(text.find(mark.as_str()))?].to_owned(),
-        Cut::AfterLast(mark) => text[found(text.rfind(mark.as_str()))? + mark.len()..].to_owned(),
+        Cut::After(mark) => reading.slice(found(reading.find(mark))? + mark.len()..text.len()),
+        Cut::Before(mark) => reading.slice(0..found(reading.find(mark))?),
+        Cut::AfterLast(mark) => reading.slice(found(reading.rfind(mark))? + mark.len()..text.len()),
     }))
 }
 
@@ -255,14 +436,21 @@ fn found(at: Option<usize>) -> Result<usize, String> {
     at.ok_or_else(|| "the mark is absent".to_owned())
 }
 
+/// `reading.mask` preserves the text's byte offsets, and `Reading::slice` applies the range that
+/// [`step_span`] returns to the text and to the mask.
+fn step_at(reading: &Reading, step: &str) -> Result<Range<usize>, String> {
+    step_span(&reading.mask, step).map_err(|opened| opened.to_string())
+}
+
 fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
     std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1))
 }
 
-/// `opening` is the start of the one line of `text` that opens with `mark`, where a line starts at the
-/// text's start and behind each line feed and ends ahead of the next line feed.
-fn opening(text: &str, mark: &str) -> Result<usize, String> {
-    let starts = lines_opening(text, mark);
+/// `opening` is the start of the one line of `reading` that opens with `mark` at a place that
+/// holds, where a line starts at the text's start and behind each line feed and ends ahead of the
+/// next line feed.
+fn opening(reading: &Reading, mark: &str) -> Result<usize, String> {
+    let starts = lines_opening(reading, mark);
     match starts[..] {
         [start] => Ok(start),
         [] => Err("no line opens with it".to_owned()),
@@ -270,17 +458,19 @@ fn opening(text: &str, mark: &str) -> Result<usize, String> {
     }
 }
 
-fn lines_opening(text: &str, mark: &str) -> Vec<usize> {
+fn lines_opening(reading: &Reading, mark: &str) -> Vec<usize> {
+    let text = reading.text();
     line_starts(text)
-        .filter(|&start| line_at(text, start).starts_with(mark))
+        .filter(|&start| line_at(text, start).starts_with(mark) && reading.holds(start, mark))
         .collect()
 }
 
-/// `heading_line` is the start of the one line of `text` equal to `heading`, which a line feed must
-/// follow.
-fn heading_line(text: &str, heading: &str) -> Result<usize, String> {
+/// `heading_line` is the start of the one line of `reading` equal to `heading`, which a line feed
+/// must follow.
+fn heading_line(reading: &Reading, heading: &str) -> Result<usize, String> {
+    let text = reading.text();
     let starts: Vec<usize> = line_starts(text)
-        .filter(|&start| line_at(text, start) == heading)
+        .filter(|&start| line_at(text, start) == heading && reading.holds(start, heading))
         .collect();
     match starts[..] {
         [start] if text[start + heading.len()..].starts_with('\n') => Ok(start),
@@ -289,10 +479,16 @@ fn heading_line(text: &str, heading: &str) -> Result<usize, String> {
     }
 }
 
-fn next_line(text: &str, from: usize, lead: &str) -> usize {
+/// `next_line` returns the first line start after `from` where the line begins with `lead` at a
+/// position `start` satisfying `reading.holds(start, lead)`, or `text.len()` if the search
+/// reaches the end.
+fn next_line(reading: &Reading, from: usize, lead: &str) -> usize {
+    let text = reading.text();
     text[from..]
-        .find(&format!("\n{lead}"))
-        .map_or(text.len(), |at| from + at + 1)
+        .match_indices('\n')
+        .map(|(at, _)| from + at + 1)
+        .find(|&start| text[start..].starts_with(lead) && reading.holds(start, lead))
+        .unwrap_or(text.len())
 }
 
 fn line_at(text: &str, start: usize) -> &str {
@@ -306,10 +502,10 @@ fn plain(text: &Text) -> Result<String, Failure> {
     })
 }
 
-fn to_region(value: Value) -> Result<Region, Failure> {
+fn to_found(value: Value) -> Result<Found, Failure> {
     Ok(match value {
-        Value::String(text) => Region::Text(plain(&text)?),
-        value => Region::Value(value),
+        Value::String(text) => Found::Text(Reading::plain(plain(&text)?)),
+        value => Found::Value(value),
     })
 }
 

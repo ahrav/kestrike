@@ -556,6 +556,348 @@ fn a_restart_authority_pairs_a_record_with_the_entry_of_its_own_volume_alone() {
     }
 }
 
+/// A setup host's mount table with one identifier's file covered: the fixture's two lines, the root and `sysfs` at
+/// `/sys`, and a third, a `tmpfs` at the file. The first table covers the board asset tag's file and the second the
+/// boot ID's.
+pub(crate) fn covering_tables() -> [String; 2] {
+    [
+        "/sys/devices/virtual/dmi/id/board_asset_tag",
+        "/proc/sys/kernel/random/boot_id",
+    ]
+    .map(|file| {
+        format!("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs {file} tmpfs rw 0 0\n")
+    })
+}
+
+/// The premise of a case on a host that shows `table`: the covered file still reads the value the mappings file
+/// records, so `instance_and_boot` gives the recorded pair, and the binder's read, which judges the cover, gives
+/// none over a mount table it reads and accepts.
+fn assert_covered(setup: &Setup, table: &str) {
+    let recorded = setup.lock.mappings().unwrap();
+    assert_eq!(
+        setup.host().instance_and_boot(),
+        Some((recorded.instance, recorded.boot)),
+        "premise: the covered file reads the recorded value under {table:?}"
+    );
+    let shown = setup.host().mount_table().unwrap();
+    assert!(
+        super::identity::Mounts::of(&shown, setup.host()).is_ok(),
+        "premise: the binder accepts the mount table {table:?}"
+    );
+    assert_eq!(
+        setup.host().shown_instance_and_boot(),
+        None,
+        "premise: the binder's read gives no pair under {table:?}"
+    );
+}
+
+impl Setup {
+    /// Shows the setup's host `table` as its mount table, through the binder's fixture, and asserts the premise of
+    /// a case under that table, as [`assert_covered`] states it.
+    pub(crate) fn cover(&self, table: &str) {
+        self.host.mounts(table);
+        assert_covered(self, table);
+    }
+}
+
+/// Removes the mount table of a setup's host and asserts the premise of a case on such a host: both identifier
+/// files read the values the mappings file records, so `instance_and_boot` gives the recorded pair, and the
+/// binder's read, which reads no table, gives none.
+pub(crate) fn remove_mount_table(setup: &Setup) {
+    fs::remove_file(setup.host().proc.join("thread-self/mountinfo")).unwrap();
+    let recorded = setup.lock.mappings().unwrap();
+    assert_eq!(
+        setup.host().instance_and_boot(),
+        Some((recorded.instance, recorded.boot)),
+        "premise: both identifier files read the recorded values"
+    );
+    assert!(
+        setup.host().mount_table().is_err(),
+        "premise: the host's mount table cannot be read"
+    );
+    assert_eq!(
+        setup.host().shown_instance_and_boot(),
+        None,
+        "premise: the binder's read gives no pair without the table"
+    );
+}
+
+/// A mount over the board asset tag's file or the boot ID's refuses the restart's authority `Instance`, though the
+/// covered file reads the value the mappings file records: a restart pairs no record with a file it cannot hold to
+/// the running host.
+#[test]
+fn a_restart_authority_refuses_instance_where_a_mount_covers_the_host_s_instance_or_boot() {
+    let refused = covering_tables().map(|table| {
+        let setup = Setup::new();
+        setup.cover(&table);
+        let authority = setup.lock.restart_authority(setup.host(), record());
+        authority.unwrap().map(drop)
+    });
+    assert_eq!(
+        refused,
+        [Err(AdmissionError::Instance); 2],
+        "under the board asset tag's cover, then under the boot ID's"
+    );
+}
+
+/// The result and the record steps of a path that runs no compare-and-swap.
+fn stepped<T>(run: impl FnOnce() -> Result<T, AdmissionError>) -> Fresh {
+    let (admitted, steps) = scripted(vec![], || run().map(drop));
+    (admitted.map_err(FreshError::Admission), vec![], steps)
+}
+
+/// Under the same covers the admission refuses `Instance` on its public read and on its prepare, fresh and standby
+/// paths with no record step reached, no compare-and-swap run and the local record's bytes and file unchanged: the
+/// refusal stands ahead of the record's write and the compare-and-swap.
+#[test]
+fn each_admission_path_refuses_instance_before_any_write_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    /// A path's name, its run and whether the local record's bytes and file stand as they stood.
+    type Row = (&'static str, Fresh, bool);
+    type Run = (&'static str, fn(&mut Setup) -> Fresh);
+    let paths: [Run; 4] = [
+        ("read", |setup| {
+            stepped(|| (setup.lock).admitted_binding(&setup.host.host, &Placement))
+        }),
+        ("prepare", |setup| stepped(|| setup.prepare())),
+        ("fresh", |setup| setup.fresh(0)),
+        ("standby", |setup| {
+            let key = record().pair().key;
+            stepped(|| (setup.lock).persist_standby(&setup.host.host, &Placement, key))
+        }),
+    ];
+    let mut rows: Vec<Row> = Vec::new();
+    for table in covering_tables() {
+        for (path, run) in paths {
+            let mut setup = Setup::new();
+            setup.cover(&table);
+            let before = snapshot(&setup);
+            let ran = run(&mut setup);
+            rows.push((path, ran, snapshot(&setup) == before));
+        }
+    }
+    let refused = |(path, _): Run| -> Row {
+        let refusal = Err(FreshError::Admission(AdmissionError::Instance));
+        (path, (refusal, vec![], vec![]), true)
+    };
+    let expected: Vec<Row> = paths.into_iter().chain(paths).map(refused).collect();
+    assert_eq!(
+        rows, expected,
+        "each path under the board asset tag's cover, then under the boot ID's"
+    );
+}
+
+/// Under the same covers the fresh records' `persist` refuses `Instance` with no record step reached and the local
+/// record's bytes and file unchanged.
+#[test]
+fn the_fresh_records_persist_refuses_instance_before_any_write_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    /// The persist's result, its record steps and whether the local record's bytes and file stand as they stood.
+    type Row = (Result<LocalRecord, AdmissionError>, Vec<RecordStep>, bool);
+    let rows: [Row; 2] = covering_tables().map(|table| {
+        let setup = Setup::new();
+        setup.cover(&table);
+        let before = snapshot(&setup);
+        let key = record().pair().key;
+        let persist = || fresh_records(&setup).persist(&holder(), 0, key);
+        let (persisted, steps) = scripted(vec![], persist);
+        (persisted, steps, snapshot(&setup) == before)
+    });
+    let refused: Row = (Err(AdmissionError::Instance), vec![], true);
+    assert_eq!(
+        rows,
+        [refused.clone(), refused],
+        "under the board asset tag's cover, then under the boot ID's"
+    );
+}
+
+/// Under the same covers the fresh path, the standby's persist and the fresh records' persist each refuse
+/// `Instance` with no host ID drawn, no record step reached and the local record's bytes and file unchanged: the
+/// refusal stands ahead of the draw. Each setup holds the record of another attachment, over which an admitted run
+/// draws a host ID, and a script counts the thread's entropy draws and answers each with `DRAWN`. The control rows
+/// run the same paths over the same setup on a host with no cover: each draws once and writes a record whose host
+/// ID, decoded from the file, is `DRAWN` byte for byte, so a draw ahead of a refusal would count. `DRAWN` holds
+/// sixteen distinct bytes, so a host ID written in another order than the draw's shows.
+#[cfg(target_os = "linux")]
+#[test]
+fn each_drawing_path_refuses_instance_ahead_of_its_host_id_draw_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use crate::entropy::syscall_tests::counted;
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    use crate::failover::identity::Key;
+    use crate::failover::record::Binding;
+    const DRAWN: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    /// The binding, the key and the host ID bytes of the local record decoded from the file.
+    type Stored = Result<(Binding, Key, [u8; 16]), RecordError>;
+    /// A path's name, its run, the host ID draws it made and whether the local record's bytes and file stand as
+    /// they stood, beside the local record behind the run.
+    type Row = ((&'static str, Fresh, usize, bool), Stored);
+    type Run = (&'static str, fn(&mut Setup) -> Fresh);
+    let paths: [Run; 3] = [
+        ("fresh", |setup| setup.fresh(0)),
+        ("standby", |setup| {
+            let key = record().pair().key;
+            stepped(|| (setup.lock).persist_standby(&setup.host.host, &Placement, key))
+        }),
+        ("persist", |setup| {
+            let key = record().pair().key;
+            stepped(|| fresh_records(setup).persist(&holder(), 0, key))
+        }),
+    ];
+    let observed = |cover: Option<&str>, (path, run): Run| -> Row {
+        let mut setup = Setup::earlier();
+        if let Some(table) = cover {
+            setup.cover(table);
+        }
+        let before = snapshot(&setup);
+        let (ran, draws) = counted(DRAWN, || run(&mut setup));
+        let unchanged = snapshot(&setup) == before;
+        let stored = local(&setup).map(|record| {
+            let pair = record.pair();
+            (record.binding().clone(), pair.key, pair.exhid.bytes())
+        });
+        ((path, ran, draws, unchanged), stored)
+    };
+    let mut rows: Vec<Row> = Vec::new();
+    for table in covering_tables() {
+        rows.extend(paths.map(|path| observed(Some(&table), path)));
+    }
+    let seeded = earlier_record();
+    let refused = |(path, _): Run| -> Row {
+        let refusal = Err(FreshError::Admission(AdmissionError::Instance));
+        let stored = (seeded.binding().clone(), seeded.pair().key, [4; 16]);
+        ((path, (refusal, vec![], vec![]), 0, true), Ok(stored))
+    };
+    let expected: Vec<Row> = paths.into_iter().chain(paths).map(refused).collect();
+    assert_eq!(
+        rows, expected,
+        "each path under the board asset tag's cover, then under the boot ID's"
+    );
+    let (binding, key) = (record().binding().clone(), record().pair().key);
+    let admitted = |(path, _): Run| -> Row {
+        let order = match path {
+            "fresh" => vec!["record", "cas"],
+            _ => vec![],
+        };
+        let ran = (Ok(()), order, WRITE.to_vec());
+        ((path, ran, 1, false), Ok((binding.clone(), key, DRAWN)))
+    };
+    assert_eq!(
+        paths.map(|path| observed(None, path)),
+        paths.map(admitted),
+        "control: each path on a host with no cover draws once and writes the drawn record"
+    );
+}
+
+/// On a host whose mount table cannot be read the restart's authority, the admission on its public read and on
+/// its prepare, fresh and standby paths, and the fresh records' persist each refuse `Instance` with no record step
+/// reached, no compare-and-swap run and the local record's bytes and file unchanged, though both identifier files
+/// read the values the mappings file records.
+#[test]
+fn each_owner_lock_check_refuses_instance_before_any_write_where_the_host_s_mount_table_cannot_be_read()
+ {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    /// A check's name, its run and whether the local record's bytes and file stand as they stood.
+    type Row = (&'static str, Fresh, bool);
+    type Run = (&'static str, fn(&mut Setup) -> Fresh);
+    let checks: [Run; 6] = [
+        ("restart", |setup| {
+            let host = &setup.host.host;
+            stepped(|| (setup.lock).restart_authority(host, record()).unwrap())
+        }),
+        ("read", |setup| {
+            stepped(|| (setup.lock).admitted_binding(&setup.host.host, &Placement))
+        }),
+        ("prepare", |setup| stepped(|| setup.prepare())),
+        ("fresh", |setup| setup.fresh(0)),
+        ("standby", |setup| {
+            let key = record().pair().key;
+            stepped(|| (setup.lock).persist_standby(&setup.host.host, &Placement, key))
+        }),
+        ("persist", |setup| {
+            let key = record().pair().key;
+            stepped(|| fresh_records(setup).persist(&holder(), 0, key))
+        }),
+    ];
+    let rows = checks.map(|(check, run)| -> Row {
+        let mut setup = Setup::new();
+        remove_mount_table(&setup);
+        let before = snapshot(&setup);
+        let ran = run(&mut setup);
+        (check, ran, snapshot(&setup) == before)
+    });
+    let refused = |(check, _): Run| -> Row {
+        let refusal = Err(FreshError::Admission(AdmissionError::Instance));
+        (check, (refusal, vec![], vec![]), true)
+    };
+    assert_eq!(rows, checks.map(refused));
+}
+
+/// Under the same covers each check keeps its place among the checks beside it. The restart's authority refuses
+/// `Instance` ahead of its read of the mappings file, which is gone. The admission's binding, through the public
+/// read, and the fresh records' persist refuse `Instance` ahead of the instance metadata, which panics when a run
+/// reaches it. The fresh records' persist refuses `StateDirectory` for a state directory of mode 0750, ahead of
+/// its identity read.
+#[test]
+fn each_owner_lock_check_keeps_its_place_among_its_checks_where_a_mount_covers_the_host_s_instance_or_boot()
+ {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::fresh::tests::holder;
+    /// A check's refusal, or the words for a mappings file that the check read first.
+    type Ran = Result<Result<(), AdmissionError>, &'static str>;
+    /// A check's name, the refusal it owes and its run.
+    type Check = (&'static str, AdmissionError, fn(&Setup) -> Ran);
+    let instance = AdmissionError::Instance;
+    let checks: [Check; 4] = [
+        ("the restart, with no mappings file", instance, |setup| {
+            fs::remove_file(setup.state.join("mappings")).unwrap();
+            let authority = (setup.lock).restart_authority(setup.host(), record());
+            match authority {
+                Ok(authority) => Ok(authority.map(drop)),
+                Err(_) => Err("the mappings file was read ahead of the host's pair"),
+            }
+        }),
+        ("the admission's read", instance, |setup| {
+            let read = (setup.lock).admitted_binding(setup.host(), &Unreached);
+            Ok(read.map(drop))
+        }),
+        ("the fresh records' persist", instance, |setup| {
+            let mut records = super::authority::FreshRecords {
+                metadata: &Unreached,
+                ..fresh_records(setup)
+            };
+            Ok(records.persist(&holder(), 0, record().pair().key).map(drop))
+        }),
+        (
+            "the fresh records' persist, in a state directory of mode 0750",
+            AdmissionError::StateDirectory,
+            |setup| {
+                fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o750)).unwrap();
+                let persisted = fresh_records(setup).persist(&holder(), 0, record().pair().key);
+                Ok(persisted.map(drop))
+            },
+        ),
+    ];
+    let mut rows: Vec<(&str, Ran)> = Vec::new();
+    for table in covering_tables() {
+        for (check, _, run) in checks {
+            let setup = Setup::new();
+            setup.cover(&table);
+            rows.push((check, run(&setup)));
+        }
+    }
+    let owed = |(check, refusal, _): Check| (check, Ok(Err(refusal)));
+    let expected: Vec<(&str, Ran)> = checks.into_iter().chain(checks).map(owed).collect();
+    assert_eq!(
+        rows, expected,
+        "each check under the board asset tag's cover, then under the boot ID's"
+    );
+}
+
 #[test]
 fn an_attach_authority_is_built_by_the_preparation_and_the_restart_alone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -4504,6 +4846,165 @@ fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
     }
     fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(checked, Err(AdmissionError::StateDirectory));
+}
+
+thread_local! {
+    /// The descriptor number of the held directory and the answer [`held_reads`] gives for it.
+    static HELD_TYPE: std::cell::Cell<Option<(i32, Result<super::local_fs::Magic, i32>)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn held_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    use std::os::fd::AsRawFd;
+    match HELD_TYPE.get() {
+        Some((held, answer)) if held == file.as_raw_fd() => {
+            answer.map_err(std::io::Error::from_raw_os_error)
+        }
+        _ => super::local_fs::type_of(file),
+    }
+}
+
+/// [`held_reads`] substitutes `FUSE_SUPER_MAGIC` or `EIO` only for the lock's directory descriptor, and each
+/// path-component descriptor gets its file system type from `local_fs::type_of`. `check_authority_directory`
+/// returns `Err(AdmissionError::StateDirectory)` for either substitution.
+#[test]
+fn the_directory_check_refuses_a_held_directory_whose_own_descriptor_reads_a_served_or_unread_type()
+{
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let held = setup
+        .lock
+        .directory()
+        .anchored()
+        .file_name()
+        .and_then(|number| number.to_str()?.parse::<i32>().ok())
+        .expect("premise: the held directory's descriptor number");
+    let checked = |answer: Option<Result<super::local_fs::Magic, i32>>| {
+        HELD_TYPE.set(answer.map(|answer| (held, answer)));
+        super::binder::STAND_IN_TYPE.set(Some(held_reads));
+        let checked = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        );
+        super::binder::STAND_IN_TYPE.set(None);
+        HELD_TYPE.set(None);
+        checked
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [
+            checked(None),
+            checked(Some(Ok(libc::FUSE_SUPER_MAGIC))),
+            checked(Some(Err(libc::EIO)))
+        ],
+        [
+            (Ok(owner), Ok(owner)),
+            (Ok(owner), refused),
+            (Ok(owner), refused)
+        ],
+        "(the path's rule, the held directory's check) with the held descriptor read as its own type, as FUSE, \
+         and as a failed read"
+    );
+}
+
+/// The cleanup must remove the `authority` record of a held directory that reads as FUSE or fails its type read.
+#[test]
+fn a_retention_behind_a_held_directory_of_a_served_or_unread_type_removes_the_local_record() {
+    let setup = Setup::new();
+    let locked_record = setup.state.join("authority");
+    let stored = fs::read(&locked_record).unwrap();
+    let held = setup
+        .lock
+        .directory()
+        .anchored()
+        .file_name()
+        .and_then(|number| number.to_str()?.parse::<i32>().ok())
+        .expect("premise: the held directory's descriptor number");
+    let runs = [Ok(libc::FUSE_SUPER_MAGIC), Err(libc::EIO)].map(|answer| {
+        HELD_TYPE.set(Some((held, answer)));
+        super::binder::STAND_IN_TYPE.set(Some(held_reads));
+        let run = cleanup_run(&setup, &locked_record, Some(&stored), vec![]);
+        super::binder::STAND_IN_TYPE.set(None);
+        HELD_TYPE.set(None);
+        let left = fs::symlink_metadata(&locked_record)
+            .err()
+            .map(|error| error.kind());
+        (run, left)
+    });
+    let removed = (
+        (
+            Ok(()),
+            Err(AdmissionError::StateDirectory),
+            REMOVAL.to_vec(),
+            0,
+        ),
+        Some(io::ErrorKind::NotFound),
+    );
+    assert_eq!(
+        runs,
+        [removed.clone(), removed],
+        "((the record standing ahead of the retention, the retention, the record steps reached, the scripted \
+         outcomes left), the record's read behind it) with the held descriptor read as FUSE and as a failed read"
+    );
+}
+
+/// A stand-in reader's answer: a file system type, or the error number of a failed read.
+type TypeAnswer = Result<super::local_fs::Magic, i32>;
+
+thread_local! {
+    /// The device and inode of a directory and the answer [`directory_reads`] gives for a descriptor of it.
+    static DIRECTORY_TYPE: std::cell::Cell<Option<((u64, u64), TypeAnswer)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn directory_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    let meta = fs::File::from(file.try_clone_to_owned()?).metadata()?;
+    match DIRECTORY_TYPE.get() {
+        Some((at, answer)) if at == (meta.dev(), meta.ino()) => {
+            answer.map_err(std::io::Error::from_raw_os_error)
+        }
+        _ => super::local_fs::type_of(file),
+    }
+}
+
+/// [`directory_reads`] substitutes `FUSE_SUPER_MAGIC` or `EIO` for a descriptor of one private state directory.
+/// `OwnerLock::acquire` returns `PermissionDenied` for either substitution and leaves the directory empty, and
+/// takes the lock where the descriptor reads its real type.
+#[test]
+fn the_owner_lock_refuses_a_held_directory_of_a_served_or_unread_type_ahead_of_its_lock_entry() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let state = crate::scratch::own_dir(&states(owner), "served-lock", 0o700);
+    let meta = fs::metadata(&state).unwrap();
+    let acquired = |answer: Option<TypeAnswer>| {
+        DIRECTORY_TYPE.set(answer.map(|answer| ((meta.dev(), meta.ino()), answer)));
+        super::binder::STAND_IN_TYPE.set(Some(directory_reads));
+        let acquired = OwnerLock::acquire(&state)
+            .map(drop)
+            .map_err(|error| error.kind());
+        super::binder::STAND_IN_TYPE.set(None);
+        DIRECTORY_TYPE.set(None);
+        let listed: Vec<_> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        (acquired, listed)
+    };
+    let outcomes = [
+        acquired(Some(Ok(libc::FUSE_SUPER_MAGIC))),
+        acquired(Some(Err(libc::EIO))),
+        acquired(None),
+    ];
+    fs::remove_dir_all(&state).unwrap();
+    assert_eq!(
+        outcomes,
+        [
+            (Err(std::io::ErrorKind::PermissionDenied), vec![]),
+            (Err(std::io::ErrorKind::PermissionDenied), vec![]),
+            (Ok(()), vec!["bind.lock".to_owned()])
+        ],
+        "(the acquisition, the state directory's entries) with the held directory read as FUSE, as a failed read, \
+         and as its own type"
+    );
 }
 
 #[test]
