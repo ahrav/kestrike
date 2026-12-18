@@ -865,13 +865,25 @@ type Named = (Shard, Host, Namespace);
 /// # Errors
 ///
 /// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
-/// line names it: a mapping whose [`reach`] is not `Shared`, by the comparison the bound soak makes before it
-/// opens its store (`policy::admitted`) and with that refusal's text and code, since a lab owner fences
-/// through reservations alone; a mapping the driver does not attach, by the rule and with the text of
-/// [`open`]'s own check, so a record whose kind and identity state no ownership mechanism yields no client;
-/// a mappings record of the locked directory that does not read, or that records another binding than `nvme`,
-/// so the binding judged is the one the lock serializes and a binding of another directory or of an earlier
-/// bind opens no store. These three stand ahead of the store directory. Then, each with the soak store's
+/// line names it:
+///
+/// 1. A mapping whose reach is not `Shared`, by the comparison the bound soak makes before it opens its store
+///    (`policy::admitted`) and with that refusal's text and code, since a lab owner fences through
+///    reservations alone. The reach is the one the mapping's device kind and PCI identity state: the single
+///    reach of a kind that has one, and `Shared` for every other. A `Shared` reach does not say that the
+///    driver attaches the mapping.
+/// 2. A mapping the driver does not attach, with the text of the bound soak's own open, so a record whose
+///    kind and identity state no ownership mechanism yields no client. Of a mapping that breaks several of
+///    these, the refusal returned is the first of: a kind the driver does not attach; a volume ID that is
+///    not a canonical `vol-` name, with the text `soak store: the mappings' volume ID`, which refuses a
+///    spelling the driver's identity rule alone would take; a kind and serial whose identity row the driver
+///    refuses for the volume; a namespace ID that names no single namespace; and a sector size and capacity
+///    no attach accepts.
+/// 3. A mappings record of the locked directory that does not read, or that records another binding than
+///    `nvme`, so the binding judged is the one the lock serializes and a binding of another directory or of
+///    an earlier bind opens no store.
+///
+/// These three stand ahead of the store directory. Then, each with the soak store's
 /// text: a state directory or a store directory the store's rule refuses; a shard record or a watermark that
 /// does not load; a shard record absent while the watermark holds its mark; and a watermark log that
 /// `Client::open` refuses.
