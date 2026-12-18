@@ -992,7 +992,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "2"}, {"after": "**Deviation:**"}, {"before": "- **Retry or reconcile:**"}],
-   "in": ["a line: a holder stands, a file of a looked-for name is held, or a scan could not read.",
+   "in": ["a line: a holder stands, a scan by name matched, or a scan could not read.",
           "a process the read could not see into is not shown to hold nothing",
           "where the line stays, escalate to `{escalation_owner}` with the read's output"]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",

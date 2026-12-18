@@ -394,7 +394,7 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 - **Timeout:** none for the script. Each
   read the Deviation asks for a line by name has `{bind_wait}`: one that does not return within it is a
   read that cannot be made.
-- **Deviation:** a line: a holder stands, a file of a looked-for name is held, or a scan could not read. Do not
+- **Deviation:** a line: a holder stands, a scan by name matched, or a scan could not read. Do not
   bind. A holder's line starts with its mark and names the process by its path (`/proc/PID/task/TID/...`, or
   `/proc/PID/map_files/...` for a mapping by device number). A mark counts at the start of a line of the
   script's output alone, and a terminal can wrap a line that is longer than its row. No file's name puts a
