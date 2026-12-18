@@ -136,7 +136,7 @@ impl Hold {
     }
 }
 
-/// `Locked` pairs a soak run's owner lock with the [`Hold`] taken under that lock.
+/// `Locked` pairs a soak run's owner lock with the run's one open of its store directory, taken under that lock.
 pub struct Locked<'l> {
     lock: &'l OwnerLock,
     store: Hold,
