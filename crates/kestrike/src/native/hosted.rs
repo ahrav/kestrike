@@ -11,13 +11,14 @@
 //!   absolute paths that read no entry of a proc file system, so the unit
 //!   and the steps run beside it name the same files: a path through
 //!   `/proc/self` is absolute and names another directory to each
-//!   process. Both directories are private: only root and the process's user
+//!   process. Both directories are private: only root and the step's user,
+//!   the effective user of the thread that runs the step,
 //!   own and can write the state directory, the mappings' directory and
 //!   every directory above them, the rule `kestrike-bind` holds its own
 //!   directory to, so no other user can plant a lock, a mappings file or a
 //!   record. An owner that reads as the kernel's overflow user ID is one
 //!   an unmapped user may be, and is trusted for no directory and no file,
-//!   root and the process's user included: a step reads that ID once,
+//!   root and the step's user included: a step reads that ID once,
 //!   holds its directories, its records and the mappings file to the one
 //!   rule, and is refused where it cannot read it. Each step opens the
 //!   state directory once and reaches its
@@ -52,7 +53,8 @@
 //!   `serve` that ended so, of the run that ready record named: a stop
 //!   that finds no run to bind its end record to ends at 1. A ready
 //!   record is whole where it holds the word `serve`, a run, both counts
-//!   and `start_us`. `check`
+//!   and `start_us`, and ends with the time of the bring-up's last stage,
+//!   `us.Burst`. `check`
 //!   prints `ok` true only where it held the state directory's lock,
 //!   which a start keeps until its process exits, for its two reads, the
 //!   host's count, read
@@ -87,12 +89,16 @@
 //!   and renamed, so the state directory holds `ready`, `end`, their
 //!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`. A
 //!   reader takes only a record the writer can have made: a regular file
-//!   that root or the process's user owns and no other user can write,
-//!   each key once, each count as the writer spells it, and a verdict
+//!   that root or the step's user owns and no other user can write,
+//!   each key once, each count as the writer spells it, each pair ended
+//!   by the writer's line feed, the last among them, and a verdict
 //!   that agrees with the record's own facts, its page size and backing
 //!   pages among them, and no backing of zero pages, which no valid
-//!   configuration gives. An end record's verdict is
-//!   its last pair, so a record cut short holds none and reads as no
+//!   configuration gives, or of more bytes than the largest extent the
+//!   arena's validator takes. An end record's verdict is
+//!   its last pair, so a record cut at a pair's end holds none, and one
+//!   cut inside a pair, its last line feed alone included, does not end
+//!   as the writer ends it: each reads as no
 //!   record. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
 //!   mode, on the descriptor its bytes are read from. The names of the bring-up's stages and release
@@ -102,13 +108,26 @@
 //!   first count until its end line is written or its wait for that line
 //!   has ended, so the service manager's
 //!   stop ends the body and the one release path runs. The guard stands
-//!   behind the locks: a stop that arrives ahead of it ends the process by
+//!   behind the locks: a stop that arrives ahead of it, and behind the
+//!   start's own set of SIGTERM's action, ends the process by
 //!   the signal, with no count read and no record written, and the kernel
 //!   gives back a lock the process held; a stop inside the wait for the
 //!   state directory's lock finds the records as the start found them.
 //!   A start sets SIGTERM to its default action and opens it ahead of its
-//!   first lock, so this holds whatever disposition and mask of SIGTERM
-//!   the process was started with.
+//!   first lock and behind the parse of its words, so from there on this
+//!   holds whatever disposition and mask of SIGTERM the process was
+//!   started with. Two stops ahead of the guard are lost, and end nothing.
+//!   One reaches a start that was launched with SIGTERM ignored while it
+//!   still parses its words, ahead of that set: the kernel discards it.
+//!   The other reaches a start that is the first process of its PID
+//!   namespace: the kernel sends that process no signal whose action is
+//!   the default, so no stop ahead of the guard ends it. Each such start
+//!   goes on to its guard, and a stop behind the guard reaches its
+//!   handler. The action is the process's: a start
+//!   sets it only under the claim its guard later holds, so a second
+//!   start in a process where a start's guard stands is refused at once,
+//!   ahead of the change and of every lock, and takes no live start's
+//!   handler away.
 //!   The thread that holds the port releases it and publishes the end
 //!   record inside a bound that no reader of the start's two output
 //!   streams can extend: each wait of that thread on a stream is bounded.
@@ -130,13 +149,19 @@
 //!   ahead of the start's own lines: the start has its environment stage
 //!   keep that log in place of the stage's write of it to the error
 //!   stream, which waits on its reader without bound while the start
-//!   holds its arena and its locks. These bounds
+//!   holds its arena and its locks. A start whose supervisor is asked to
+//!   contain publishes no end record and none of the lines behind it, so
+//!   a contained start writes none of that log. These bounds
 //!   cover the lines this module writes for a start under its guard, and
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
-//!   a write and ends no start by a signal; `stop` and `check` keep the
-//!   disposition they were started with.
+//!   a write and ends no start by a signal. A `check`, and a step whose
+//!   words are refused, block SIGXFSZ on the calling thread ahead of what
+//!   they write and leave it blocked, so the line of a `check` and the
+//!   usage of refused words fail as a write at that limit too, and the
+//!   step ends at 1 or at 2. A `stop` that runs keeps the disposition and
+//!   the mask it was started with, which its words inherit.
 //!
 //! The start runs the bring-up's coordinator over the native stages and
 //! builds no client: its body reports ready and waits. Asked to contain,
@@ -168,9 +193,9 @@ use super::bringup::{
 use super::dma::DmaPolicy;
 use super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::watchdog::Supervisor;
-use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
+use crate::bind::{HeldDirectory, Host, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
-use crate::storage::device::connect::hold;
+use crate::storage::device::connect::{file_size_signal_blocked, hold};
 use crate::storage::{
     BufferArena, BufferConfig, EngineBudget, HugepageSize, LinuxPlatform, NodeMask, Platform,
     PoolKind, PoolSpec,
@@ -609,15 +634,21 @@ fn page_of(value: &str) -> Option<HugepageSize> {
     sizes.into_iter().find(spelled)
 }
 
-/// The backing a record value holds: `Some(None)` for [`UNBACKED`], and
-/// `None` for a count of pages spelled another way than the writer's and
-/// for a count of zero, which no valid configuration backs an arena with.
-fn backing_of(value: &str) -> Option<Option<u64>> {
+/// The backing a record value holds for an arena of `page`'s size:
+/// `Some(None)` for [`UNBACKED`], and `None` for a count of pages spelled
+/// another way than the writer's, for a count of zero, which no valid
+/// configuration backs an arena with, and for a count whose pages of that
+/// size pass `isize::MAX` bytes, the largest extent the arena's validator
+/// takes for a backing (`BufferConfigError::BackingTooLarge`). The pools'
+/// own counts and lengths bound a configuration's backing below that
+/// extent, and this reads none of them.
+fn backing_of(value: &str, page: HugepageSize) -> Option<Option<u64>> {
     if value == UNBACKED {
         return Some(None);
     }
-    let pages = number::<u64>(value).filter(|pages| *pages != 0 && pages.to_string() == value);
-    pages.map(Some)
+    let pages = number::<u64>(value).filter(|pages| *pages != 0 && pages.to_string() == value)?;
+    let bytes = usize::try_from(pages).ok()?.checked_mul(page.bytes())?;
+    isize::try_from(bytes).is_ok().then_some(Some(pages))
 }
 
 /// One state record: `key=value` pairs whose values hold no space, so the
@@ -662,7 +693,9 @@ impl Record {
     /// The pairs of `state`'s record `name` and the key of its last pair;
     /// `None` for an absent or unreadable record, for one whose owner
     /// `trusted` does not admit or that another user can write, for one
-    /// that gives a key twice and for one of another format.
+    /// that gives a key twice, for one of another format and for one that
+    /// does not end with the line feed its writer ends every pair with, as
+    /// a record cut inside its last pair.
     fn read(
         state: &HeldDirectory,
         name: &str,
@@ -674,7 +707,8 @@ impl Record {
         let text = String::from_utf8(bytes).ok()?;
         let mut pairs = BTreeMap::new();
         let mut last = None;
-        for line in text.lines() {
+        // RECORDS: the writer ends each pair, the last among them, with one line feed, and the lines are taken as it wrote them.
+        for line in text.strip_suffix('\n')?.split('\n') {
             let (key, value) = line.split_once('=')?;
             if pairs.insert(key.to_owned(), value.to_owned()).is_some() {
                 return None;
@@ -695,18 +729,22 @@ fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
 
 /// The run `state`'s ready record names, where the record is one a `serve`
 /// published: it holds the word `serve`, a run, the first and second
-/// counts and `start_us`, each as the writer spells it. `None` for every
-/// other record, so a ready record cut behind its run, and another record
-/// that holds a run, name no start.
-fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
-    let (pairs, _) = Record::read(state, READY, trusted)?;
+/// counts and `start_us`, each as the writer spells it, and its last pair
+/// is the time of the bring-up's last stage, which the writer puts last.
+/// `None` for every other record, so a ready record cut behind its run or
+/// at the end of any pair ahead of its last, and another record that
+/// holds a run, name no start.
+pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
+    let (pairs, last) = Record::read(state, READY, trusted)?;
     let text = |key: &str| pairs.get(key).map(String::as_str);
     let served = text("word")? == Kind::Serve.word();
     let run = text("run").filter(|run| !run.is_empty())?;
     let counted = count_of(text("first")?).is_some() && count_of(text("second")?).is_some();
     let took = text("start_us")?;
     let timed = number::<u128>(took).is_some_and(|micros| micros.to_string() == took);
-    (served && counted && timed).then(|| run.to_owned())
+    // RECORDS: a `serve` publishes its ready record behind the bring-up's last stage, so that stage's time is the record's last pair.
+    let whole = last == format!("us.{:?}", Stage::Burst);
+    (served && counted && timed && whole).then(|| run.to_owned())
 }
 
 /// How one start ended, as its end record holds it.
@@ -882,14 +920,15 @@ impl End {
             "unasked" => Some(None),
             count => count_of(count).map(Some),
         };
+        let page = page_of(text("page")?)?;
         let end = Self {
             kind: Kind::of(text("word")?)?,
             run: text("run").filter(|run| !run.is_empty())?.to_owned(),
             ready: text("ready")?.parse().ok()?,
             failed: text("failed")?.to_owned(),
             held: text("held")?.to_owned(),
-            page: page_of(text("page")?)?,
-            backing: backing_of(text("backing")?)?,
+            page,
+            backing: backing_of(text("backing")?, page)?,
             first: count_of(text("first")?)?,
             arena: asked("arena")?,
             environment: asked("environment")?,
@@ -966,8 +1005,9 @@ impl<P: Platform> CallerStage<P> for Probe<'_> {
 
 /// The start's supervisor. Asked to contain, by the port behind an unproven
 /// stop, by a recovery of the transport or by the teardown watchdog, it
-/// parks the asking thread for good: the process keeps its memory held and
-/// publishes no end record.
+/// parks the asking thread for good: the process keeps its memory held,
+/// publishes no end record and writes none of the environment's native log,
+/// which the start keeps for the lines behind that record.
 struct Parked;
 
 impl Supervisor for Parked {
@@ -1353,35 +1393,61 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
 }
 
 /// The rule of trust one step holds its directories, its records and the
-/// mappings file to: root and this process's user, each only where it
-/// differs from the kernel's overflow user ID. A step reads it once.
+/// mappings file to: root and the step's user, each only where it differs
+/// from the kernel's overflow user ID. The step's user is the calling
+/// thread's effective user, which procfs reports as the owner of
+/// `/proc/thread-self`, as the device lock and the host's file rules read
+/// it: `/proc/self` names the thread group's leader, whose credentials
+/// can differ from the thread's that opens and makes the step's files. A
+/// step reads the rule once.
 ///
 /// # Errors
 ///
 /// The line of a user or an overflow user ID that cannot be read.
 fn trust() -> Result<Trusted, String> {
-    let own = std::fs::metadata("/proc/self");
-    let own = own.map_err(|error| format!("this process's user: {error}"))?;
+    let own = std::fs::metadata("/proc/thread-self");
+    let own = own.map_err(|error| format!("this thread's user: {error}"))?;
     Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
+}
+
+/// Whether `path`, as spelled, is at or below `/proc` or a proc mount point
+/// of `mounts`.
+fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
+    path.starts_with("/proc") || mounts.iter().any(|mount| path.starts_with(mount))
 }
 
 /// Refuses `directory` unless only owners `trusted` admits own and can
 /// write it and every directory above it, and unless its path reads no
 /// entry of a proc file system of `host`'s mount table: such an entry, as
 /// `/proc/self/cwd`, names another directory to each process that reads
-/// it.
-fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<(), String> {
+/// it. Returns the admitted directory's canonical path.
+fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, String> {
     let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
     let admitted = trusted.canonical_outside_proc(directory, &mounts);
-    admitted.map(drop).map_err(|entry| {
-        if entry.starts_with("/proc") || mounts.iter().any(|mount| entry.starts_with(mount)) {
+    admitted.map_err(|entry| {
+        if in_proc(&mounts, &entry) {
             return format!(
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             );
         }
         format!("{entry:?} is to stand, owned and writable by root and this user alone")
     })
+}
+
+/// Refuses `entry`, the canonical path of an admitted directory joined
+/// with one name, where it is at or below a proc mount point of `host`'s
+/// mount table, as a proc file mounted on the entry is: it reads as
+/// another file to each process that opens it.
+fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
+    let mounts = host.proc_mounts();
+    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
+    if in_proc(&mounts, entry) {
+        return Err(format!(
+            "{entry:?} is an entry of a proc file system, which reads as another file to another process"
+        ));
+    }
+    Ok(())
 }
 
 /// The state directory `state` names, admitted as [`private`] and held
@@ -1422,12 +1488,22 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
 /// which a start does ahead of its first lock: a process started with
 /// SIGTERM ignored would lose a stop that arrives ahead of the guard, and
 /// one started with it blocked would keep that stop pending past its
-/// locks and the removal of the records.
+/// locks and the removal of the records. A stop that reached a start
+/// launched with SIGTERM ignored ahead of this call is lost all the same,
+/// and the default action ends no process that is the first of its PID
+/// namespace. The action is the process's, so
+/// it is set only under the claim a start's guard holds, taken here and
+/// given back as this returns: a start in a process where another start's
+/// guard stands is refused ahead of the change, and that guard's handler
+/// stays the signal's action.
 ///
 /// # Errors
 ///
-/// The error of a disposition or a mask the kernel refused.
+/// The refusal of a claim while a guard of the process, or another claim,
+/// holds SIGTERM, with nothing changed, and the error of a disposition or
+/// a mask the kernel refused.
 fn stoppable() -> std::io::Result<()> {
+    let _claim = Serving::claimed()?;
     // SAFETY: `SIG_DFL` selects the kernel's default action, and the call changes the disposition of SIGTERM alone.
     if unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) } == libc::SIG_ERR {
         return Err(std::io::Error::last_os_error());
@@ -1442,7 +1518,8 @@ fn stoppable() -> std::io::Result<()> {
 }
 
 /// What stands ahead of a start over the process's native stages: the two
-/// directories admitted as private, their locks, RECORDS under the locks,
+/// directories admitted as private, the mappings file's entry held to the
+/// proc rule, their locks, RECORDS under the locks,
 /// the mappings and the start's identity. The state directory's lock is
 /// waited for up to `wait`.
 ///
@@ -1455,7 +1532,8 @@ pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings
 }
 
 /// [`admitted`] with `host` as the host whose mount table names the proc
-/// file systems that neither directory's path may read an entry of.
+/// file systems that neither directory's path, nor the mappings file's
+/// entry in its admitted directory, may read an entry of.
 pub(crate) fn admitted_on(
     host: &Host,
     words: &Start,
@@ -1468,8 +1546,11 @@ pub(crate) fn admitted_on(
     private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
     let directory = words.mappings.parent();
     let directory = directory.ok_or("--mappings names no directory")?;
-    private(host, directory, trusted)
+    let parent = private(host, directory, trusted)
         .map_err(|refused| format!("the mappings' directory: {refused}"))?;
+    // WORDS: the mappings file's own entry is held to the proc rule here, ahead of both locks. The records are removed under the locks and ahead of the entry's open, so a refusal there would cost them.
+    outside_proc(host, &parent.join(MAPPINGS_NAME))
+        .map_err(|refused| format!("--mappings: {refused}"))?;
     // RECORDS: a `check` holds the state directory's lock and a `stop` holds none, so only the state directory's lock is waited for. A mappings' directory that is another directory has a lock neither of them takes, and a holder of it, a binding or another client's start, refuses this start at once; where the two are one directory its lock is the state directory's.
     let one = std::fs::metadata(&words.state)
         .map_err(|error| format!("the state directory: {error}"))
@@ -1540,16 +1621,24 @@ pub(crate) fn native(
         locks,
     };
     let supervisor = Arc::new(Parked);
-    // SIGNAL: the environment's stage keeps its native log for the start's last lines and writes none of it to the error stream under the locks.
     guarded(
         locked,
-        &mut Native::keeping_log(),
+        &mut native_stages(),
         LinuxPlatform,
         supervisor,
         counts,
         notify,
         streams,
     )
+}
+
+/// SIGNAL: the stages [`native`] hands to [`guarded`], the process's
+/// native calls in the form that keeps the environment's native log: their
+/// environment stage puts that log aside for the start's last lines and
+/// writes none of it to the error stream while the start holds its arena
+/// and its locks.
+pub(crate) fn native_stages() -> Native {
+    Native::keeping_log()
 }
 
 /// `stop`: runs `program` with `arguments` as the service manager's stop
@@ -1672,7 +1761,7 @@ pub(crate) fn check(
 fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn Write) -> u8 {
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
     let lock = trust()
-        .and_then(|trusted| private(&Host::system(), state, trusted).map(|()| trusted))
+        .and_then(|trusted| private(&Host::system(), state, trusted).map(|_| trusted))
         .map_err(|refused| (refused, "check:state"))
         .and_then(|trusted| {
             let lock = OwnerLock::acquire(state).map_err(|error| match error.kind() {
@@ -1703,16 +1792,23 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 
 /// Runs the step `args` name, with `notify` as the service manager's notify
 /// socket, and returns the program's status: 0 by STATUS, 1 for a step that
-/// could not run or ended otherwise, 2 for words the program refuses.
+/// could not run or ended otherwise, 2 for words the program refuses. A
+/// `check` and a call with refused words leave SIGXFSZ blocked on the
+/// calling thread.
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
 /// the locks of its two directories until the process exits, whatever the
-/// status, so a caller that goes on running holds them.
+/// status, so a caller that goes on running holds them. A start called
+/// while another start of the process holds its SIGTERM guard ends at 1
+/// ahead of its first lock and leaves that guard's handler in place.
 pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsString>) -> u8 {
     let step = match parse(args) {
         Ok(step) => step,
         Err(error) => {
-            complain(format_args!("{error}\n{USAGE}"));
+            // SIGNAL: the usage goes out with SIGXFSZ blocked on this thread, so a line that meets the file size limit fails as a write and the refused words end at 2. A thread whose mask the kernel did not change writes no line.
+            if file_size_signal_blocked() {
+                complain(format_args!("{error}\n{USAGE}"));
+            }
             return 2;
         }
     };
@@ -1741,6 +1837,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             arguments,
         } => stop(&state, &program, &arguments),
         Step::Check { state } => {
+            // SIGNAL: the step's line and its reasons go out with SIGXFSZ blocked on this thread, so a write that meets the file size limit fails as a write and the step ends at 1. A thread whose mask the kernel did not change writes nothing.
+            if !file_size_signal_blocked() {
+                return 1;
+            }
             // STATUS: the line goes out through a duplicate of standard output, taken ahead of the lock. The process's own handle reports a write that fails with a bad descriptor, as on a descriptor open for reading alone, as done; a write through the duplicate returns its error.
             let out = std::io::stdout().as_fd().try_clone_to_owned();
             match out {

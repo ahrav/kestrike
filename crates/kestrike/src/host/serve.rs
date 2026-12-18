@@ -1229,9 +1229,10 @@ fn clock_line(
     )
 }
 
-/// Holds a process with no tenure while it parks in `waiting`: the role the records name for this host when the
-/// park begins, which is `Restart` after a tenure or an acknowledged bump or takeover of this host, `Fresh` after a
-/// fresh refusal before its bump, and `Retired` for a retired volume. Once per view period it calls `period`, which
+/// Holds a process with no tenure while it parks in `waiting`: the role its caller expects the records to name
+/// for this host behind the attempt that ended, which is `Restart` after a tenure or an acknowledged bump or
+/// takeover of this host, `Fresh` after a fresh refusal before its bump or with a bump of unknown reply, and
+/// `Retired` for a retired volume. Once per view period it calls `period`, which
 /// returns once the period passed, reads `stop`, and rereads its role with [`role`](super::recover::role). A read
 /// of `waiting` or of a retired role keeps the park. A restart or fresh role other than `waiting` ends it with
 /// [`Rerun::RoleChanged`], and so does every standby or unnamed role: the next incarnation's recovery returns
@@ -1303,6 +1304,9 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
 #[cfg(test)]
 #[path = "serve_clock_line_tests.rs"]
 pub(super) mod clock_line_tests;
+#[cfg(test)]
+#[path = "serve_deadline_tests.rs"]
+mod deadline_tests;
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;
