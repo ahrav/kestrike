@@ -729,8 +729,7 @@ pub(super) struct Recorded {
 ///
 /// # Errors
 ///
-/// `lock.mappings()` fails, the host cannot supply both identifiers, the instance or boot differs from the
-/// recorded value, or the mappings lack an NVMe binding.
+/// `lock.mappings()` fails, or [`current`] refuses the file it read.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
     let recorded = lock
         .mappings()
@@ -743,10 +742,12 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
 ///
 /// # Errors
 ///
-/// The host cannot supply both identifiers, the instance or boot differs from the recorded value, or the mappings
-/// lack an NVMe binding.
+/// `instance and boot` when the host shows no instance and boot as the binder stamps them
+/// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's mount
+/// table cannot be read or checked. Otherwise the instance or boot differs from the recorded value, or the
+/// mappings lack an NVMe binding.
 fn current(host: &Host, recorded: Mappings) -> Result<Recorded, String> {
-    let (instance, boot) = host.instance_and_boot().ok_or("instance and boot")?;
+    let (instance, boot) = host.shown_instance_and_boot().ok_or("instance and boot")?;
     recorded
         .check_current(&instance, &boot)
         .map_err(|error| format!("mappings: {error:?}"))?;
