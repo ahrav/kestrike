@@ -442,8 +442,9 @@ fn quint_workflow(paths: &[&str]) -> String {
 /// `shards` directly behind its leading expression once the blanks and the separators behind
 /// it are dropped, as the upload action drops them: the blanks at the line's end first, so a
 /// blank ahead of a separator stays part of the name. A directory `shards` under another
-/// parent and a glob answer false, a glob the action would expand to the shard runs among
-/// them.
+/// parent, a second expression among them, a name in another case, the expression with
+/// `shards` appended behind no separator, and a glob answer false, a glob the action would
+/// expand to the shard runs among them.
 /// Under every other list the admission names, under `saved-join-only` and sorted, the two
 /// Quint records that no gate withholds, and neither the record a gate withholds, the record
 /// of another job nor the Quint record that lacks the members of a record.
@@ -477,7 +478,7 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     .join(", ");
     let catalog = json::parse(&format!(r#"{{"records": [{records}]}}"#)).expect("a catalog");
     // Each shape lists its paths below the join's evidence directory.
-    let shapes: [(&[&str], bool); 14] = [
+    let shapes: [(&[&str], bool); 16] = [
         (&["receipt.json", "shards"], true),
         (&["shards", "receipt.json"], true),
         (&["receipt.json", "shards "], true),
@@ -487,6 +488,8 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
         (&["receipt.json", "archive/shards"], false),
         (&["receipt.json", "backup/shards"], false),
         (&["receipt.json", "shards/*/shards"], false),
+        (&["receipt.json", "${{ github.run_id }}/shards"], false),
+        (&["receipt.json", "Shards"], false),
         (&["receipt.json", "shards/report.json"], false),
         (&["receipt.json", "shards/**"], false),
         (&["receipt.json", "shards.json"], false),
@@ -500,6 +503,10 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
         let wanted: &[&str] = if answered { &[] } else { &["ahead", "joined"] };
         assert_eq!(named, wanted, "{paths:?}");
     }
+    let listed = "            ${{ steps.prepare.outputs.path }}";
+    let appended = format!("{AHEAD_OF_LIST}{listed}/receipt.json\n{listed}shards\n{BEHIND_LIST}");
+    fs::write(&workflow, appended).expect("the workflow is written");
+    assert_eq!(uploaded(&scratch.0), Ok(false));
     let plain = AHEAD_OF_LIST.replace(
         "path: |\n",
         "path: ${{ steps.prepare.outputs.path }}/shards\n",
