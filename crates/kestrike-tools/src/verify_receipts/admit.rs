@@ -326,9 +326,11 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
 /// directory of the join's raw shard runs: a line whose text behind its leading `${{ ... }}`
 /// expression is the name `shards` behind one separator or more, once the blanks and the
 /// separators behind the name are dropped. The upload action drops those from a listed line
-/// and reads a run of separators as one. Every other line answers false: a file below the
-/// directory, a name that only opens or only ends with `shards`, the name behind no separator,
-/// a directory `shards` under another parent written behind the expression, and a glob.
+/// and reads a run of separators as one, and [`behind_expression`] gives where the expression
+/// ends. Every other line answers false: a file below the directory, a name that only opens
+/// or only ends with `shards`, the name behind no separator, a directory `shards` under
+/// another parent written behind the expression, a glob, and a line on which no expression
+/// ends.
 ///
 /// The answer is of the list's text and not of the artifact. It reads the leading run of lines
 /// that open with `${{` and no line behind the first that opens otherwise, a blank or a
@@ -350,10 +352,30 @@ fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
     })?;
     Ok(found[1].lines().any(|listed| {
         let path = listed.trim_end().trim_end_matches('/');
-        path.split_once("}}").is_some_and(|(_, behind)| {
+        behind_expression(path).is_some_and(|behind| {
             behind.starts_with('/') && behind.trim_start_matches('/') == "shards"
         })
     }))
+}
+
+/// `behind_expression` is the text of the listed line `listed` behind its leading expression,
+/// and `None` for a line on which no expression ends. The expression ends at the line's first
+/// `}}` outside a single-quoted string, as the workflow runner ends one: each quote opens or
+/// closes a string, so the doubled quote that stands for a quote inside a string closes it
+/// and opens it again. Each line is read alone, so the line that opens an expression which
+/// runs on to a further line holds no end.
+fn behind_expression(listed: &str) -> Option<&str> {
+    let mut quoted = false;
+    let mut ahead = ' ';
+    for (at, here) in listed.char_indices() {
+        if here == '\'' {
+            quoted = !quoted;
+        } else if !quoted && here == '}' && ahead == '}' {
+            return Some(&listed[at + 1..]);
+        }
+        ahead = here;
+    }
+    None
 }
 
 /// `saved_join_only` returns, sorted, the ids of the shape-valid Quint records that no external

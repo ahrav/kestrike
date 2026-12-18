@@ -508,6 +508,24 @@ fn the_admission_lists_the_quint_records_as_saved_join_only_until_the_upload_lis
     let appended = format!("{AHEAD_OF_LIST}{listed}/receipt.json\n{listed}shards\n{BEHIND_LIST}");
     fs::write(&workflow, appended).expect("the workflow is written");
     assert_eq!(uploaded(&scratch.0), Ok(false));
+    // A `}}` inside a single-quoted string ends no expression, and a doubled quote stands for
+    // a quote inside one. The last line leaves its string open, so no expression ends on it.
+    let quoted = [
+        ("${{ steps.prepare.outputs.path || '}}' }}/shards", true),
+        (
+            "${{ format('it''s }} {0}', steps.prepare.outputs.path) }}/shards",
+            true,
+        ),
+        ("${{ format('}}/shards", false),
+    ];
+    for (line, answered) in quoted {
+        let listed = format!("{AHEAD_OF_LIST}            {line}\n{BEHIND_LIST}");
+        fs::write(&workflow, listed).expect("the workflow is written");
+        assert_eq!(uploaded(&scratch.0), Ok(answered), "{line}");
+        let named = saved_join_only(&scratch.0, &catalog, &[]).expect("the records are read");
+        let wanted: &[&str] = if answered { &[] } else { &["ahead", "joined"] };
+        assert_eq!(named, wanted, "{line}");
+    }
     let plain = AHEAD_OF_LIST.replace(
         "path: |\n",
         "path: ${{ steps.prepare.outputs.path }}/shards\n",
