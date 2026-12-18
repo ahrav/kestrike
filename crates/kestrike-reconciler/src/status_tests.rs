@@ -211,13 +211,15 @@ fn each_row_prints_the_class_its_context_holds_for_it_by_name() {
     );
 }
 
-/// A row prints the class its context holds at the row's place, whatever state the row holds and whatever its
-/// shard's number. One row of each state the survey gives, an unread row from each source among them, under seven
-/// contexts that between them put each of the seven classes at each place: every row prints the class at its place,
-/// by name. A writer that classed a row of some state itself, an unread row as `Silent` or an impaired volume as
-/// `Blocked`, would print its own class for that row under six of the seven contexts. The rows' shards number 2
-/// and up and then 1, each row carrying the next place's number, so a writer that looked a class up by a shard's
-/// number would print the next place's class.
+/// A row prints the class its context holds at the row's place, whatever state and blocker the row holds and
+/// whatever its shard's number. One row of each state the survey gives, an unread row from each source among them,
+/// under seven contexts that between them put each of the seven classes at each place: every row prints the class at
+/// its place, by name. A writer that classed a row of some state itself, an unread row as `Silent` or an impaired
+/// volume as `Blocked`, would print its own class for that row under six of the seven contexts. The rows' shards
+/// number 2 and up and then 1, each row carrying the next place's number, so a writer that looked a class up by a
+/// shard's number would print the next place's class. The seven contexts run once for each blocker and once with
+/// none, the blockers moving one place a run, so each state meets each blocker and no blocker: a writer that classed
+/// a row by its blocker, a held owner's row as `Blocked`, would print its own class for that row as well.
 #[test]
 fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
     let host = Host::new(12).unwrap();
@@ -250,9 +252,6 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
     ];
     let mut status = status();
     let numbered = |place: usize| (place + 1) % states.len() + 1;
-    status.shards = (states.iter().enumerate())
-        .map(|(place, state)| row(numbered(place) as u32, *state, None))
-        .collect();
     let names = [
         "Served",
         "Recovering",
@@ -262,34 +261,50 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
         "Cold",
         "Fresh",
     ];
-    for turn in 0..CLASSES.len() {
-        let held = |place: usize| (place + turn) % CLASSES.len();
-        let classes: Vec<Class> = (0..states.len())
-            .map(|place| CLASSES[held(place)])
+    let blockers: Vec<Option<Blocker>> = (std::iter::once(None))
+        .chain(Blocker::ALL.map(Some))
+        .collect();
+    for run in 0..blockers.len() {
+        let blocker = |place: usize| blockers[(place + run) % blockers.len()];
+        status.shards = (states.iter().enumerate())
+            .map(|(place, state)| row(numbered(place) as u32, *state, blocker(place)))
             .collect();
-        let context = Context {
-            classes: &classes,
-            ..context(StoreAlarm::Clear)
-        };
-        let rendered = document(&status, &context);
-        let rows = rendered["shards"].as_array().unwrap();
-        assert_eq!(rows.len(), states.len());
-        for (place, (row, state)) in rows.iter().zip(&states).enumerate() {
-            let class = classes[place];
-            assert_eq!(row["shard"], json!(numbered(place)), "{state:?}");
-            assert_eq!(
-                row["class"],
-                json!(names[held(place)]),
-                "a {state:?} row under {class:?}"
-            );
+        for turn in 0..CLASSES.len() {
+            let held = |place: usize| (place + turn) % CLASSES.len();
+            let classes: Vec<Class> = (0..states.len())
+                .map(|place| CLASSES[held(place)])
+                .collect();
+            let context = Context {
+                classes: &classes,
+                ..context(StoreAlarm::Clear)
+            };
+            let rendered = document(&status, &context);
+            let rows = rendered["shards"].as_array().unwrap();
+            assert_eq!(rows.len(), states.len());
+            for (place, (row, state)) in rows.iter().zip(&states).enumerate() {
+                let class = classes[place];
+                let blocker = blocker(place);
+                assert_eq!(row["shard"], json!(numbered(place)), "{state:?}");
+                let printed = blocker.map(|blocker| format!("{blocker:?}"));
+                assert_eq!(row["blocker"], json!(printed), "{state:?}");
+                assert_eq!(
+                    row["class"],
+                    json!(names[held(place)]),
+                    "a {state:?} row with {blocker:?} under {class:?}"
+                );
+            }
         }
     }
 }
 
-/// The document prints every row of its status, past the number of exception rows a sealed zone part holds as
-/// well. Of two rows more than that number, the first row behind the bound alone holds `Blocked` in the context:
-/// the document prints as many rows as the status holds, and its rows of class `Blocked` are that one shard. A
-/// writer that cut its rows at the sealed part's bound would drop the blocked row and print a whole document.
+/// The document prints every row of its status with the class its context holds for it, past the number of
+/// exception rows a sealed zone part holds as well. Of two rows more than that number, every row holds `Silent`, a
+/// class whose shard takes an exception row, but the first row behind the bound, which alone holds `Blocked`. Rows
+/// of one age stand in a part by shard, so a part of these rows would leave that row out, and no row it kept would
+/// hold its class. The document prints as many rows as the status holds, its rows of class `Blocked` are that one
+/// shard, and every other row prints `Silent`. A writer that cut its rows at the sealed part's bound would drop the
+/// blocked row and print a whole document, and a writer that kept a class for as many rows outside `Served` as a
+/// part has room for, and printed `Served` on the rest, would print no `Blocked` row.
 #[test]
 fn a_blocked_row_past_the_sealed_part_s_row_bound_is_printed() {
     let rows = MAX_ROWS + 2;
@@ -297,7 +312,7 @@ fn a_blocked_row_past_the_sealed_part_s_row_bound_is_printed() {
     status.shards = (1..=rows as u32)
         .map(|shard| row(shard, ShardState::Protected, None))
         .collect();
-    let mut classes = vec![Class::Served; rows];
+    let mut classes = vec![Class::Silent; rows];
     classes[MAX_ROWS] = Class::Blocked;
     let context = Context {
         classes: &classes,
@@ -306,11 +321,14 @@ fn a_blocked_row_past_the_sealed_part_s_row_bound_is_printed() {
     let rendered = document(&status, &context);
     let printed = rendered["shards"].as_array().unwrap();
     assert_eq!(printed.len(), rows);
-    let blocked: Vec<&Value> = (printed.iter())
-        .filter(|row| row["class"] == json!("Blocked"))
-        .map(|row| &row["shard"])
-        .collect();
-    assert_eq!(blocked, [&json!(MAX_ROWS + 1)]);
+    let of = |class: &str| -> Vec<&Value> {
+        (printed.iter())
+            .filter(|row| row["class"] == json!(class))
+            .map(|row| &row["shard"])
+            .collect()
+    };
+    assert_eq!(of("Blocked"), [&json!(MAX_ROWS + 1)]);
+    assert_eq!(of("Silent").len(), rows - 1);
 }
 
 /// The document pairs rows with classes by place, and panics on a context whose class count differs from the

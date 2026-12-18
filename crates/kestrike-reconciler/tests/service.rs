@@ -4,6 +4,8 @@
 //! `run::serve`, the binary's own composition, over a fake store table and fake zone listings, then exits with the
 //! run's exit code, so a signal and an exit code reach a real process. The fakes log every call, in order, into
 //! `calls.json` before the child exits, and copy each tick's status files aside so the parent reads every tick's.
+//! Under the `directory` scenario, whose refused ticks call no fake, the child's clock reads keep each published
+//! document aside by the document's own `tick` ([`keep_by_tick`]).
 
 #[path = "../src/fixture.rs"]
 mod fixture;
@@ -280,6 +282,42 @@ fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
+/// Copies the document the state directory under `scratch` holds to `tick-<tick>.json`, named by the document's own
+/// `tick`, unless that copy stands; the copy is staged and renamed, so a reader sees it whole. The service reads its
+/// clock behind each publish and ahead of the next one, so a child that calls this at each clock read keeps every
+/// tick's document, also of a tick that reads no source and so calls no fake.
+fn keep_by_tick(scratch: &Path) {
+    let Ok(bytes) = fs::read(scratch.join("state").join("status.json")) else {
+        return;
+    };
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    let tick = document["tick"].as_u64().unwrap();
+    let kept = scratch.join(format!("tick-{tick}.json"));
+    if !kept.exists() {
+        let staged = scratch.join(format!(".tick-{tick}.staged"));
+        fs::write(&staged, &bytes).unwrap();
+        fs::rename(&staged, &kept).unwrap();
+    }
+}
+
+/// The document of the tick that printed the status line at index `at`, read by that line's `tick` from the copy
+/// [`keep_by_tick`] makes: waits up to 60 s for the copy. A read of `status.json` in its place could meet a later
+/// tick's document.
+fn document_at(scratch: &Scratch, at: usize) -> Value {
+    let line = status_lines(scratch).swap_remove(at);
+    let tick = line["tick=".len()..].split(' ').next().unwrap();
+    let tick: u64 = tick.parse().unwrap();
+    let kept = scratch.path().join(format!("tick-{tick}.json"));
+    let until = Instant::now() + Duration::from_secs(60);
+    while !kept.exists() {
+        assert!(Instant::now() < until, "no copy of tick {tick}'s document");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let document = read_json(&kept);
+    assert_eq!(document["tick"], json!(tick), "{document}");
+    document
+}
+
 fn wall_us() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     u64::try_from(since.as_micros()).unwrap()
@@ -459,8 +497,12 @@ mod runs {
             }
         };
         // The `clock` and `withdrawn-clock` scenarios fail each clock read after the second read of shard 1's
-        // record, so the first failed read is the one that ends the second tick.
+        // record, so the first failed read is the one that ends the second tick. The `directory` scenario keeps
+        // each published document aside at each clock read.
         let clock = || {
+            if scenario == "directory" {
+                keep_by_tick(&scratch);
+            }
             let reads = (log.borrow().iter())
                 .filter(|call| *call == "GetItem shard#1")
                 .count();
@@ -678,15 +720,24 @@ mod runs {
     /// Each document's rows carry the classes of its own tick. Shard 2, which has no record, reads `Fresh` under an
     /// admitted directory and `Silent` on a tick that admits none, so across the three documents its class goes
     /// `Silent`, `Fresh`, `Silent` while shard 1 stays `Silent`: a class kept from an earlier tick would show on
-    /// the row whose state changed.
+    /// the row whose state changed. Each of the three is the document of the tick on which the directory changed,
+    /// the first tick whose status line shows the change, read by that line's `tick`: on a later tick's document a
+    /// class kept from the tick before would read as the tick's own. Each row is read with its shard's number, so
+    /// a class printed on the other shard's row does not pass.
     #[test]
     fn each_tick_rereads_the_directory_and_reports_a_refused_one_unobserved() {
         let classes = |document: &Value| {
             let rows = document["shards"].as_array().unwrap().iter();
-            rows.map(|row| (row["state"].clone(), row["class"].clone()))
-                .collect::<Vec<_>>()
+            rows.map(|row| {
+                (
+                    row["shard"].clone(),
+                    row["state"].clone(),
+                    row["class"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
         };
-        let unread = (json!("Unobserved"), json!("Silent"));
+        let unread = |shard: u32| (json!(shard), json!("Unobserved"), json!("Silent"));
         let scratch = Scratch::new("directory");
         let mut child = spawn(&scratch, "directory");
         let first = await_line(&scratch, 0, |_| true);
@@ -694,14 +745,9 @@ mod runs {
         let broken = await_line(&scratch, first + 1, |line| {
             line.contains("states=Unobserved:2")
         });
-        let state = scratch.path().join("state");
-        let document = read_json(&state.join("status.json"));
+        let document = document_at(&scratch, broken);
         assert_eq!(document["directory_version"], Value::Null, "{document}");
-        assert_eq!(
-            classes(&document),
-            [unread.clone(), unread.clone()],
-            "{document}"
-        );
+        assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
         assert!(
             log.contains("directory.json: missing field `format`"),
@@ -711,18 +757,18 @@ mod runs {
         let admitted = await_line(&scratch, broken + 1, |line| {
             line.contains("states=Initial:1,Unobserved:1")
         });
-        let document = read_json(&state.join("status.json"));
+        let document = document_at(&scratch, admitted);
         assert_eq!(document["directory_version"], json!(2), "{document}");
-        let fresh = (json!("Initial"), json!("Fresh"));
-        assert_eq!(classes(&document), [unread.clone(), fresh], "{document}");
+        let fresh = (json!(2), json!("Initial"), json!("Fresh"));
+        assert_eq!(classes(&document), [unread(1), fresh], "{document}");
         scratch.directory(|directory| {
             directory["version"] = json!(2);
             directory["zone_hold"] = json!(true);
         });
-        await_line(&scratch, admitted + 1, |line| {
+        let refused = await_line(&scratch, admitted + 1, |line| {
             line.contains("states=Unobserved:2")
         });
-        let document = read_json(&state.join("status.json"));
+        let document = document_at(&scratch, refused);
         assert_eq!(
             (
                 &document["shards"][0]["source"],
@@ -731,11 +777,7 @@ mod runs {
             (&json!("Succession"), &json!("Version")),
             "{document}"
         );
-        assert_eq!(
-            classes(&document),
-            [unread.clone(), unread.clone()],
-            "{document}"
-        );
+        assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(document["inflight"], Value::Null, "{document}");
         assert_eq!(document["verdicts"], Value::Null, "{document}");
