@@ -92,7 +92,7 @@ pub mod checkpoint;
 #[cfg(test)]
 pub(crate) mod checkpoint_tests;
 #[cfg(test)]
-mod compact_unit_tests;
+pub(crate) mod compact_unit_tests;
 #[cfg(test)]
 mod corruption_tests;
 #[cfg(test)]

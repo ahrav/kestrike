@@ -277,7 +277,7 @@ fn a_success_settles_the_set_only_after_every_earlier_write() {
     );
 }
 
-fn layout(slot_units: u32) -> Layout {
+pub(crate) fn layout(slot_units: u32) -> Layout {
     Layout {
         units: crate::failover::records::FIRST_SLOT_UNIT + 3 * u64::from(slot_units),
         slots: 3,
@@ -309,7 +309,7 @@ pub(crate) fn load_limits(count: usize) -> LoadLimits {
     }
 }
 
-fn prefix(layout: &Layout, slot: u32, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
+pub(crate) fn prefix(layout: &Layout, slot: u32, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
     let mut bytes = vec![0xEE; layout.units as usize * IO_UNIT];
     let start = (crate::failover::records::FIRST_SLOT_UNIT as usize
         + slot as usize * layout.slot_units as usize)

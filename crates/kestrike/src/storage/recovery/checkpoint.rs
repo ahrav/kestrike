@@ -1659,6 +1659,35 @@ const fn charged_rows(units: u32, slot_units: u32) -> u64 {
     if rows < room { rows } else { room }
 }
 
+/// `split_reads` bounds how many of `reads` can span two windows. A read splits where its rows pass its room, which
+/// takes a compact data unit before the last, so each such unit splits at most one read. A slot with fewer than two
+/// data units splits none, and so does a slot whose data units before the last, at the fewer of the two block-write
+/// encodings' [`least`] rows each, account for at least [`charged_rows`] rows.
+pub(crate) fn split_reads(units: u32, slot_units: u32, reads: usize) -> usize {
+    let data = u64::from(units.saturating_sub(1));
+    let fewest = least(BlockWrite::Atomic).min(least(BlockWrite::Sealed)) as u64;
+    match data >= 2 && (data - 1) * fewest < charged_rows(units, slot_units) {
+        true => reads.min(data as usize - 1),
+        false => 0,
+    }
+}
+
+/// [`SlotDecode::bytes`] uses this estimate to charge for chunk state: per window of the slot and destination, four
+/// chunk handles, four pending places, and two four-word masks. Each read [`split_reads`] counts adds its second
+/// window.
+pub(crate) fn chunk_bytes(
+    (units, slot_units): (u32, u32),
+    destinations: usize,
+    window_len: u128,
+) -> u128 {
+    let per = (window_len / UNIT_LEN as u128).max(1);
+    let touched = u64::from(units.saturating_sub(1)).div_ceil(per as u64) + 1;
+    let reads = usize::try_from(touched).unwrap_or(usize::MAX);
+    let windows = u128::from(units).div_ceil(per) + split_reads(units, slot_units, reads) as u128;
+    let chunk = 4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
+    windows * destinations.max(1) as u128 * chunk as u128
+}
+
 /// The bytes the guards of a decode of `units` units under `limits` over `destinations` destinations hold at most in
 /// their buffers, whatever the routing of the rows: each guard's slot and unit bitmaps and the four key words of a
 /// vector's least capacity, and per row of a full slot its key fingerprint word, which may double while its guard's
@@ -2147,11 +2176,22 @@ impl Window {
             counts: Counts::of(context.write),
             ..Regroup::default()
         };
+        // An opening row reserves extents for the rows this window holds after it; the owner's regroup grows an entry
+        // the window leaves open as a later window's rows continue it.
+        let mut after = rows.len();
         for (at, unit) in (first as usize..).zip(units).filter(|_| !refused) {
             let unit = unit.map(|unit| &rows[unit]);
             after -= unit.map_or(0, <[Row]>::len);
             regroup.unit(at, unit, after);
         }
+        #[cfg(test)]
+        OPENED.with_borrow_mut(|opened| {
+            if let Some(opened) = opened {
+                let open = regroup.open.as_ref();
+                let capacity = open.map_or(0, |(entry, ..)| entry.extents.capacity());
+                opened.push((first, self.rest.unwrap_or(0), capacity));
+            }
+        });
         let ends = std::mem::take(&mut regroup.places);
         let held = regroup.chunks.pop().unwrap_or_default();
         let mut marks = Marks::default();
@@ -2178,20 +2218,9 @@ impl Window {
                 dropped: Vec::new(),
             };
             Facts {
-        // An opening row reserves extents for the rows this window holds after it; the owner's regroup grows an entry
-        // the window leaves open as a later window's rows continue it.
-        let mut after = rows.len();
                 marks: Arc::clone(&marks),
                 stitched: Entries::default(),
                 units,
-        #[cfg(test)]
-        OPENED.with_borrow_mut(|opened| {
-            if let Some(opened) = opened {
-                let open = regroup.open.as_ref();
-                let capacity = open.map_or(0, |(entry, ..)| entry.extents.capacity());
-                opened.push((first, self.rest.unwrap_or(0), capacity));
-            }
-        });
                 gone: classify(&mut entries, self.patch.as_deref(), context),
                 classified: self.patch.is_some(),
                 entries,
@@ -2403,10 +2432,7 @@ impl SlotDecode {
             + map_node
             + replay;
         let rows = rows_bound(units, slot_units);
-        let chunks =
-            u128::from(units).div_ceil((window_len / UNIT_LEN as u128).max(1)) * count as u128;
-        let chunk =
-            4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
+        let chunks = chunk_bytes((units, slot_units), count, window_len);
         // A slot of `units` units starting inside an aligned window touches at most `ceil((units - 1) / per) + 1`
         // windows, and only those hold decoded rows, at most `units` units of them; a spare holds its bytes alone.
         let per = (window_len / UNIT_LEN as u128).max(1);
@@ -2424,7 +2450,7 @@ impl SlotDecode {
             .checked_add((SPARES as u128).checked_mul(spare)?)?;
         let total = (rows * per_row as u128 + u128::from(units) * 8 + rows.div_ceil(4))
             .checked_add(held)?
-            .checked_add(chunks.checked_mul(chunk as u128)?)?
+            .checked_add(chunks)?
             .checked_add(
                 guard_buffers((units, slot_units), limits, count) + count as u128 * guard as u128,
             )?
@@ -2444,6 +2470,18 @@ impl SlotDecode {
         let mut guard = DestGuard::default();
         assert!(guard.allocate(&self.context));
         (guard.slots.capacity() + guard.marked.capacity()) * 8
+    }
+
+    #[cfg(test)]
+    pub(super) fn chunk_state(&self) -> usize {
+        let guards = self.homes.iter().flatten();
+        let state = guards.map(|guard| {
+            let masks = guard.chunks.iter().map(|chunk| chunk.dropped.capacity());
+            guard.chunks.capacity() * size_of::<Chunk>()
+                + guard.pending.capacity() * size_of::<usize>()
+                + masks.sum::<usize>() * size_of::<u64>()
+        });
+        state.sum()
     }
 
     /// The decode job of units `[first, first + count)`, clipped to the named units, from `bytes`, the whole units a

@@ -244,7 +244,7 @@ impl Fed {
         Self::reading_under(write, units, (limits, units as u32), destinations, reader)
     }
 
-    fn reading_under(
+    pub(crate) fn reading_under(
         write: crate::storage::device::BlockWrite,
         units: usize,
         (limits, slot_units): (super::LoadLimits, u32),

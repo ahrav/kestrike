@@ -3,8 +3,8 @@
 use super::GuardedLoad;
 use super::capture::CaptureEntry;
 use super::checkpoint::{
-    Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, encode_counted, key, layout, rows_bound,
-    sectored_key, units,
+    Checkpoint, Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, encode_counted, key, layout,
+    rows_bound, sectored_key, units,
 };
 use super::checkpoint_tests::{
     Fed, SESSION, canonical, checkpoint, damaged, entries as varied, limits, whole,
@@ -147,19 +147,28 @@ fn unit_0(rows: usize, entries: usize, units: usize) -> Vec<u8> {
 }
 
 fn sealed(write: BlockWrite, capture: u32, at: usize, payload: &[u8]) -> Box<[u8; UNIT_LEN]> {
+    sealed_under(write, checkpoint(capture), at, payload)
+}
+
+fn sealed_under(
+    write: BlockWrite,
+    checkpoint: Checkpoint,
+    at: usize,
+    payload: &[u8],
+) -> Box<[u8; UNIT_LEN]> {
     let (_, layout) = layout();
     let start = layout.header_bytes();
     assert!(payload.len() <= room(write), "the payload fits its unit");
     let mut unit = Box::new([0; UNIT_LEN]);
     unit[start..start + payload.len()].copy_from_slice(payload);
-    let allocation = u64::from(capture) << 32 | at as u64;
-    let shard = checkpoint(capture).shard;
+    let allocation = u64::from(checkpoint.capture) << 32 | at as u64;
+    let shard = checkpoint.shard;
     let key = match write {
         BlockWrite::Atomic => key(shard),
         BlockWrite::Sealed => {
             spread(&mut unit);
             let write = WriteId {
-                session: SESSION,
+                session: checkpoint.session,
                 sequence: allocation,
             };
             stamp(&mut unit[..], write);
@@ -169,15 +178,37 @@ fn sealed(write: BlockWrite, capture: u32, at: usize, payload: &[u8]) -> Box<[u8
     let identity = RecordIdentity {
         key,
         allocation,
-        session: SESSION,
-        version: u64::from(capture),
+        session: checkpoint.session,
+        version: u64::from(checkpoint.capture),
     };
     let first = ExtentPosition::FIRST;
     encode_header(Crc32c::detect(), &layout, &identity, first, &mut unit[..]).unwrap();
     unit
 }
 
-type Units = Vec<Box<[u8; UNIT_LEN]>>;
+/// Unit 0 records the row, entry, and unit counts. Each `(mask, held)` in `plan` assigns the next `held` rows from
+/// `entries` to one data unit with that mask.
+pub(crate) fn compact_slot(
+    write: BlockWrite,
+    checkpoint: Checkpoint,
+    entries: &[CaptureEntry],
+    plan: &[(u8, usize)],
+) -> Units {
+    let rows = rows_of(entries);
+    assert_eq!(plan.iter().map(|(_, held)| held).sum::<usize>(), rows.len());
+    let mut payloads = vec![unit_0(rows.len(), entries.len(), plan.len() + 1)];
+    let mut at = 0;
+    for &(mask, held) in plan {
+        payloads.push(data_payload(&rows[at..at + held], mask));
+        at += held;
+    }
+    let units = payloads.iter().enumerate();
+    units
+        .map(|(at, payload)| sealed_under(write, checkpoint, at, payload))
+        .collect()
+}
+
+pub(crate) type Units = Vec<Box<[u8; UNIT_LEN]>>;
 
 /// A hand-built compact slot: its units and the rows each data unit holds, from unit 1.
 struct Slot {
@@ -1546,6 +1577,70 @@ fn a_window_reserves_an_entry_it_leaves_open_the_rows_it_holds_and_the_entry_gro
             whole(load),
             GuardedLoad::Warm(canonical(entries)),
             "{write:?}"
+        );
+    }
+}
+
+/// The result gives each entry's extent count in row order over `total` rows. `pairs` must name nonoverlapping two-row
+/// spans within `0..total`; each listed row starts a two-extent entry, and every other entry holds one or two extents.
+fn crossing(total: usize, pairs: &[usize]) -> Vec<usize> {
+    let (mut counts, mut at) = (Vec::new(), 0);
+    while at < total {
+        let pair = pairs.contains(&at) || (at + 2 <= total && !pairs.contains(&(at + 1)));
+        let count = if pair { 2 } else { 1 };
+        counts.push(count);
+        at += count;
+    }
+    counts
+}
+
+/// A slot whose every read of a data unit before the last splits, with an entry across each split and each boundary
+/// between two reads, peaks within [`SlotDecode::bytes`].
+#[test]
+fn a_compact_slot_whose_every_read_splits_beside_entries_crossing_both_cuts_peaks_within_its_charge()
+ {
+    let mask = ALL & !(1 << 5) & !(1 << 6);
+    for write in BOTH {
+        let least = capacity(write, 0);
+        let data = (2..)
+            .take_while(|&d| (d - 1) * least < d * CHARGED)
+            .last()
+            .unwrap();
+        let rows = data * CHARGED;
+        let mut plan = vec![(mask, least); data - 1];
+        plan.push((mask, rows - (data - 1) * least));
+        let starts = (0..data - 1).map(|unit| unit * least);
+        let pairs: Vec<usize> = starts
+            .flat_map(|start| [start + CHARGED - 1, start + least - 1])
+            .collect();
+        let entries = long_entries(&crossing(rows, &pairs));
+        let slot = Slot::whole(write, &entries, &plan);
+        let units = slot.units.len();
+        let named = units as u32;
+        assert_eq!(rows_bound(named, named), rows as u128, "{write:?}");
+        let charged = SlotDecode::bytes((named, named), &limits(), 1, (1, UNIT_LEN)).unwrap();
+        let live = crate::instrument::live_bytes();
+        crate::instrument::reset_peak();
+        let mut fed = Fed::reading_under(write, units, (limits(), named), 1, (READER, CAPTURE));
+        for (at, unit) in slot.units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let state = fed.decode.chunk_state();
+        let load = fed.finish();
+        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        assert_eq!(
+            whole(load),
+            GuardedLoad::Warm(canonical(entries)),
+            "{write:?}"
+        );
+        assert!(
+            peak <= charged,
+            "{write:?}, {data} data units: {peak} heap bytes at the peak beside {charged} charged"
+        );
+        let windows = super::checkpoint::chunk_bytes((named, named), 1, UNIT_LEN as u128);
+        assert!(
+            state as u128 <= windows,
+            "{write:?}, {data} data units: {state} bytes of chunk state beside {windows} charged"
         );
     }
 }
