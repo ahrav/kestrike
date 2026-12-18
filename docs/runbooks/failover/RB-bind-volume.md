@@ -602,7 +602,7 @@ What the read does not see:
   Where it is a client, stop no process as a way to this bind. A hosted client keeps this directory's
   lock only where the directory's mappings file stands: a start that finds none ends at once and gives
   the lock back. And a bind of a directory whose mappings file stands refuses with a line that starts
-  `kestrike-bind: AlreadyBound: a mappings record exists in`, whoever holds the lock. So behind a stopped
+  `kestrike-bind: AlreadyBound: a mappings record exists in`, if it holds the lock and finds `mappings` is not a symbolic link. So behind a stopped
   client this step would
   refuse all the same: the directory records a bound device, and a new bind there follows a release of
   that binding, whose retry behind a client the Rollback states. Leave the client as it is and escalate
