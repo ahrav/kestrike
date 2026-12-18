@@ -345,7 +345,7 @@ the entries that the load's conversion omitted and nothing else. An entry in a s
 as the unflushed tail, and an entry of a checkpoint unit that failed its check, stand outside it: behind either,
 a tenure can still acknowledge a fill that a later load refuses `Units`, under the loss of a refused warm load.
 An entry that an earlier tenure's load omitted and that the tenure's own load found superseded by a later fill
-stands outside it as well: once the tenure removes that fill, a later load counts the entry again.
+stands outside it as well: in the registered history that tenure records the fill's removal, runs its pool's service and then acknowledges another key's fill clear of the earlier entry's slot and units. The next load reads the earlier entry from the same checkpoint and the whole removal from the suffix. With no record excluding the earlier entry and no other insert superseding it, its units count before conversion and the load refuses `Units` with the cause `Limit`.
 The entry of 2026-12-18 in `docs/DECISIONS.md` names the evidence for the bound and its class.
 
 | Loss | What is lost | Recorded cause | Stating places |
