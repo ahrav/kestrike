@@ -44,9 +44,9 @@ use crate::failover::zone_loop::actuate::{
     Budget, Reason, Reclaim, Tick, Verdict, listing, records,
 };
 use crate::failover::zone_loop::config::FENCE_PERIODS;
-use crate::failover::zone_loop::observe::{Observation, ShardRecords, ZoneView};
+use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::pending;
-use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
+use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, WatermarkLog};
 
@@ -152,15 +152,9 @@ pub(super) enum Fenced {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// Drops each kept listing whose instance a listing row of its volume in `observation` shows, even a row that also
-    /// holds unreadable identifiers.
-    pub(super) fn forget_sighted(&mut self, observation: &Observation) {
-        let Ok(view) = &observation.zone else {
-            return;
-        };
-        let Ok(rows) = &view.volumes else {
-            return;
-        };
+    /// For the same volume, a matching attachment ID in `rows` clears a `clean` entry, and any readable attachment ID
+    /// clears `fencing.kept`, even when the row also contains unreadable IDs.
+    pub(super) fn forget_sighted(&mut self, rows: &[ListedVolume]) {
         self.clean.retain(|(volume, _), kept| {
             let mut rows = rows.iter().filter(|row| row.volume == *volume);
             !rows.any(|row| {

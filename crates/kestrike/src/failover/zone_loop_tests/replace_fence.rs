@@ -1137,6 +1137,37 @@ fn a_flip_another_loop_commits_inside_the_writing_step_waits_moved_and_drops_the
     assert!(!cell.zone.fences.contains_key(&shard(1)));
 }
 
+#[test]
+fn an_observation_alone_or_a_listing_the_survey_rejects_drops_the_first_listing() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    kept(&mut cell);
+    let owner = instance(lost.owner.get()).as_str().to_owned();
+    let world = &mut cell.fixture.world;
+    let row = world
+        .volumes
+        .iter_mut()
+        .find(|row| row.volume == lost.active);
+    row.unwrap().attachments = vec![owner.clone()];
+    let directory = Ok(cell.fixture.directory());
+    let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+    assert!(observed.zone.is_ok_and(|view| view.volumes.is_ok()));
+    assert_eq!(cell.zone.fence_kept(shard(1)), None, "an observation alone");
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    kept(&mut cell);
+    let world = &mut cell.fixture.world;
+    let row = world.volumes.iter().find(|row| row.volume == lost.active);
+    let mut shown = row.unwrap().clone();
+    shown.attachments = vec![owner];
+    world.volumes.push(shown);
+    let survey = cell.survey();
+    let view = survey.observation().zone.as_ref();
+    assert!(
+        view.is_ok_and(|view| view.volumes.is_err()),
+        "two forms of one volume"
+    );
+    assert_eq!(cell.zone.fence_kept(shard(1)), None, "a rejected listing");
+}
+
 fn moved_attempt(store: Shared) -> Box<dyn FnOnce()> {
     use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
     Box::new(move || {
