@@ -1305,8 +1305,8 @@ fn granting(
     scripted_silent_over(address, registration, 1 << 22, grant)
 }
 
-/// The reservation bounds of the runs' scripted drivers, which `arena` also
-/// sizes its reservation pool for. The attach gate ends a Register left
+/// The reservation bounds of the runs' scripted drivers, which `serving_arena`
+/// also sizes its reservation pool for. The attach gate ends a Register left
 /// outstanding for more than the preempt timeout, which it counts in
 /// microseconds of the serving clock, and `drive` reads that clock from the
 /// host's boot time. No two readings differ by more than `u64::MAX`, so the
