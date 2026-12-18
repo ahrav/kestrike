@@ -829,12 +829,11 @@ fn the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_
     // the tree it leaves, with a link in the source directory's place, removes whole.
     let root = scratch.clone();
     drop(made);
-    let left = fs::symlink_metadata(&root).map_err(|error| error.kind());
-    assert_eq!(
-        left.err(),
-        Some(std::io::ErrorKind::NotFound),
-        "the scratch is removed"
-    );
+    match fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("{} does not read behind the drop: {error}", root.display()),
+        Ok(_) => panic!("{} stands behind the scratch's drop", root.display()),
+    }
 }
 
 #[cfg(target_os = "linux")]
