@@ -860,6 +860,27 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
     let witness = peer.displacement(&gate, shard(1), target, named, &peers);
     let witness = witness.unwrap();
     assert!(witness.bound(owner.as_str()).is_some());
+    let other = instance(9);
+    let mut doubled = peers.clone();
+    let host = peers
+        .iter()
+        .find(|held| held.instance == owner)
+        .unwrap()
+        .host;
+    doubled.push(Peer {
+        host,
+        instance: other,
+    });
+    let ambiguous = peer.displacement(&gate, shard(1), target, named, &doubled);
+    let ambiguous = ambiguous.unwrap();
+    assert!(
+        ambiguous.bound(owner.as_str()).is_none(),
+        "two instances of one host"
+    );
+    assert!(
+        ambiguous.bound(other.as_str()).is_none(),
+        "two instances of one host"
+    );
     let mut zone = cell.zone;
     let returned = cell.now_us + 7 * S;
     let sent = Sent {

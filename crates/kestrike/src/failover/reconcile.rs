@@ -1422,12 +1422,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         nameable(made.value(), shard)?;
-        let lookup = |host: Host| peers.iter().find(|peer| peer.host == host);
+        let lookup = |host: Host| {
+            let mut named =
+                (peers.iter().filter(|peer| peer.host == host)).map(|peer| peer.instance);
+            let first = named.next()?;
+            named.all(|other| other == first).then_some(first)
+        };
         let unbound = |event: &&AttachmentEvent| {
             event.instance.is_none() && matches!(event.kind, EventKind::Attach | EventKind::Ended)
         };
         let looked_up = (held.events.iter().filter(unbound))
-            .filter_map(|event| Some((event.host, event.seq, lookup(event.host)?.instance)))
+            .filter_map(|event| Some((event.host, event.seq, lookup(event.host)?)))
             .collect();
         Ok(Displacement {
             shard,
