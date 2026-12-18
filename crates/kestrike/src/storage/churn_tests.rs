@@ -3737,6 +3737,11 @@ fn a_held_write_of_another_fill_fails_the_hold() {
     other
         .receive(&mut churn.dev.volume, &bytes, &mut ample_io())
         .unwrap();
+    assert_eq!(
+        held_writes_by_stage(&churn),
+        [3, 0, 0],
+        "the other fill's three writes are pending and unexecuted"
+    );
     let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
     churn.abort_holding_writes(fill, &bytes);
 }
