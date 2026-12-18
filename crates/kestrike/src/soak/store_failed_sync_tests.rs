@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 use super::super::*;
 use super::{Held, lock, owner, remove, state};
+use crate::failover::records::{Label, LabelState, Record};
 use crate::storage::FormatId;
 
 const VOLUME: &str = "vol-0a";
@@ -207,10 +208,33 @@ const LIVES: [(Reach, std::ops::RangeInclusive<u64>); 3] = [
     (Reach::Shared, 2..=4),
 ];
 
+fn relabel(record: &Path, version: u64) {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(record)
+        .unwrap();
+    for at in [0, SECOND] {
+        let held = read_slot(&file, at).unwrap();
+        let Some(mut item) = held.filter(|item| item.version.get() == version) else {
+            continue;
+        };
+        let mut shard = ShardRecord::decode(&item.value).unwrap();
+        shard.label = Some(Label {
+            state: LabelState::Pending,
+            id: FormatId([0x71; 16]),
+        });
+        item.value = shard.encode();
+        file.write_all_at(&slot(at, &item), at).unwrap();
+    }
+}
+
 /// `unheld` fails the data sync of the slot write of `version` in a [`life`] on `reach` and runs the next open. It
 /// returns one line for each cut of that open whose watermark marks a version above the device image's, or whose
-/// store the following open refuses.
-fn unheld(reach: Reach, version: u64) -> Vec<String> {
+/// store the following open refuses, or whose device image holds at `version` another item than the record file
+/// held in the page cache behind the failed sync. With `relabelled`, each cut's record at `version` first takes
+/// another label under the same version.
+fn unheld(reach: Reach, version: u64, relabelled: bool) -> Vec<String> {
     let state = state("failed-sync");
     let store = state.join(STORE_DIR);
     let mut lock = lock(&state);
@@ -221,6 +245,13 @@ fn unheld(reach: Reach, version: u64) -> Vec<String> {
         (ended, model.borrow().failed.clone()),
         (Err(UNKNOWN.to_owned()), vec![version]),
         "premise: the write of version {version} ends unknown at its failed data sync"
+    );
+    let failed = record_of(&File::open(store.join(RECORD)).unwrap());
+    let failed = failed.expect("premise: the record file holds a record behind the failed sync");
+    assert_eq!(
+        failed.version.get(),
+        version,
+        "premise: the page cache holds the record at version {version} behind the failed sync"
     );
     model.borrow_mut().cuts = Some(Vec::new());
     let next = open(&mut lock, reach).map(drop);
@@ -237,16 +268,25 @@ fn unheld(reach: Reach, version: u64) -> Vec<String> {
     let (mut found, mut marks) = (Vec::new(), BTreeSet::new());
     for (at, cut) in cuts.iter().enumerate() {
         put(&store, cut);
+        if relabelled {
+            relabel(&store.join(RECORD), version);
+        }
         let marked = Watermark::decode(&cut["watermark"])
             .unwrap()
             .shard_mark(shard)
             .map_or(0, |(version, _)| version.get());
-        let held = version_of(&File::open(store.join(RECORD)).unwrap());
+        let device = record_of(&File::open(store.join(RECORD)).unwrap());
+        let held = device.as_ref().map_or(0, |item| item.version.get());
+        let other = held == version && device.as_ref() != Some(&failed);
         marks.insert(marked);
         let reopened = open(&mut lock, reach).map(drop);
         if marked > held || reopened.is_err() {
             found.push(format!(
                 "cut {at}: the watermark marks version {marked} and the device holds version {held}; the next open: {reopened:?}"
+            ));
+        } else if other {
+            found.push(format!(
+                "cut {at}: the device holds another item at version {version} than the record file held behind the failed sync; the next open: {reopened:?}"
             ));
         }
     }
@@ -266,7 +306,7 @@ fn each_cut_behind_a_failed_slot_sync_leaves_a_mark_the_device_holds_and_opens_a
     let mut found = Vec::new();
     for (reach, versions) in LIVES {
         for version in versions {
-            let cuts = unheld(reach, version);
+            let cuts = unheld(reach, version, false);
             let named = |cut| format!("{reach:?}, the write of version {version}, {cut}");
             found.extend(cuts.into_iter().map(named));
         }
@@ -280,7 +320,7 @@ fn negative_control_a_settling_read_that_only_syncs_marks_a_version_the_device_l
     for (reach, versions) in LIVES {
         for version in versions {
             let _plant = Plant::set();
-            let found = unheld(reach, version);
+            let found = unheld(reach, version, false);
             let wanted = format!(
                 "the watermark marks version {version} and the device holds version {}; the next open: Err({REGRESSION:?})",
                 version - 1
@@ -293,6 +333,18 @@ fn negative_control_a_settling_read_that_only_syncs_marks_a_version_the_device_l
     }
 }
 
+/// Negative control: a cut whose record carries another label at the failed version passes the version comparison
+/// and the next open, so only the item comparison of `unheld` reports it.
+#[test]
+fn negative_control_a_cut_that_holds_another_label_at_the_failed_version_is_reported_by_its_item() {
+    let found = unheld(Reach::Instance, 3, true);
+    let wanted = "the device holds another item at version 3 than the record file held behind the failed sync; the next open: Ok(())";
+    assert!(
+        !found.is_empty() && found.iter().all(|cut| cut.ends_with(wanted)),
+        "{found:?}"
+    );
+}
+
 /// A store writes a record's current slot back once, with the bytes the file holds, on its first read of the record
 /// and on the first read after a write returned `Unknown` or `NotCommitted` or a read failed. A read after the
 /// store's own committed write, and each repeated read, runs one sync.
@@ -303,9 +355,10 @@ fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_th
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let model = Model::over(&state);
     let heard = || std::mem::take(&mut model.borrow_mut().heard);
+    let told = |item: Item| (item.version.get(), String::from_utf8(item.value).unwrap());
     let device = || {
         put(&image, &model.borrow().cut());
-        version_of(&File::open(image.join(RECORD)).unwrap())
+        record_of(&File::open(image.join(RECORD)).unwrap()).map(told)
     };
     let value = |text: &str| text.as_bytes().to_vec();
     let exact = |expect: u64, text: &str| Write::Exact {
@@ -314,11 +367,7 @@ fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_th
     };
     let (sync, len) = (SlotStep::Sync, SLOT_HEAD + 3);
     let wrote = |at| SlotStep::Write { at, len };
-    let read = |store: &mut LocalStore| {
-        store
-            .read(&key)
-            .map(|item| item.map(|item| item.version.get()))
-    };
+    let read = |store: &mut LocalStore| store.read(&key).map(|item| item.map(told));
     let mut seen = Vec::new();
 
     let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
@@ -356,37 +405,47 @@ fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_th
     let unread = store.write(&key, &exact(4, "xyz"));
     seen.push(("unread base", format!("{unread:?}"), heard()));
     seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+
+    let (record, aside) = (state.join(RECORD), state.join("aside"));
+    fs::hard_link(&record, &aside).unwrap();
+    seen.push(("linked read", format!("{:?}", read(&mut store)), heard()));
+    fs::remove_file(&aside).unwrap();
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+    fs::rename(&record, &aside).unwrap();
+    seen.push(("absent read", format!("{:?}", read(&mut store)), heard()));
+    fs::rename(&aside, &record).unwrap();
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
+    seen.push(("read", format!("{:?}", read(&mut store)), heard()));
     drop(SLOT_STEPS.take());
 
     let text = |outcome: &str| outcome.to_owned();
+    let held = |version: u64, value: &str| Some((version, value.to_owned()));
+    let got = |version, value| format!("{:?}", Ok::<_, Unavailable>(held(version, value)));
     assert_eq!(
         seen,
         [
             ("create", text("Committed(Version(1))"), vec![]),
-            ("read", text("Ok(Some(1))"), vec![sync]),
+            ("read", got(1, "one"), vec![sync]),
             (
                 "write",
                 text("Committed(Version(2))"),
                 vec![sync, wrote(SECOND), sync]
             ),
-            ("read", text("Ok(Some(2))"), vec![sync]),
-            (
-                "first read",
-                text("Ok(Some(2))"),
-                vec![sync, wrote(SECOND), sync]
-            ),
-            ("read", text("Ok(Some(2))"), vec![sync]),
+            ("read", got(2, "two"), vec![sync]),
+            ("first read", got(2, "two"), vec![sync, wrote(SECOND), sync]),
+            ("read", got(2, "two"), vec![sync]),
             ("failed sync", text("Unknown"), vec![sync, wrote(0), sync]),
-            ("read", text("Ok(Some(3))"), vec![sync, wrote(0), sync]),
-            ("read", text("Ok(Some(3))"), vec![sync]),
+            ("read", got(3, "six"), vec![sync, wrote(0), sync]),
+            ("read", got(3, "six"), vec![sync]),
             ("refused", text("NotCommitted(Condition)"), vec![sync]),
             (
                 "failed read",
                 text("Err(Unavailable)"),
                 vec![sync, wrote(0), sync]
             ),
-            ("read", text("Ok(Some(3))"), vec![sync, wrote(0), sync]),
-            ("read", text("Ok(Some(3))"), vec![sync]),
+            ("read", got(3, "six"), vec![sync, wrote(0), sync]),
+            ("read", got(3, "six"), vec![sync]),
             (
                 "failed sync",
                 text("Unknown"),
@@ -397,14 +456,103 @@ fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_th
                 text("Committed(Version(5))"),
                 vec![sync, wrote(SECOND), sync, wrote(0), sync]
             ),
-            ("read", text("Ok(Some(5))"), vec![sync]),
+            ("read", got(5, "xyz"), vec![sync]),
+            ("linked read", text("Err(Unavailable)"), vec![]),
+            ("read", got(5, "xyz"), vec![sync, wrote(0), sync]),
+            ("read", got(5, "xyz"), vec![sync]),
+            ("absent read", text("Ok(None)"), vec![]),
+            ("read", got(5, "xyz"), vec![sync, wrote(0), sync]),
+            ("read", got(5, "xyz"), vec![sync]),
         ]
     );
     assert_eq!(
         (rewritten, before, behind, model.borrow().failed.clone()),
-        (true, 2, 3, vec![3, 3, 4]),
-        "(the first read's write-back keeps the file's bytes, the device image's version before and behind the \
+        (true, held(2, "two"), held(3, "six"), vec![3, 3, 4]),
+        "(the first read's write-back keeps the file's bytes, the device image's record before and behind the \
          read that follows the failed sync, the syncs the model failed)"
+    );
+    remove(&image);
+    remove(&state);
+}
+
+#[test]
+fn a_read_writes_back_every_page_of_a_slot_whose_sync_failed() {
+    let state = state("two-page-slot");
+    let image = super::state("two-page-slot-device");
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let model = Model::over(&state);
+    let heard = || std::mem::take(&mut model.borrow_mut().heard);
+    let device = || {
+        let cut = model.borrow().cut();
+        put(&image, &cut);
+        let record = record_of(&File::open(image.join(RECORD)).unwrap());
+        (record, cut[RECORD] == fs::read(state.join(RECORD)).unwrap())
+    };
+    let pages = |seed: usize| -> Vec<u8> {
+        let bytes = 0..2 * PAGE as usize;
+        bytes.map(|at| ((at * 7 + seed) % 251) as u8).collect()
+    };
+    let item = |version: u64, value: Vec<u8>| Item {
+        version: Version::new(version).unwrap(),
+        value,
+    };
+    let exact = |expect: u64, value: Vec<u8>| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value,
+    };
+    let (first, third) = (pages(1), pages(2));
+    let long = SlotStep::Write {
+        at: 0,
+        len: SLOT_HEAD + third.len(),
+    };
+
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
+    let written = [
+        store.write(&key, &Write::Create(first)),
+        store.write(&key, &exact(1, b"two".to_vec())),
+    ];
+    model.borrow_mut().fails = Some(3);
+    let unknown = store.write(&key, &exact(2, third.clone()));
+    assert_eq!(
+        (
+            written.map(|outcome| format!("{outcome:?}")),
+            unknown,
+            heard()
+        ),
+        (
+            ["Committed(Version(1))", "Committed(Version(2))"].map(str::to_owned),
+            Outcome::Unknown,
+            vec![
+                SlotStep::Sync,
+                SlotStep::Write {
+                    at: SECOND,
+                    len: SLOT_HEAD + 3
+                },
+                SlotStep::Sync,
+                SlotStep::Sync,
+                long,
+                SlotStep::Sync
+            ]
+        ),
+        "premise: a slot of three pages at offset 0 holds version 1, and the write of version 3 over it ends \
+         unknown at its failed data sync"
+    );
+    let before = device();
+    let read = (store.read(&key), heard());
+    let behind = device();
+    drop(SLOT_STEPS.take());
+    assert_eq!(
+        (before, read, behind),
+        (
+            (Some(item(2, b"two".to_vec())), false),
+            (
+                Ok(Some(item(3, third.clone()))),
+                vec![SlotStep::Sync, long, SlotStep::Sync]
+            ),
+            (Some(item(3, third)), true)
+        ),
+        "the record of the device image, and whether the image equals the record file byte for byte, before \
+         and behind the read that follows the failed sync, with the read and its slot steps"
     );
     remove(&image);
     remove(&state);

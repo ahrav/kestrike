@@ -1039,6 +1039,91 @@ fn a_record_file_renamed_or_replaced_after_a_write_s_open_refuses_the_write_ahea
     );
 }
 
+#[test]
+fn a_name_linked_or_replaced_after_a_read_s_open_refuses_the_read_ahead_of_its_write_back() {
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let other = Key::Shard(Shard::new(SHARD + 1).unwrap());
+    let sync = SlotStep::Sync;
+    let wrote = SlotStep::Write {
+        at: 0,
+        len: SLOT_HEAD + 1,
+    };
+    let mut seen = Vec::new();
+    for case in [
+        "linked",
+        "renamed aside",
+        "linked and replaced",
+        "failed write-back",
+        "control",
+    ] {
+        let state = state(&format!("read-displaced-{}", case.replace(' ', "-")));
+        let mut writer = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
+        for (key, value) in [(&key, b"a"), (&other, b"r")] {
+            assert_eq!(
+                writer.write(key, &Write::Create(value.to_vec())),
+                Outcome::Committed(Version::FIRST),
+                "{case}: premise: the record and the replacement"
+            );
+        }
+        let [record, replacement, aside] =
+            ["shard-1", "shard-2", "aside"].map(|name| state.join(name));
+        let (from, to, by) = (record.clone(), aside.clone(), replacement.clone());
+        let mut change: Option<Box<dyn FnOnce()>> = Some(match case {
+            "linked" => Box::new(move || fs::hard_link(&from, &to).unwrap()),
+            "renamed aside" => Box::new(move || fs::rename(&from, &to).unwrap()),
+            "linked and replaced" => Box::new(move || {
+                fs::hard_link(&from, &to).unwrap();
+                fs::rename(&by, &from).unwrap();
+            }),
+            _ => Box::new(|| ()),
+        });
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (steps, mut failing) = (std::rc::Rc::clone(&heard), case == "failed write-back");
+        SLOT_STEPS.set(Some(Box::new(move |_, step| {
+            if let Some(change) = change.take() {
+                change();
+            }
+            steps.borrow_mut().push(step);
+            if failing && matches!(step, SlotStep::Write { .. }) {
+                failing = false;
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
+            Ok(())
+        })));
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner());
+        let text = |item: Item| String::from_utf8(item.value).unwrap();
+        let first = (store.read(&key).map(|item| item.map(text)), heard.take());
+        match case {
+            "linked" => fs::remove_file(&aside).unwrap(),
+            "renamed aside" | "linked and replaced" => fs::rename(&aside, &record).unwrap(),
+            _ => {}
+        }
+        let second = (store.read(&key).map(|item| item.map(text)), heard.take());
+        drop(SLOT_STEPS.take());
+        seen.push((case, first, second));
+        remove(&state);
+    }
+    let held = || Ok(Some("a".to_owned()));
+    let refused = |steps| (Err(Unavailable), steps);
+    let settling = (held(), vec![sync, wrote, sync]);
+    assert_eq!(
+        seen,
+        [
+            ("linked", refused(vec![sync]), settling.clone()),
+            ("renamed aside", refused(vec![sync]), settling.clone()),
+            ("linked and replaced", refused(vec![sync]), settling.clone()),
+            (
+                "failed write-back",
+                refused(vec![sync, wrote]),
+                settling.clone()
+            ),
+            ("control", settling, (held(), vec![sync])),
+        ],
+        "a store's first read of a record whose name changes inside the read's first data sync, or whose \
+         write-back fails, and its next read under the restored name, each with its slot steps"
+    );
+}
+
 /// `contending` starts the second store's writes while the caller's store operation is paused and returns whether
 /// the record file's lock was held then. With the lock free, `run` ends inside the pause. With the lock held, `run`
 /// waits on its own thread, and the returned closure joins that thread once the paused operation has returned.
