@@ -32,6 +32,11 @@
 //! - `NoFill`, the control: C publishes no fill, so the unit of the entry D is asked for keeps that entry's record,
 //!   and the units of C's reserved blocks keep their bytes as in `Unwritten`.
 //!
+//! In every arm the history claims the record on the lost entry's payload unit by its header's own checks, under
+//! the record configuration of the harness's volume, and requires the key and the session which that header names
+//! and, behind the header, the object's bytes under the header's checksum of them: the fill's record under C's
+//! session, and in the control the entry's own under tenure A's.
+//!
 //! The two fill arms are the ends of C in which no entry of C's suffix claims the unit at D's replay: the insert
 //! never reached the media, or a whole removal excludes it (FRONTIER of `storage::recovery::delta_replay`). Between
 //! them lies the end in which the insert is whole on the media and no removal follows it; there the replay gives the
@@ -250,8 +255,9 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 ///
 /// - when the store's record names other suffixes than C's one;
 /// - when the asked object's payload unit holds another record than the arm leaves there, the fill's under C's
-///   session or, in the control, the object's own under A's, by the key and session its header names and by the
-///   object's bytes in the unit;
+///   session or, in the control, the object's own under A's: when the unit's record header fails a check of its
+///   own under the volume's record configuration or names another key or session, and when the bytes behind the
+///   header are other than the object's or fail the header's checksum of them;
 /// - when, in `Unwritten` or in the control, a unit that C's suffix reserves for a block holds other bytes behind
 ///   C's end than ahead of C's tenure;
 /// - when the media behind C's end hold other whole blocks of C's suffix than the arm's, none or, in `Removed`, the
@@ -281,16 +287,30 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     };
     let unit = world.unit(held);
     let payload = content(written, first(written));
-    let named = crate::storage::record::framing(&unit).map(|(key, writer, ..)| (key, writer));
+    // The harness builds its storage over the test volume, whose record configuration its payload records take.
+    let config = crate::storage::test_volume(IO_UNIT, 1).record.validate();
+    let config = config.expect("premise: the test volume's record configuration is valid");
+    let crc = Crc32c::detect();
+    let claimed = claim_header(crc, &config, &unit).unwrap_or_else(|mismatch| {
+        panic!(
+            "{arm:?}: the record header on unit {held}, object {asked}'s payload unit, fails a check of its own: \
+             {mismatch:?}"
+        )
+    });
     assert_eq!(
-        named,
-        Some((object_key(written), session)),
+        (claimed.identity.key, claimed.identity.session),
+        (object_key(written), session),
         "{arm:?}: the record header on unit {held}, object {asked}'s payload unit, names object {written}'s key \
          and its writer's session"
     );
+    let start = claimed.layout.header_bytes();
+    let body = unit.get(start..start + payload.len());
     assert!(
-        unit.windows(payload.len()).any(|bytes| bytes == payload),
-        "{arm:?}: unit {held}, object {asked}'s payload unit, holds object {written}'s bytes"
+        body.is_some_and(
+            |body| body == payload && claimed.verified.verify_chunk(crc, 0, body).is_ok()
+        ),
+        "{arm:?}: behind its header, unit {held}, object {asked}'s payload unit, holds object {written}'s bytes \
+         under the header's checksum of them"
     );
     if arm != Arm::Removed {
         let rewritten: Vec<u64> = (suffix.start..suffix.end)
