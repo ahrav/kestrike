@@ -2220,13 +2220,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// names another shard, after the spare's read, or the displaced volume's record does, after both reads;
     /// [`ReconcileError::Held`] while the shard's replacement receipt holds the spare as
     /// the volume its create returned, after the spare's and the displaced volume's record writes.
-    pub fn flip(
+    #[cfg(test)]
+    pub(crate) fn flip(
         &mut self,
         _gate: &StandbyGate,
         shard: Shard,
         target: Target,
     ) -> Result<Flip, ReconcileError> {
-        self.flip_of(shard, target)
+        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        if read.value().generation > target.generation {
+            return Ok(Flip::Past);
+        }
+        if Target::of(read.value()) != target {
+            return Err(ReconcileError::Stale);
+        }
+        self.flip_read(read)
     }
 
     /// FLIP-FENCE: `flip_to` applies [`Reconciler::flip`] to `fence.witness.shard` when the shard and listings
@@ -2416,17 +2424,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 host: successor.host,
             })
             .ok_or(ReconcileError::Conflict)
-    }
-
-    fn flip_of(&mut self, shard: Shard, target: Target) -> Result<Flip, ReconcileError> {
-        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        if read.value().generation > target.generation {
-            return Ok(Flip::Past);
-        }
-        if Target::of(read.value()) != target {
-            return Err(ReconcileError::Stale);
-        }
-        self.flip_read(read)
     }
 
     fn flip_read(&mut self, read: Read<ShardRecord>) -> Result<Flip, ReconcileError> {

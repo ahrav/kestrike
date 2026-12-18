@@ -8,8 +8,9 @@ use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::DetachReply;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Shared;
+use std::rc::Rc;
 
-use super::super::actuate::{Cell, plant_record, plant_stored, shard};
+use super::super::actuate::{Cell, Faults, plant_record, plant_stored, shard};
 use super::super::directory::instance;
 use super::super::observe::{S, in_use};
 use super::super::turns::replace_of;
@@ -314,7 +315,7 @@ fn a_restarted_loop_takes_one_tick_after_its_first_survey_as_the_fence_s_last_re
 
 #[test]
 fn a_second_loop_sends_its_own_detaches_and_the_shard_flips_once() {
-    use super::super::actuate::{After, Faults, Hook};
+    use super::super::actuate::{After, Hook};
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let quiet = Faults::default();
     let (hook, after) = (Hook::default(), After::default());
@@ -713,19 +714,69 @@ fn rebound(store: Shared, volume: VolumeId) -> Box<dyn FnOnce()> {
     })
 }
 
-#[test]
-fn a_binding_the_displaced_record_gains_in_the_flip_s_tick_writes_no_flip() {
-    let Fenced {
-        mut cell,
-        lost,
-        spare,
-        ..
-    } = fenced_zone();
+fn flip_tick() -> (Cell, Lost) {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
     let at = kept(&mut cell);
     while cell.now_us < at + SETTLE_US {
         let waited = turn(&mut cell);
         assert_eq!(verdict(&waited), Some(Verdict::Wait(Reason::Settling)));
     }
+    (cell, lost)
+}
+
+fn before_read(faults: &Faults, key: Key, skip: usize, then: Box<dyn FnOnce()>) {
+    let again = faults.clone();
+    let armed: Box<dyn FnOnce()> = match skip {
+        0 => then,
+        _ => Box::new(move || before_read(&again, key, skip - 1, then)),
+    };
+    faults.borrow_mut().before = Some((key, armed));
+}
+
+fn reads_of(faults: &Faults, store: Shared, key: Key, count: Rc<std::cell::Cell<usize>>) {
+    let again = faults.clone();
+    let counted = Box::new(move || {
+        let unflipped = store.0.borrow().flips.is_empty();
+        count.set(count.get() + usize::from(unflipped));
+        reads_of(&again, store, key, count);
+    });
+    faults.borrow_mut().before = Some((key, counted));
+}
+
+#[test]
+fn a_binding_the_displaced_record_gains_ahead_of_the_flip_s_own_read_writes_no_flip() {
+    let (mut cell, lost) = flip_tick();
+    let key = Key::Volume(lost.active);
+    let count = Rc::new(std::cell::Cell::new(0));
+    reads_of(&cell.faults, cell.store().clone(), key, count.clone());
+    let flip = turn(&mut cell);
+    cell.faults.borrow_mut().before = None;
+    assert_eq!(
+        flip.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    let reads = count.get();
+    assert!(
+        reads >= 2,
+        "the witness and the flip read the record: {reads}"
+    );
+    let (mut cell, lost) = flip_tick();
+    let gained = rebound(cell.store().clone(), lost.active);
+    before_read(&cell.faults, key, reads - 1, gained);
+    let refused = turn(&mut cell);
+    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
+    assert!(!flipped(&cell, &lost));
+    assert_ne!(
+        refused.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    assert!(cell.store().0.borrow().flips.is_empty());
+}
+
+#[test]
+fn a_binding_the_displaced_record_gains_in_the_flip_s_tick_writes_no_flip() {
+    let (mut cell, lost) = flip_tick();
+    let spare = cell.shard(1).spare.unwrap().0;
     let gained = rebound(cell.store().clone(), lost.active);
     cell.faults.borrow_mut().before = Some((Key::Volume(spare), gained));
     let refused = turn(&mut cell);
@@ -872,15 +923,24 @@ fn a_survey_that_shows_a_bound_instance_drops_the_first_listing() {
     let at = kept(&mut cell);
     let owner = instance(lost.owner.get()).as_str().to_owned();
     let world = &mut cell.fixture.world;
-    let row = world.volumes.iter_mut().find(|row| row.volume == lost.active);
+    let row = world
+        .volumes
+        .iter_mut()
+        .find(|row| row.volume == lost.active);
     row.unwrap().attachments = vec![owner];
-    world.faults.listings.insert(lost.active, [Vec::new()].into());
+    world
+        .faults
+        .listings
+        .insert(lost.active, [Vec::new()].into());
     let sighted = turn(&mut cell);
     assert!(sighted.detaches.is_empty(), "{:?}", sighted.detaches);
     assert_eq!(cell.zone.fence_kept(shard(1)), None);
     assert!(!flipped(&cell, &lost));
     let world = &mut cell.fixture.world;
-    let row = world.volumes.iter_mut().find(|row| row.volume == lost.active);
+    let row = world
+        .volumes
+        .iter_mut()
+        .find(|row| row.volume == lost.active);
     row.unwrap().attachments.clear();
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
