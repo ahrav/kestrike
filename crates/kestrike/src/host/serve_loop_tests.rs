@@ -38,6 +38,11 @@ use crate::storage::{
 
 /// The microseconds one round lasts.
 pub(crate) const ROUND_US: u64 = 100;
+
+thread_local! {
+    /// The tenure check panics when `turn` reaches or exceeds `ROUND_CAP` (default: 20,000).
+    pub(crate) static ROUND_CAP: Cell<u64> = const { Cell::new(20_000) };
+}
 /// The network end of the stage's client, and the end of its owner.
 pub(crate) const CLIENT_END: usize = 0;
 pub(crate) const OWNER_END: usize = 1;
@@ -131,7 +136,7 @@ impl Rounds<'_> {
     /// Runs one round and returns its time, the owner's next poll time.
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
-        assert!(turn < 20_000, "the tenure never ended");
+        assert!(turn < ROUND_CAP.get(), "the tenure never ended");
         let now = turn * ROUND_US + self.skip.get();
         self.now.set(now);
         self.net.borrow_mut().advance(turn);
