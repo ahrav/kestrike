@@ -64,6 +64,9 @@ pub use store::STORE_DIR;
 #[cfg(test)]
 pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
 
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
+
 use std::io::Write;
 use std::num::NonZeroU8;
 use std::time::{Duration, Instant};
@@ -1501,5 +1504,3 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 }
-#[cfg(any(test, feature = "measure"))]
-pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
