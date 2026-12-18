@@ -1310,7 +1310,16 @@ fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static st
 /// states, by its run, cycle, start, start record and instant, and for one that states another hold than
 /// the writes record's last line, which the wrapper appends ahead of the trip record.
 pub(crate) fn tripped(dir: &Path, replay: &Replay) -> Result<Option<Trip>, String> {
-    let Some(trip) = Trip::standing(dir)? else {
+    held_to(Trip::standing(dir), replay)
+}
+
+/// `held_to` holds `standing`, the trip record one look at its name gave, to `replay` as [`tripped`]
+/// states it. A reading takes the record from the one look it made ahead of its reads.
+fn held_to(
+    standing: Result<Option<Trip>, String>,
+    replay: &Replay,
+) -> Result<Option<Trip>, String> {
+    let Some(trip) = standing? else {
         return Ok(None);
     };
     if trip.of != replay.header {
@@ -1588,6 +1597,9 @@ pub(crate) struct Report {
     pub(crate) by_piece: Vec<u64>,
     pub(crate) same: Vec<u64>,
     pub(crate) profiles: Vec<Value>,
+    /// What the reading found at the trip record's name ahead of its reads ([`Lodged`]). It stands whether
+    /// or not the entry was a trip record the reading took and whatever the reading read of its unit.
+    pub(crate) trip: Lodged,
     /// What the reading read of the unit the cycle's hold left, or `None` where no trip record stood: no
     /// unit was held.
     pub(crate) held: Option<Unit>,
@@ -1625,6 +1637,7 @@ impl Report {
             "by_piece": self.by_piece,
             "same": self.same,
             "profiles": self.profiles,
+            "trip": self.trip.value(),
             "held": self.held.as_ref().map(Unit::value),
             "read": self.observed.read,
             "touched": self.observed.touched,
@@ -1688,6 +1701,7 @@ impl Report {
             profiles: (value["profiles"].as_array()?.iter())
                 .map(profiled)
                 .collect::<Option<_>>()?,
+            trip: Lodged::stated(&value["trip"])?,
             held: match held.is_null() {
                 true => None,
                 false => Some(Unit::stated(held)?),
@@ -1704,7 +1718,12 @@ impl Report {
                 seen: Vec::new(),
             },
         };
-        (report.line() == line && report.observed.neither <= report.unjudged).then_some(report)
+        // A unit is read by the bytes of the entry the reading found: one that states another trip
+        // record is none of this report's.
+        let found = |unit: &Unit| report.trip == Lodged::Bytes(unit.trip.clone());
+        let bound = report.held.as_ref().is_none_or(found);
+        let whole = report.line() == line && report.observed.neither <= report.unjudged;
+        (whole && bound).then_some(report)
     }
 
     /// `filed` is the text of the report's file: the report's line and, behind it, the reads the reading
@@ -2152,6 +2171,49 @@ fn voided(dir: &Path) -> io::Result<()> {
     }
 }
 
+/// What a reading found at the trip record's name in the one look it makes ahead of its reads. A report
+/// states it, whatever the reading then read, so the second road is held to the entry the first one
+/// found: an entry put at the name between the two roads is none the second may judge by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Lodged {
+    /// No entry stood: the cycle's first tenure held no unit.
+    Absent,
+    /// An entry stood and read: the SHA-256 of its bytes, whether or not they state a trip record.
+    Bytes(String),
+    /// An entry stood that did not read.
+    Unread,
+}
+
+impl Lodged {
+    /// What `found`, one look at the trip record's name ([`Trip::found`]), gave.
+    pub(crate) fn of(found: &Result<Option<(String, Option<Trip>)>, String>) -> Self {
+        match found {
+            Ok(None) => Self::Absent,
+            Ok(Some((sha256, _))) => Self::Bytes(sha256.clone()),
+            Err(_) => Self::Unread,
+        }
+    }
+
+    /// A report's member: null for no entry, the digest of an entry's bytes, and `false` for an entry
+    /// that did not read.
+    fn value(&self) -> Value {
+        match self {
+            Self::Absent => Value::Null,
+            Self::Bytes(sha256) => json!(sha256),
+            Self::Unread => json!(false),
+        }
+    }
+
+    /// `stated` is what `value` states in the form of [`Lodged::value`].
+    fn stated(value: &Value) -> Option<Self> {
+        match value {
+            Value::Null => Some(Self::Absent),
+            Value::Bool(false) => Some(Self::Unread),
+            value => digest(value).map(Self::Bytes),
+        }
+    }
+}
+
 /// What one road's reading is made under: the start that reads and its road, with the bytes of the device
 /// that the exercise's commands may touch on that road, which the record's lines are held to.
 pub(crate) struct Under<'u> {
@@ -2166,6 +2228,10 @@ pub(crate) struct Under<'u> {
     /// owner's adapter makes a reading through its driver only behind a report that states a record
     /// ([`owed`]).
     pub(crate) stated: Option<&'u (u64, String)>,
+    /// What the start's earlier reading found at the trip record's name, where this is the second road:
+    /// the reading takes that entry alone, and where another stands, or one stands where none did, the
+    /// reading is unmade. `None` on the kernel's road.
+    pub(crate) trip: Option<&'u Lodged>,
     /// The SHA-256 of the start record that was admitted for `by` ahead of the reads ([`launched`]), or
     /// `None` where it did not read. The report states this digest: the reading makes no second read of the
     /// start record at its publish, so a record put at the ordinal behind the admission is not the one the
@@ -2200,20 +2266,26 @@ pub(crate) fn taken(
     read: impl FnOnce(&[Judged]) -> Observed,
 ) -> Result<Report, Unpublished> {
     let (by, road) = (under.by, under.road);
+    // The entry at the trip record's name is read once, ahead of the record's replay and of every read of
+    // the device: the report states what stood there, and the unit is read by that entry's own bytes.
+    let found = Trip::found(dir);
+    let stood = Lodged::of(&found);
     let replayed = record(dir, by, under.cap).and_then(|replay| {
         let own = (replay.header.ordinal, replay.sha256.clone());
-        match under.stated.is_none_or(|stated| *stated == own) {
-            true => Ok(replay),
-            false => Err(format!(
-                "{WRITES} is not the record the start's reading through the kernel's node replayed"
-            )),
+        let first = "the start's reading through the kernel's node";
+        if under.stated.is_some_and(|stated| *stated != own) {
+            return Err(format!("{WRITES} is not the record {first} replayed"));
         }
+        if under.trip.is_some_and(|trip| *trip != stood) {
+            return Err(format!("{TRIP} is not the entry {first} found"));
+        }
+        Ok(replay)
     });
     let (stated, counts, ((whole, by_piece), same), profiles, held, observed) = match replayed {
         Ok(mut replay) => {
             // The unit a hold left is read behind the record's pieces, by the same road and the same
             // function: its pieces stand at the plan's end for the reads and are taken off again.
-            let trip = tripped(dir, &replay);
+            let trip = held_to(Trip::stated(found), &replay);
             let planned = replay.plan.len();
             replay.plan.extend(trip.iter().flatten().flat_map(unit));
             // Every piece the record names under a write the device took or may have taken is read: those
@@ -2274,6 +2346,7 @@ pub(crate) fn taken(
         by_piece,
         same,
         profiles,
+        trip: stood,
         held,
         observed,
     };
@@ -2704,6 +2777,7 @@ impl Prebind {
             road,
             cap,
             stated: None,
+            trip: None,
             launch,
         };
         let taken = taken(dir, &under, read);
@@ -2878,6 +2952,9 @@ pub(crate) struct Owed {
     /// record not having replayed, owes no reading ([`owed`]), so a reading through the driver is never
     /// made with no record to be held to.
     stated: (u64, String),
+    /// What the report through the kernel's node states it found at the trip record's name, which still
+    /// stands there: the reading through the driver takes that entry alone.
+    trip: Lodged,
     /// The digest of the start record that stood for `by` when the reading was found owed, which the
     /// report through the kernel's node states: the report through the driver states the same.
     launch: Option<String>,
@@ -2950,6 +3027,12 @@ pub(crate) fn tied(dir: &Path, by: &Start) -> Result<(Report, String), String> {
 /// exercise's bytes that the node's reads stood under, and the replay reads the same start and tenure
 /// records.
 ///
+/// The entry at the trip record's name is held as the writes record is. It returns `None` where the entry
+/// that stands is not the one the report states it found ([`Lodged`]), by the digest of its bytes, where
+/// one stands and the report found none, and where the report's entry did not read: the unit the second
+/// road reads is the one the first road's entry states, and a trip record put at the name between the
+/// two roads is none the second may judge by.
+///
 /// `None` states that the driver has nothing to read for `by`, and not that a report of `by` stands: the
 /// owner of a later tenure asks [`tied`] for that, and runs no tenure where none does.
 pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
@@ -2957,11 +3040,15 @@ pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
     let stated = report.writer.zip(report.writes.clone())?;
     let kernel = report.road == Road::Kernel;
     let stands = recorded_as(dir).as_ref() == Some(&stated);
+    // The entry at the trip record's name is held as the writes record is: the second road reads the
+    // unit of the entry the first one found, and an entry that did not read then owes no second look.
+    let trip = report.trip != Lodged::Unread && Lodged::of(&Trip::found(dir)) == report.trip;
     let unread = report.observed.failed.is_none() && report.unread();
-    (kernel && stands && unread).then(|| Owed {
+    (kernel && stands && trip && unread).then(|| Owed {
         dir: dir.to_path_buf(),
         by: by.clone(),
         stated,
+        trip: report.trip.clone(),
         launch: Some(launch),
         turn: Box::new(std::hint::spin_loop),
     })
@@ -3147,6 +3234,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
                 road: Road::Attach,
                 cap,
                 stated: Some(&owed.stated),
+                trip: Some(&owed.trip),
                 launch: owed.launch.clone(),
             };
             let taken = taken(&owed.dir, &under, read);

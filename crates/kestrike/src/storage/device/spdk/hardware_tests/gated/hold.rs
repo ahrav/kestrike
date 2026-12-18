@@ -691,17 +691,41 @@ impl Trip {
         (whole && trip.line() == line).then_some(trip)
     }
 
+    /// `found` is the entry at the trip record's name in `dir` as one read gives it, or `None` where no
+    /// entry stands: the SHA-256 of its bytes, and the trip record they state, `None` for bytes that are
+    /// no trip record's line. A reader that holds a later look to an earlier one compares the digests.
+    ///
+    /// # Errors
+    ///
+    /// The reason, for an entry that does not read.
+    pub(crate) fn found(dir: &Path) -> Result<Option<(String, Option<Self>)>, String> {
+        let text = state::read(dir, TRIP)
+            .map_err(|error| format!("{TRIP} does not read: {:?}", error.kind()))?;
+        Ok(text.map(|text| (sha256_of(text.as_bytes()), Self::parse(&text))))
+    }
+
+    /// `stated` is the trip record that `found`, one look at the record's name ([`Trip::found`]), gave,
+    /// or `None` where no entry stood.
+    ///
+    /// # Errors
+    ///
+    /// The reason, as [`Trip::found`] and for an entry that is no trip record's line.
+    pub(crate) fn stated(
+        found: Result<Option<(String, Option<Self>)>, String>,
+    ) -> Result<Option<Self>, String> {
+        let stated = |(_, trip): (String, Option<Self>)| {
+            trip.ok_or(format!("{TRIP} is no record of a hold"))
+        };
+        found?.map(stated).transpose()
+    }
+
     /// `standing` is the trip record of `dir`, or `None` where no entry stands at its name.
     ///
     /// # Errors
     ///
     /// The reason, for an entry that does not read and for one that is no trip record's line.
     pub(crate) fn standing(dir: &Path) -> Result<Option<Self>, String> {
-        let text = state::read(dir, TRIP)
-            .map_err(|error| format!("{TRIP} does not read: {:?}", error.kind()))?;
-        let parsed =
-            |text: String| Self::parse(&text).ok_or(format!("{TRIP} is no record of a hold"));
-        text.map(parsed).transpose()
+        Self::stated(Self::found(dir))
     }
 }
 

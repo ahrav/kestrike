@@ -1230,6 +1230,7 @@ fn taken(
         road,
         cap,
         stated: None,
+        trip: None,
         launch: launched(dir, by.ordinal),
     };
     reading::taken(dir, &under, read)
@@ -1260,6 +1261,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
         by_piece: Vec::new(),
         same: Vec::new(),
         profiles: vec![attached_profile()],
+        trip: reading::Lodged::Absent,
         held: None,
         observed: Observed {
             read,
@@ -1373,7 +1375,7 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         "due": 9, "settled": 9, "unjudged": 0, "overlapped": 0, "whole": [], "by_piece": [], "same": [],
         "profiles": [attached_profile()],
         "read": 9, "touched": 0,
-        "neither": 0, "failed": null, "unread": null, "held": null,
+        "neither": 0, "failed": null, "unread": null, "held": null, "trip": null,
     });
     assert_eq!(stated, members, "the report's members");
     let lost: Value = serde_json::from_str(failing_reports()[0].1.line().trim_end()).unwrap();
@@ -4457,6 +4459,7 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
         by_piece,
         same: alike(settled),
         profiles: stated.profiles,
+        trip: reading::Lodged::Absent,
         held: None,
         observed: Observed {
             read: count,
@@ -8802,4 +8805,96 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
         alone.contains("cell-trip stands and no cell-writes does"),
         "{alone}"
     );
+}
+
+/// The attached road reads the unit of the entry the kernel road found at the trip record's name, and of
+/// no other. The cycle's first start is held under `root-slot-write`; the second start's node gives no
+/// read, so its report states every piece unread and no unit. Behind it another trip record takes the
+/// name, of the same tenure and the same hold, with another image of the held write. Put there ahead of
+/// the owner's look at what it owes, the owner owes no reading through its driver and the kernel road's
+/// report stands as it was. Put there behind that look, the reading through the driver refuses the entry
+/// and its report states why, with no piece read. Either way the check reads `check:reading`. Read
+/// through the driver, the unit would be judged by a record the first road never saw, and pass. The
+/// kernel road's report states the entry it found by the digest of its bytes.
+#[test]
+fn a_trip_record_put_at_its_name_between_the_two_roads_is_none_the_second_road_reads_by() {
+    let instant = Instant::RootSlotWrite;
+    for behind in [false, true] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let hung = hung(&setup, &mut rig, instant, true);
+        let dir = setup.state.as_path();
+        assert!(hung.at_park.is_some(), "{:?}", hung.tenured);
+        std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
+        restarted(dir);
+        let scratch = Scratch::new();
+        let host = hosted(&scratch);
+        let medium = rig.media.borrow().clone();
+        let refusing = prebind(&host, &medium, Fault::Refused);
+        bound(&setup, &scratch, &host, Some(refusing));
+        let kernel = standing(dir).unwrap().expect("the start's report");
+        let unread = (kernel.road, kernel.observed.read, kernel.held.is_none());
+        assert_eq!(unread, (Road::Kernel, 0, true), "{kernel:?}");
+        let owes = |dir: &Path| recorded(&base(dir), 2, Armed::Later(instant, 1)).unwrap();
+        let ahead = owes(dir);
+        assert!(matches!(ahead, Arming::Owed(_)), "the reading is owed");
+        // Another record of the same tenure and the same hold, whose held write has another image.
+        let first = Trip::standing(dir)
+            .unwrap()
+            .expect("the hold's trip record");
+        let image = |_: &String| sha256_of(b"another image of the held write");
+        let other = Trip {
+            new: first.new.iter().map(image).collect(),
+            ..first.clone()
+        };
+        state::publish(dir, TRIP, other.line().as_bytes()).unwrap();
+        let arming = match behind {
+            true => ahead,
+            false => owes(dir),
+        };
+        let mut rig = rebooted(&rig, &fresh);
+        let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
+        let (attached, ticked) = (Rc::clone(&devices), Rc::clone(&devices));
+        rig.watch = Some(Box::new(move |control| {
+            attached.borrow_mut().extend(control.cloned());
+        }));
+        let arming = match arming {
+            Arming::Owed(mut owed) => {
+                owed.turn = Box::new(move || {
+                    for control in ticked.borrow().iter() {
+                        control.tick(u32::MAX);
+                    }
+                });
+                Arming::Owed(owed)
+            }
+            other => other,
+        };
+        let run = Run {
+            pattern: super::commands::counted(&acts()),
+            ..Run::of(2)
+        };
+        let (second, _) = hold::tenured(&mut rig, hung.doubled, arming, By(&setup, run));
+        assert_ne!(second.open, Opened::Refused, "{second:?}");
+        let put = match behind {
+            true => "behind the owner's look",
+            false => "ahead of it",
+        };
+        let (result, _) = checked_at(dir, instant, &passing_cell());
+        assert_eq!(verdict(&result), (false, UNREAD), "put there {put}");
+        let stands = standing(dir).unwrap().expect("a report");
+        match behind {
+            false => assert_eq!(stands, kernel, "the kernel road's report stands"),
+            true => {
+                let read = (stands.road, stands.observed.read, stands.held.is_none());
+                assert_eq!(read, (Road::Attach, 0, true), "{stands:?}");
+                let why = stands.observed.unread.as_deref().expect("the reason");
+                let other = "is not the entry the start's reading through the kernel's node found";
+                assert!(why.contains(other), "{why}");
+            }
+        }
+        let found = format!(r#""trip":"{}""#, sha256_of(first.line().as_bytes()));
+        assert!(kernel.line().contains(&found), "{}", kernel.line());
+    }
 }
