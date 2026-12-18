@@ -1151,6 +1151,31 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         ),
         Err(Unplaced::Above(Place::Configuration, mounted.clone()))
     );
+    // The admission itself, on a host whose mount table names a `proc` file system at the key file's own
+    // name and then at the configuration's: each ends the admission there, ahead of the lock.
+    let table = Scratch::new("provision-proc");
+    let mut private = fs::DirBuilder::new();
+    private.mode(0o700);
+    private.create(table.path("thread-self")).unwrap();
+    let mounted_at = |at: &Path| {
+        let lines = format!(
+            "20 20 0:20 / / rw - xfs /dev/root rw\n21 21 0:21 / {} rw - proc proc rw\n",
+            at.display()
+        );
+        fs::write(table.path("thread-self/mountinfo"), lines).unwrap();
+        Host {
+            proc: table.path(""),
+            ..Host::system()
+        }
+    };
+    assert_eq!(
+        Provision::admitted(&path, &config, &mounted_at(&leaf)).err(),
+        Some(Unplaced::Above(Place::Keys, leaf.clone()))
+    );
+    assert_eq!(
+        Provision::admitted(&path, &config, &mounted_at(&mounted)).err(),
+        Some(Unplaced::Above(Place::Configuration, mounted.clone()))
+    );
     let view = rig.files.path("view");
     symlink("/proc/self/cwd", &view).unwrap();
     for through in [

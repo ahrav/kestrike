@@ -8,8 +8,9 @@
 //! Invariants:
 //!
 //! - PLACES-BEFORE-LOCK: [`Provision::admitted`] writes nothing and takes no lock. It refuses a configuration
-//!   whose own path or whose `keys` path names a staging name of the record writer or an entry of the owner's
-//!   state directory ([`entry`]), in any ASCII case or with a period or a space at its end, one that stands
+//!   whose own path or whose `keys` path names a staging name of the record writer, an entry of the owner's
+//!   state directory ([`entry`]) in any ASCII case, or any name of the state directory that is not plain
+//!   ASCII or ends in a period or a space, whether an entry of the owner's spells so or not; one that stands
 //!   at or below the store directory, whose every regular file a
 //!   reset removes, and one that reaches either file through a directory another user can write
 //!   or through a path at or below a `proc` file system, where a link names a process's own view: the two
@@ -21,9 +22,10 @@
 //!   name once, and the removals open it again; a store directory made where none stood at the admission
 //!   passes it, and was judged against no place. A move of the configuration, of the key file's directory or
 //!   of the store directory between the comparison and the removals,
-//!   behind the admission, which the same user or root can make, is not seen. The names it refuses are spellings by
-//!   ASCII case and by such an ending and no more: a file system that gives a name a second spelling by
-//!   another rule, a short alias or a fold beyond ASCII, can resolve an admitted name to an entry of the
+//!   behind the admission, which the same user or root can make, is not seen. Of an owner's entry the
+//!   refusal of names tells the spellings by
+//!   ASCII case and by such an ending and no more: a file system that gives a plain name a second spelling by
+//!   another rule, a short alias among them, can resolve an admitted name to an entry of the
 //!   owner's, so the state directory stands on a file system with no such rule, which no code checks. It reads
 //!   each entry the resolution of the three paths runs through, a link's target among them, and refuses one
 //!   that stands in the state directory under a name the commands remove, in the store directory, or under
