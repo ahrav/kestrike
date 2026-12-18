@@ -45,15 +45,15 @@
 //! moved that row, the repair's place moves with it. A unit the load's own bootstrap was lied to about counts
 //! whatever stands behind its damage row.
 //!
-//! The legs judge a note whose activation names a cut, at its `Activate` row: the row at the noted index or, where
-//! a history moved it, the one `Activate` row of the noted tenure and cut. A load that named no cut read no
+//! The legs judge a note whose activation names a cut, at its `Activate` row: the one `Activate` row of the noted
+//! tenure and cut, at the noted index or where a history moved it. A load that named no cut read no
 //! checkpoint and stays unjudged. The failed-units leg leaves a load unjudged when a whole-volume damage row lies
 //! among its damage rows, since that row names no unit, and when the load began a warm read and ended with no
 //! verdict of its slot, neither open nor refused as unloadable, since it then counted no failed unit of the units
 //! it read.
 //!
 //! A note the legs cannot judge stops the judgment with a sentence that names what it lacks ([`judge`]): no
-//! `Activate` row of the note's tenure and cut at the noted index and not exactly one elsewhere, no one cut record
+//! `Activate` row of the note's tenure and cut or a second one, wherever it stands, no one cut record
 //! of its cut ahead of its activation where the count depends on its place, a warm read under another layout than
 //! the fixture's, under which the harness writes its `Captured` rows, or one that does not hold its checkpoint's
 //! units, or other damage rows behind its `Activate` row than those
@@ -221,13 +221,13 @@ impl Load {
     }
 
     /// The cut of a load the legs judge and the index of its `Activate` row in `events`: a load whose activation
-    /// names a cut, at the row of the noted index or, where a history moved it, at the one `Activate` row of the
-    /// noted tenure and cut. `None` for a load that names no cut.
+    /// names a cut, at the one `Activate` row of the noted tenure and cut, at the noted index or where a history
+    /// moved it. `None` for a load that names no cut.
     ///
     /// # Panics
     ///
-    /// With [`NO_ROW`] when no row of the noted tenure and cut stands at the noted index and `events` holds none
-    /// or more than one elsewhere.
+    /// With [`NO_ROW`] when `events` holds no `Activate` row of the noted tenure and cut, or a second one wherever
+    /// it stands: the rows then do not tell which one the noted load wrote.
     fn judged(&self, events: &[Event]) -> Option<(CutId, usize)> {
         let cut = self.cut?;
         let own = |event: &Event| {
@@ -236,9 +236,6 @@ impl Load {
                 Event::Activate { tenure, cut: named } if *tenure == self.tenure && *named == Some(cut)
             )
         };
-        if events.get(self.at).is_some_and(own) {
-            return Some((cut, self.at));
-        }
         let rows = events.iter().enumerate().filter(|(_, event)| own(event));
         let rows: Vec<usize> = rows.map(|(at, _)| at).collect();
         let [at] = rows[..] else {
@@ -717,9 +714,10 @@ fn a_leg_judges_no_load_whose_rows_give_it_no_ground() {
 /// built by hand: two tenures that each activate the cut and restore one entry. A report of one install for each
 /// passes; two installs in the second load's report fail at its row; two in both fail at the first load's row; and
 /// one failed unit in the first load's report, with no damage row, fails at that load's row by the failed-units
-/// leg where the second load's installs match, and behind the second load's installs where they do not. A note whose `Activate` row stands off the noted index is judged where
-/// the row stands, and with two rows of its tenure and cut it is judged at the noted index. With two such rows and
-/// neither at the noted index, and with no row of its tenure, the judgment stops for want of the note's one row. A
+/// leg where the second load's installs match, and behind the second load's installs where they do not. A note
+/// whose `Activate` row stands off the noted index is judged where the row stands. With two rows of its tenure
+/// and cut, one of them at the noted index or neither, and with no row of its tenure, the judgment stops for want
+/// of the note's one row. A
 /// load that names no cut is left unjudged whatever its report counts.
 #[test]
 fn the_judge_names_the_first_failing_load_by_its_activation_row() {
@@ -800,12 +798,8 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
         activate(earlier),
         activate(later),
     ];
-    assert_eq!(
-        judge(&events, &off(2)),
-        failed(2, INSTALLED),
-        "the row at the noted index, of two"
-    );
     for (name, events, at) in [
+        ("two rows, one at the noted index", &events[..], 2),
         ("two rows off the noted index", &events[..], 3),
         ("no row of the noted tenure", &events[3..], 0),
     ] {
@@ -879,6 +873,56 @@ fn the_installed_leg_of_every_load_is_judged_ahead_of_a_stop_of_the_failed_units
             let _ = judge(events, &loads);
         });
         assert!(stop.starts_with(lack), "{name}: {stop}");
+    }
+}
+
+/// A second `Activate` row of a note's tenure and cut stops the judgment wherever it stands, on the lost arm of
+/// the injected-damage history, whose true report passes `judge`. With a second such row behind every row, ahead
+/// of every row or directly behind the load's own row, which keeps the noted index, the judgment stops with the
+/// sentence that names the tenure and the cut, and it stops as well where the report counts one install too
+/// many, so no figure passes or fails behind it. An `Activate` row of the tenure that names another cut and one
+/// of another tenure that names the cut are rows of other loads, and the true report passes beside each.
+#[test]
+fn a_second_activate_row_of_a_notes_tenure_and_cut_stops_the_judgment() {
+    let (mut world, ..) = lost_row_unit(None);
+    let (tenure, at) = (world.loads[0].tenure, world.loads[0].at);
+    let activation = |tenure, cut| Event::Activate {
+        tenure,
+        cut: Some(cut),
+    };
+    let own = matches!(
+        world.events[at],
+        Event::Activate { tenure: of, cut } if (of, cut) == (tenure, Some(CUT))
+    );
+    assert!(own, "the load's row stands at the noted index");
+    assert_eq!(judge(&world.events, &world.loads), Ok(()), "one row");
+    let named = format!("{NO_ROW}: {tenure:?} of {CUT:?}");
+    let places = [
+        ("behind every row", world.events.len()),
+        ("ahead of every row", 0),
+        ("directly behind the load's row", at + 1),
+    ];
+    for (name, place) in places {
+        world.events.insert(place, activation(tenure, CUT));
+        for raised in [0, 1] {
+            world.loads[0].report.warm.installed += raised;
+            let stop = refusal(|| {
+                let _ = judge(&world.events, &world.loads);
+            });
+            assert!(stop.starts_with(&named), "{name}, {raised}: {stop}");
+            world.loads[0].report.warm.installed -= raised;
+        }
+        world.events.remove(place);
+    }
+    let others = [
+        ("another cut", activation(tenure, CutId(CUT.0 + 1))),
+        ("another tenure", activation(Tenure { g: 3, a: 14 }, CUT)),
+    ];
+    for (name, row) in others {
+        world.events.push(row);
+        let beside = judge(&world.events, &world.loads);
+        assert_eq!(beside, Ok(()), "a row of {name}");
+        world.events.pop();
     }
 }
 
