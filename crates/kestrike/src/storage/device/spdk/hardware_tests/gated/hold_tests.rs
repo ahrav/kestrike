@@ -1720,6 +1720,72 @@ fn each_state_holds_its_own_write_among_a_tenure_s_writes() {
     }
 }
 
+/// A landed write's arming ends as well where its completion cannot come: at a stop of the driver ahead of
+/// it, and at a later submit under its token behind a submit that unwound. Each leaves its `unheld` line
+/// and no trip record. A pick that unwinds while the read at the hold is outstanding leaves the record
+/// latched, with no line of a hold.
+#[test]
+fn a_landed_write_s_arming_ends_at_a_stop_and_at_its_token_s_reuse_and_an_unwound_read_latches() {
+    let rows = [
+        (
+            None,
+            "the driver stopped ahead of the held write's completion",
+        ),
+        (Some((1, Unwind::Submit)), "its token is submitted again"),
+        (Some((0, Unwind::Pick)), ""),
+    ];
+    for (unwinds, why) in rows {
+        let scratch = Scratch::new();
+        let begun = Header {
+            instant: Instant::SegmentLanded,
+            ..header()
+        };
+        let mut writes = Writes::begin(scratch.path(), &begun).unwrap();
+        let (disk, control) = attached(config_for(29));
+        let park = Box::new(|| panic!("no hold stands"));
+        let hold = writes.arm(&LAYOUT, park).expect("a record's hold");
+        let device = control.clone();
+        hold.turn = Box::new(move || device.tick(64));
+        let writes = Rc::new(RefCell::new(writes));
+        let mut held = HoldAt::new(disk, Rc::clone(&writes));
+        let arena = arena();
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = buffer.range(UNIT as u32).unwrap();
+        // The read at the hold is the wrapper's first submit and the held write its second.
+        if let Some((skips, at)) = unwinds {
+            control.unwind_after(skips, Some(at));
+        }
+        let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer outlives the driver.
+            unsafe { held.submit_write(token(1), units(40, 1), memory) }
+        }));
+        assert_eq!(submitted.is_err(), unwinds.is_some(), "{why}");
+        let unwound = unwinds.is_some_and(|(_, at)| at == Unwind::Pick);
+        assert_eq!(writes.borrow().latched(), unwound, "{why}");
+        match unwinds {
+            None => {
+                control.set_quiesce(QuiesceMode::Reset);
+                assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+            }
+            // SAFETY: as above; the device queued no command of the write that unwound.
+            Some((1, _)) => unsafe { held.submit_read(token(1), units(44, 1), memory) }.unwrap(),
+            Some(_) => {}
+        }
+        let text = std::fs::read_to_string(scratch.path().join(WRITES)).unwrap();
+        let lines: Vec<Value> = (text.lines().skip(1))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let told: Vec<&str> = (stated(&lines, "unheld").iter())
+            .filter_map(|line| line["why"].as_str())
+            .collect();
+        assert_eq!(told.len(), usize::from(!unwound), "{why}: {text}");
+        assert!(told.iter().all(|told| told.contains(why)), "{why}: {text}");
+        assert!(stated(&lines, "held").is_empty(), "{why}: {text}");
+        let trip = super::hold::Trip::standing(scratch.path());
+        assert_eq!(trip, Ok(None), "{why}: no trip record");
+    }
+}
+
 /// An arming that ends with no hold leaves its line in the record and no trip record, calls no park, and
 /// the tenure runs on as one that holds nothing: the write passes on, and a later write that the instant
 /// would name is not held. The rows: a read at the hold that the driver refuses, one the device fails, a

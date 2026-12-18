@@ -342,9 +342,11 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
         Some(replay) => {
             // The held unit's fact stands behind the reading's own. A piece of the unit that fails the
             // comparison of the completed writes, as a unit over a settled piece that reads as neither
-            // image does, is the held unit's failure where the unit does not read as its hold requires
-            // and no piece outside the unit fails that comparison.
+            // image does, is the held unit's failure where the unit does not read as its hold requires,
+            // the first piece that fails lies in the unit and no piece outside it fails that comparison.
             let (unheld, unit) = report.unit(&dir, replay);
+            let shown = reading::compared_with(&replay.plan, &report.observed.seen);
+            let within = (shown.failed).is_some_and(|piece| unit.contains(&piece.start));
             let outside =
                 |(piece, _): &(&reading::Judged, &reading::Seen)| !unit.contains(&piece.start);
             let (plan, seen): (Vec<_>, Vec<_>) = (replay.plan.iter().zip(&report.observed.seen))
@@ -354,7 +356,7 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
             let beside = reading::compared_with(&plan, &seen).failed.is_none();
             match report.judged(by, replay) {
                 None => unheld,
-                Some(UNSTORED) if beside && unheld == Some(UNHELD) => unheld,
+                Some(UNSTORED) if within && beside && unheld == Some(UNHELD) => unheld,
                 fact => fact,
             }
         }

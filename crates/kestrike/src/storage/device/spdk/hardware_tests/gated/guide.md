@@ -310,8 +310,8 @@ unit stays at the hold until the interruption or a `stop` ends it. The record is
 line on, so no later command reaches the device and no write's completion reaches the cache. Where the read
 at the hold is refused or fails, where the driver refuses a landed write, where a landed write's completion
 states no whole transfer, and where the driver stops ahead of that completion or its token is submitted
-again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record, the write
-or its completion passes on, and the tenure runs on as one that holds nothing. The writes count as the cache
+again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record, and the
+tenure runs on as one that holds nothing; at the first three the write or its completion passes on. The writes count as the cache
 submits them, whether or not the driver takes them. The read at the hold waits on the driver under no bound
 of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
 its unit. A trip record that does not
@@ -771,7 +771,7 @@ the case prints `ok` false with that fact as `reason_code`:
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
 unread, and that a piece of the held unit that fails the comparison of the completed writes, as a unit over a
 settled piece that reads as neither image does, reads `check:held-unit` where the unit does not read as its
-hold requires and no piece outside the unit fails that comparison. The check reads `check:reading` as well where the trip record is none the reading takes, as
+hold requires, the first piece that fails lies in the unit and no piece outside the unit fails that comparison. The check reads `check:reading` as well where the trip record is none the reading takes, as
 stated above, where the report states a unit and no trip record stands or the reverse, and where the
 report's unit is not of the trip record that stands or states other classes than its reads give. Where the
 cell's `ok` is false, the cell's `reason_code` stands, and the `READING` line still states the held unit.

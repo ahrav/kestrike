@@ -1868,12 +1868,13 @@ impl Report {
         let held = trip.start..trip.start + u64::from(trip.len);
         let stated = Unit::read(&trip, unit.seen.clone()).as_ref() == Some(unit);
         let [old, new, _] = CLASSES;
-        let required = if trip.kept { old } else { new };
+        let read = unit.whole == if trip.kept { old } else { new };
         let fact = match stated {
-            true => (unit.whole != required || trip.old == trip.new).then_some(UNHELD),
+            true => (!read || trip.old == trip.new).then_some(UNHELD),
             false => Some(UNREAD),
         };
-        (fact, held)
+        // A unit that read as its hold requires claims no failed piece of the completed writes as its own.
+        (fact, if read { 0..0 } else { held })
     }
 }
 
