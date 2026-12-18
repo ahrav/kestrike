@@ -807,8 +807,10 @@ impl Fleet<'_> {
     /// `ended`: its restart, once the record still names its host owner at that tenure, no tenure serves the cell and
     /// the host runs, on a free tenure slot of the host. It follows no loss or crash, so its recovery arms no loss
     /// plant, counts no drop and counts its rounds from `ended`. A rerun the record, the cell or the host no longer
-    /// admits, and one with no free slot, runs no incarnation and is counted. The host loop calls this for a host
-    /// that is not paused (`Fleet::rerun_due`), so a host that does not run here is a stopped one.
+    /// admits, and one with no free slot, runs no incarnation and is counted. Either leaves the queue with no next
+    /// incarnation, so on a running host the process is over, and its supervisor reads the end there
+    /// ([`Fleet::end_dropped`]). The host loop calls this for a host that is not paused (`Fleet::rerun_due`), so a
+    /// host that does not run here is a stopped one.
     pub(super) fn rerun<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -818,12 +820,20 @@ impl Fleet<'_> {
         let record = self.record_now(at);
         let named = record.owner == self.topology.members[member].host
             && super::owners::tenure_at(crate::failover::retire::Target::of(&record)) == tenure;
-        if !named || live[at].is_some() || self.hosts[member].up != Up::Running {
+        let runs = self.hosts[member].up == Up::Running;
+        if !named || live[at].is_some() || !runs {
             self.log.rerun_dropped += 1;
+            // A dropped rerun queues no next incarnation. A stopped host's supervisors ended with its processes
+            // and read no end.
+            if runs {
+                self.end_dropped(member, at);
+            }
             return Ok(());
         }
         if !slots.free(member) {
             self.log.unslotted += 1;
+            // The rerun left the queue and none follows it: the supervisor reads the end here too.
+            self.end_dropped(member, at);
             return Ok(());
         }
         // The rerun's recovery counts its rounds from the round its tenure ended.
@@ -1174,8 +1184,7 @@ impl Fleet<'_> {
             && let Some(deposed) = live[at].take()
         {
             live.push(Some(deposed));
-            self.deposed.push((at, holder));
-            self.depose_child(holder, at);
+            self.depose(at, holder);
         }
     }
 
@@ -1306,8 +1315,8 @@ impl Fleet<'_> {
     }
 
     /// The owner's fresh activation on cell `at`'s replacement volume: the cell moves to the replacement's blank
-    /// media and empty reservation table and drops each status a wait published on the volume it displaces
-    /// (`Cell::published`), `Fresh::run` activates `E = 1` over the zone double's listing, and the tenure attaches
+    /// media and empty reservation table, drops each status a wait published on the volume it displaces
+    /// (`Cell::published`) and ends the wait a standby held there (`Cell::waiting`), `Fresh::run` activates `E = 1` over the zone double's listing, and the tenure attaches
     /// cold and sweeps, with no object counted as retained. An incarnation of the activation that ends `Exit::Held`
     /// holds as the activation's ([`Held::of_activation`], [`Fleet::held`]), with the recovery kind of the sequence
     /// its role read chose, and its rerun is the activation's retry. A first activation reads the fresh role and
@@ -1345,9 +1354,16 @@ impl Fleet<'_> {
         if let Some(serving) = live[at].take() {
             let ended = super::awaits_teardown(&serving);
             if ended && self.stepping(at) {
-                // The supervisor of the replaced tenure's process reads its end under the label of that exit.
-                self.note_torn(self.cells[at].holder, at, serving.duty_exit.as_ref());
-                self.tear_down(at, serving);
+                // The activation is the shard's next process, so the replaced tenure's process is over once its
+                // teardown returned the owner's parts: its supervisor reads the end here, under the label of
+                // that exit, ahead of the retirement that a first activation makes of the cell's supervisors.
+                // A kept owner's process runs on and reads no end.
+                let holder = self.cells[at].holder;
+                let exit = serving.duty_exit.clone();
+                let shut = self.tear_down(at, serving);
+                if let Some(exit) = exit.filter(|_| shut) {
+                    self.end_process(holder, at, &exit);
+                }
             } else {
                 let counted = !self.rising_at(at);
                 self.cells[at].close(&serving, counted);
@@ -1396,8 +1412,11 @@ impl Fleet<'_> {
                 cell.held.clear();
                 cell.attempts.clear();
                 cell.recovery.get_mut().clear();
-                // The waits that published these statuses ran on the volume the replacement displaces.
+                // The waits that published these statuses ran on the volume the replacement displaces, and the
+                // standby that waited there waits on it no more: its wait ends with them, so no status of the
+                // displaced volume is built behind the replacement, and no start is taken for one.
                 cell.published.get_mut().clear();
+                cell.waiting = None;
                 (cell.cold, cell.cold_start_due) = (true, true);
                 // The cell's queue ends with its holds.
                 self.end_displaced(at);
