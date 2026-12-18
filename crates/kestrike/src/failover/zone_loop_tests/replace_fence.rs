@@ -997,6 +997,12 @@ fn a_fence_detach_drops_reclaim_s_kept_listing_of_its_instance() {
 
 #[test]
 fn a_directory_that_omits_the_shard_drops_its_fence() {
+    let Fenced { mut cell, .. } = fenced_zone();
+    kept(&mut cell);
+    super::list_shard_1(&mut cell, false);
+    cell.survey();
+    assert!(!cell.zone.fences.contains_key(&shard(1)), "a survey alone");
+    super::list_shard_1(&mut cell, true);
     let Fenced { mut cell, lost, .. } = fenced_zone();
     kept(&mut cell);
     super::list_shard_1(&mut cell, false);
@@ -1247,4 +1253,18 @@ fn a_receipt_that_moves_to_another_attempt_inside_the_writing_step_writes_no_fli
         refused.step.and_then(|step| step.replaced),
         Some(Replaced::Flipped)
     );
+    let (mut cell, lost) = flip_tick();
+    let spare = cell.shard(1).spare.unwrap().0;
+    let keys = [Key::Volume(lost.active), Key::Volume(spare)];
+    let before = versions(&cell, &keys);
+    before_read(
+        &cell.faults,
+        key,
+        reads - 2,
+        moved_attempt(cell.store().clone()),
+    );
+    turn(&mut cell);
+    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
+    assert!(!flipped(&cell, &lost));
+    assert_eq!(versions(&cell, &keys), before, "flip_to's own read refuses");
 }

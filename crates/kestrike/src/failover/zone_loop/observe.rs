@@ -458,6 +458,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         self.survey.admit(&directory);
+        let named: BTreeSet<_> = directory.shards().iter().map(|entry| entry.shard).collect();
+        self.fences.retain(|shard, _| named.contains(shard));
         let gap_us = (self.bounds.config().tick_us).saturating_mul(LISTING_GAP_TICKS);
         let gapped = (self.observed_us)
             .is_some_and(|observed_us| now_us.saturating_sub(observed_us) > gap_us);
