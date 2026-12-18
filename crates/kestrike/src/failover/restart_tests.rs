@@ -51,10 +51,29 @@ pub(crate) fn armed() -> bool {
 }
 
 pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            PLANTED.with(|cell| cell.set(None));
+        }
+    }
+    let _cleared = Cleared;
     PLANTED.with(|cell| cell.set(Some(plant)));
-    let out = f();
-    PLANTED.with(|cell| cell.set(None));
-    out
+    f()
+}
+
+#[test]
+fn a_plant_is_cleared_when_its_body_unwinds() {
+    let unwinding = || {
+        with_plant(Plant::NoDeposition, || -> () {
+            panic!("a body that unwinds")
+        })
+    };
+    assert!(!armed());
+    assert!(crate::sim::unwind::caught(unwinding).is_err());
+    assert!(!armed());
+    assert!(with_plant(Plant::NoDeposition, armed));
+    assert!(!armed());
 }
 
 pub(crate) fn volume_id() -> VolumeId {
