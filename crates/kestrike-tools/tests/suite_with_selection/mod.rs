@@ -1551,25 +1551,49 @@ fn copied(top: &Path, names: &[&str]) {
     }
 }
 
-/// The files under the directory `top`, each by its path from `top`, in ascending order.
-fn files_under(top: &Path) -> Vec<String> {
+/// The entries under the directory `top`, each by its path from `top`, in ascending order: the
+/// files, the directories and the links, each as it stands. The walk goes into an entry only where
+/// the listing itself reports a directory, so it follows no link and names nothing under one.
+fn entries_under(top: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut left = vec![top.to_path_buf()];
     while let Some(directory) = left.pop() {
         for entry in fs::read_dir(&directory).expect("the directory is listed") {
-            let path = entry.expect("an entry is read").path();
-            if path.is_dir() {
+            let entry = entry.expect("an entry is read");
+            let path = entry.path();
+            let name = path
+                .strip_prefix(top)
+                .expect("the entry stands under the top");
+            found.push(name.to_str().expect("a UTF-8 path").to_owned());
+            if entry
+                .file_type()
+                .expect("the entry's kind is read")
+                .is_dir()
+            {
                 left.push(path);
-            } else {
-                let name = path
-                    .strip_prefix(top)
-                    .expect("the entry stands under the top");
-                found.push(name.to_str().expect("a UTF-8 path").to_owned());
             }
         }
     }
     found.sort();
     found
+}
+
+/// [`entries_under`] names each entry of a directory and follows no link. The case's directory
+/// holds a file, a directory with no entry and a link to a directory outside it that holds a
+/// file: the walk names the three and nothing under the link. A walk that asks each path whether
+/// it is a directory follows the link, names the file under it, and names neither directory.
+#[test]
+fn the_walk_of_a_run_s_top_level_names_each_entry_and_follows_no_link() {
+    let case = Case::new();
+    let [walked, outside] = ["walked", "outside"].map(|name| case.dir.join(name));
+    for made in [&walked, &outside, &walked.join("a-directory")] {
+        fs::create_dir(made).expect("the directory is made");
+    }
+    for file in [walked.join("a-file"), outside.join("a-file-outside")] {
+        fs::write(file, "").expect("the file is made");
+    }
+    std::os::unix::fs::symlink(&outside, walked.join("a-link")).expect("the link is made");
+    assert_eq!(entries_under(&walked), ["a-directory", "a-file", "a-link"]);
 }
 
 /// The build step and each stream start with the table's words and the caller's. The caller's words here
@@ -1594,7 +1618,7 @@ fn files_under(top: &Path) -> Vec<String> {
 ///
 /// A run in streams leaves no file behind it, and a receipt or a record of its judgment would be one.
 /// The top level here is the copy, which holds the judge's three files: behind the credited run it
-/// holds those three and no other file, and the cases' common check holds the caller's directory and
+/// holds those three, their two directories and no other entry, a directory and a link among them, and the cases' common check holds the caller's directory and
 /// `TMPDIR` empty. A file that a run wrote in another place is outside this case.
 #[test]
 fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_the_workspace_calls_alone()
@@ -1715,9 +1739,15 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
             .map(|(step, words)| (*step, words.as_str())),
     );
     assert_eq!(
-        files_under(&top),
-        loaded,
-        "the run left a file under its top level"
+        entries_under(&top),
+        [
+            "scripts",
+            "scripts/test-inventory.json",
+            "scripts/test-registry.json",
+            "verification",
+            "verification/obligations.json",
+        ],
+        "the run left an entry under its top level"
     );
 }
 
