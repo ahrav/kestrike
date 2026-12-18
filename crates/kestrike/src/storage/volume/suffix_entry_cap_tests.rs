@@ -66,7 +66,8 @@
 //!   refuse. A removal and an invalidation at the refusing bound are not refused, and the fill then fits. Behind
 //!   the store step of the tenure's own checkpoint the bound charges nothing. It charges until that step: a fill
 //!   of one unit behind a removal and the fill at the capacity is refused, and so is the fill attempted behind the
-//!   tenure's Publish and ahead of the step. The bound counts units and neither
+//!   tenure's Publish and ahead of the step. An opening of the suffix over the record of that Publish returns the
+//!   charge to zero as the step does. The bound counts units and neither
 //!   extent rows nor entries: a tenure that restored the wide fill refuses a fill of one unit, a refill at the
 //!   bound leaves its incumbent's unit, a removal lowers the membership by the removed member's units, and a
 //!   tenure whose load omitted the wide entry refuses a fill of one unit. A control drops the term
@@ -660,7 +661,7 @@ fn probed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, n: u
         attempted(storage, dev, n),
         Err(FillPublishError::History),
         "a fill {at} is refused ahead of its acknowledgement: the unit bound charges the units the tenure's load \
-         omitted until a store step reads a record of the tenure's checkpoint and suffixes alone"
+         omitted until its log is told of a record of the tenure's checkpoint and suffixes alone"
     );
     landed(storage, dev);
     crate::storage::publication_tests::drain(storage);
@@ -680,8 +681,12 @@ struct Warm {
     /// The tenure publishes a checkpoint of its membership and runs one store step of its suffix.
     checkpoint: bool,
     /// With `checkpoint`, the tenure attempts the fill of this key behind its Publish and ahead of the store step,
-    /// where its unit bound still charges the units its load omitted ([`probed`]).
+    /// or of the opening `reopen` runs in its place, where its unit bound still charges the units its load omitted
+    /// ([`probed`]).
     unstepped: Option<u8>,
+    /// With `checkpoint`, the tenure opens its suffix again over the record its Publish committed and runs no
+    /// store step: the opening finds the tenure's log open and tells it what that record names.
+    reopen: bool,
     /// One suffix store step uses the first tenure's starting read and refuses `Tenure`.
     foreign_step: bool,
     /// The tenure invalidates this key.
@@ -922,11 +927,26 @@ fn warm_tenure_on(
             "premise: the record names the successor's checkpoint"
         );
         if let Some(n) = plan.unstepped {
-            let at = "behind the tenure's Publish and ahead of the store step of its suffix";
+            let at = match plan.reopen {
+                true => "behind the tenure's Publish and ahead of the opening over its record",
+                false => "behind the tenure's Publish and ahead of the store step of its suffix",
+            };
             probed(storage, &mut dev, n, at);
         }
-        let (stepped, _) = suffix_step(&mut host, &mut possible, (committed, own), storage, bounds);
-        stepped.expect("premise: the suffix's store step");
+        if plan.reopen {
+            let again = (committed, own);
+            let (_, opened) =
+                open_suffix(&mut host, &mut possible, again, (storage, &ends), bounds)
+                    .expect("premise: the opening over the record of the tenure's own Publish");
+            assert!(
+                !opened,
+                "premise: the opening finds the tenure's log open and opens none"
+            );
+        } else {
+            let (stepped, _) =
+                suffix_step(&mut host, &mut possible, (committed, own), storage, bounds);
+            stepped.expect("premise: the suffix's store step");
+        }
     }
     if plan.foreign_step {
         let foreign = client(&fresh_records())
@@ -3061,6 +3081,31 @@ fn a_successor_charges_its_omitted_units_behind_a_removal_and_behind_its_publish
         "the fill refused ahead of the store step returned every claim: the pool holds its 49 members' 64 units \
          and no other"
     );
+    judge_kept(&seen);
+}
+
+/// The omitted units return to zero where the tenure opens its suffix again over the record of its own Publish.
+/// The second tenure publishes a checkpoint of its 48 members and attempts the wide fill, which it refuses at
+/// 48 + 16 + 1 units: its log has read no record of that checkpoint. It runs no store step. It opens its suffix
+/// again over the record the Publish committed, which names that checkpoint and suffixes of this tenure alone;
+/// the opening finds the log open and tells it what the record names. The tenure then acknowledges the same fill
+/// at 48 + 16 units, the capacity itself. The third tenure loads the second's checkpoint and serves every judged
+/// key, the wide fill's among them.
+#[test]
+fn a_successor_charges_no_omitted_unit_behind_an_opening_over_the_record_of_its_own_checkpoint() {
+    let second = Warm {
+        checkpoint: true,
+        unstepped: Some(WIDE_KEY),
+        reopen: true,
+        ..wide()
+    };
+    let seen = capacity_history((49, First::default()), (&[1], 1), [second, Warm::default()]);
+    assert_eq!(
+        (seen.second.report.omitted, seen.third.report.omitted),
+        (1, 0),
+        "the second tenure's conversion omits the covered entry, which the checkpoint the third loads lacks"
+    );
+    judge_acknowledged(&seen, 1);
     judge_kept(&seen);
 }
 
