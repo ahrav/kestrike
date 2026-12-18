@@ -1583,6 +1583,8 @@ impl<'ast> Visit<'ast> for Index {
         };
         if self.active(attrs) {
             visit::visit_fn_arg(self, arg);
+        } else {
+            self.disabled_input(|declared| declared.visit_fn_arg(arg));
         }
     }
 
@@ -2210,24 +2212,32 @@ impl<'ast> Visit<'ast> for Index {
                 self.mark_named(tokens);
             }
             visit::visit_pat(self, pat);
+        } else {
+            self.disabled_input(|declared| declared.visit_pat(pat));
         }
     }
 
     fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
         if self.active(&field.attrs) {
             visit::visit_field_pat(self, field);
+        } else {
+            self.disabled_input(|declared| declared.visit_field_pat(field));
         }
     }
 
     fn visit_field(&mut self, field: &'ast syn::Field) {
         if self.active(&field.attrs) {
             visit::visit_field(self, field);
+        } else {
+            self.disabled_input(|declared| declared.visit_field(field));
         }
     }
 
     fn visit_variant(&mut self, variant: &'ast syn::Variant) {
         if self.active(&variant.attrs) {
             visit::visit_variant(self, variant);
+        } else {
+            self.disabled_input(|declared| declared.visit_variant(variant));
         }
     }
 

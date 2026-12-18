@@ -6372,6 +6372,27 @@ fn a_known_false_part_of_macro_input_is_a_possible_declaration() {
     );
 }
 
+#[test]
+fn a_known_false_field_variant_pattern_or_parameter_of_macro_input_can_hide_a_sink() {
+    for input in [
+        r#"wrap! { struct Row { #[cfg(any())] field: [u8; { Failure::Violation(0, "hidden"); 0 }] } }"#,
+        r#"wrap! { enum Kind { #[cfg(any())] Sized = { Failure::Violation(0, "hidden"); 0 }, Other } }"#,
+        r#"wrap! { fn run(row: Row) { let Row { #[cfg(any())] field: hide!(Failure::Violation(0, "hidden")), .. } = row; } }"#,
+        r#"wrap! { fn run(#[cfg(any())] hide!(Failure::Violation(0, "hidden")): u8, b: u8) {} }"#,
+        r#"wrap! { fn run() { let f = |#[cfg(any())] hide!(Failure::Violation(0, "hidden")), b: u8| b; } }"#,
+    ] {
+        assert_ast_refusal(&ast_scan(input), "opaque wrap can hide a rule sink");
+    }
+    for source in [
+        r#"struct Row { #[cfg(any())] field: [u8; { Failure::Violation(0, "dead"); 0 }] }"#,
+        r#"enum Kind { #[cfg(any())] Sized = { Failure::Violation(0, "dead"); 0 }, Other }"#,
+    ] {
+        assert_ast_rules(ast_scan(source), &[]);
+    }
+    let live = r#"struct Row { field: [u8; { Failure::Violation(0, "live"); 0 }] }"#;
+    assert_ast_rules(ast_scan(live), &["live"]);
+}
+
 /// A known-false receiver leaves a function free, so a qualified call
 /// reaches it.
 #[test]
