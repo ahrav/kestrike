@@ -33,6 +33,27 @@ pub(crate) enum Boot {
     Kept,
 }
 
+/// `Signals` uses the wave log's round origin: the hosts' start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Signals {
+    pub(crate) admitted: Option<u64>,
+    pub(crate) taken: Option<u64>,
+    /// `commit` records the first round in which the stored shard record names the transfer's target owner.
+    pub(crate) commit: Option<u64>,
+    pub(crate) stopped: Option<u64>,
+    pub(crate) boot: Option<u64>,
+    /// `crash` records the round of the first host crash an armed boot case saw.
+    pub(crate) crash: Option<u64>,
+    /// `command` records the first round after commit in which the handed cell's table logs a reservation command.
+    pub(crate) command: Option<u64>,
+    pub(crate) preempt: Option<u64>,
+    pub(crate) acquire: Option<u64>,
+    /// `live` records the first round after commit in which the target is the handed shard's live endpoint.
+    pub(crate) live: Option<u64>,
+    pub(crate) recovered: Option<u64>,
+    pub(crate) released: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Case {
     /// `None` keeps every registration.
@@ -43,6 +64,14 @@ pub(crate) struct Case {
     /// `Some(at)` makes the case's event a host's new boot: the host's registrations leave every table at its crash or
     /// at its return, as `at` says, and `detach` is unread.
     pub(crate) boot: Option<Boot>,
+    /// `Some(boot)` makes the case's event the commit of the run's first planned transfer, and `detach` and `boot`
+    /// are unread. `Some(Some(lead))` removes the outgoing host's registration from the handed cell's table `lead`
+    /// rounds after the commit, as a boot of that host's instance removes it.
+    pub(crate) handed: Option<Option<u64>>,
+    pub(crate) signals: Signals,
+    /// `Some(down)` turns the boot of `handed` into a crash of the outgoing host that returns `down` rounds later,
+    /// and `boot` says when that host's registrations leave every table.
+    pub(crate) whole: Option<u64>,
     /// The rounds the restart scenario's host stays down, in place of `restarting::DOWN_ROUNDS`.
     pub(crate) down: Option<u64>,
     /// The member the restart scenario crashes, in place of H3.
@@ -105,6 +134,23 @@ pub(super) fn member() -> Option<usize> {
 /// Whether the armed case runs the restart scenario with no store fault.
 pub(super) fn plain() -> bool {
     with(|case| case.plain).unwrap_or(false)
+}
+
+/// The rounds the outgoing host of an armed handoff case stays down, where the case crashes that host whole.
+pub(super) fn whole() -> Option<u64> {
+    with(|case| case.whole).flatten()
+}
+
+/// Whether the crash of [`whole`] is due: the case's lead has passed since the transfer's commit.
+pub(super) fn whole_due(fleet: &Fleet<'_>) -> bool {
+    let rel = fleet.round - fleet.host_start;
+    let due = with(
+        |case| match (case.whole, case.handed, case.signals.commit) {
+            (Some(_), Some(Some(lead)), Some(commit)) => rel >= commit + lead,
+            _ => false,
+        },
+    );
+    due.unwrap_or(false)
 }
 
 pub(super) fn absent(volume: VolumeId, host: Host) -> bool {
@@ -184,6 +230,7 @@ impl Fleet<'_> {
             return;
         };
         let round = self.round;
+        let rel = self.round - self.host_start;
         let cells = self.cells.len();
         let mut removed = Vec::new();
         if form == at {
@@ -199,6 +246,7 @@ impl Fleet<'_> {
             ));
             if at == Boot::Crash {
                 case.crashed.push(member);
+                case.signals.crash.get_or_insert(rel);
             }
             if form == at {
                 case.boots.push((round, member));
@@ -217,7 +265,7 @@ impl Fleet<'_> {
     }
 
     fn ended_event(&mut self, live: &Live<'_>, round: u64) {
-        if with(|case| case.boot.is_some()) == Some(true) {
+        if with(|case| case.boot.is_some() || case.handed.is_some()) == Some(true) {
             return;
         }
         let Some((detach, ended)) = with(|case| (case.detach, case.ended)) else {
@@ -325,6 +373,86 @@ impl Fleet<'_> {
         });
     }
 
+    fn ended_handed(&mut self, live: &Live<'_>) {
+        let Some(boot) = with(|case| case.handed).flatten() else {
+            return;
+        };
+        let Some((transfer, released)) = self.waves.first_transfer() else {
+            return;
+        };
+        let shard = transfer.shard;
+        let found = (0..self.cells.len()).find(|&at| self.cells[at].placement.shard.get() == shard);
+        let Some(at) = found else {
+            return;
+        };
+        let (round, rel) = (self.round, self.round - self.host_start);
+        let cells = self.cells.len();
+        let named = self.record_now(at).owner.get() == transfer.to;
+        let length = self.cells[at].world.reservation.borrow().log.len();
+        let from = with(|case| case.logged.first().map(|&(_, from)| from)).flatten();
+        let behind =
+            from.map(|from| super::owners::commands_since(&self.cells[at].world.reservation, from));
+        let behind = behind.unwrap_or_default();
+        let serving = live[at].as_ref();
+        let ready = serving.is_some_and(|serving| {
+            serving.duty_exit.is_none()
+                && serving.rising.is_none()
+                && serving.owner.readiness() == Readiness::Live
+        });
+        let by = self.topology.members[self.cells[at].holder].host.get();
+        let target_live = named && ready && by == transfer.to;
+        let committed = with(|case| case.signals.commit).flatten();
+        let due = match (boot, committed) {
+            (Some(lead), Some(commit)) => rel >= commit + lead,
+            (Some(0), None) => named,
+            _ => false,
+        };
+        let booted = with(|case| case.signals.boot.is_some() || case.whole.is_some()) == Some(true);
+        let outgoing = self.member_of(crate::failover::sim::host(transfer.from));
+        let removed = match (due && !booted, outgoing) {
+            (true, Some(member)) => {
+                let pairs = pairs_of(&self.cells[at], member);
+                Some(release(&self.cells[at], &pairs, Ended::Removed))
+            }
+            _ => None,
+        };
+        let table = table_of(&self.cells[at], self.topology.members.len());
+        with(|case| {
+            let signals = &mut case.signals;
+            signals.admitted = Some(transfer.round);
+            signals.taken = transfer.handed;
+            signals.stopped = transfer.stopped.map(|(stopped, _)| stopped);
+            signals.recovered = transfer.recovered.map(|(recovered, ..)| recovered);
+            signals.released = released;
+            if named && signals.commit.is_none() {
+                signals.commit = Some(rel);
+                case.logged = vec![(at, length)];
+                case.event = Some(round);
+                case.done = Some(round + case.observe);
+                case.not_live = vec![0; cells];
+                case.flips = vec![0; cells];
+                case.trace.push(format!(
+                    "round {round} ({rel}): transfer committed, table {table}"
+                ));
+            }
+            let signals = &mut case.signals;
+            let first = |name: &str| behind.contains(&name).then_some(rel);
+            signals.command = signals.command.or((!behind.is_empty()).then_some(rel));
+            signals.preempt = signals.preempt.or(first("lineage")).or(first("preempt"));
+            signals.acquire = signals.acquire.or(first("acquire"));
+            if signals.commit.is_some() && target_live {
+                signals.live = signals.live.or(Some(rel));
+            }
+            if let Some(held) = removed {
+                signals.boot = Some(rel);
+                case.removed = held.map(|held| (at, held)).into_iter().collect();
+                case.trace.push(format!(
+                    "round {round} ({rel}): the outgoing host's boot, removed {held:?}, table {table}"
+                ));
+            }
+        });
+    }
+
     pub(super) fn ended_round(&mut self, live: &mut Live<'_>) {
         if with(|_| ()).is_none() {
             return;
@@ -365,6 +493,7 @@ impl Fleet<'_> {
         if with(|case| case.event.is_none()) == Some(true) {
             self.ended_event(live, round);
         }
+        self.ended_handed(live);
         self.ended_acquire(round);
         let members = self.topology.members.len();
         let ups: String = (self.hosts.iter())

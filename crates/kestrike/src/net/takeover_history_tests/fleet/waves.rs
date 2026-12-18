@@ -352,6 +352,13 @@ impl Waves {
         (self.log.borrow().exits.iter()).any(|(.., read)| *read == status)
     }
 
+    pub(super) fn first_transfer(&self) -> Option<(Transfer, Option<u64>)> {
+        let log = self.log.borrow();
+        let transfer = *log.transfers.first()?;
+        let released = log.released.iter().find(|row| row.shard == transfer.shard);
+        Some((transfer, released.map(|row| row.round)))
+    }
+
     /// The waves of a run that starts. The intake's bindings are a record of the thread, so the ones an earlier run
     /// of the thread left are dropped here.
     pub(crate) fn start() -> Self {

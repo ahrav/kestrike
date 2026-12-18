@@ -828,6 +828,12 @@ impl Scenario {
         };
         let reconciler = super::topology::Placing::SMALL_PARTITIONS.len();
         let script = match self {
+            Self::PlannedHandoff if super::ended::whole().is_some() => vec![Episode {
+                trigger: Trigger::When(super::ended::whole_due),
+                scope: vec![0],
+                action: Action::Crash,
+                heal: super::ended::whole(),
+            }],
             Self::Restarts
             | Self::Settle
             | Self::PastTarget
