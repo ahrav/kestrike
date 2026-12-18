@@ -380,7 +380,9 @@ ahead of.
 range held at the hold and of the write's own bytes. A park is called only behind this record, so a command
 that prints a line for the hold prints it behind the record.
 
-A cycle arms once. A tenure arms only as the cycle's first, beside no `cell-writes`; a later tenure finds the
+A cycle arms once. A tenure arms only as the cycle's first, beside no `cell-writes`, and ahead of its first
+driver's attach: the hold counts the writes a driver took from its arming on, so a record whose driver is
+wrapped arms no hold. A later tenure finds the
 record and records and holds nothing; under `control`, and with no instant, nothing is recorded or held. A
 `cell-trip` that stands beside no `cell-writes`, one that does not read as a trip record, and one of another
 tenure than the header of `cell-writes` states, by its run, cycle, start, start record and instant, are

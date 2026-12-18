@@ -2297,6 +2297,61 @@ fn a_record_arms_once_and_a_second_arming_leaves_the_hold_as_it_stands() {
     case.stopped();
 }
 
+/// A record arms only ahead of its first attach. The hold names its write by the writes a driver took
+/// ahead of it, counted from its arming on, so an arming behind a wrapped driver that passed a write on
+/// would count from the middle of the tenure. Under `segment-write` a begun record's driver is wrapped
+/// and passes the tenure's first payload write on, unarmed. An arming behind that write arms nothing:
+/// the tenure's second payload write passes on too, where a hold armed there would keep it as the
+/// tenure's first, and no line of a hold, no trip record and no park follow. The control: the same
+/// record armed ahead of the driver's wrap holds the first payload write.
+#[test]
+fn a_record_arms_only_ahead_of_its_first_attach() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for ahead in [false, true] {
+        let scratch = Scratch::new();
+        let begun = Header {
+            instant: Instant::SegmentWrite,
+            ..header()
+        };
+        let mut writes = Writes::begin(scratch.path(), &begun).unwrap();
+        let parks = Rc::new(Cell::new(0_u32));
+        let park = |parks: &Rc<Cell<u32>>| -> Box<dyn FnMut()> {
+            let parked = Rc::clone(parks);
+            Box::new(move || parked.set(parked.get() + 1))
+        };
+        let (disk, control) = attached(config_for(29));
+        let turning = control.clone();
+        if ahead {
+            let hold = writes.arm(&LAYOUT, park(&parks)).expect("a hold");
+            hold.turn = Box::new(move || turning.tick(64));
+        }
+        let writes = Rc::new(RefCell::new(writes));
+        let mut held = HoldAt::new(disk, Rc::clone(&writes));
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        let first = unsafe { held.submit_write(token(1), units(40, 1), memory(0)) };
+        assert_eq!(first.is_err(), ahead, "the tenure's first payload write");
+        let behind = writes.borrow_mut().arm(&LAYOUT, park(&parks)).is_some();
+        assert!(!behind, "an arming behind the driver's attach arms nothing");
+        if !ahead {
+            // SAFETY: as above.
+            let second = unsafe { held.submit_write(token(2), units(44, 1), memory(1)) };
+            assert_eq!(second, Ok(()), "the tenure's second payload write");
+        }
+        let lines = lines_behind(scratch.path());
+        let stated = (stated(&lines, "held").len(), stated(&lines, "unheld").len());
+        assert_eq!(stated, (usize::from(ahead), 0), "{lines:?}");
+        let trip = Trip::standing(scratch.path()).expect("the trip record's name reads");
+        assert_eq!(trip.map(|trip| trip.start), ahead.then_some(40 * UNIT));
+        assert_eq!(parks.get(), u32::from(ahead));
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+    }
+}
+
 /// A write counts among the writes ahead of the hold's only once the driver took it, and the second root
 /// slot is told by its start. Under `root-slot-landed` a first slot's write that the driver refused, or
 /// that the device failed, and that is submitted again at its start is not held: the hold stands at the

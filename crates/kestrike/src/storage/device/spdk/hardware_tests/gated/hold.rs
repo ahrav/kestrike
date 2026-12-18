@@ -515,13 +515,19 @@ impl Writes {
     }
 
     /// `arm` arms the hold of the record's instant for the tenure, whose regions `layout` states, and
-    /// returns it: `park` runs once the hold stands. A record arms once: the call takes the record's
+    /// returns it: `park` runs once the hold stands. A record arms only ahead of its first attach: the
+    /// hold names its write by the writes a driver took ahead of it, and counts them from its arming on,
+    /// so behind a wrapped driver, which may have passed a write on, it arms nothing and returns `None`.
+    /// A record arms once: the call takes the record's
     /// directory and header with it, so a second call arms nothing, returns `None` and leaves the hold as it
     /// stands, a landed write that waits for its completion included, and ended as it ended. A record that
     /// was begun in no directory names no trip record, arms nothing and returns `None`. A layout whose
     /// regions are no bytes of a device ([`regions`]) arms nothing either: the call spends the record's one
     /// arming and returns `None`.
     pub(crate) fn arm(&mut self, layout: &Layout, park: Box<dyn FnMut()>) -> Option<&mut Hold> {
+        if self.attaches > 0 {
+            return None;
+        }
         let (dir, of) = self.of.take()?;
         let (delta, payload) = regions(layout)?;
         self.hold = Some(Box::new(Hold {
