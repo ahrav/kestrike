@@ -1488,6 +1488,68 @@ fn a_compact_unit_past_a_window_s_room_whose_42nd_row_is_malformed_adds_none_of_
     }
 }
 
+/// Entry `i` has `counts[i]` extents. All entries share one tenure, and extent locators remain consecutive across entry
+/// boundaries.
+fn long_entries(counts: &[usize]) -> Vec<CaptureEntry> {
+    let mut row = 0;
+    let entries = counts.iter().enumerate().map(|(at, &count)| {
+        let mut entry = entry(at, SESSION, 60_000, 2048);
+        entry.extents = (row..row + count)
+            .map(|at| ExtentLocator::new(8 * at as u64, 1).unwrap().bits())
+            .collect();
+        row += count;
+        entry
+    });
+    entries.collect()
+}
+
+fn opened_windows(
+    slot: &Slot,
+    units: &[Option<&[u8]>],
+) -> (SlotLoad, Vec<(u32, usize, usize)>, Vec<(u32, usize, usize)>) {
+    super::checkpoint::OPENED.set(Some(Vec::new()));
+    let (load, held) = held_windows(slot, units);
+    (load, held, super::checkpoint::OPENED.take().unwrap())
+}
+
+/// For an entry left open, the window reserves one extent per row from the entry's opening row through the window's
+/// end. The slot and its twin load the same entries in the same order.
+#[test]
+fn a_window_reserves_an_entry_it_leaves_open_the_rows_it_holds_and_the_entry_grows_in_the_next_window()
+ {
+    let mask = ALL & !(1 << 5) & !(1 << 6);
+    for write in BOTH {
+        let full = capacity(write, mask);
+        let (first, rows) = (45, 2 * CHARGED);
+        let entries = long_entries(&[first, rows - first]);
+        let slot = Slot::whole(write, &entries, &[(mask, full), (mask, rows - full)]);
+        let (load, held, opened) = opened_windows(&slot, &every(&slot.units));
+        let windows = [(1, 0, CHARGED), (1, CHARGED, full - CHARGED)];
+        assert_eq!(held[1..3], windows, "{write:?}");
+        assert_eq!(
+            opened,
+            [
+                (0, 0, 0),
+                (1, 0, CHARGED),
+                (1, CHARGED, full - first),
+                (2, 0, 0)
+            ],
+            "{write:?}: each open entry reserves the rows its window holds from its opening row"
+        );
+        let present = twin(write, &entries);
+        assert_eq!(
+            in_order(&load),
+            in_order(&twin_load(write, &entries, &present)),
+            "{write:?}"
+        );
+        assert_eq!(
+            whole(load),
+            GuardedLoad::Warm(canonical(entries)),
+            "{write:?}"
+        );
+    }
+}
+
 fn wide_images() -> [Slot; 2] {
     let write = BlockWrite::Sealed;
     let full = capacity(write, ALL);

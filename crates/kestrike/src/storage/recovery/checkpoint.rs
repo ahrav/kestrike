@@ -834,7 +834,8 @@ struct Row {
 }
 
 impl Row {
-    /// `left` counts the rows remaining after this row; each row supplies at most one extent.
+    /// `left` counts the rows after this row that its regroup holds; each row supplies at most one extent, and a later
+    /// window's continuation rows can grow the entry beyond that reservation.
     fn open(&self, left: usize) -> CaptureEntry {
         let room = usize::from(self.count)
             .min(left + 1)
@@ -1376,6 +1377,11 @@ thread_local! {
     /// While `HELD` holds a list, it records each window decoded on this thread as
     /// `(first_unit, skip_count, row_count)`.
     pub(crate) static HELD: std::cell::RefCell<Option<Vec<(u32, usize, usize)>>> =
+        const { std::cell::RefCell::new(None) };
+    /// While `OPENED` holds a list, it records each window decoded on this thread as
+    /// `(first_unit, skip_count, capacity)`, the last the extent capacity of the entry the window leaves open, 0 when
+    /// it leaves none.
+    pub(crate) static OPENED: std::cell::RefCell<Option<Vec<(u32, usize, usize)>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -2136,14 +2142,15 @@ impl Window {
         let held = held.filter(|_| !CHUNKS_REFUSED.with(std::cell::Cell::get));
         let refused = held.is_none();
         let mut regroup = Regroup {
-            named: context.named as usize,
             chunks: vec![held.unwrap_or_default()],
             places: starts.clone(),
             counts: Counts::of(context.write),
             ..Regroup::default()
         };
         for (at, unit) in (first as usize..).zip(units).filter(|_| !refused) {
-            regroup.unit(at, unit.map(|unit| &rows[unit]));
+            let unit = unit.map(|unit| &rows[unit]);
+            after -= unit.map_or(0, <[Row]>::len);
+            regroup.unit(at, unit, after);
         }
         let ends = std::mem::take(&mut regroup.places);
         let held = regroup.chunks.pop().unwrap_or_default();
@@ -2171,9 +2178,20 @@ impl Window {
                 dropped: Vec::new(),
             };
             Facts {
+        // An opening row reserves extents for the rows this window holds after it; the owner's regroup grows an entry
+        // the window leaves open as a later window's rows continue it.
+        let mut after = rows.len();
                 marks: Arc::clone(&marks),
                 stitched: Entries::default(),
                 units,
+        #[cfg(test)]
+        OPENED.with_borrow_mut(|opened| {
+            if let Some(opened) = opened {
+                let open = regroup.open.as_ref();
+                let capacity = open.map_or(0, |(entry, ..)| entry.extents.capacity());
+                opened.push((first, self.rest.unwrap_or(0), capacity));
+            }
+        });
                 gone: classify(&mut entries, self.patch.as_deref(), context),
                 classified: self.patch.is_some(),
                 entries,
@@ -2296,7 +2314,6 @@ impl SlotDecode {
         };
         let context = Arc::new(context);
         let regroup = Regroup {
-            named: units as usize,
             opened: Some(0),
             chunks: zeros(destinations)?,
             counts: Counts::of(write),
@@ -3010,8 +3027,6 @@ impl SlotDecode {
 /// chunk, as [`unit`](Self::unit) states.
 #[derive(Debug, Default)]
 struct Regroup {
-    /// The slot's named unit count, which bounds the rows still to come.
-    named: usize,
     /// The rows of each unit before the first opening row, `None` for an undecoded unit, and that row's unit.
     lead: Vec<(usize, Option<Vec<Row>>)>,
     opened: Option<usize>,
@@ -3043,11 +3058,12 @@ struct Regroup {
 }
 
 impl Regroup {
-    /// Regroups `rows`, the rows of unit `at`, into whole entries; `None` stands for a unit that did not decode.
+    /// Regroups `rows`, the rows of unit `at`, into whole entries; `None` stands for a unit that did not decode, and
+    /// `after` counts the rows the caller passes in its later calls for the same window or lead.
     /// Callers pass each unit once, in unit order; until `opened` is set, rows before the first opening row go to
     /// `lead`. A missing unit or a row that does not continue the open entry drops that entry. A break is foreign
     /// unless it is a continuation row after an undecoded unit, before the next row that opens an entry.
-    fn unit(&mut self, at: usize, mut rows: Option<&[Row]>) {
+    fn unit(&mut self, at: usize, mut rows: Option<&[Row]>, after: usize) {
         if self.opened.is_none() {
             let opens = rows.and_then(|rows| rows.iter().position(|row| row.index == 0));
             let (lead, body) = rows
@@ -3070,11 +3086,9 @@ impl Regroup {
             }
             return;
         };
-        // `left` bounds the remaining rows in a slot with the same form as the current unit.
-        let per_unit = rows
-            .first()
-            .map_or(ROWS, |row| self.counts[row.form as usize].most);
-        let mut left = (self.named - at) * per_unit;
+        // `left` counts the rows this call and the caller's later calls hold after the current row, the most extents an
+        // entry opened here gains before a later window's rows continue it.
+        let mut left = after + rows.len();
         // Each row is read where it lies in `rows`: a copy of the 96-byte row to the stack is stored in wide pieces, and
         // the loop's first reads are narrow fields out of the middle of those stores.
         for row in rows {
@@ -3172,8 +3186,13 @@ impl Regroup {
     /// breaks the entry still open here. `later`'s completed chunks were handed to their destinations before the call,
     /// so `append` takes only its open, cut and lead state.
     fn append(&mut self, mut later: Regroup) {
-        for (at, rows) in std::mem::take(&mut later.lead) {
-            self.unit(at, rows.as_deref());
+        let lead = std::mem::take(&mut later.lead);
+        let mut after: usize = (lead.iter())
+            .filter_map(|(_, rows)| rows.as_ref().map(Vec::len))
+            .sum();
+        for (at, rows) in lead {
+            after -= rows.as_ref().map_or(0, Vec::len);
+            self.unit(at, rows.as_deref(), after);
         }
         let (Some(at), Some(first)) = (later.opened, later.first) else {
             return;
