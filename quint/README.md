@@ -2014,7 +2014,9 @@ belongs to, are the ones the steps so far name; the attempts whose fencer
 connected are `deviceActs`; the attempts that issued a Register, an Acquire
 or a preempt are the ones `fencing` holds; a restart on the lineage arm
 stands, after its bump's reply, at its Register where the model's process
-holds `registered` false and at its volume reread where it holds it true; a
+holds `registered` false and at its volume reread where it holds it true,
+and the read it waits at there and behind its Register names the volume the
+stored shard record holds as active; a
 sequence that returned its boundary
 value released its driver with no command outstanding; and `admit`, for a
 device read, a fill and a reply on a serving-clock reading that is the
@@ -2123,7 +2125,8 @@ that the model places elsewhere than the code (the process's `registered`
 or `fencing` altered at the bump's reply or at the Register's step, on the
 trace that issues a Register and on the one that issues none), a fencer that connects before its sequence starts, a restart
 that starts its device before its record reads
-(`Plant::StartBeforeRecords`), a lineage arm that registers before its bump
+(`Plant::StartBeforeRecords`), a lineage arm that rereads its shard record
+before its volume record (`Plant::ShardRereadBeforeVolume`), a lineage arm that registers before its bump
 (`Plant::PreemptBeforeBump`), a release that keeps a command
 (`KEEPS_COMMAND`), an observation that withdraws nothing, and an own-holder
 Report delivered ahead of the last check that the authority is closed, which

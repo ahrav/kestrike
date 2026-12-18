@@ -28,9 +28,10 @@
 //! its boundary value; the model's boundary is `freshReport`. A restart on the lineage arm stands, after its
 //! bump's reply, at its Register where the model's process holds `registered` false and at its volume reread
 //! where it holds it true: the model and `Restart::run` both register only where Report #1 listed no registration
-//! of the own key. Each step must be one that the trace's recipe entry for it records, by its event and by the
-//! entry's arguments. The section "Replay against the fencer and the serving authority" of `quint/README.md` lists
-//! the requests with no model step of their own.
+//! of the own key. At that reread, and at the one behind the Register, the read the restart waits at names the
+//! volume the stored shard record holds as active. Each step must be one that the trace's recipe entry for it
+//! records, by its event and by the entry's arguments. The section "Replay against the fencer and the serving
+//! authority" of `quint/README.md` lists the requests with no model step of their own.
 
 // The tests of this module build in the library's test target, where
 // `failover`'s own `unit_test!` would give them to `failover_unit`: the
@@ -556,6 +557,9 @@ enum Driver {
     PreemptsBeforeBump,
     /// The restart starts its device before its record reads (`Plant::StartBeforeRecords`).
     StartsBeforeRecords,
+    /// The restart's lineage arm rereads its shard record before its volume record
+    /// (`Plant::ShardRereadBeforeVolume`).
+    RereadsShardBeforeVolume,
     /// The fencer's release submits a Report it does not wait for (`KEEPS_COMMAND`).
     KeepsCommand,
     /// The replay delivers no withdrawal at an observation.
@@ -645,6 +649,7 @@ fn attempt(
         let plant = match driver {
             Driver::PreemptsBeforeBump => Some(Plant::PreemptBeforeBump),
             Driver::StartsBeforeRecords => Some(Plant::StartBeforeRecords),
+            Driver::RereadsShardBeforeVolume => Some(Plant::ShardRereadBeforeVolume),
             _ => None,
         };
         let result = match kind {
@@ -1198,7 +1203,9 @@ impl Replay {
         Ok(())
     }
 
-    /// Where the model's phase puts an attempt: the stands it admits.
+    /// Where the model's phase puts an attempt: the stands it admits. The stand `read` is a restart's volume
+    /// reread, and [`Replay::compare`] holds the read waiting there to the volume the stored shard record holds as
+    /// active.
     fn phase(q: &Proc, fb: bool, attempt: &Attempt) -> Result<&'static [&'static str], String> {
         let running = attempt.op.is_some();
         Ok(match (attempt.kind, q.phase.as_str()) {
@@ -1224,7 +1231,8 @@ impl Replay {
     }
 
     /// Compares the Rust with the model state `st`: the stored record, and for every process where its attempt
-    /// stands, its device events, whether its fencer connected and fenced, and what `admit` answers it.
+    /// stands, the key a restart's pending read names at its volume reread, its device events, whether its fencer
+    /// connected and fenced, and what `admit` answers it.
     fn compare(&self, st: &Value) -> Result<(), String> {
         let (stored, (owner, e, standby)) = (self.stored()?, record(st)?);
         let named = (stored.owner, u64::from(stored.attempts)) == (host(owner), e)
@@ -1251,6 +1259,14 @@ impl Replay {
                 return Err(format!(
                     "attempt {id} stands at {stands}, the model's {phase} at {admitted:?}"
                 ));
+            }
+            // A restart that stands at `read` waits at its volume reread: the pending read names the volume the
+            // stored shard record holds as active.
+            if let (Some(op), "read") = (&attempt.op, stands.as_str()) {
+                let (volume, phase) = (Key::Volume(stored.active), &q.phase);
+                op.read_of(&volume).map_err(|other| {
+                    format!("attempt {id} stands at read and {other}, the model's {phase} at the read of {volume:?}")
+                })?;
             }
             let held = attempt
                 .ended
@@ -1721,6 +1737,24 @@ fn negative_control_a_restart_that_starts_before_its_records_fails_the_tenure_re
     assert_eq!(
         early.unwrap_err(),
         "restartRecords at 2: attempt 2 stands at its device's start before its volume and shard reads"
+    );
+}
+
+/// A lineage arm that rereads its shard record before its volume record, the exchange planted inside
+/// `Restart::run`, fails at its bump's reply: the sequence waits at a read, the stand the model's phase admits,
+/// and the read names the shard record where the volume the stored record holds as active is due.
+#[test]
+fn negative_control_an_arm_that_rereads_its_shard_record_first_fails_the_tenure_replay() {
+    let exchanged = replay(
+        fixture("takeover_crash_registered_then_arm"),
+        Driver::RereadsShardBeforeVolume,
+    );
+    assert_eq!(
+        exchanged.unwrap_err(),
+        format!(
+            "reply at 11: attempt 3 stands at read and the operation reads Shard(Shard(7)), the model's bumped at the read of Volume({:?})",
+            restart_tests::volume_id()
+        )
     );
 }
 
