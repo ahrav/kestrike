@@ -595,3 +595,33 @@ fn the_sweep_keeps_a_staging_name_that_another_file_took_behind_its_open() {
     );
     assert_eq!(left, b"another file");
 }
+
+#[test]
+fn the_sweep_keeps_a_staging_file_whose_read_open_fails_and_reports_the_open() {
+    if super::fixture::euid() == 0 {
+        return super::fixture::not_run("root opens a file whatever its mode");
+    }
+    let owner = fs::metadata("/proc/thread-self").unwrap().uid();
+    let dir = scratch("unopened");
+    let at = dir.join("mappings.tmp");
+    private(&at, &mappings_bytes());
+    fs::set_permissions(&at, fs::Permissions::from_mode(0o000)).unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
+    let kept = swept(&HeldDirectory::open(&dir).unwrap(), owner, &OWNER_RECORDS);
+    let reached = SCRIPT.take().unwrap().reached;
+    fs::set_permissions(&at, fs::Permissions::from_mode(0o600)).unwrap();
+    let left = fs::read(&at).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        reports(&kept),
+        [
+            "kept the staging entry \"mappings.tmp\": its open failed: Permission denied (os error 13)"
+        ]
+    );
+    assert_eq!(left, mappings_bytes());
+    assert_eq!(reached, [], "no unlink and no directory sync");
+}
