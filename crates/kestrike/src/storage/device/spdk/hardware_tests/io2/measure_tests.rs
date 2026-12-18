@@ -1883,6 +1883,67 @@ fn an_input_that_is_an_entry_of_the_device_directory_is_refused() {
     }
 }
 
+/// Canonicalization follows the text of a removed directory's descriptor link outside the state directory, but kernel lookup of `/proc/self/fd/<fd>/..` reaches the state directory. `aliased_beside` uses kernel lookup to check the workload path and its ancestors and treats the staging symlink itself as reserved.
+#[test]
+fn an_input_below_a_link_whose_text_leads_elsewhere_is_held_by_the_entry_the_lookup_reaches() {
+    use super::super::cell::binding::HANDOFF;
+    use super::super::cell::record::RECORD;
+    use super::measure::aliased_beside;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    std::fs::write(held.join(RECORD), "an earlier run's\n").unwrap();
+    let deeper = Path::new(HANDOFF).join("deeper");
+    std::fs::create_dir_all(held.join(&deeper)).unwrap();
+    std::fs::write(held.join(&deeper).join("workload.json"), "a workload\n").unwrap();
+    std::fs::write(held.join("plain"), "an operator's input\n").unwrap();
+    let staging = format!("{RECORD}.tmp");
+    symlink(held.join("plain"), held.join(&staging)).unwrap();
+
+    let gone = held.join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let opened = std::fs::File::open(&gone).unwrap();
+    std::fs::remove_dir(&gone).unwrap();
+    let link = Path::new("/proc/self/fd").join(opened.as_raw_fd().to_string());
+    let text = std::fs::read_link(&link).unwrap();
+    let decoy = outside.path().join("decoy");
+    std::fs::create_dir(&decoy).unwrap();
+    symlink(&decoy, &text).unwrap();
+    let above = link.join("..");
+    let numbers = |path: &Path| {
+        let entry = std::fs::metadata(path).unwrap();
+        (entry.dev(), entry.ino())
+    };
+    assert_eq!(
+        std::fs::canonicalize(&above).unwrap(),
+        std::fs::canonicalize(outside.path()).unwrap(),
+        "premise: the text of the link {} leads outside the state directory",
+        text.display()
+    );
+    assert_eq!(
+        numbers(&above),
+        numbers(held),
+        "premise: the kernel's lookup reaches the state directory"
+    );
+
+    let free = inputs(held, false);
+    let absent = outside.path().join("no-directory");
+    let beside = |below: &Path| {
+        let given = Inputs {
+            workload: above.join(below),
+            ..free.clone()
+        };
+        aliased_beside(&unset, &given, held, &absent)
+    };
+    let refused = Some("KESTRIKE_CELL_WORKLOAD");
+    assert_eq!(beside(Path::new(RECORD)), refused, "the record");
+    let below = deeper.join("workload.json");
+    assert_eq!(beside(&below), refused, "below the handoff directory");
+    assert_eq!(beside(Path::new(&staging)), refused, "a staging link");
+    assert_eq!(beside(Path::new("plain")), None, "a file beside them");
+}
+
 /// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
 #[test]
 fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {

@@ -677,7 +677,7 @@ pub(super) fn aliased_input(
     aliased_beside(var, inputs, held, device)
 }
 
-/// [`aliased_input`] with `device` as the cell's device directory: the variable of the first input whose path leads to or through a reserved entry ([`reserved_numbers`]), by the entry's device and inode. The numbers of each level of the input are compared ([`walked`]): the entry at each level of the path as given, each level of the target of a link the path leads through, and so each level of the path the input resolves to. So an input that is a reserved entry is refused, and so is an input below a reserved directory, whatever spelling leads there: a hard link, another mount of the state directory, a name the directory folds onto the reserved one and a link at a staging name all read the same numbers, where [`reserved_input`] and [`colliding_input`] compare spellings and pass them. A level beside a reserved entry has other numbers and refuses nothing. `aliased_beside` reads the targets path from `var`, skips missing levels, and returns the input's variable for another error of an input's lookup and the state's variable where a reserved entry cannot be read.
+/// [`aliased_input`] with `device` as the cell's device directory: the variable of the first input whose path leads to or through a reserved entry ([`reserved_numbers`]), by the entry's device and inode. The numbers of each level of the input are compared ([`walked`]): the entry at each level of the path as given, each level of the target of a link the path leads through, and so each level of the path the input resolves to. Each level is also read as the caller gave it, by the kernel's own lookup, with links followed and with none followed at the level: that lookup reaches the entry the input's reader opens where a link's text leads elsewhere, as under a descriptor's link in `/proc` whose stated name is gone or holds another entry. So an input that is a reserved entry is refused, and so is an input below a reserved directory, whatever spelling leads there: a hard link, another mount of the state directory, a name the directory folds onto the reserved one and a link at a staging name all read the same numbers, where [`reserved_input`] and [`colliding_input`] compare spellings and pass them. A level beside a reserved entry has other numbers and refuses nothing. `aliased_beside` reads the targets path from `var`, skips missing levels, and returns the input's variable for another error of an input's lookup and the state's variable where a reserved entry cannot be read.
 pub(super) fn aliased_beside(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     inputs: &Inputs,
@@ -689,14 +689,23 @@ pub(super) fn aliased_beside(
     let Ok((named, _device)) = reserved_numbers(held, device) else {
         return Some("KESTRIKE_CELL_STATE");
     };
-    let taken = |entry: &Path| match std::fs::symlink_metadata(entry) {
+    let numbered = |read: std::io::Result<std::fs::Metadata>| match read {
         Ok(found) => named.contains(&(found.dev(), found.ino())),
         Err(error) => !missing(&error),
+    };
+    let taken = |entry: &Path| numbered(std::fs::symlink_metadata(entry));
+    // The empty ancestor of a relative path denotes the working directory.
+    let given_as = |level: &Path| {
+        let here = level.as_os_str().is_empty();
+        let level = if here { Path::new(".") } else { level };
+        numbered(std::fs::metadata(level)) || taken(level)
     };
     let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
     let aliased = |(name, path): &(&'static str, Option<&PathBuf>)| {
         let path = (*path)?;
-        let through = resolved(path).is_none_or(|real| taken(&real)) || walked(path, 40, &taken);
+        let through = path.ancestors().any(given_as)
+            || resolved(path).is_none_or(|real| taken(&real))
+            || walked(path, 40, &taken);
         through.then_some(*name)
     };
     given(targets.as_ref(), inputs).iter().find_map(aliased)
