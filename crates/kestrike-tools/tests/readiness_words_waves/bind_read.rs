@@ -1262,7 +1262,7 @@ static LIVE: LazyLock<Live> = LazyLock::new(|| {
 /// error. It prints the test process's descriptor on `/dev/zero` once for the process's first thread,
 /// behind [`CONFIRMED`] and by that descriptor's own number, which holds beside the descriptors of other
 /// cases of the same process. It prints the mapping of the file named as the namespace once for that
-/// thread, behind [`NAME_ONLY`].
+/// thread, behind [`NAME_ONLY`], with the file's resolved path as a scan by name prints it.
 #[test]
 fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_and_by_mapping_alone() {
     let live = &*LIVE;
@@ -1280,10 +1280,12 @@ fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_and_by_mapping_a
         1,
         "{descriptor}"
     );
+    // The kernel prints the resolved path, which can hold a byte the scratch path's own check did not
+    // see: the pattern takes it as the scan prints it.
     let mapping = regex::Regex::new(&format!(
         "^{NAME_ONLY}{}/maps:[0-9a-f]+-[0-9a-f]+ rw-s .* {}$",
         live.first,
-        regex::escape(&live.named)
+        regex::escape(&printable(&live.named))
     ))
     .expect("the pattern compiles");
     let mappings: Vec<&&str> = lines.iter().filter(|line| mapping.is_match(line)).collect();
