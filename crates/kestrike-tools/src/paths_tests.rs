@@ -1645,9 +1645,9 @@ fn the_walk_names_a_member_that_another_account_owns() {
 /// right to change owners, or a file system that takes no change of owner, refuses it for want
 /// of permission. Whatever the failure, the stand-in then stays this user's and the case goes on
 /// with every assertion: where the owner could not be set, the two readings of the id do not
-/// differ, and the assertion on `on_procfs` alone shows that the stand-in is not read. An absent
-/// name gives 0. The case then reads the kernel's own file by itself: where `/proc` is the root of
-/// a procfs and the file opens on it, `root_id` is that file's owner, and in every other case
+/// differ, and the case shows nothing of the stand-in's reading in that state. An absent name
+/// gives 0. The case then reads the kernel's own file by itself: where `/proc` is the root of a
+/// procfs and the file opens on it, `root_id` is that file's owner, and in every other case
 /// `root_id` is 0.
 #[test]
 fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
