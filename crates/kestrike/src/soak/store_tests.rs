@@ -1324,11 +1324,8 @@ fn a_record_whose_create_ended_unknown_takes_a_directory_sync_before_it_settles_
         }
         drop(SLOT_STEPS.take());
         let script = SCRIPT.take().expect("the script this case set");
-        assert_eq!(
-            script.outcomes,
-            [],
-            "{case}: premise: the calls reached each scripted directory sync"
-        );
+        let unreached = script.outcomes.len();
+        taken.push((format!("unreached failures: {unreached}"), Vec::new()));
         seen.push((case, taken));
         remove(&state);
     }
@@ -1362,6 +1359,7 @@ fn a_record_whose_create_ended_unknown_takes_a_directory_sync_before_it_settles_
                         vec![sync, wrote(0), sync, opened, synced]
                     ),
                     (text("Ok(Some(\"one\"))"), vec![sync]),
+                    (text("unreached failures: 0"), vec![]),
                 ]
             ),
             (
@@ -1377,6 +1375,7 @@ fn a_record_whose_create_ended_unknown_takes_a_directory_sync_before_it_settles_
                         vec![sync, wrote(0), sync, opened, synced, wrote(SECOND), sync]
                     ),
                     (text("Committed(Version(3))"), vec![sync, wrote(0), sync]),
+                    (text("unreached failures: 0"), vec![]),
                 ]
             ),
             (
@@ -1389,13 +1388,15 @@ fn a_record_whose_create_ended_unknown_takes_a_directory_sync_before_it_settles_
                         vec![sync, wrote(SECOND), sync]
                     ),
                     (text("Ok(Some(\"two\"))"), vec![sync]),
+                    (text("unreached failures: 0"), vec![]),
                 ]
             ),
         ],
         "each call through one store with its slot steps and its rename, directory open and directory sync, in \
          order: behind a create whose directory sync failed, three reads, the first with the directory sync \
          failed again; behind such a create, three exact writes, the first with the directory sync failed \
-         again; and behind a create that committed, a read, an exact write and a read"
+         again; and behind a create that committed, a read, an exact write and a read; each list ends with the \
+         count of scripted directory sync failures that its calls left unreached"
     );
 }
 
