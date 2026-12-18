@@ -993,6 +993,12 @@ fn a_cut_entry_resuming_outside_the_rows_an_unread_compact_unit_holds_loads_cold
                     (vec![2], vec![]),
                     gap == least,
                 ),
+                (
+                    "torn beside an intact unit 0 in one window",
+                    read(write, place, &every(&counted), whole_window),
+                    (vec![2], vec![]),
+                    gap == least,
+                ),
             ] {
                 let case = format!("{write:?}, resumed {gap} rows past the cut, {how}");
                 let (damage, load) = damaged(load);
