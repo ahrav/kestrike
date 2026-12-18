@@ -233,12 +233,7 @@ fn two_boots_that_count_from_one_give_two_references_that_differ_in_the_boot() {
 
 /// Every shipped row that is no `in` row over one report fires once on its control history and names nothing that
 /// matched: a `delta` row, the `absent` row, a `positive` row and an `in` row over a run of several reports are
-/// among them. Two `in` rows over one report, each with its `missing` policy planted as `breach`, name nothing on a
-/// firing without a value. `load-refused` fires on an entry that reads no value at its signal. `store-regression`
-/// fires twice over three reports of one writer boot: on the first, whose entry reads `log`, where it names the
-/// field, the label and that report as it does under `quiet`; not on the second, whose entry reads `clear`, a
-/// present value the row does not list, which ends the run; and on the third, which omits the entry of the series
-/// the row holds, where it names nothing.
+/// among them.
 #[test]
 fn a_firing_of_every_other_kind_names_nothing_that_matched() {
     let catalog = catalog();
@@ -263,6 +258,20 @@ fn a_firing_of_every_other_kind_names_nothing_that_matched() {
     ] {
         assert!(kinds.contains(&kind), "{kind:?}: {kinds:?}");
     }
+}
+
+/// Two `in` rows over one report, each with its `missing` policy planted as `breach`: a firing on a listed value
+/// names the field, the label and its report, as it does under `quiet`, and a firing without a value names nothing.
+/// `load-refused` fires on an entry that reads no value at its signal. `store-regression` fires twice over three
+/// reports of one writer boot: on the first, whose entry reads `log`, where it names what matched; not on the
+/// second, whose entry reads `clear`, a present value the row does not list, which ends the run; and on the third,
+/// which omits the entry of the series the row holds, where it names nothing. Over two further reports it fires
+/// twice on the second: the first report's one entry reads `clear`, which holds its series with no firing, and the
+/// second report omits that entry and holds another, on another shard and volume, that reads `log`. The omitted
+/// series' firing names nothing, and the present entry's firing names the field, `log` and the second report.
+#[test]
+fn a_planted_breach_row_names_a_listed_value_and_nothing_on_a_firing_without_a_value() {
+    let catalog = catalog();
     let breach = |id: &str| {
         let mut row = row(&catalog, id);
         assert!(one_report_in(&row), "{id}");
@@ -304,4 +313,27 @@ fn a_firing_of_every_other_kind_names_nothing_that_matched() {
     );
     assert_eq!(omitted.series, listed.series, "the series the row holds");
     assert_eq!(omitted.matched, None);
+    let held = listed.series.clone();
+    let mut other = controls::owner();
+    other.shard = Shard::new(2).unwrap();
+    other.volume = VolumeId::new("vol-0b").unwrap();
+    other.watermark = Watermark::Log;
+    let steps = [reads(Watermark::Clear), report(other)];
+    let (inputs, unaccepted) = controls::sealed(&steps);
+    assert_eq!((inputs.len(), unaccepted), (2, vec![]), "two reports");
+    let firings = evaluate(&regression, &inputs, Deltas::ResetAware);
+    let (absent, present): (Vec<&Fired>, Vec<&Fired>) =
+        firings.iter().partition(|firing| firing.series == held);
+    let ([absent], [present]) = (&absent[..], &present[..]) else {
+        panic!("one firing on the omitted series and one on the present entry: {firings:?}");
+    };
+    assert_eq!(absent.at_us, at(&inputs[1]), "the report that omits it");
+    assert_eq!(absent.matched, None);
+    assert_eq!(present.at_us, at(&inputs[1]), "the same report");
+    let matched = names_its_record(&regression, &inputs, present);
+    assert_eq!(
+        (matched.field.as_str(), &matched.value),
+        ("entries.watermark", &json!("log")),
+        "the present entry's own label"
+    );
 }
