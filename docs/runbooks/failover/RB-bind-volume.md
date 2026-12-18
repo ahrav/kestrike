@@ -323,7 +323,8 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   starts with a mark, by the scan that printed it. A line of the scan by device number starts
   `device confirmed: `: the descriptor or the mapping is open on one of the device numbers of the second
   heading. A line of the two scans by name, of a thread's mappings and of a ring's registered files, starts
-  `name match only: `: the last name of the file is one of the names of the first heading, and the scan
+  `name match only: `: the line ends in one of the names of the first heading behind a `/` or a blank, with
+  or without the kernel's mark of an unlinked file behind the name, and the scan
   compared no device number, so a file of that name on another device prints the same line. In such a line
   each byte outside printable ASCII prints as `?`, each run of blanks as one blank, and the words of a mark
   with `?` in the place of each blank between them, as `device?confirmed:` and `name?match?only:`, since a
@@ -385,9 +386,12 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   to, or wait for it to end, then run this step again from its start. A holder that looks idle is no exception:
   what a miss costs falls on writes the holder has already made. A holder that cannot be stopped: escalate to
   `{escalation_owner}`.
-  A line that starts `name match only: ` shows a file whose last name is a looked-for name, and no device
-  number: a file of that name on another device prints the same line, and a process that holds such a file
-  holds no device of the namespace. Stop nothing on that line alone. The line names a task, the
+  A line that starts `name match only: ` shows a mapping or a ring's registered file by a name alone: the
+  line ends in a looked-for name behind a `/` or a blank, with or without the kernel's mark of an unlinked
+  file behind the name, and the scan compared no device number. A file of that name on another device
+  prints the same line, and so does a file whose own name ends in a looked-for name behind a blank. The
+  line alone shows neither that its process holds a device of the namespace nor that it holds none, and
+  another line of the same process is read by its own mark. Stop nothing on that line alone. The line names a task, the
   `/proc/PID/task/TID` behind its mark, and a path, which runs up to the line's end. In a line of `maps` the
   path stands behind the blank that follows the fifth field behind `maps:` (the range, the permissions, the
   offset, the device and the inode). In a line of a ring's `fdinfo`, behind `fdinfo/<descriptor>:` stand

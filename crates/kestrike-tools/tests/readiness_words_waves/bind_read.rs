@@ -29,7 +29,8 @@ const SCRIPT: &str = "scripts/bind-holders.sh";
 const CONFIRMED: &str = "device confirmed: ";
 
 /// The mark that starts a holder's line of the two scans by name, of a task's `maps` and of a ring's
-/// registered files: the file's last name is a looked-for name, and the scan compared no device number.
+/// registered files: the line ends in a looked-for name behind a `/` or a blank, and the scan compared no
+/// device number.
 const NAME_ONLY: &str = "name match only: ";
 
 /// The longest wait for a shell that runs the read's commands over a fixture. Such a run takes well
@@ -477,6 +478,7 @@ enum Holder {
     MappedName,
     MappedUnlinked,
     MappedBare,
+    MappedBlank,
     MappedLinked,
     MappedVeiled,
     MappedPadded,
@@ -576,6 +578,11 @@ impl Holder {
             Self::MappedBare => {
                 maps("ffff8000-ffff9000 rw-s 00000000 00:05 12                     nvme7n1")
             }
+            // The file's own name is `my nvme7n1`: the scan of `maps` takes a looked-for name behind a
+            // blank as it takes one behind a `/`.
+            Self::MappedBlank => {
+                maps("ffff8000-ffff9000 rw-s 00000000 fd:01 12                    /srv/my nvme7n1")
+            }
             // The file of this name carries a device number the read looks for, and the scan of `maps`
             // still prints it as a name match: the mark follows the scan, and no second look at the file.
             Self::MappedLinked => {
@@ -632,6 +639,7 @@ fn the_bind_read_exits_0_only_where_it_prints_no_line_behind_its_two_headings() 
         Holder::MappedName,
         Holder::MappedUnlinked,
         Holder::MappedBare,
+        Holder::MappedBlank,
         Holder::MappedLinked,
         Holder::MappedVeiled,
         Holder::MappedPadded,

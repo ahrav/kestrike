@@ -24,7 +24,8 @@
 # A holder's line starts with a mark, by the scan that printed it. `device confirmed: ` starts a line of the scan
 # by device number: the descriptor or the mapping is open on one of the device numbers of the second heading.
 # `name match only: ` starts a line of the scan of a task's `maps` and a line of the scan of a ring's registered
-# files: the last name of the file is one of the looked-for names, and the scan compared no device number, so a
+# files: the line ends in one of the looked-for names behind a `/` or a blank, with or without the kernel's mark
+# of an unlinked file behind the name, and the scan compared no device number, so a
 # file of that name on another device prints the same line. A file's name is text that a process chose, so in a
 # line of those two scans each byte outside printable ASCII prints as `?`, each run of blanks prints as one
 # blank, and the words of a mark print with `?` in the place of each blank between them, as
