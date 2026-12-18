@@ -3252,7 +3252,14 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
         (unit.clone(), Ok(environment))
     };
     let left = format!("stop left the unit {gone} running: it states no KESTRIKE_CELL_STATE_ID");
-    let rows: [(&str, &[&String], bool, Result<bool, String>, &[&String]); 3] = [
+    type Row<'r> = (
+        &'r str,
+        &'r [&'r String],
+        bool,
+        Result<bool, String>,
+        &'r [&'r String],
+    );
+    let rows: [Row<'_>; 3] = [
         ("the refused unit alone", &[&gone], true, Ok(false), &[]),
         (
             "beside a unit it stops",
