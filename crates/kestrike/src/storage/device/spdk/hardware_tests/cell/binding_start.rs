@@ -17,14 +17,17 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::measure::{CONTROLLERS, Left, MODEL_OR_PAIR, NODE_POLL, Unlocated, marked};
+use super::measure::{
+    Ahead, CONTROLLERS, Left, MODEL_OR_PAIR, NO_END, NODE_POLL, Unlocated, marked,
+};
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
 use crate::bind::{
-    self, BindError, BindRequest, Controller, IdentityError, Kernel, Mappings, MappingsError,
-    NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,
+    self, BindError, BindRequest, Controller, IdentityError, Mappings, MappingsError, NvmeBinding,
+    VfioPosture, WcManifest, serial_of,
 };
+pub(crate) use crate::bind::{Kernel, Started, SysfsKernel};
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
 use crate::storage::owner_fixture::TestPlatform;
@@ -845,62 +848,111 @@ impl Manifest {
     }
 }
 
+/// `Unshown` records why `shown_by` refused a read or stopped reading.
 enum Unshown {
+    /// `ahead` returned `false` after `sighted` returned.
+    Ended,
+    /// `linked` returned `false` after `sighted` returned.
     Unlinked,
+    /// The read's answer where `sighted` marked it as final or `waits` is `false`. After a retry, the time waited was under the window's length.
     Answered(String),
-    Ended(String),
+    /// `(within, waited)` from the check that found `waited >= within`, and the last read's answer.
+    Past((Duration, Duration), String),
+    /// `(within, waited)` from a retry whose match came with `waited >= within`.
+    Late((Duration, Duration)),
 }
 
-/// `sighted` reads the release's device. `shown_by` returns `Ok` when `sighted` returns `Ok` and the subsequent driver-link check, `linked`, returns `true`. On `Err`, `sighted` supplies the read's answer and a retry flag. The kernel driver lists the controller and namespace after the bind write returns. When `waits` and the retry flag are both `true` and `left` reports time remaining, `shown_by` waits on `kernel`'s clock for the shorter of `NODE_POLL` and the remaining time, then retries.
+/// Each read's `Ahead` checks `ahead()`. When `waits` is true, every call except the first call of the first read also requires `waited < within`. After each read, `shown_by` requires `ahead()` and then `linked()` to accept the result. An initial match succeeds regardless of elapsed time; a retry match requires `waited < within`. For a retryable error with `waits` true and time remaining, `kernel.settle` waits for the smaller of `NODE_POLL` and `within - waited`. `shown_by` retries only if the next `spent()` check finds `waited < within`.
 ///
 /// # Errors
 ///
-/// `shown_by` returns `Unshown::Unlinked` when `linked` returns `false`. `Unshown::Answered` carries the answer when `waits` is `false` or `sighted` marks the answer as final. `Unshown::Ended` carries the last answer when `left` reports no time remaining for a retry.
+/// After a read, `shown_by` returns `Unshown::Ended` if `ahead()` is false, then `Unshown::Unlinked` if `linked()` is false. A retry match returns `Unshown::Late` if `waited >= within`. A retryable answer with `waits` true returns `Unshown::Past` if the final check before retry finds `waited >= within`. For any other answer, `shown_by` returns `Unshown::Past` if the read was a retry and `waited >= within`; otherwise it returns `Unshown::Answered`.
 fn shown_by(
     kernel: &impl Kernel,
     waits: bool,
-    left: impl Fn() -> Duration,
-    sighted: impl Fn() -> Result<(), (String, bool)>,
+    ahead: Ahead<'_>,
+    spent: impl Fn() -> (Duration, Duration),
+    sighted: impl Fn(Ahead<'_>) -> Result<(), (String, bool)>,
     linked: impl Fn() -> bool,
 ) -> Result<(), Unshown> {
+    let mut retry = false;
     loop {
-        let read = sighted();
+        let first = Cell::new(true);
+        let window = || {
+            ahead()
+                && (first.replace(false) && !retry || !waits || {
+                    let (within, waited) = spent();
+                    waited < within
+                })
+        };
+        let read = sighted(&window);
+        if !ahead() {
+            return Err(Unshown::Ended);
+        }
         if !linked() {
             return Err(Unshown::Unlinked);
         }
         let (answer, listing) = match read {
-            Ok(()) => return Ok(()),
+            Ok(()) if !retry => return Ok(()),
+            Ok(()) => {
+                let (within, waited) = spent();
+                return match waited < within {
+                    true => Ok(()),
+                    false => Err(Unshown::Late((within, waited))),
+                };
+            }
             Err(unsighted) => unsighted,
         };
         if !(waits && listing) {
-            return Err(Unshown::Answered(answer));
+            let late = retry.then(&spent);
+            return Err(match late.filter(|(within, waited)| waited >= within) {
+                Some(late) => Unshown::Past(late, answer),
+                None => Unshown::Answered(answer),
+            });
         }
-        let left = left();
-        if left.is_zero() {
-            return Err(Unshown::Ended(answer));
+        let (within, waited) = spent();
+        if waited < within {
+            kernel.settle((within - waited).min(NODE_POLL));
         }
-        kernel.settle(left.min(NODE_POLL));
+        let (within, waited) = spent();
+        if waited >= within {
+            return Err(Unshown::Past((within, waited), answer));
+        }
+        retry = true;
     }
 }
 
-pub(crate) struct Restoring<'r> {
+fn past(unshown: &str, (within, waited): (Duration, Duration), last: &str) -> String {
+    let (ms, spent) = (within.as_millis(), waited.as_millis());
+    format!(
+        "{unshown} inside the {ms} ms its caller had left behind the release's own bind, in {spent} ms of waiting: {last}"
+    )
+}
+
+pub(crate) struct Restoring<'r, K = SysfsKernel> {
     host: &'r Host,
     record: &'r Recorded,
-    kernel: SysfsKernel,
+    kernel: K,
     left: Left<'r>,
-    end: Cell<Option<(Instant, Duration)>>,
+    window: Cell<Option<(Instant, Option<Instant>)>>,
     bound: Cell<bool>,
     unbound: Cell<bool>,
 }
 
 impl<'r> Restoring<'r> {
     pub(crate) fn of(host: &'r Host, record: &'r Recorded, left: Left<'r>) -> Self {
+        Self::through(host, record, SysfsKernel, left)
+    }
+}
+
+impl<'r, K: Kernel> Restoring<'r, K> {
+    pub(crate) fn through(host: &'r Host, record: &'r Recorded, kernel: K, left: Left<'r>) -> Self {
         Self {
             host,
             record,
-            kernel: SysfsKernel,
+            kernel,
             left,
-            end: Cell::new(None),
+            window: Cell::new(None),
             bound: Cell::new(false),
             unbound: Cell::new(false),
         }
@@ -980,17 +1032,28 @@ impl<'r> Restoring<'r> {
         Ok(())
     }
 
-    fn end(&self) -> (Instant, Duration) {
+    /// `window` returns the window that its first call opens: the kernel seam's reading, and that reading plus `left.remaining()`, or `None` where the sum overflows.
+    fn window(&self) -> (Instant, Option<Instant>) {
         let opened = || {
-            let (now, within) = (self.kernel.now(), self.left.remaining());
-            let end = (now.checked_add(within).unwrap_or(now), within);
-            self.end.set(Some(end));
-            end
+            let now = self.kernel.now();
+            let window = (now, now.checked_add(self.left.remaining()));
+            self.window.set(Some(window));
+            window
         };
-        self.end.get().unwrap_or_else(opened)
+        self.window.get().unwrap_or_else(opened)
     }
 
-    fn sighted(&self) -> Result<(), (String, bool)> {
+    fn spent(&self) -> (Duration, Duration) {
+        let (opened, end) = self.window();
+        let within = end.map_or(Duration::ZERO, |end| end.saturating_duration_since(opened));
+        (within, self.kernel.now().saturating_duration_since(opened))
+    }
+
+    fn sighted(&self, ahead: Ahead<'_>) -> Result<(), (String, bool)> {
+        if !ahead() {
+            let ended = "the read's window ended ahead of resolution";
+            return Err((ended.to_owned(), false));
+        }
         match self.host.shown(self.record.serial()) {
             Ok(Some(live)) if live.sits_at(self.record) => Ok(()),
             Ok(Some(live)) if live.bdf() != self.record.bdf() => {
@@ -1002,26 +1065,25 @@ impl<'r> Restoring<'r> {
         }
     }
 
-    /// `shown` runs `shown_by` over `sighted` with the time left until `end`. It returns `Ok` when `shown_by` returns `Ok` and a clock reading taken after that is before `end`.
     fn shown(&self) -> Result<(), String> {
-        let (end, within) = self.end();
-        let left = || end.saturating_duration_since(self.kernel.now());
         let linked = || self.host.on_kernel(self.record.bdf());
-        let refused = |unshown: Unshown| match unshown {
+        let read = shown_by(
+            &self.kernel,
+            self.bound.get(),
+            NO_END,
+            || self.spent(),
+            |ahead| self.sighted(ahead),
+            linked,
+        );
+        read.map_err(|unshown| match unshown {
+            Unshown::Ended => ENDED.to_owned(),
             Unshown::Unlinked => UNLINKED.to_owned(),
             Unshown::Answered(answer) => format!("{UNSHOWN}: the read answered {answer}"),
-            Unshown::Ended(answer) => {
-                let ms = within.as_millis();
-                format!(
-                    "{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind: the last read answered {answer}"
-                )
+            Unshown::Past(span, answer) => {
+                past(UNSHOWN, span, &format!("the last read answered {answer}"))
             }
-        };
-        shown_by(&self.kernel, true, left, || self.sighted(), linked).map_err(refused)?;
-        match left().is_zero() {
-            true => Err(ENDED.to_owned()),
-            false => Ok(()),
-        }
+            Unshown::Late(span) => past(UNSHOWN, span, LATE_SHOWN),
+        })
     }
 }
 
@@ -1031,9 +1093,11 @@ const UNLINKED: &str =
     "the driver link of the recorded address shows no kernel driver behind the identity's read";
 const UNTAKEN: &str =
     "the kernel driver's bind behind the guard's unbind does not show on the driver link";
-const ENDED: &str = "the wait's end has passed behind the read that showed the admitted volume";
+const ENDED: &str = "the caller's end has passed behind the release's own bind";
+const LATE_SHOWN: &str =
+    "the read that showed the admitted volume returned at or past the window's end";
 
-impl Kernel for Restoring<'_> {
+impl<K: Kernel> Kernel for Restoring<'_, K> {
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         self.written(path, value)
     }
