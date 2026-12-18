@@ -47,7 +47,8 @@
 //! between the two. The entry reads FILE's last bytes once: a process that an earlier program left running
 //! can write to FILE behind that read. The read is an open of its own, through the crate's
 //! `verify_receipts::reopened`: a start over a FILE that holds a byte takes one descriptor more
-//! than a start over an empty FILE, and on a 32-bit GNU target that open refuses a FILE of 2 GiB
+//! than a start over an empty FILE, and where that open is made for file offsets of 32 bits, as
+//! on a 32-bit GNU target in the libc crate's default build, it refuses a FILE of 2 GiB
 //! or more, as `line_ended` states. Where the line feed cannot be written, the program does not
 //! start. The entry writes it with SIGXFSZ ignored, so a write past the file size limit fails, and
 //! then sets that signal's disposition back, so the program gets the one Cargo gave the entry.
@@ -174,9 +175,13 @@ pub(super) fn leaf_refusal(
 /// names to the device and inode of `found`. Only then it opens the entry for appending, with
 /// `O_NONBLOCK`, so the open waits for no reader, and holds the opened file to that device and
 /// inode again. It takes `O_NONBLOCK` off the opened file, which is the program's standard error.
-/// The open asks for `O_LARGEFILE`, as the standard library's own opens do: a 64-bit kernel sets
-/// it on every open, and on a 32-bit GNU target an open without it refuses a file of 2 GiB or
-/// more and fails a write that would pass that size.
+/// The open asks for `O_LARGEFILE` by name, as the standard library's own opens do. Whether an
+/// open takes a file of 2 GiB or more rests on the file offsets the open is made for, and not on
+/// the kernel's width. An open of a 64-bit process takes such a file with the flag or without
+/// it, and so does an open that the C library makes for file offsets of 64 bits. An open that a
+/// 32-bit process makes through a call for file offsets of 32 bits, which a 64-bit kernel
+/// serves as a 32-bit one does, takes it only with the flag among the call's words: without the
+/// flag it refuses a file of 2 GiB or more and fails a write that would pass that size.
 ///
 /// # Errors
 ///
@@ -271,9 +276,13 @@ pub(super) fn ends_line(tail: &[u8]) -> bool {
 /// That open is the crate's and stands outside this module, and the read has two limits by it. It
 /// keeps its look at the descriptor's entry open through its open for data, so a start over a file
 /// that holds a byte takes one descriptor more than a start over an empty file: five beside the
-/// entry's three streams, where four serve the empty file. And it names no `O_LARGEFILE`: on a
-/// 32-bit GNU target it refuses a file of 2 GiB or more, so the entry starts no program over such
-/// a file there, although its own open for appending asks for the flag.
+/// entry's three streams, where four serve the empty file. And it names no `O_LARGEFILE`, in a
+/// call of the libc crate's `openat`. Where that call is made for file offsets of 32 bits, it
+/// refuses a file of 2 GiB or more, so the entry starts no program over such a file there,
+/// although its own open for appending asks for the flag. That holds on a 32-bit GNU target
+/// whose file offsets are 32 bits wide, in the libc crate's default build. Where that crate is
+/// built for 64-bit time on such a target, it links the call to the C library's call for file
+/// offsets of 64 bits, which refuses no file for that size.
 ///
 /// The write runs with SIGXFSZ ignored, so a write past the soft file size limit fails with `EFBIG`
 /// and no signal ends the entry. Behind the write, failed or not, `line_ended` sets the signal's
