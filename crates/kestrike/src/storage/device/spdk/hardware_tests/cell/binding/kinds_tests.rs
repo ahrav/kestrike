@@ -1177,7 +1177,16 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
     assert_eq!(local.read_names(), reads);
     assert_eq!(st1.read_names(), reads);
     let launch = (passed.as_slice(), [].as_slice());
-    let words = super::super::super::units::cased_words("unit", 60, launch, "/x", local.case());
+    let words = super::super::super::units::cased_words(
+        "unit",
+        60,
+        launch,
+        "/x",
+        (
+            local.case(),
+            super::super::super::subcommands::Started::Case,
+        ),
+    );
     let exact = words.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(words[exact + 1], OWNER_CASE);
     assert!(words.contains(&format!("--setenv=KESTRIKE_CELL_SERIAL={LOCAL_SERIAL}")));

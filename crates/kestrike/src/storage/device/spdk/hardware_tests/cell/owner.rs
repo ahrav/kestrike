@@ -3,6 +3,7 @@
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::fs::File;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -14,9 +15,11 @@ use super::shape::{Dry, Planner, Record, Values, planned};
 use super::state;
 use super::tools::sha256_of;
 use crate::failover::records::{
-    Ancestry, Layout, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, prefix_floor, slot_units,
+    Ancestry, Host, Layout, MAX_ROOT_UNIT, MIN_SLOTS, Reach, ShardRecord, VolumeId, prefix_floor,
+    slot_units,
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
+use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
@@ -298,6 +301,7 @@ impl Shape {
             .map_err(|error| format!("arena: {error:?}"))
     }
 
+    #[cfg(test)]
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         self.try_arena(platform)
             .unwrap_or_else(|error| panic!("{error}"))
@@ -1129,9 +1133,59 @@ pub(super) fn sourced(
         checkpoint: Some(file.captured.named),
         cut: 0,
         ancestry: Ancestry::default(),
-        ..crate::storage::store_tests::record()
+        ..planned_record()
     };
     WarmSource::new(&record, layout, authority.session(), &fenced(&[])).ok_or("Unnamed")
+}
+
+fn planned_record() -> ShardRecord {
+    ShardRecord {
+        shard: Shard::new(7).expect("nonzero shard"),
+        generation: ShardGeneration::new(3).expect("a generation above zero"),
+        active: VolumeId::new("vol-0a").expect("a volume ID"),
+        owner: Host::new(PLANNED_OWNER).expect("nonzero host"),
+        attempts: 0,
+        spare: Some((
+            VolumeId::new("vol-0b").expect("a volume ID"),
+            Host::new(PLANNED_OWNER + 1).expect("nonzero host"),
+        )),
+        checkpoint: None,
+        cut: 0,
+        pages: NonZeroU16::new(2).expect("nonzero pages"),
+        page_cap: NonZeroU32::new(4096).expect("a nonzero page cap"),
+        namespace: crate::storage::store::sim::NAMESPACE,
+        ancestry: Ancestry::default(),
+        standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    }
+}
+
+const PLANNED_OWNER: u64 = 11;
+
+/// The acknowledged bump activates a session at `generation` with attempt number `attempts + 1`.
+pub(super) fn session_at(generation: u64, attempts: u32) -> Session {
+    use crate::storage::store::sim::{MemLog, Shared};
+    use crate::storage::store::{Client, Key};
+    let store = Shared::new();
+    let record = ShardRecord {
+        generation: ShardGeneration::new(generation).expect("a generation above zero"),
+        attempts,
+        ..planned_record()
+    };
+    let shard = record.shard;
+    let created = Client::open(store.clone(), MemLog::default())
+        .map(|mut client| client.create_shard(record));
+    assert!(
+        matches!(created, Ok(Ok(_))),
+        "the simulated store takes the record"
+    );
+    let mut client =
+        Client::open(store, MemLog::default()).expect("a client over the simulated store");
+    let read = (client.read::<ShardRecord>(Key::Shard(shard))).expect("the record reads");
+    let bumped = client.bump(&read).expect("the bump is acknowledged");
+    Session::activate(bumped).expect("the bump activates a session")
 }
 
 fn standing<'a, R: CellRig<'a>>(
@@ -1404,7 +1458,6 @@ pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
 }
 
 fn later(session: u64) -> Option<Session> {
-    use crate::storage::recovery::session_at;
     let (generation, attempt) = (session >> 32, (session as u32) / 2);
     let last = u64::from(u32::MAX) - 1;
     if (1..=last).contains(&generation) && attempt < crate::failover::records::ATTEMPTS_MAX {
@@ -1478,7 +1531,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
         seal,
         &mut possible,
         (checkpoint, &entries),
-        &EngineBudget::unlimited(),
+        &EngineBudget::new(usize::MAX),
     )
     .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
     let nonce = crate::entropy::nonce_from(draw)
@@ -1837,15 +1890,18 @@ pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
 
 type Mounted<'m> = &'m dyn Fn(&File) -> std::io::Result<bool>;
 
+#[cfg(test)]
 pub(crate) fn remove_store(dir: &Path) -> Result<(), Cut> {
     remove_store_with(dir, &mount_root)
 }
 
 /// `remove_kept_store` retires the store at the kept name that [`kept_admitted`] admits, then removes the keep marker.
+#[cfg(test)]
 pub(crate) fn remove_kept_store(dir: &Path) -> Result<(), Cut> {
     remove_kept_store_with(dir, &mount_root)
 }
 
+#[cfg(test)]
 pub(super) fn remove_kept_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let owner = state_owner(dir)?;
     let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
@@ -1854,6 +1910,7 @@ pub(super) fn remove_kept_store_with(dir: &Path, mounted: Mounted<'_>) -> Result
     unmarked(dir, KEEPING)
 }
 
+#[cfg(test)]
 pub(crate) fn admit_store(dir: &Path) -> Result<(), Cut> {
     let owner = state_owner(dir)?;
     store_admitted(dir, crate::soak::STORE_DIR, &mount_root, owner).map(drop)
@@ -1904,6 +1961,7 @@ fn private_to(meta: &std::fs::Metadata, user: u32) -> Result<(), Cut> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     remove_store_owned(dir, mounted, state_owner(dir)?)
 }
@@ -2156,10 +2214,12 @@ fn present(path: &Path) -> Result<bool, Cut> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn keep_store(dir: &Path) -> Result<(), Cut> {
     keep_store_with(dir, &mount_root)
 }
 
+#[cfg(test)]
 pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
@@ -2229,6 +2289,7 @@ pub(crate) fn redrawn<T>(
 }
 
 /// `condemned` is a read-only check. It returns `Ok(true)` when the retirement marker in `dir` holds the identity of the directory at the live store's name: a removal that published its marker and ended ahead of the store's rename leaves that state. Before creating a store, admission calls [`condemned_at_draw`], which also removes a marker that names no directory.
+#[cfg(test)]
 pub(super) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR, &mount_root)
 }
@@ -2392,6 +2453,7 @@ pub(crate) fn store_absent(dir: &Path) -> Result<bool, Cut> {
     present(&dir.join(crate::soak::STORE_DIR)).map(|standing| !standing)
 }
 
+#[cfg(test)]
 pub(crate) fn settle_store(dir: &Path, aside_now: bool) -> Result<(), Cut> {
     match aside_now && present(&dir.join(KEPT))? {
         true => remove_kept_store(dir),

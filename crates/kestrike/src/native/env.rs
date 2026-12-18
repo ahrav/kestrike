@@ -204,7 +204,7 @@ impl Drop for Reservation<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn ahead_of(latch: &AtomicBool, install: impl FnOnce()) -> bool {
     let _latching = LATCHING.lock().unwrap_or_else(PoisonError::into_inner);
     if latch.load(Ordering::Acquire) {
@@ -499,12 +499,12 @@ impl Environment {
         Reservation::take(&INITIALIZED)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn latched() -> bool {
         INITIALIZED.load(Ordering::Acquire)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn ahead(install: impl FnOnce()) -> bool {
         ahead_of(&INITIALIZED, install)
     }

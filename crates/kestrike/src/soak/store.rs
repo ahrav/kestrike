@@ -629,7 +629,7 @@ fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> 
     open_typed(dir, owner, &volume, reach(nvme))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
     open_typed(dir, owner, volume, reach).map_err(Unopened::text)
 }
@@ -795,24 +795,24 @@ pub(crate) fn tenure_authority(lock: &mut OwnerLock) -> crate::storage::ServingA
     tenancy(lock, crate::storage::gate_fixture::own()).authority
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) type Records = crate::host::renewal::Renewal<'static>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct Tenancy {
     pub(crate) authority: crate::storage::ServingAuthority,
     pub(crate) records: Option<Records>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const TENANCY_WINDOW_US: u64 = 10_000_000;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const TENANCY_PERIOD_US: u64 = 100_000;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct RecordsRefused;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) enum Draw {
     Drawn(Box<Tenancy>),
     Deferred {
@@ -822,7 +822,7 @@ pub(crate) enum Draw {
     },
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Draw {
     pub(crate) fn take(self, lock: &OwnerLock) -> Result<Tenancy, String> {
         let (opened, own) = match self {
@@ -865,7 +865,7 @@ impl Draw {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
     let nvme = lock
         .mappings()

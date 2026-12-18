@@ -75,7 +75,7 @@ mod identify;
 mod identify_bytes_tests;
 #[cfg(test)]
 mod identify_capture_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
@@ -147,6 +147,8 @@ mod torn_write;
 #[cfg(test)]
 mod write_cache;
 
+#[cfg(test)]
+pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::mechanism;
 pub use acceptance::{
@@ -154,8 +156,8 @@ pub use acceptance::{
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
     SupplySlot, SupplyVerdict,
 };
-#[cfg(test)]
-pub(crate) use acceptance::{Assumed, assume_label, assume_supplies};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use acceptance::{Assumed, assume_label};
 pub use acceptance::{Exclusion, exclusion};
 pub(crate) use acceptance::{Named, OpenReport, Unreported};
 pub use arena::{
@@ -206,6 +208,9 @@ pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
+#[cfg(feature = "measure")]
+#[doc(hidden)]
+pub use spdk::measure;
 #[cfg(test)]
 pub(crate) use spdk::{
     Call, Live, Scripted, bind_driver, calls, cell_cpus_of, isolated, on_detach, recorded_attach,

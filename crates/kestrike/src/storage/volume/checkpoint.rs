@@ -375,7 +375,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The result of the last unit command, once it ended.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn take_unit(&mut self) -> Option<UnitDone> {
         self.metadata.unit.take()
     }

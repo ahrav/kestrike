@@ -31,7 +31,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::{Area, AreaRefusal};
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
-mod kinds;
+pub(super) mod kinds;
 
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
@@ -150,7 +150,7 @@ impl Host {
     }
 
     pub(crate) fn resolved(&self, serial: &str) -> Result<Resolved, String> {
-        (self.0.resolve(&DeviceRequest::ebs(serial)))
+        (self.0.resolve(&DeviceRequest::stated(None, serial, None)))
             .map(Resolved)
             .map_err(|error| format!("{error:?}"))
     }
@@ -161,13 +161,13 @@ impl Host {
 
     pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
         self.0
-            .resolve(&DeviceRequest::ebs(serial))
+            .resolve(&DeviceRequest::stated(None, serial, None))
             .map(Resolved)
             .map_err(unlocated)
     }
 
     fn shown(&self, serial: &str) -> Result<Option<Resolved>, IdentityError> {
-        match self.0.resolve(&DeviceRequest::ebs(serial)) {
+        match self.0.resolve(&DeviceRequest::stated(None, serial, None)) {
             Err(IdentityError::NotFound) => Ok(None),
             found => found.map(|controller| Some(Resolved(controller))),
         }
@@ -221,6 +221,7 @@ pub(crate) fn area(
     Area::new(profile, units, facts.block_write)
 }
 
+#[cfg(test)]
 mod verdict_tests {
     use super::super::ops::{Op, Outcome};
     use super::super::owner::{CellRig, Opened, Storages, stop};
@@ -314,6 +315,7 @@ macro_rules! forward_single_reach {
 }
 pub(crate) use forward_single_reach;
 
+#[cfg(test)]
 mod reach_tests {
     use super::super::cap::Capped;
     use crate::storage::volume_fixture::{attached, config_for};
@@ -334,6 +336,7 @@ mod reach_tests {
     }
 }
 
+#[cfg(test)]
 macro_rules! refusal_cases {
     ($($case:item)*) => {
         $(
@@ -342,6 +345,7 @@ macro_rules! refusal_cases {
         )*
     };
 }
+#[cfg(test)]
 pub(crate) use refusal_cases;
 
 /// `volume_alone` returns the volume entry of a record that holds one, holds no ENI entry, and was bound from the kernel driver `nvme`.
@@ -1169,7 +1173,7 @@ impl Kernel for Restoring<'_> {
 
 fn request<'r>(serial: &'r str, wc: &'r WcManifest, allow_no_iommu: bool) -> BindRequest<'r> {
     BindRequest {
-        device: Some(DeviceRequest::ebs(serial)),
+        device: Some(DeviceRequest::stated(None, serial, None)),
         eni: None,
         posture: VfioPosture { allow_no_iommu },
         wc,
@@ -1177,6 +1181,7 @@ fn request<'r>(serial: &'r str, wc: &'r WcManifest, allow_no_iommu: bool) -> Bin
     }
 }
 
+#[cfg(test)]
 pub(crate) fn requests_a_volume_alone(serial: &str, manifest: &Manifest) -> bool {
     let request = request(serial, &manifest.wc, false);
     let named = DeviceRequest {
@@ -1345,8 +1350,10 @@ impl Resolved {
     }
 }
 
+#[cfg(test)]
 pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
+#[cfg(test)]
 pub(crate) fn eio_on(dir: &Path) -> Scripted {
     let meta = fs::metadata(dir).unwrap();
     Scripted::ErrnoOn {
@@ -1356,20 +1363,25 @@ pub(crate) fn eio_on(dir: &Path) -> Scripted {
     }
 }
 
+#[cfg(test)]
 pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
+#[cfg(test)]
 pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
+#[cfg(test)]
 pub(crate) fn output_quiet(
     command: &mut std::process::Command,
 ) -> io::Result<std::process::Output> {
     bind::fixture::output_quiet(command)
 }
 
+#[cfg(test)]
 pub(crate) fn mappings_path(state: &Path) -> PathBuf {
     bind::mappings_path(state)
 }
 
 impl Host {
+    #[cfg(test)]
     pub(crate) fn rooted(root: &Path, instance: &str, boot: &str) -> Self {
         let (sys, proc) = (root.join("sys"), root.join("proc"));
         let identity = sys.join("devices/virtual/dmi/id");
@@ -1390,6 +1402,7 @@ impl Host {
         host
     }
 
+    #[cfg(test)]
     pub(crate) fn mounts(&self, table: &str) {
         let records = bind::fixture::mountinfo(table, "/");
         let task = self.0.proc.join("thread-self");
@@ -1397,12 +1410,14 @@ impl Host {
         fs::write(task.join("mountinfo"), records).unwrap();
     }
 
+    #[cfg(test)]
     pub(crate) fn proc(&self) -> &Path {
         &self.0.proc
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum Check {
     Current,
     Boot,
@@ -1410,9 +1425,11 @@ pub(crate) enum Check {
     Version,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct Record(Mappings);
 
+#[cfg(test)]
 impl Record {
     pub(crate) fn sample() -> Self {
         Self(bind::mappings_tests::sample(None))
@@ -1543,12 +1560,14 @@ impl Record {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn moved(recorded: &Recorded, bdf: &str) -> Recorded {
     let mut moved = recorded.clone();
     moved.0.bdf = bdf.to_owned();
     moved
 }
 
+#[cfg(test)]
 pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -> Resolved {
     let held = &recorded.0;
     Resolved(Controller {
@@ -1568,6 +1587,7 @@ pub(crate) fn detached(disk: SpdkDisk<'_>, undone: &crate::native::Unregistered)
 }
 
 /// `filtered` installs `filter` on the calling thread, which keeps it for the rest of its life.
+#[cfg(test)]
 pub(crate) fn filtered(filter: &[libc::sock_filter]) {
     crate::seccomp::install(filter, 0);
 }
@@ -1581,6 +1601,7 @@ pub(crate) fn volume_on(
     crate::storage::test_volume_on(cpus, payload, units, slots)
 }
 
+#[cfg(test)]
 pub(crate) use crate::failover::records::Reach;
 use crate::soak::{CLOSED_READS, SoakFailure, Step};
 pub(crate) use crate::soak::{Draw, Records, Tenancy, begin_replay, draw, format, window_open};
@@ -1613,11 +1634,13 @@ pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
     }
 }
 
+#[cfg(test)]
 macro_rules! head_form {
     ($($tokens:tt)*) => {
         $($tokens)*
     };
 }
+#[cfg(test)]
 pub(crate) use head_form;
 
 pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {

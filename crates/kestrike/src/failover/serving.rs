@@ -850,7 +850,7 @@ impl Machine {
 
     /// The Register, Acquire and Report gate uses the returned `PreBoundary` machine as input, with its window
     /// anchored at time zero.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn issued(bounds: Bounds, session: &Session, pair: Pair) -> Self {
         let mut machine = Self::gated(bounds, session, pair);
         machine.renew(0);

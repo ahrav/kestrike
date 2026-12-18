@@ -443,7 +443,13 @@ fn held_through_a_stop_of_its_unit(by: By) {
     assert!(record.is_some(), "premise: the device is bound on record");
     let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
     let unit = unit_name(&base, 1);
-    let words = cased_words(&unit, base.limit_s, (&[], &[]), "/opt/kestrike-test", CASE);
+    let words = cased_words(
+        &unit,
+        base.limit_s,
+        (&[], &[]),
+        "/opt/kestrike-test",
+        (CASE, super::subcommands::Started::Case),
+    );
     let root = state.parent().unwrap();
     let launched = Manager::launched(unit, &words, root, &mut read_over);
     let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
@@ -568,7 +574,13 @@ fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stre
     );
     assert_eq!(super::tools::children_awaited(), Ok(()));
     if let Some(root) = std::env::var_os(ENDED) {
-        let words = cased_words("unit", LIMIT_S, (&[], &[]), "/opt/kestrike-test", CASE);
+        let words = cased_words(
+            "unit",
+            LIMIT_S,
+            (&[], &[]),
+            "/opt/kestrike-test",
+            (CASE, super::subcommands::Started::Case),
+        );
         let launched =
             Manager::launched("unit".to_owned(), &words, Path::new(&root), &mut read_over);
         let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
@@ -596,7 +608,13 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let (bound, base) = started_on_record();
     let unit = unit_name(&base, 1);
-    let words = cased_words(&unit, base.limit_s, (&[], &[]), "/opt/kestrike-test", CASE);
+    let words = cased_words(
+        &unit,
+        base.limit_s,
+        (&[], &[]),
+        "/opt/kestrike-test",
+        (CASE, super::subcommands::Started::Case),
+    );
     let root = bound.state.parent().unwrap();
     let mut readers = 0;
     let mut refusing = |pipe: Box<dyn std::io::Read + Send>| {

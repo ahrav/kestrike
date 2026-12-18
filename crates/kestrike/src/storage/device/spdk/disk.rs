@@ -33,7 +33,7 @@ use super::super::identify::IDENTIFY_LEN;
 use super::super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, TransferLimits,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::reservation::{ReservationCommand, ReservationLimits, check_report_identity};
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
@@ -59,7 +59,7 @@ use crate::native::{
 };
 
 /// The canary's token, outside the command table's token space.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const CANARY: CommandToken = CommandToken::from_raw(u64::MAX);
 
 /// Controller addresses a driver in this process attached. SPDK hands a
@@ -187,7 +187,7 @@ pub enum HostIdFailure {
 }
 
 /// Why the startup canary failed; serve nothing after it.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanaryError {
     /// The registration is not the one that leased this device, has not
@@ -721,7 +721,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Self::connect_locked(host, lock, registration, config, read, claimed).map(Inspected::new)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn attach_without_authority(
         host: &Host,
         lock: &'l OwnerLock,
@@ -916,7 +916,7 @@ enum Checked<'a> {
         boot: &'a str,
         nvme: &'a NvmeBinding,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     Unchecked(Pair),
 }
 
@@ -925,7 +925,7 @@ impl Checked<'_> {
         match self {
             Self::Mapped(authority) => Some(authority.pair()),
             Self::Read { .. } => None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "measure"))]
             Self::Unchecked(own) => Some(own),
         }
     }
@@ -1710,7 +1710,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     ///
     /// [`CanaryError`]. On `Timeout` the device may still write the buffer,
     /// so the driver keeps it for the rest of the process and turns gone.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub fn canary<'b>(
         &mut self,
         registration: &ArenaRegistration<'_>,

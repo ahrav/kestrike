@@ -82,7 +82,7 @@ impl IdentifyRaw {
     }
 
     /// Both structures from bytes a caller already holds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn from_parts(
         nsid: u32,
         controller: Box<[u8; IDENTIFY_LEN]>,

@@ -21,6 +21,13 @@ sha2 = "0.11.0"
 spdk-sys = { path = "../spdk-sys" }
 subtle = "2.6.1"
 
+[dependencies]
+serde = { version = "1.0", features = ["derive"], optional = true }
+serde_json = { version = "1.0", optional = true }
+
+[features]
+measure = ["dep:serde", "dep:serde_json"]
+
 # The simulation worker's fuzz driver: libFuzzer's runtime, entered once per
 # process from the worker's own entry.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -61,6 +68,12 @@ campaign-supervisor = { path = "../campaign-supervisor" }
 
 # The simulation worker: the crate's module tree under `cfg(test)` without the
 # test harness, so it runs on one thread and speaks libtest itself.
+[[bin]]
+name = "kestrike-measure"
+path = "src/bin/kestrike-measure.rs"
+required-features = ["measure"]
+test = false
+
 [[test]]
 name = "sim_worker"
 path = "src/worker.rs"

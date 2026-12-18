@@ -750,6 +750,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
 }
 
 /// `five_phases` checks `tape` against `plan`, then runs load, steady, saturation, restart and refill in order over `bench`, with a zeroing and a session draw ahead of the load and ahead of the refill. `Ran.cut` names the step that ended the run early, and `Ran.opens` holds every open record in order, refusals included.
+#[cfg(test)]
 pub(crate) fn five_phases<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,

@@ -55,17 +55,14 @@ mod writer_tests;
 pub use acceptance::{Judged, Unjudged, device_acceptance, exit_status, limits_as_errors};
 pub(crate) use bound::current_cpu;
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, complain, names_mappings, soak_bound};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 pub use receipt::open_receipt;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault};
 pub use store::STORE_DIR;
 #[cfg(test)]
-pub(crate) use store::{
-    Draw, Records, RecordsRefused, Tenancy, draw, gated_client, recorded_tenure_authority, tenancy,
-    tenure_authority,
-};
+pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
 
 use std::io::Write;
 use std::num::NonZeroU8;
@@ -1504,3 +1501,5 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 }
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};

@@ -1,51 +1,86 @@
 //! A simulated storage stack for network-owner tests: an indexed storage whose objects span several fragments, a buffer arena with read-response buffers for each request slot, an attached volume over a seeded simulated disk, and published objects.
 
+#[cfg(test)]
 use super::AllocationId;
+#[cfg(test)]
 use super::SlotState;
+#[cfg(test)]
 use super::StorageCharges;
+#[cfg(test)]
 use super::StorageConfig;
+#[cfg(test)]
 use super::completed::Completed;
+#[cfg(test)]
+use super::device::BufferArena;
+#[cfg(test)]
 use super::device::sim::Event;
-use super::device::{BufferArena, CommandToken, Operation};
+#[cfg(test)]
+use super::device::{CommandToken, Operation};
+#[cfg(test)]
 use super::layout::IO_UNIT;
+#[cfg(test)]
 use super::owner::Storage;
+#[cfg(test)]
 use super::publish_tests::{TRIES, budget, index_config, storage_config, storage_from};
-use super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header, framing};
+#[cfg(test)]
+use super::record::framing;
+#[cfg(test)]
+use super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
+#[cfg(test)]
 use super::remove::{InvalidateError, Invalidation};
+#[cfg(test)]
 use super::volume_fixture::arena_with;
+#[cfg(test)]
 pub(crate) use super::writable::INTERPOSE_BEFORE_REVALIDATION;
+#[cfg(test)]
 pub(crate) use super::writable_tests::{reserve, reserve_at, try_reserve_at};
+#[cfg(test)]
 use crate::index::IndexConfig;
+#[cfg(test)]
 use crate::index::Key;
+#[cfg(test)]
 use crate::index::{Bucket, Identity};
 
+#[cfg(test)]
 pub(crate) use super::device::sim::{Fault, QuiesceMode, SimControl, SimDisk, Unwind};
+#[cfg(test)]
 pub(crate) use super::evict::Commit;
+#[cfg(test)]
 pub(crate) use super::extent::work_bound;
+#[cfg(test)]
 pub(crate) use super::sequence_read_tests::{LAST as SEQUENCE_LAST, Plant};
 pub(crate) use super::test_platform::TestPlatform;
-pub(crate) use super::volume_fixture::{
-    BUFFER, DEPTH, Device, MEDIA, SESSION, TICK, attach_shaped, device_with, open_polled,
-    read_back, writes,
-};
+#[cfg(test)]
+pub(crate) use super::volume_fixture::BUFFER;
+#[cfg(test)]
+pub(crate) use super::volume_fixture::read_back;
+#[cfg(test)]
+pub(crate) use super::volume_fixture::{DEPTH, MEDIA, SESSION, TICK, open_polled};
+#[cfg(test)]
+pub(crate) use super::volume_fixture::{Device, attach_shaped, device_with, writes};
 
 /// A storage of eight slots with four read operation records, whose objects hold up to three buffers of body and 64 bytes of metadata, each with up to `object_rights` rights.
+#[cfg(test)]
 pub(crate) fn storage(object_rights: usize) -> Storage<TestPlatform> {
     storage_with(object_rights, CHUNK_LEN)
 }
 
 /// Record chunk length of [`storage`].
+#[cfg(test)]
 pub(crate) const CHUNK_LEN: u32 = 8192;
 
 /// Body cap of [`storage`]'s objects: three read buffers.
+#[cfg(test)]
 pub(crate) const BODY_CAP: u32 = 3 * BUFFER;
 
 /// [`storage`] whose volume reads one command ahead: a read may hold a second command outstanding, from its first command on.
+#[cfg(test)]
 pub(crate) fn storage_reading_ahead(object_rights: usize) -> Storage<TestPlatform> {
     storage_reading_ahead_by(object_rights, 1)
 }
 
 /// [`storage`] whose volume reads `read_ahead` commands ahead of a read's current one.
+#[cfg(test)]
 pub(crate) fn storage_reading_ahead_by(
     object_rights: usize,
     read_ahead: u8,
@@ -54,10 +89,12 @@ pub(crate) fn storage_reading_ahead_by(
 }
 
 /// [`storage`] with a record chunk of `chunk_len` bytes.
+#[cfg(test)]
 fn storage_with(object_rights: usize, chunk_len: u32) -> Storage<TestPlatform> {
     storage_configured(object_rights, chunk_len, 0)
 }
 
+#[cfg(test)]
 fn storage_configured(
     object_rights: usize,
     chunk_len: u32,
@@ -67,6 +104,7 @@ fn storage_configured(
 }
 
 /// [`storage`] whose objects carry up to `metadata_cap` metadata bytes.
+#[cfg(test)]
 pub(crate) fn storage_with_metadata(metadata_cap: usize) -> Storage<TestPlatform> {
     storage_shaped(8, 8192, 0, metadata_cap)
 }
@@ -74,6 +112,7 @@ pub(crate) fn storage_with_metadata(metadata_cap: usize) -> Storage<TestPlatform
 /// [`storage_with_metadata`] over 512 units with one sequence arena root,
 /// so an object whose metadata spans several extents is placed as a
 /// sequence.
+#[cfg(test)]
 pub(crate) fn sequence_storage_with_metadata(metadata_cap: usize) -> Storage<TestPlatform> {
     sequence_storage_shaped(
         metadata_cap,
@@ -86,6 +125,7 @@ pub(crate) fn sequence_storage_with_metadata(metadata_cap: usize) -> Storage<Tes
 
 /// As [`sequence_storage_with_metadata`], with the volume's units and slots
 /// set by `shape`.
+#[cfg(test)]
 pub(crate) fn sequence_storage_shaped(metadata_cap: usize, shape: Shape) -> Storage<TestPlatform> {
     let config = sequence_config(metadata_cap, shape);
     indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
@@ -95,6 +135,7 @@ pub(crate) fn sequence_storage_shaped(metadata_cap: usize, shape: Shape) -> Stor
 /// up to `body_cap` body bytes and 64 bytes of metadata, so an object whose
 /// body spans several extents is placed as a sequence. Its watermarks are
 /// [`floor_marks`] of the largest such object.
+#[cfg(test)]
 pub(crate) fn sequence_storage_with_body(body_cap: usize, shape: Shape) -> Storage<TestPlatform> {
     let mut config = sequence_config(64, shape);
     config.body_cap = body_cap;
@@ -105,6 +146,7 @@ pub(crate) fn sequence_storage_with_body(body_cap: usize, shape: Shape) -> Stora
 }
 
 /// [`sequence_storage_with_body`] whose one index shard keeps `fills` fill records, so the volume holds two receive-write buffers for each.
+#[cfg(test)]
 pub(crate) fn sequence_storage_filling(
     body_cap: usize,
     shape: Shape,
@@ -123,6 +165,7 @@ pub(crate) fn sequence_storage_filling(
     )
 }
 
+#[cfg(test)]
 fn sequence_config(metadata_cap: usize, shape: Shape) -> StorageConfig {
     let mut config = sized_config((8, CHUNK_LEN, 0, metadata_cap), 4, shape);
     config.volume.block_roots = 1;
@@ -130,6 +173,7 @@ fn sequence_config(metadata_cap: usize, shape: Shape) -> StorageConfig {
 }
 
 /// [`sequence_storage_shaped`] over two index shards that split the slots evenly and keep `fills` fill records each, so one shard's records can run out while the other's stay free.
+#[cfg(test)]
 pub(crate) fn two_shard_sequence_storage(
     metadata_cap: usize,
     shape: Shape,
@@ -144,6 +188,7 @@ pub(crate) fn two_shard_sequence_storage(
     )
 }
 
+#[cfg(test)]
 fn storage_shaped(
     object_rights: usize,
     chunk_len: u32,
@@ -160,6 +205,7 @@ fn storage_shaped(
 
 /// A storage's volume units and object slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Shape {
     pub(crate) units: usize,
     pub(crate) slots: usize,
@@ -167,9 +213,11 @@ pub(crate) struct Shape {
 
 /// The metadata prefix of [`storage_prefixed_as`] and [`storage_warm_as`], in units: the root area, the activation
 /// record, three slots of two units and a delta region of nine blocks.
+#[cfg(test)]
 pub(crate) const PREFIX_UNITS: u64 = 24;
 
 /// The shape of [`storage`]: 128 units and eight slots.
+#[cfg(test)]
 pub(crate) const FIXTURE: Shape = Shape {
     units: 128,
     slots: 8,
@@ -177,6 +225,7 @@ pub(crate) const FIXTURE: Shape = Shape {
 
 /// [`storage`] over `shape`'s units and slots with records chunked every
 /// `chunk_len` bytes.
+#[cfg(test)]
 pub(crate) fn storage_shaped_as(shape: Shape, chunk_len: u32) -> Storage<TestPlatform> {
     storage_sized(
         (8, chunk_len, 0, 64),
@@ -188,12 +237,14 @@ pub(crate) fn storage_shaped_as(shape: Shape, chunk_len: u32) -> Storage<TestPla
 
 /// [`storage_shaped_as`] over a metadata prefix of [`PREFIX_UNITS`] units, which holds a records layout of three
 /// two-unit slots and a delta region past them.
+#[cfg(test)]
 pub(crate) fn storage_prefixed_as(shape: Shape, chunk_len: u32) -> Storage<TestPlatform> {
     let config = prefixed(sized_config((8, chunk_len, 0, 64), 4, shape));
     indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
 }
 
 /// `config` with its volume's metadata prefix grown to [`PREFIX_UNITS`] units ahead of the same payload.
+#[cfg(test)]
 fn prefixed(mut config: StorageConfig) -> StorageConfig {
     grow_prefix(&mut config.volume, PREFIX_UNITS);
     config
@@ -204,6 +255,7 @@ fn prefixed(mut config: StorageConfig) -> StorageConfig {
 /// # Panics
 ///
 /// When `units` is below the prefix `volume` holds.
+#[cfg(test)]
 pub(crate) fn grow_prefix(volume: &mut super::VolumeConfig, units: u64) {
     let added = units
         .checked_sub(volume.metadata_units)
@@ -215,6 +267,7 @@ pub(crate) fn grow_prefix(volume: &mut super::VolumeConfig, units: u64) {
 /// [`storage_prefixed_as`] whose recovery limits admit a warm attach: a warm read holds `checkpoint::WINDOWS` live jobs
 /// plus one job per destination, so `volume.recovery.jobs` is `WINDOWS + 2`, which covers the fixture's one destination
 /// and one more job, and `volume.recovery.adopt` lets one tick receive the terminals of that many jobs.
+#[cfg(test)]
 pub(crate) fn storage_warm_as(shape: Shape, chunk_len: u32) -> Storage<TestPlatform> {
     let mut config = prefixed(sized_config((8, chunk_len, 0, 64), 4, shape));
     let jobs = (super::checkpoint::WINDOWS + 2) as u32;
@@ -224,6 +277,7 @@ pub(crate) fn storage_warm_as(shape: Shape, chunk_len: u32) -> Storage<TestPlatf
 
 /// [`storage_shaped_as`] whose volume keeps one read command, so a read
 /// that holds it leaves every other read of the volume waiting.
+#[cfg(test)]
 pub(crate) fn storage_reading_one_command(shape: Shape, chunk_len: u32) -> Storage<TestPlatform> {
     storage_with_read_share(shape, chunk_len, 4, 1)
 }
@@ -231,6 +285,7 @@ pub(crate) fn storage_reading_one_command(shape: Shape, chunk_len: u32) -> Stora
 /// [`storage_shaped_as`] with `read_ops` read operation records, of which
 /// at most `read_commands` hold a device command at once; the others wait
 /// for a command to free.
+#[cfg(test)]
 pub(crate) fn storage_with_read_share(
     shape: Shape,
     chunk_len: u32,
@@ -246,10 +301,12 @@ pub(crate) fn storage_with_read_share(
 /// volume keeps `read_ops` read operation records and
 /// `min(read_ops, DEPTH - 2)` read commands, so at least two of the fixture
 /// device's `DEPTH` queue slots stay with writes.
+#[cfg(test)]
 pub(crate) fn storage_windowed(batch_max: usize, read_ops: u32) -> Storage<TestPlatform> {
     storage_sized((8, 8192, 0, 64), batch_max, read_ops, FIXTURE)
 }
 
+#[cfg(test)]
 fn storage_sized(
     object: (usize, u32, u8, usize),
     batch_max: usize,
@@ -263,6 +320,7 @@ fn storage_sized(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn storage_leasing(lease_limit: usize) -> Storage<TestPlatform> {
     let config = StorageConfig {
         lease_limit,
@@ -271,6 +329,7 @@ pub(crate) fn storage_leasing(lease_limit: usize) -> Storage<TestPlatform> {
     indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
 }
 
+#[cfg(test)]
 fn sized_config(
     (object_rights, chunk_len, read_ahead, metadata_cap): (usize, u32, u8, usize),
     read_ops: u32,
@@ -297,6 +356,7 @@ fn sized_config(
 /// The PUTs the default fixtures cover: their `low_units` is the structural
 /// floor of this many promises, [`storage`]'s index grants this many fill
 /// records, and the owner tests' `OWNER.put.puts` equals it.
+#[cfg(test)]
 pub(crate) const PUTS: u32 = 2;
 
 /// Watermarks for `config` whose retired allowance `T` is `retired_units`
@@ -307,6 +367,7 @@ pub(crate) const PUTS: u32 = 2;
 ///
 /// If `config` with those watermarks fails validation, or the floor is
 /// undefined.
+#[cfg(test)]
 pub(crate) fn floor_marks(
     config: &StorageConfig,
     puts: u32,
@@ -332,6 +393,7 @@ pub(crate) fn floor_marks(
 }
 
 /// The charged units of `config`'s largest object, record headers and padding included, as validation computes them.
+#[cfg(test)]
 pub(crate) fn largest_charge(config: &StorageConfig) -> u64 {
     config
         .validate()
@@ -341,6 +403,7 @@ pub(crate) fn largest_charge(config: &StorageConfig) -> u64 {
 }
 
 /// [`storage`] over `units` units whose clean reserve `reserve` derives from the charged units of the largest object; `T` is that charge and `low_units` the structural floor of [`PUTS`] PUTs.
+#[cfg(test)]
 pub(crate) fn storage_marked(
     units: usize,
     reserve: impl FnOnce(u64) -> u64,
@@ -354,6 +417,7 @@ pub(crate) fn storage_marked(
 }
 
 /// The default watermarks use the largest object's validated charge and the structural floor for [`PUTS`] PUTs; returning `None` disables watermark maintenance.
+#[cfg(test)]
 pub(crate) fn storage_watched(
     marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
 ) -> Storage<TestPlatform> {
@@ -365,6 +429,7 @@ pub(crate) fn storage_watched(
 /// The engine charges of [`storage`]'s configuration, and that storage
 /// initialized with its engine budget at `engine` bytes, ticked as
 /// [`storage`] ticks.
+#[cfg(test)]
 pub(crate) fn storage_budgeted(
     engine: impl FnOnce(StorageCharges) -> usize,
 ) -> (
@@ -393,6 +458,7 @@ pub(crate) fn storage_budgeted(
 /// [`storage_windowed`] at the fixture's batch size whose one index shard
 /// keeps `fills` fill records, so that many fills of distinct keys are in
 /// progress at once.
+#[cfg(test)]
 pub(crate) fn storage_filling(read_ops: u32, fills: usize) -> Storage<TestPlatform> {
     let config = sized_config((8, CHUNK_LEN, 0, 64), read_ops, FIXTURE);
     sharded(
@@ -405,6 +471,7 @@ pub(crate) fn storage_filling(read_ops: u32, fills: usize) -> Storage<TestPlatfo
 
 /// [`storage_filling`] at `read_ops` read records whose index keeps a fill record for each of `puts` PUTs and whose
 /// `low_units` is the structural floor of `puts` promises, for an owner whose PUT cap passes [`PUTS`].
+#[cfg(test)]
 pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform> {
     let mut config = sized_config((8, CHUNK_LEN, 0, 64), read_ops, FIXTURE);
     let largest = largest_charge(&config);
@@ -417,12 +484,14 @@ pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform
     )
 }
 
+#[cfg(test)]
 fn indexed(config: &StorageConfig, batch_max: usize, slots: usize) -> Storage<TestPlatform> {
     sharded(config, batch_max, &[slots], &[PUTS as usize])
 }
 
 /// A storage over `config` whose index shard `s` holds `slots[s]` slots and
 /// `fills[s]` fill records, its clock reading tick 1.
+#[cfg(test)]
 fn sharded(
     config: &StorageConfig,
     batch_max: usize,
@@ -437,6 +506,7 @@ fn sharded(
     storage_from_configs(config, &index)
 }
 
+#[cfg(test)]
 pub(crate) fn unindexed(slot_count: usize) -> Storage<TestPlatform> {
     let validated = super::publish_tests::storage_config(slot_count)
         .validate()
@@ -451,6 +521,7 @@ pub(crate) fn unindexed(slot_count: usize) -> Storage<TestPlatform> {
 /// # Panics
 ///
 /// If either configuration fails validation or the storage fails to initialize.
+#[cfg(test)]
 pub(crate) fn storage_from_configs(
     config: &StorageConfig,
     index: &IndexConfig<'_>,
@@ -463,11 +534,13 @@ pub(crate) fn storage_from_configs(
 }
 
 /// An arena of `read` read-response buffers and four receive-write buffers.
+#[cfg(test)]
 pub(crate) fn arena(read: u32) -> BufferArena<TestPlatform> {
     arena_with(read, 4)
 }
 
 /// Publishes `payload` under `key`, its first `metadata` bytes as metadata, through `device`, dropping the publisher's lease.
+#[cfg(test)]
 pub(crate) fn publish<'s>(
     storage: &'s Storage<TestPlatform>,
     device: &mut Device<'s, '_>,
@@ -478,6 +551,7 @@ pub(crate) fn publish<'s>(
     publish_until(storage, device, key, metadata, payload, u64::MAX);
 }
 
+#[cfg(test)]
 pub(crate) fn publish_until<'s>(
     storage: &'s Storage<TestPlatform>,
     device: &mut Device<'s, '_>,
@@ -495,12 +569,14 @@ pub(crate) fn publish_until<'s>(
     device.persist_journal();
 }
 
+#[cfg(test)]
 pub(crate) fn expiry_cursor(storage: &Storage<TestPlatform>) -> usize {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
     access.tables().state.cursor_expiry
 }
 
+#[cfg(test)]
 pub(crate) fn residents(storage: &Storage<TestPlatform>) -> usize {
     storage
         .pool_report()
@@ -516,6 +592,7 @@ pub(crate) fn residents(storage: &Storage<TestPlatform>) -> usize {
 /// object, then the extents before it placed and every extent's record
 /// written by the fixture, `plant` writing one extent differently. Returns
 /// the object's payload, metadata first.
+#[cfg(test)]
 pub(crate) fn publish_sequence<'s>(
     storage: &'s Storage<TestPlatform>,
     device: &mut Device<'s, '_>,
@@ -542,16 +619,19 @@ pub(crate) fn publish_sequence<'s>(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
     storage.platform.ticks(samples);
 }
 
 /// Holds shard 0's gate until the guard drops, so its next try refuses `Contended`.
+#[cfg(test)]
 pub(crate) fn hold_shard(storage: &Storage<TestPlatform>) -> impl Drop + '_ {
     super::attempt_tests::gate(storage).try_lock().unwrap()
 }
 
 /// Poisons shard 0's gate, as an unwinding holder would.
+#[cfg(test)]
 pub(crate) fn poison_shard(storage: &Storage<TestPlatform>) {
     super::attempt_tests::gate(storage)
         .try_lock()
@@ -559,6 +639,7 @@ pub(crate) fn poison_shard(storage: &Storage<TestPlatform>) {
         .poison();
 }
 
+#[cfg(test)]
 pub(crate) fn poison_pool(storage: &Storage<TestPlatform>) {
     let live = storage.live_pool().unwrap();
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -567,6 +648,7 @@ pub(crate) fn poison_pool(storage: &Storage<TestPlatform>) {
     }));
 }
 
+#[cfg(test)]
 pub(crate) fn with_pool_held<R>(storage: &Storage<TestPlatform>, during: impl FnOnce() -> R) -> R {
     let held = storage.live_pool().unwrap().try_lock().unwrap();
     let out = during();
@@ -578,6 +660,7 @@ pub(crate) fn with_pool_held<R>(storage: &Storage<TestPlatform>, during: impl Fn
 /// slot, and returns whether it did: `false` when the storage is past its
 /// `Live` phase, the pool gate is held or poisoned, or the allocator
 /// refuses.
+#[cfg(test)]
 pub(crate) fn leak_unit(storage: &Storage<TestPlatform>) -> bool {
     let Some(live) = storage.live_pool() else {
         return false;
@@ -596,6 +679,7 @@ pub(crate) fn leak_unit(storage: &Storage<TestPlatform>) -> bool {
 }
 
 /// Panics when the storage is past `Live` or the pool gate is held.
+#[cfg(test)]
 pub(crate) fn edit_tables<R>(
     storage: &Storage<TestPlatform>,
     edit: impl FnOnce(&mut super::tables::Tables<'_>) -> R,
@@ -607,6 +691,7 @@ pub(crate) fn edit_tables<R>(
     out
 }
 
+#[cfg(test)]
 pub(crate) fn with_maintenance_held<R>(
     storage: &Storage<TestPlatform>,
     during: impl FnOnce() -> R,
@@ -616,28 +701,34 @@ pub(crate) fn with_maintenance_held<R>(
 }
 
 /// Poisons the root's maintenance gate, as an unwinding maintenance call would.
+#[cfg(test)]
 pub(crate) fn poison_maintenance(storage: &Storage<TestPlatform>) {
     storage.maintenance_gate().try_lock().unwrap().poison();
 }
 
+#[cfg(test)]
 pub(crate) fn cut_next_publication() {
     super::publication::CUT.with(|cut| cut.set(Some(super::publication::Cut::AfterEvenPreSettle)));
 }
 
+#[cfg(test)]
 pub(crate) fn arena_sized(read: u32, read_len: u32) -> BufferArena<TestPlatform> {
     super::volume_fixture::arena_sized(read, read_len, 4)
 }
 
 /// Clock samples `storage`'s platform has handed out so far.
+#[cfg(test)]
 pub(crate) fn samples_taken(storage: &Storage<TestPlatform>) -> usize {
     storage.platform.samples_taken()
 }
 
+#[cfg(test)]
 pub(crate) fn last_sample(storage: &Storage<TestPlatform>) -> Option<u64> {
     storage.platform.last_sample()
 }
 
 /// Invalidates `key`'s object.
+#[cfg(test)]
 pub(crate) fn invalidate(
     storage: &Storage<TestPlatform>,
     key: &Key,
@@ -646,6 +737,7 @@ pub(crate) fn invalidate(
 }
 
 /// The token of the last read command the device accepted, if any.
+#[cfg(test)]
 pub(crate) fn last_read(control: &SimControl) -> Option<CommandToken> {
     control.events().iter().rev().find_map(|event| match event {
         Event::Submitted(token, Operation::Read) => Some(*token),
@@ -655,6 +747,7 @@ pub(crate) fn last_read(control: &SimControl) -> Option<CommandToken> {
 
 /// `write_tokens` returns the write tokens of the events that `control`'s bounded log retains, in submission order.
 /// [`SimControl::evicted`] gives the index of the first retained event.
+#[cfg(test)]
 pub(crate) fn write_tokens(control: &SimControl) -> Vec<CommandToken> {
     writes_logged_from(control, control.evicted())
 }
@@ -667,6 +760,7 @@ pub(crate) fn write_tokens(control: &SimControl) -> Vec<CommandToken> {
 ///
 /// `writes_logged_from` panics if the bounded log already dropped an event at or past `from`, or if `from` is past
 /// the log's end.
+#[cfg(test)]
 pub(crate) fn writes_logged_from(control: &SimControl, from: u64) -> Vec<CommandToken> {
     let evicted = control.evicted();
     let logged = control.logged();
@@ -692,6 +786,7 @@ pub(crate) fn writes_logged_from(control: &SimControl, from: u64) -> Vec<Command
 }
 
 /// Write tokens the device accepted at or past byte `from`, in submission order: with `from` the payload's first byte, the payload writes alone.
+#[cfg(test)]
 pub(crate) fn writes_from(control: &SimControl, from: u64) -> Vec<CommandToken> {
     control
         .capture()
@@ -709,6 +804,7 @@ pub(crate) fn writes_from(control: &SimControl, from: u64) -> Vec<CommandToken> 
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn read_tokens(control: &SimControl) -> Vec<CommandToken> {
     control
         .events()
@@ -721,6 +817,7 @@ pub(crate) fn read_tokens(control: &SimControl) -> Vec<CommandToken> {
 }
 
 /// A storage like [`storage`] whose record chunk is `chunk_len` bytes, and an arena of `read` read-response buffers of `read_len` bytes.
+#[cfg(test)]
 pub(crate) fn narrow(
     chunk_len: u32,
     read: u32,
@@ -734,6 +831,7 @@ pub(crate) fn narrow(
 
 /// A storage like [`storage`] over 768 units and four slots whose largest
 /// object has three extents, the shape [`publish_sequence`] plants into.
+#[cfg(test)]
 pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
     sequence_storage_reading(3, 0)
 }
@@ -741,6 +839,7 @@ pub(crate) fn sequence_storage() -> Storage<TestPlatform> {
 /// [`sequence_storage`] over 256 units for each of the `extents` extents its
 /// largest object has, on a volume that reads `read_ahead` commands ahead
 /// and whose read share holds every command one read may hold.
+#[cfg(test)]
 pub(crate) fn sequence_storage_reading(extents: usize, read_ahead: u8) -> Storage<TestPlatform> {
     let units = 256 * extents;
     let slots = 4;
@@ -783,6 +882,7 @@ pub(crate) fn sequence_storage_reading(extents: usize, read_ahead: u8) -> Storag
 
 /// A device of `capacity` bytes over `storage` whose command table holds
 /// `depth` commands and whose read commands each span `span` bytes.
+#[cfg(test)]
 pub(crate) fn device_shaped<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     buffers: &'a BufferArena<TestPlatform>,
@@ -797,6 +897,7 @@ pub(crate) fn device_shaped<'s, 'a>(
 }
 
 /// A storage like [`storage`] whose keys share one hash chain, so a forged fingerprint makes a lookup find another key's object.
+#[cfg(test)]
 pub(crate) fn one_chain_storage() -> Storage<TestPlatform> {
     let mut storage = storage(8);
     super::publish_tests::install_seam(&mut storage, super::publish_tests::one_chain);
@@ -804,6 +905,7 @@ pub(crate) fn one_chain_storage() -> Storage<TestPlatform> {
 }
 
 /// Gives `owner`'s published object the fingerprint of `stranger`, so a lookup of `stranger` finds it and its read ends with a key mismatch.
+#[cfg(test)]
 pub(crate) fn forge(storage: &Storage<TestPlatform>, owner: &Key, stranger: &Key) {
     let mut reader = storage.register().expect("a registration");
     let lease = reader
@@ -819,6 +921,7 @@ pub(crate) fn forge(storage: &Storage<TestPlatform>, owner: &Key, stranger: &Key
 /// Replaces slot `slot`'s identity word with `word` and returns the word it
 /// held, for a test that plants a binding to a slot holding nothing and
 /// restores it.
+#[cfg(test)]
 pub(crate) fn swap_ident(storage: &Storage<TestPlatform>, slot: usize, word: u64) -> u64 {
     let records = storage.live_pool().expect("a live pool").records();
     records[slot]
@@ -828,6 +931,7 @@ pub(crate) fn swap_ident(storage: &Storage<TestPlatform>, slot: usize, word: u64
 
 /// `set_state` preserves the slot's incarnation, flags and count so tests
 /// can plant a binding to a retired slot.
+#[cfg(test)]
 pub(crate) fn set_state(storage: &Storage<TestPlatform>, slot: usize, state: SlotState) {
     storage
         .live_pool()
@@ -838,6 +942,7 @@ pub(crate) fn set_state(storage: &Storage<TestPlatform>, slot: usize, state: Slo
 /// Moves slot `holder` to `Filling` over the direct extent slot `of` holds,
 /// so two slots hold one extent while every index binding stays as it was.
 /// The caller passes an `of` that holds a direct locator.
+#[cfg(test)]
 pub(crate) fn hold_extent_of(storage: &Storage<TestPlatform>, holder: usize, of: usize) {
     let live = storage.live_pool().expect("a live pool");
     let records = live.records();
@@ -846,11 +951,13 @@ pub(crate) fn hold_extent_of(storage: &Storage<TestPlatform>, holder: usize, of:
 }
 
 /// Clears `ABANDONED` from slot `slot`'s word.
+#[cfg(test)]
 pub(crate) fn clear_abandoned(storage: &Storage<TestPlatform>, slot: usize) {
     let live = storage.live_pool().expect("a live pool");
     live.edit_word(slot, |held| held & !super::word::ABANDONED);
 }
 
+#[cfg(test)]
 pub(crate) fn with_duplicate_binding<R>(
     storage: &Storage<TestPlatform>,
     key: &Key,
@@ -861,6 +968,7 @@ pub(crate) fn with_duplicate_binding<R>(
     with_planted(bucket, identity, planted)
 }
 
+#[cfg(test)]
 pub(crate) fn with_shadow_binding<R>(
     storage: &Storage<TestPlatform>,
     key: &Key,
@@ -871,6 +979,7 @@ pub(crate) fn with_shadow_binding<R>(
     with_planted(bucket, Identity::new(tag, id), planted)
 }
 
+#[cfg(test)]
 fn key_bucket<'s>(storage: &'s Storage<TestPlatform>, key: &Key) -> (&'s Bucket, u16) {
     let route = storage.route(key).expect("a route");
     let index = storage.index().expect("an index");
@@ -880,6 +989,7 @@ fn key_bucket<'s>(storage: &'s Storage<TestPlatform>, key: &Key) -> (&'s Bucket,
     (bucket, route.tag())
 }
 
+#[cfg(test)]
 fn with_planted<R>(bucket: &Bucket, identity: Identity, planted: impl FnOnce() -> R) -> R {
     let pair = bucket.plant(identity).expect("an unfilled bucket");
     let result = planted();
@@ -887,6 +997,7 @@ fn with_planted<R>(bucket: &Bucket, identity: Identity, planted: impl FnOnce() -
     result
 }
 
+#[cfg(test)]
 pub(crate) fn shadow_resident<'s>(
     storage: &'s Storage<TestPlatform>,
     control: &SimControl,
@@ -917,6 +1028,7 @@ pub(crate) fn shadow_resident<'s>(
     completed
 }
 
+#[cfg(test)]
 pub(crate) fn set_refs(storage: &Storage<TestPlatform>, slot: usize, refs: usize) {
     storage
         .live_pool()
@@ -928,6 +1040,7 @@ pub(crate) fn set_refs(storage: &Storage<TestPlatform>, slot: usize, refs: usize
 /// payload bytes framed as metadata and the rest as body, and recomputed
 /// checksums, while preserving its key, allocation, payload length and
 /// payload bytes.
+#[cfg(test)]
 pub(crate) fn reseal(
     storage: &Storage<TestPlatform>,
     control: &SimControl,
@@ -969,6 +1082,7 @@ pub(crate) fn reseal(
 }
 
 /// Reads `key`'s object through `device` and keeps its first verified chunk, which holds one read-response buffer while it lives.
+#[cfg(test)]
 pub(crate) fn held_chunk<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     device: &mut Device<'s, 'a>,
@@ -996,6 +1110,7 @@ pub(crate) fn held_chunk<'s, 'a>(
 }
 
 /// A storage over `platform` whose one index shard holds `keys` visible keys, so a test can fill the index before the volume.
+#[cfg(test)]
 fn storage_keyed(
     platform: TestPlatform,
     (payload_bytes, metadata_units): (usize, u64),
@@ -1025,12 +1140,14 @@ fn storage_keyed(
     ticked(storage_from(&config, &index, platform))
 }
 
+#[cfg(test)]
 pub(crate) fn heap_storage_on(payload_bytes: usize, body_cap: usize) -> Storage<TestPlatform> {
     heap_storage_with_metadata_on(payload_bytes, body_cap, 64)
 }
 
 /// `storage_over` uses [`heap_storage_on`]'s configuration with a supplied
 /// platform so tests can inspect its log or arm failures before construction.
+#[cfg(test)]
 pub(crate) fn storage_over(
     platform: TestPlatform,
     payload_bytes: usize,
@@ -1047,12 +1164,15 @@ pub(crate) fn storage_over(
 }
 
 /// The metadata prefix of a storage a hardware test attaches over an EBS volume: two root slots and six more blocks of the 16 KiB atomic unit the EBS profile derives.
+#[cfg(test)]
 pub(crate) const HARDWARE_METADATA_UNITS: u64 = 32;
 
 /// The EBS profile's atomic unit in bytes.
+#[cfg(test)]
 pub(crate) const HARDWARE_UNIT: u32 = 16384;
 
 /// [`heap_storage_with_metadata_on`] whose metadata prefix is [`HARDWARE_METADATA_UNITS`] long, for a test that attaches an EBS volume.
+#[cfg(test)]
 pub(crate) fn hardware_storage_on(
     payload_bytes: usize,
     body_cap: usize,
@@ -1069,6 +1189,7 @@ pub(crate) fn hardware_storage_on(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn heap_storage_with_metadata_on(
     payload_bytes: usize,
     body_cap: usize,
@@ -1085,6 +1206,7 @@ pub(crate) fn heap_storage_with_metadata_on(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn heap_storage_limited_on(
     payload_bytes: usize,
     body_cap: usize,
@@ -1102,11 +1224,13 @@ pub(crate) fn heap_storage_limited_on(
 }
 
 /// `storage` with its clock reading tick 1 from now on.
+#[cfg(test)]
 fn ticked(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
     storage.platform.ticks(&[Some(1)]);
     storage
 }
 
+#[cfg(test)]
 pub(crate) fn arena_on<P: super::os::Platform>(
     platform: P,
     read: u32,
@@ -1116,11 +1240,13 @@ pub(crate) fn arena_on<P: super::os::Platform>(
 }
 
 /// Registration records of `storage`, each of which a certification pass visits.
+#[cfg(test)]
 pub(crate) fn registration_records(storage: &Storage<TestPlatform>) -> usize {
     storage.registrations().len()
 }
 
 /// Whether the allocator's bitmap holds every unit of `units`, a first unit and a count, free, read under one pool hold.
+#[cfg(test)]
 pub(crate) fn units_free(storage: &Storage<TestPlatform>, (start, len): (u64, u32)) -> bool {
     let pool = storage.live_pool().expect("a live storage");
     let mut access = pool.lock().expect("the pool gate");
@@ -1129,12 +1255,14 @@ pub(crate) fn units_free(storage: &Storage<TestPlatform>, (start, len): (u64, u3
     holds_run(&free, (start, len))
 }
 
+#[cfg(test)]
 fn holds_run(free: &[(u64, u64)], (start, len): (u64, u32)) -> bool {
     let end = start + u64::from(len);
     free.iter().any(|&(at, run)| at <= start && end <= at + run)
 }
 
 /// The units the one-extent member `id` holds: its extent's first unit and its unit count, read under one pool hold.
+#[cfg(test)]
 pub(crate) fn held_units(storage: &Storage<TestPlatform>, id: AllocationId) -> (u64, u32) {
     let pool = storage.live_pool().expect("a live storage");
     let mut access = pool.lock().expect("the pool gate");
@@ -1144,6 +1272,7 @@ pub(crate) fn held_units(storage: &Storage<TestPlatform>, id: AllocationId) -> (
 }
 
 /// The portable pair `(deadline_ns, lifetime_ms)` that slot `slot` stores, read under one pool hold.
+#[cfg(test)]
 pub(crate) fn held_pair(storage: &Storage<TestPlatform>, slot: usize) -> (u64, u32) {
     let pool = storage.live_pool().expect("a live storage");
     let mut access = pool.lock().expect("the pool gate");
@@ -1155,6 +1284,7 @@ pub(crate) fn held_pair(storage: &Storage<TestPlatform>, slot: usize) -> (u64, u
 /// What [`Recovery::deadline`](super::portable::recovery::Recovery::deadline) and
 /// [`Recovery::retained`](super::portable::recovery::Recovery::retained) answer for `pair` under `storage`'s clock
 /// contract, a checkpoint root of that contract, `reading` and the monotonic sample `before`.
+#[cfg(test)]
 pub(crate) fn pair_verdicts(
     storage: &Storage<TestPlatform>,
     (reading, before): (&super::portable::Reading, Option<u64>),
@@ -1169,6 +1299,7 @@ pub(crate) fn pair_verdicts(
 /// The tables [`Storage::holdings_into`] copies, with the judge's verdict against the index's bindings. The fields are
 /// private, so the verdict describes the tables a holder reads.
 #[derive(Debug)]
+#[cfg(test)]
 pub(crate) struct Holders {
     judged: Result<(), super::conservation::Fault>,
     extents: Vec<super::conservation::Extent>,
@@ -1177,9 +1308,11 @@ pub(crate) struct Holders {
     payload_units: u64,
 }
 
+#[cfg(test)]
 impl Holders {
     /// `Holders::of` panics if `bindings_into` fails or `judge` returns `Fault::Unreadable` or `Fault::Malformed`;
     /// `judged` retains every other fault.
+    #[cfg(test)]
     pub(crate) fn of(storage: &Storage<TestPlatform>) -> Self {
         let mut bindings = Vec::new();
         storage

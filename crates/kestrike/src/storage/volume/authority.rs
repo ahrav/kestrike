@@ -507,7 +507,7 @@ impl ServingAuthority {
     }
 
     /// The fixture authority of [`fixture`](Self::fixture) under `session`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn fixture_under(session: Session) -> Self {
         Self::fixture_limits_under(super::gate_fixture::limits(), session)
     }
@@ -538,7 +538,7 @@ impl ServingAuthority {
     }
 
     /// A serving authority over `limits` whose machine holds the token for the fixture's own pair before the fencing boundary, under `session`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn fixture_limits_under(
         limits: super::super::device::ReservationLimits,
         session: Session,
@@ -548,7 +548,7 @@ impl ServingAuthority {
 
     /// A serving authority over `limits` whose machine holds the token for `pair` before the fencing boundary, under `session`; a volume
     /// attached under a persisted local record takes that record's pair, which the gate's Report shows as holder.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn fixture_pair_under(
         limits: super::super::device::ReservationLimits,
         session: Session,

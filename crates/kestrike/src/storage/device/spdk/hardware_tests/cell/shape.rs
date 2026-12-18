@@ -10,7 +10,7 @@ use super::super::super::limits::{Limits, NamespaceFacts};
 use super::super::TICK;
 use super::device::{limits, requested};
 use super::json::{self, Field};
-use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
+use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, session_at, sourced, variant};
 use super::tools::sha256_of;
 use crate::failover::records::{Layout, NamedCheckpoint};
 use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
@@ -240,6 +240,7 @@ impl Dry {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn of(disk: &impl Disk) -> Self {
         Self {
             geometry: disk.geometry(),
@@ -435,7 +436,7 @@ pub(crate) fn charged(shape: &Shape) -> Result<usize, String> {
     let arena = shape.try_arena(TestPlatform::heap(PAGE))?;
     let limits = limits().map_err(|limits| limits.code)?;
     let disk = Dry::new(shape.bytes, &values, limits)?;
-    let mut authority = ServingAuthority::fixture_limits(limits);
+    let mut authority = ServingAuthority::fixture_limits_under(limits, session_at(1, 0));
     if warm {
         authority = warm_at(layout, 1, authority)?;
     }

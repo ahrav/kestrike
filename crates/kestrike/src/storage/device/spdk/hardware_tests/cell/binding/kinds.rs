@@ -303,6 +303,7 @@ impl Local {
     fn sighted(&self, record: &Recorded, ahead: Ahead<'_>) -> Result<(), (String, bool)> {
         let located = || {
             let read = self.located(record.serial());
+            #[cfg(test)]
             tests::after_resolution();
             read
         };
@@ -587,6 +588,7 @@ impl Local {
     }
 
     /// `released_through` runs the release under `lock` with `kernel` as the seam that carries the product's writes and waits, and `left` as the time its caller has left for the wait behind the release's own bind.
+    #[cfg(test)]
     fn released_through(
         &self,
         lock: OwnerLock,
@@ -926,7 +928,11 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
             self.unended()
                 .map_err(|why| io::Error::new(io::ErrorKind::TimedOut, why))?;
         }
-        match tests::control_write(path, value) {
+        #[cfg(test)]
+        let scripted = tests::control_write(path, value);
+        #[cfg(not(test))]
+        let scripted = None::<io::Result<()>>;
+        match scripted {
             Some(result) => result?,
             None => self.kernel.write(path, value)?,
         }
@@ -997,11 +1003,11 @@ fn measure_command(var: Var<'_>) -> i32 {
     command(var, &|binder| measuring(var, binder))
 }
 
-fn owner_command(var: Var<'_>) -> i32 {
+pub(crate) fn owner_command(var: Var<'_>) -> i32 {
     owner_of(var, &|binder, word| owned(var, binder, word))
 }
 
-fn start_command(var: Var<'_>) -> i32 {
+pub(crate) fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &|binder, word| owned(var, binder, word))
 }
 
@@ -1024,7 +1030,7 @@ fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     Ok(Box::new(local))
 }
 
-fn stop_command(var: Var<'_>) -> i32 {
+pub(crate) fn stop_command(var: Var<'_>) -> i32 {
     stop_of(var, &|binder, _| stopping(var, binder))
 }
 
@@ -1085,7 +1091,7 @@ fn labelled(var: Var<'_>) -> Option<Assumed> {
     Some(assume_label(stated.kind))
 }
 
-fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
+pub(crate) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
@@ -1101,6 +1107,10 @@ fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
 #[test]
 #[ignore = "needs a cell: root, a disposable local NVMe disk, directly attached HDD or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
 fn measure() {
+    measured();
+}
+
+pub(crate) fn measured() -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
     let status = measure_command(&|name| std::env::var_os(name));

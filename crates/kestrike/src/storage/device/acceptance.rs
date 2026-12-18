@@ -331,7 +331,7 @@ impl LossState {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Assumption {
     /// `Supplies` accepts S1, S2 and S4 unjudged.
@@ -339,34 +339,34 @@ enum Assumption {
     Label,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 thread_local! {
     static ASSUMED: std::cell::Cell<Option<(DeviceKind, Assumption)>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// Returns `true` when the calling thread holds either [`Assumption`] for `kind`.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn assumed(kind: DeviceKind) -> bool {
     ASSUMED.get().is_some_and(|(selected, _)| selected == kind)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn unjudged(kind: DeviceKind) -> bool {
     ASSUMED.get() == Some((kind, Assumption::Supplies))
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "measure")))]
 const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "measure")))]
 const fn unjudged(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "measure")))]
 const _: () = assert!(
     !assumed(DeviceKind::Ebs)
         && !assumed(DeviceKind::Nvme)
@@ -385,20 +385,20 @@ pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
 }
 
 /// [`Assumption::Label`] selects `kind` for S4's label at open on a single-reach identity, on the calling thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[must_use]
 pub(crate) fn assume_label(kind: DeviceKind) -> Assumed {
     Assumed::selecting(kind, Assumption::Label)
 }
 
 /// `Assumed` restores the selection its thread held before the call, on drop. The guard stays on that thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct Assumed(
     Option<(DeviceKind, Assumption)>,
     std::marker::PhantomData<*const ()>,
 );
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Assumed {
     fn selecting(kind: DeviceKind, assumption: Assumption) -> Self {
         Self(
@@ -408,7 +408,7 @@ impl Assumed {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Drop for Assumed {
     fn drop(&mut self) {
         ASSUMED.set(self.0);
@@ -416,7 +416,7 @@ impl Drop for Assumed {
 }
 
 /// If [`Assumed`] implements `Send`, two `AmbiguousIfSend` implementations apply and the lookup becomes ambiguous.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const _: () = {
     trait AmbiguousIfSend<A> {
         fn item() {}

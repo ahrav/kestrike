@@ -448,6 +448,7 @@ impl Exercise {
             .map_err(|_| Reader::name("WORKLOAD"))
     }
 
+    #[cfg(test)]
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
         self.shaped(&self.snapshot()?, None)
     }
@@ -761,14 +762,17 @@ thread_local! {
 
 /// `Composed` restores the earlier composition of its thread at its drop, on return and on unwind.
 #[must_use = "the earlier composition is restored when this guard drops"]
+#[cfg(test)]
 pub(crate) struct Composed(Composition, std::marker::PhantomData<*const ()>);
 
+#[cfg(test)]
 impl Drop for Composed {
     fn drop(&mut self) {
         COMPOSED.set(self.0);
     }
 }
 
+#[cfg(test)]
 pub(crate) fn composing(composition: Composition) -> Composed {
     Composed(COMPOSED.replace(composition), std::marker::PhantomData)
 }
@@ -1291,6 +1295,7 @@ fn pinned(session: Option<u64>, reply: &Reply) -> Result<(), String> {
 }
 
 /// `fill` records acknowledgments for the caller-supplied `session`. A session mismatch returns an error before `fill` appends the act's ledger row.
+#[cfg(test)]
 pub(crate) fn fill(
     call: &mut dyn Call,
     dir: &Path,
@@ -1381,6 +1386,7 @@ fn rises(tail: Option<u64>, session: u64) -> bool {
     tail.is_none_or(|tail| session >= tail)
 }
 
+#[cfg(test)]
 pub(crate) fn check(
     scene: &Scene<'_>,
     held: (Ledger, &mut Book),
@@ -1425,6 +1431,7 @@ pub(crate) fn resolved(
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
 /// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
 /// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
+#[cfg(test)]
 pub(crate) fn judged(
     scene: &Scene<'_>,
     held: (Ledger, &mut Book),
