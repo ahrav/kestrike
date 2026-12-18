@@ -520,6 +520,11 @@ fn a_layout_that_finds_no_room_is_a_fault() {
     let Err(Error::Fault(words)) = found else {
         panic!("{found:?}");
     };
+    // The reading of the same text fits the same limit, so the fault is the layout's.
+    let read = crate::heap::limited(1 << 20, || {
+        json::try_parse(&text).map(|document| document.is_ok())
+    });
+    assert_eq!(read, Ok(true));
     let words = words.to_string();
     assert!(
         words.starts_with("the catalog's form is not judged: ")
@@ -770,4 +775,24 @@ fn records_out_of_order_keep_the_line_at_the_depth_the_check_loads_and_no_deeper
         "{found}"
     );
     assert_eq!(unordered(MAX_REGISTRY_DEPTH + 1), DEEP);
+}
+
+/// The form holds `true`, `false` and `null` beside texts, lists and maps, and the line of `jq`
+/// writes each as the layout does: a catalog in its form that holds them in a record, in a list
+/// and beside its records passes.
+#[test]
+fn true_false_and_null_stand_in_the_form() {
+    let held = THIRD.replace(
+        "\"tests\": []",
+        "\"tests\": [\n        true,\n        false,\n        null\n      ],\n      \"held\": true,\n      \
+         \"open\": false,\n      \"owner\": null",
+    );
+    assert_ne!(held, THIRD);
+    assert_eq!(judged(&catalog(&[FIRST, SECOND, &held, FOURTH])), None);
+    let beside = formed().replace(
+        "  \"records\": [",
+        "  \"sealed\": true,\n  \"draft\": false,\n  \"note\": null,\n  \"records\": [",
+    );
+    assert_ne!(beside, formed());
+    assert_eq!(judged(&beside), None);
 }
