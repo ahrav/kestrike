@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-takeover-reservation-provider-premises",
+  "kind": "contract-change",
+  "changed": "The invariant of takeover-reservation-provider-premises adds the premise the takeover fence rests on: once a graceful detach of the predecessor's instance has left two complete listings detach_settle_us apart that omit it, no command of that instance reaches the volume, whatever the reservation state. The loss fence's probe, whose held-device, stop and termination legs record whether a detached instance's reads and writes complete, is the evidence for the premise on the device and has not run at this head.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "takeover-reservation-provider-premises",
+    "reason": "The invariant states the change in the clause that begins \"the takeover fence rests on one premise\". failover::zone_loop::tests::takeover_detach::a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detached_it drives the owner's loss through the zone loop and the standby's Takeover::run over a device double that admits a host's commands only while the listing shows its instance, and asserts that with the successor's registration removed and no reservation standing the predecessor's medium command does not land; the same case fails on the loss fence's head, where the takeover precedes the predecessor's detach."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-eighth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim adds the takeover fence beside the reclaim steps. Where the shard record names a standby whose live attach holds its pair and the owner reads lost while the standby does not, the plan's Zone::fences gives the owner an End, then a Detach and a ReleaseAttach: the end takes Reconciler::end_deposed under a Deposition (failover/reconcile.rs), END-NAMED's one exception, the detach takes Witness::Deposed through the same per-volume, per-instance request map, and the release step writes the mark, a detach event of the owner's host with no instance behind its ended entry, by Reconciler::mark_deposed behind two kept listings detach_settle_us apart, with Alarm(Fence) from FENCE_PERIODS settle times past the first request. Reclaim's detach witness and release read the entry behind the mark (VolumeRecord::latest_entry in failover/records.rs).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clause that begins \"the takeover fence\" and in \"plans no end of the owner or the named standby but the takeover fence's end of a lost owner\". failover::zone_loop::tests::takeover_fence::a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings asserts the end before the detach and the mark two settle times behind the detach; ::a_detach_that_sticks_alarms_fence_at_the_bound_and_a_force_detach_marks_behind_two_listings asserts the bound's alarm, the repeat and the mark behind two listings after a force-detach; ::an_owners_ended_entry_takes_the_detach_and_the_mark_with_no_end and ::a_lost_standby_starts_no_fence_of_its_owner assert the states of the fence's start; ::reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop asserts the gone mark behind the mark."
+  }
+}
