@@ -124,8 +124,9 @@ pub(super) struct Endings {
     pub(super) aborted: usize,
     /// Ended with a reservation conflict.
     pub(super) conflict: usize,
-    /// No terminal with a status was seen: the write is still at the device, or a proven stop ended it. The
-    /// witness of the restart's form, whose meeting is such a stop.
+    /// No terminal with a status was collected: the table still owns the write, whose completion may not have
+    /// been polled yet, or a proven stop ended its custody with no status. The count alone shows neither that
+    /// the device held the write nor that a stop was proven. The restart's form reads it as its witness.
     pub(super) none: usize,
     /// Ended with another status that is no success, an abort under another status among them.
     pub(super) other: usize,

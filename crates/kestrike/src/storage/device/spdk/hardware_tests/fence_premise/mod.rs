@@ -7,11 +7,14 @@
 //! pair and keeps stamped writes in flight over the trial's region. It stops at its first refused completion,
 //! which is where the fence of the pair's other host meets it, collects every terminal, and takes the
 //! reservation back for the next trial, no sooner than the window and five seconds later. Its stop follows its
-//! last meeting by no less than the window and five seconds as well. The stop writes a controller disable, and
-//! a reset of the deposed host inside the fencing side's window would be a second act on the write attempts the
-//! fence is to end, so a run with no landing would speak for the fence and the reset together. The record alone
-//! shows the wait, on the side's one clock: its end line, written ahead of the stop of the driver, holds
-//! `end.clocks.monotonic_ns`, and the last trial's line holds the meeting as `writes.fence_met.at`.
+//! last meeting by no less than the window and five seconds as well, on the holder's own clock. The stop writes
+//! a controller disable, and a reset of the deposed host inside the fencing side's window would be a second act
+//! on the write attempts the fence is to end, so a run with no landing would speak for the fence and the reset
+//! together. The wait is counted from the holder's meeting and not from the fence's end, which the fencing side
+//! alone sees: it keeps the stop out of that side's window only where the fence ended within five seconds of
+//! the meeting, and the holder's record does not show whether it did. The record shows the wait alone, on the
+//! side's one clock: its end line, written ahead of the stop of the driver, holds `end.clocks.monotonic_ns`,
+//! and the last trial's line holds the meeting as `writes.fence_met.at`.
 //!
 //! The case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
 //! under another host identifier came first: a host keeps the host identifier of its first attach for a boot, so
@@ -61,17 +64,24 @@
 //!
 //! The holder writes, and keeps every write in memory, until the fence meets it, the window and a minute pass, or
 //! its budget of 8,388,608 writes a trial is spent. It writes its record's header ahead of its attach, and a
-//! reader tells three ends of a record apart. A header and an end line of zero counts, with a
-//! `RESULT` that counts nothing and a status other than 0, is a bring-up that failed behind a proven
-//! stop or with nothing attached: the case's panic names the step that failed. A header alone under a
-//! process that has not ended is a park, with custody held: the hold's line stands on standard error
-//! where standard error took it. A record with no end line under a process that has ended is a side
-//! that ended with no proven stop, by the guard's abort, a signal
-//! or an unwind. A line that the record's file or the side's output refuses ends the side at a status other
-//! than 0 behind its proven stop. The record holds a latch for each of the two: the one that refused takes no
-//! line behind the refused one, and the other goes on, so the file holds the side's lines through its stop and
-//! its end behind a line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. The
-//! record's header states what a run does not show; `session` holds those limits in words.
+//! reader reads a record's end beside the state of the side's process and its standard error: the record's
+//! shape alone names no cause. A header and an end line of zero counts, with a `RESULT` that counts nothing
+//! and a status other than 0, is a bring-up that failed behind a proven stop or with nothing attached, where
+//! the record's file and the output took those lines: the case's panic names the step that failed. A header
+//! alone under a process that has not ended is a side in its bring-up or in its first trial, whose line is
+//! written at the trial's end, or a park with custody held: the hold's line on standard error tells the park
+//! where standard error took it. A record with no end line under a process that has ended is a side that ended
+//! with no proven stop, by the guard's abort, a signal or an unwind, or a side whose record's file refused a
+//! line. Such a side ends behind its proven stop and then says the refusal on standard error, where standard
+//! error takes it; where the refused line is the end of a failed bring-up, the case's panic names the failed
+//! step and nothing names the refusal. A record that is whole, with its end line and its `RESULT`, does not
+//! show the stop of the driver, since both are written ahead of it.
+//!
+//! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind
+//! its proven stop. The record holds a latch for each of the two: the one that refused takes no line behind the
+//! refused one, and the other goes on, so the file holds the side's lines through its stop and its end behind
+//! a line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. The record's header
+//! states what a run does not show; `session` holds those limits in words.
 
 mod cases;
 mod pace;
