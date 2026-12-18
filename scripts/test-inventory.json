@@ -2822,6 +2822,7 @@
             "net::takeover_history_tests::fleet::host_tests::a_device_call_after_a_committed_but_unknown_takeover_write_fails_the_cas_before_device_check",
             "net::takeover_history_tests::fleet::host_tests::a_device_call_under_a_record_that_names_the_taker_fails_the_periods_assertion_without_its_own_acknowledged_write",
             "net::takeover_history_tests::fleet::host_tests::a_device_command_before_the_takeover_write_fails_the_standby_periods_assertion",
+            "net::takeover_history_tests::fleet::host_tests::a_drawn_timed_impairment_and_a_restart_beside_a_store_outage_end_in_no_hold",
             "net::takeover_history_tests::fleet::host_tests::a_duty_store_fault_excuses_only_the_view_floor_of_the_watches_it_reaches",
             "net::takeover_history_tests::fleet::host_tests::a_false_suspicion_is_vetoed_and_its_isolated_sibling_nominates",
             "net::takeover_history_tests::fleet::host_tests::a_flat_progress_owner_reads_gray_and_no_detector_nominates_it",
