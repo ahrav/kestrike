@@ -74,6 +74,69 @@ pub(super) struct WriteRecord<'s> {
     pub(super) serial: FillSerial,
 }
 
+/// One member of a joined write command: the set its segment belongs to, the allocation incarnation that set writes,
+/// and the number of units in its segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Member {
+    pub(super) set: WriteSet,
+    pub(super) incarnation: u32,
+    pub(super) units: u32,
+}
+
+/// An `Open` run holds its members' bytes in device order. A `Submitting` run is in the driver's submit call. A
+/// `Mapped` run's command token maps to its members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunState {
+    Idle,
+    Open,
+    Submitting,
+    Mapped,
+}
+
+/// A run: payload segments at adjacent device ranges under one serving token, which one write command carries.
+pub(super) struct Run<'a> {
+    pub(super) state: RunState,
+    /// The members' bytes in device order from `start`, held while the run is open.
+    pub(super) buffer: Option<Buffer<'a>>,
+    /// The serving token every member's set holds.
+    pub(super) token: Option<crate::failover::serving::Token>,
+    /// The run's first device byte and its length: the union of its members' ranges.
+    pub(super) start: u64,
+    pub(super) len: u32,
+    pub(super) members: Vec<Member>,
+}
+
+impl Run<'_> {
+    pub(super) fn idle(members: usize) -> Self {
+        Self {
+            state: RunState::Idle,
+            buffer: None,
+            token: None,
+            start: 0,
+            len: 0,
+            members: Vec::with_capacity(members),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Written,
+    Failed,
+    Refused,
+}
+
+fn busy(refusal: &Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::TableFull { .. }
+            | Refusal::Device(super::super::device::SubmitRefusal {
+                reason: super::super::device::RefusalReason::QueueFull,
+                ..
+            })
+    )
+}
+
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Every accepted command's token and its owner, in acceptance order: a write set with its fill's serial, or a read's slot and generation, which the volume mints before its first fallible submit; and whether an acceptance arrived past the record's reserved room.
     #[cfg(test)]
@@ -245,6 +308,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.metadata.is_open(),
             "a payload write submitted before both RESET roots persisted or the warm commit"
         );
+        if self.write_join > 0 {
+            return self.join_at(set, buffer, offset_units);
+        }
         let room = self.write_room();
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             return Err((buffer, Refusal::Closed));
@@ -294,6 +360,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.record_bound(token, super::attach::Bound::Write { set, serial });
                 }
                 self.report.writes_submitted += 1;
+                self.report.write_members += 1;
                 self.recovery.submitted_write(&self.storage.readiness);
                 self.observe_recorded_loss();
                 Ok(())
@@ -309,6 +376,253 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Err((buffer, refusal))
             }
         }
+    }
+
+    fn join_at(
+        &mut self,
+        set: WriteSet,
+        mut buffer: Buffer<'a>,
+        offset_units: u32,
+    ) -> Result<(), (Buffer<'a>, Refusal)> {
+        if self.lost || self.table.recorded_loss() {
+            return Err((buffer, Refusal::DeviceLost));
+        }
+        let room = self.write_room();
+        let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
+            return Err((buffer, Refusal::Closed));
+        };
+        let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
+        let len = remaining.min(self.write_max as usize) as u32;
+        let Some(range) = self.descriptor.device_range(
+            record.start_unit,
+            u64::from(offset_units) * IO_UNIT as u64,
+            len,
+        ) else {
+            return Err((buffer, Refusal::OutOfCapacity));
+        };
+        #[cfg(test)]
+        super::write_guard::check(self.storage, record.id, range);
+        let (join, members) = (self.write_join, self.write_join as usize / IO_UNIT);
+        let runs = &self.runs;
+        let joined = self.open_runs.iter().copied().find(|&index| {
+            let run = &runs[index as usize];
+            run.token == record.authority
+                && run.members.len() < members
+                && run.len + len <= join
+                && (run.start + u64::from(run.len) == range.start() || range.end() == run.start)
+        });
+        if joined.is_none() && (room == 0 || self.idle_runs.is_empty()) {
+            return Err((
+                buffer,
+                Refusal::TableFull {
+                    abandoned: self.table.report().abandoned,
+                },
+            ));
+        }
+        // SAFETY: `begin_fill` asserted the set's slot is below this storage's `O`.
+        let slot_word = unsafe { self.storage.pool().slot_word(record.id.slot().0) };
+        if record.progress.outstanding_commands == 0
+            && !word::install(slot_word, record.id.incarnation(), 1)
+        {
+            panic!("a filling slot's count is nonzero or its word names another object");
+        }
+        let units = len / IO_UNIT as u32;
+        record.progress.outstanding_commands += 1;
+        record.progress.outstanding_units += units;
+        record.progress.submitted_units += units;
+        let member = Member {
+            set,
+            incarnation: record.id.incarnation(),
+            units,
+        };
+        if let Some(index) = joined {
+            let run = &mut self.runs[index as usize];
+            let Some(held) = run.buffer.as_mut() else {
+                unreachable!("an open run holds its members' bytes")
+            };
+            let (at, len) = (run.len as usize, len as usize);
+            if run.start + run.len as u64 == range.start() {
+                held.bytes_mut()[at..at + len].copy_from_slice(&buffer.bytes()[..len]);
+            } else {
+                buffer.bytes_mut()[len..len + at].copy_from_slice(&held.bytes()[..at]);
+                run.buffer = Some(buffer);
+                run.start = range.start();
+            }
+            run.len += len as u32;
+            run.members.push(member);
+            return Ok(());
+        }
+        let Some(index) = self.idle_runs.pop() else {
+            unreachable!("the check above found a free run record")
+        };
+        let run = &mut self.runs[index as usize];
+        debug_assert_eq!(run.state, RunState::Idle);
+        *run = Run {
+            state: RunState::Open,
+            buffer: Some(buffer),
+            token: record.authority,
+            start: range.start(),
+            len,
+            members: std::mem::take(&mut run.members),
+        };
+        run.members.push(member);
+        self.open_runs.push(index);
+        self.write_held += 1;
+        Ok(())
+    }
+
+    pub(super) fn flush_runs(&mut self) {
+        if self.open_runs.is_empty() || !self.scratch.is_empty() {
+            return;
+        }
+        let failing = self.closed || self.lost || !self.metadata.is_open();
+        while let Some(&index) = self.open_runs.first() {
+            let token = self.runs[index as usize].token;
+            if failing
+                || self
+                    .admit_authority(crate::failover::serving::Operation::Fill, token)
+                    .is_err()
+            {
+                self.open_runs.remove(0);
+                let ending = if failing && self.lost {
+                    Ending::Failed
+                } else {
+                    Ending::Refused
+                };
+                self.end_run(index, ending);
+                continue;
+            }
+            let run = &mut self.runs[index as usize];
+            let Some(buffer) = run.buffer.take() else {
+                unreachable!("an open run holds its members' bytes")
+            };
+            let Ok(range) = super::super::device::DeviceRange::new(run.start, run.len) else {
+                unreachable!("a run is the union of adjacent member ranges")
+            };
+            run.state = RunState::Submitting;
+            self.open_runs.remove(0);
+            self.unwound_writes += 1;
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+            let result = self.table.submit_write(buffer, range);
+            withdrawal.returned();
+            self.unwound_writes -= 1;
+            let run = &mut self.runs[index as usize];
+            match result {
+                Ok(token) => {
+                    run.state = RunState::Mapped;
+                    let units = run.len / IO_UNIT as u32;
+                    map_token(&mut self.tokens, token, Owner::Run(index), units);
+                    self.report.writes_submitted += 1;
+                    self.report.write_members += run.members.len() as u64;
+                    #[cfg(test)]
+                    for at in 0..self.runs[index as usize].members.len() {
+                        let set = self.runs[index as usize].members[at].set;
+                        if let Some(record) = self.writes.get(set.slot, set.generation) {
+                            let serial = record.serial.get();
+                            self.record_bound(token, super::attach::Bound::Write { set, serial });
+                        }
+                    }
+                    self.recovery.submitted_write(&self.storage.readiness);
+                    self.observe_recorded_loss();
+                }
+                Err(Rejected { buffer, refusal }) => {
+                    self.report.writes_refused += 1;
+                    if busy(&refusal) {
+                        run.state = RunState::Open;
+                        run.buffer = Some(buffer);
+                        self.open_runs.insert(0, index);
+                        return;
+                    }
+                    drop(buffer);
+                    self.end_run(index, Ending::Failed);
+                }
+            }
+        }
+    }
+
+    pub(super) fn fail_open_runs(&mut self) {
+        while let Some(index) = self.open_runs.pop() {
+            self.end_run(index, Ending::Failed);
+        }
+    }
+
+    pub(super) fn apply_run(&mut self, index: u32, written: bool) {
+        let ending = if written {
+            Ending::Written
+        } else {
+            Ending::Failed
+        };
+        if self.end_run(index, ending) {
+            self.report.writes_done += 1;
+        } else {
+            self.report.writes_failed += 1;
+        }
+    }
+
+    fn end_run(&mut self, index: u32, ending: Ending) -> bool {
+        let mut all = true;
+        for at in 0..self.runs[index as usize].members.len() {
+            let member = self.runs[index as usize].members[at];
+            let identity = (member.set.generation, member.incarnation);
+            match self.end_member(member.set.slot, Some(identity), ending, member.units) {
+                Some(written) => all &= written,
+                None => {
+                    self.report.stale += 1;
+                    all = false;
+                }
+            }
+        }
+        self.write_held -= 1;
+        let run = &mut self.runs[index as usize];
+        run.state = RunState::Idle;
+        run.buffer = None;
+        run.token = None;
+        run.members.clear();
+        self.idle_runs.push(index);
+        all
+    }
+
+    fn end_member(
+        &mut self,
+        slot: u32,
+        identity: Option<(u64, u32)>,
+        ending: Ending,
+        units: u32,
+    ) -> Option<bool> {
+        let (generation, record) = self.writes.slot_mut(slot)?;
+        if identity.is_some_and(|(at, incarnation)| {
+            at != generation || record.id.incarnation() != incarnation
+        }) {
+            return None;
+        }
+        let written = match ending {
+            Ending::Written => self
+                .authority
+                .admit_at_sample(crate::failover::serving::Operation::Fill, record.authority)
+                .is_ok(),
+            Ending::Failed => {
+                record.device_failed = true;
+                false
+            }
+            Ending::Refused => false,
+        };
+        record.progress.outstanding_commands -= 1;
+        record.progress.outstanding_units -= units;
+        self.write_ends += 1;
+        if record.progress.outstanding_commands == 0 {
+            release_right(self.storage, record.id);
+        }
+        if written {
+            record.progress.completed_units += units;
+        } else {
+            record.progress.failed = true;
+        }
+        if record.progress.outstanding_commands == 0
+            && fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
+        {
+            self.writes.remove(slot);
+        }
+        Some(written)
     }
 
     /// The progress of a live set, failed as well once the set's serving token admits no fill at the owner's latest deadline sample.
@@ -357,36 +671,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// token admits fills at the owner's latest deadline sample; a write that
     /// completes after its incarnation ended fails the set.
     pub(super) fn apply_write(&mut self, slot: u32, written: bool, units: u32) {
-        let Some((_, record)) = self.writes.slot_mut(slot) else {
+        let ending = if written {
+            Ending::Written
+        } else {
+            Ending::Failed
+        };
+        let Some(written) = self.end_member(slot, None, ending, units) else {
             return;
         };
-        let written = if written {
-            self.authority
-                .admit_at_sample(crate::failover::serving::Operation::Fill, record.authority)
-                .is_ok()
-        } else {
-            record.device_failed = true;
-            false
-        };
-        record.progress.outstanding_commands -= 1;
-        record.progress.outstanding_units -= units;
         self.write_held -= 1;
-        self.write_ends += 1;
-        if record.progress.outstanding_commands == 0 {
-            release_right(self.storage, record.id);
-        }
         if written {
-            record.progress.completed_units += units;
             self.report.writes_done += 1;
         } else {
-            record.progress.failed = true;
             self.report.writes_failed += 1;
-        }
-        // `Relaxed`: the fill's end ran on this thread, so the load reads its departure or a later word.
-        if record.progress.outstanding_commands == 0
-            && fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
-        {
-            self.writes.remove(slot);
         }
     }
 
@@ -397,6 +694,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         }
         self.unwound_writes = 0;
+        for index in 0..self.runs.len() as u32 {
+            if self.runs[index as usize].state == RunState::Submitting {
+                self.end_run(index, Ending::Failed);
+            }
+        }
         for slot in 0..self.writes.len() {
             let Some((_, record)) = self.writes.slot_mut(slot) else {
                 continue;

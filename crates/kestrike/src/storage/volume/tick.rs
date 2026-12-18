@@ -87,6 +87,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if self.lost {
             self.halt_metadata();
         }
+        self.flush_runs();
         if spare(out) >= 2 {
             self.mark_waiting_at_full_share();
             let picked = self.table.poll(&mut self.scratch);
@@ -204,6 +205,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
+        self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
         let mut drained = false;
@@ -656,6 +658,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             Owner::Write(slot) => {
                 let written = matches!(terminal, Terminal::Written { .. });
                 self.apply_write(slot, written, mapped.units);
+            }
+            Owner::Run(index) => {
+                self.apply_run(index, matches!(terminal, Terminal::Written { .. }));
             }
             Owner::Metadata(cell) => self.apply_metadata(cell, terminal),
         }
