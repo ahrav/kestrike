@@ -41,11 +41,13 @@ fn command(args: &[&str]) -> Command {
 }
 
 fn decode(args: &[&str], input: &[u8]) -> Output {
-    let mut child = command(args).stdin(Stdio::piped()).spawn().unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let _ = stdin.write_all(input);
-    drop(stdin);
-    child.wait_with_output().unwrap()
+    fed(&mut command(args), input).1
+}
+
+fn fed(command: &mut Command, input: &[u8]) -> (std::io::Result<()>, Output) {
+    let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+    let written = child.stdin.take().unwrap().write_all(input);
+    (written, child.wait_with_output().unwrap())
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -108,12 +110,20 @@ fn standby_record() -> ShardRecord {
             units: 5,
         }),
         cut: 100,
-        ancestry: Ancestry::new(&[Suffix {
-            session: session(8),
-            start: 100,
-            certified: 150,
-            end: 200,
-        }])
+        ancestry: Ancestry::new(&[
+            Suffix {
+                session: session(6),
+                start: 100,
+                certified: 150,
+                end: 200,
+            },
+            Suffix {
+                session: session(8),
+                start: 200,
+                certified: 250,
+                end: 300,
+            },
+        ])
         .unwrap(),
         standby: Some(host(13)),
         ..shard_record()
@@ -316,7 +326,8 @@ fn shard_formats_2_3_and_4_print_their_format_label_and_binding() {
     let three = shard_lines(
         3,
         "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 capture 2 units 5\ncut: 100\n",
-        "ancestry: 1\nsuffix: session 12884901896 start 100 certified 150 end 200\nstandby: 13\n\
+        "ancestry: 2\nsuffix: session 12884901894 start 100 certified 150 end 200\n\
+         suffix: session 12884901896 start 200 certified 250 end 300\nstandby: 13\n\
          reach: shared\nlabel: none\nbinding: none\n",
     );
     assert_prints("shard#7", &standby_record().encode(), &three);
@@ -442,20 +453,61 @@ fn each_usage_fault_exits_2_with_the_usage() {
 #[test]
 fn a_failed_write_of_the_fields_exits_2_with_the_usage() {
     let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let mut child = command(&["shard#7"])
-        .stdin(Stdio::piped())
-        .stdout(full)
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(&shard_record().encode())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
+    let (written, output) = fed(command(&["shard#7"]).stdout(full), &shard_record().encode());
+    written.unwrap();
     assert_usage("standard output on a full device", &output);
     assert!(text(&output.stderr).contains("writing standard output: "));
+}
+
+#[test]
+fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
+    let volume = |format: u16, next: u32, pairs: &str, events: &str| {
+        format!(
+            "key: volume#vol-0b\nformat: {format}\nvolume: vol-0b\nstate: active\nsource: provisioned\n\
+             lineage: none\nmodification: none\n\
+             layout: units 2455207 slots 3 slot_units 818402 entries 33554432\nnext: {next}\nforced: true\n\
+             fence: 12884901898\nshard: none\n{pairs}{events}"
+        )
+    };
+    let first =
+        "pair: host 12 exhid e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1 key epoch 3 incarnation 7 attach 3\n";
+    let second =
+        "pair: host 13 exhid e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2 key epoch 4 incarnation 8 attach 5\n";
+    let held = "event: seq 2 force host 9 era 2 instance none\n";
+    let v2 = volume(
+        2,
+        4,
+        &format!("pairs: 1\n{first}"),
+        &format!("events: 2\n{held}event: seq 3 attach host 12 era 8 instance none\n"),
+    );
+    let stored = include_bytes!("../src/failover/fixtures/volume-v2.rec");
+    assert_prints("volume#vol-0b", stored, &v2);
+    let v3 = volume(
+        3,
+        9,
+        &format!("pairs: 2\n{first}{second}"),
+        &format!(
+            "events: 5\n{held}event: seq 3 attach host 12 era 8 instance i-0000000c\n\
+             event: seq 5 ended host 13 era 2 instance i-0000000000000000d\n\
+             event: seq 7 gone host 14 era 2 instance i-0000000e\n\
+             event: seq 8 attach host 15 era 2 instance none\n"
+        ),
+    );
+    let stored = include_bytes!("../src/failover/fixtures/volume-v3.rec");
+    assert_prints("volume#vol-0b", stored, &v3);
+    let empty = CoveragePage {
+        fence: 0,
+        saturated: false,
+        entries: Vec::new(),
+    };
+    let page_lines = "key: page#7#1\nformat: 1\nfence: 0\nsaturated: false\nentries: 0 bytes\n";
+    assert_prints("page#7#1", &empty.encode(), page_lines);
+    let mut census = b"STBY".to_vec();
+    for half in [1u16, 3, 0] {
+        census.extend(half.to_be_bytes());
+    }
+    let census_lines = "key: standbys#3\nformat: 1\nzone: 3\nslots: 0\n";
+    assert_prints("standbys#3", &census, census_lines);
 }
 
 #[test]
@@ -577,13 +629,7 @@ fn a_read_only_standard_output_exits_2_with_the_usage() {
     let record = shard_record().encode();
     for (args, input) in [(&["shard#7"][..], &record[..]), (&["--help"][..], &[][..])] {
         let read_only = File::open("/dev/null").unwrap();
-        let mut child = command(args)
-            .stdin(Stdio::piped())
-            .stdout(read_only)
-            .spawn()
-            .unwrap();
-        let _ = child.stdin.take().unwrap().write_all(input);
-        let output = child.wait_with_output().unwrap();
+        let (_, output) = fed(command(args).stdout(read_only), input);
         assert_usage(&format!("{args:?} to a read-only output"), &output);
         assert!(text(&output.stderr).contains("writing standard output: "));
     }
@@ -673,11 +719,7 @@ fn a_write_past_the_file_size_limit_exits_2_and_a_capped_standard_error_keeps_ea
             .create_new(true)
             .open(&path)
             .unwrap();
-        let mut child = capped(command(args).stdin(Stdio::piped()).stdout(out), limit)
-            .spawn()
-            .unwrap();
-        let _ = child.stdin.take().unwrap().write_all(input);
-        let output = child.wait_with_output().unwrap();
+        let (_, output) = fed(capped(command(args).stdout(out), limit), input);
         assert_usage(&format!("{args:?} past the file size limit"), &output);
         assert!(text(&output.stderr).contains("writing standard output: "));
         let kept = usize::try_from(limit).unwrap();
@@ -696,11 +738,7 @@ fn a_write_past_the_file_size_limit_exits_2_and_a_capped_standard_error_keeps_ea
             .create_new(true)
             .open(&path)
             .unwrap();
-        let mut child = capped(command(args).stdin(Stdio::piped()).stderr(errors), 0)
-            .spawn()
-            .unwrap();
-        let _ = child.stdin.take().unwrap().write_all(input);
-        let output = child.wait_with_output().unwrap();
+        let (_, output) = fed(capped(command(args).stderr(errors), 0), input);
         assert_eq!(output.status.code(), Some(status), "{name}");
         assert!(output.stdout.is_empty(), "{name}");
         assert_eq!(fs::metadata(&path).unwrap().len(), 0, "{name}");

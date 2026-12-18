@@ -384,6 +384,8 @@ fn usage(cause: &str) -> ExitCode {
 }
 
 fn written(text: &str) -> ExitCode {
+    // `File::write_all` on a duplicate of descriptor 1 returns the descriptor's write error, as `EBADF` for a
+    // read-only output.
     let wrote = io::stdout()
         .as_fd()
         .try_clone_to_owned()
