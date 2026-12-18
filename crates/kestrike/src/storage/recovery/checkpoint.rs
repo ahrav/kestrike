@@ -2302,7 +2302,11 @@ impl SlotDecode {
         let held = (windows as u128)
             .checked_mul(buffer)?
             .checked_add(decoding.checked_mul(dests)?)?
-            .checked_add(u128::from(units).min(decoding * per).checked_mul(window_unit)?)?
+            .checked_add(
+                u128::from(units)
+                    .min(decoding * per)
+                    .checked_mul(window_unit)?,
+            )?
             .checked_add((SPARES as u128).checked_mul(spare)?)?;
         let total = (rows * per_row as u128 + u128::from(units) * 8 + rows.div_ceil(4))
             .checked_add(held)?
