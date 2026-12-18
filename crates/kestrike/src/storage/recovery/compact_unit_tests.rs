@@ -1178,3 +1178,30 @@ fn an_empty_compact_slot_loads_warm_with_no_entry() {
         assert_eq!(whole(load), GuardedLoad::Warm(Vec::new()), "{write:?}");
     }
 }
+
+#[test]
+fn a_one_unit_checkpoint_charges_one_held_window_s_rows_and_a_spare_its_bytes() {
+    let limits = limits();
+    let len = 4 * UNIT_LEN;
+    let at = |units: u32, windows| {
+        SlotDecode::bytes((units, units), &limits, 4, (windows, len)).unwrap()
+    };
+    let buffer = at(1, 2) - at(1, 1);
+    assert_eq!(
+        at(1, 32) - at(1, 1),
+        31 * buffer,
+        "the windows past a unit's own hold no rows"
+    );
+    let rows = at(1000, 2) - at(1000, 1) - buffer;
+    assert!(rows > 0, "each window of a wide checkpoint holds rows");
+    assert_eq!(
+        at(1, 1) - at(1, 0),
+        buffer + rows,
+        "the window a unit lies in holds its rows"
+    );
+    let spare = |len| SlotDecode::bytes((1, 1), &limits, 4, (0, len)).unwrap();
+    assert_eq!(
+        spare(2 * UNIT_LEN) - spare(UNIT_LEN),
+        super::checkpoint::SPARES * UNIT_LEN
+    );
+}

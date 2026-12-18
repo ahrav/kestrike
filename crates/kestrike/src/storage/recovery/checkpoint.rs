@@ -3,7 +3,8 @@
 //! guard (`SelfValidatingRead`).
 //!
 //! - Unit `j` of checkpoint `c` by session `s` is a one-extent record in the record header format: key
-//!   [`key`]`(shard)`, allocation word `c·2^32 + j`, session `s`, cache version `c`, and one chunk crc over the
+//!   [`key`]`(shard)`, or [`sectored_key`]`(shard)` behind the sector tags, allocation word `c·2^32 + j`, session
+//!   `s`, cache version `c`, and one chunk crc over the
 //!   unit's payload. A reader checks the identity through the read predicate, so a unit written by another capture,
 //!   another session or another shard fails before its payload is read.
 //! - Unit 0 carries the row, entry and unit counts and its form. Each later unit carries its form and up to
@@ -22,7 +23,8 @@
 //!   as the replay withholds them; the load is the destination's kept entries and the suffix's live entries routed to
 //!   it, and the guard's rules hold over that final set.
 //!
-//! Payload offsets start after the record header. The decoder selects each unit's layout from that unit's form field:
+//! Payload offsets start after the record header, and behind the sector tags they count into the payload as
+//! [`sector::gather`] joins it. The decoder selects each unit's layout from that unit's form field:
 //! 0 for the rows below, 1 for the compact form. A unit of a form above 1 fails its content check.
 //!
 //! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form, then zeros.
@@ -32,9 +34,9 @@
 //!   deadline, `64..68` lifetime, `68..70` tail, `70..72` the extent's index in its entry, `72..74` the entry's extent
 //!   count, `74..80` zero, `80..88` the extent's locator bits, `88..96` zero. Behind the sector tags a row is its
 //!   first 88 bytes.
-//! - A compact data unit (form 1) states once, from byte 8, each field its mask names, in mask-bit order: session (8
-//!   bytes), cache version (8), deadline (8), lifetime (4), tail (2), the extent's index (2) and the entry's extent
-//!   count (2). Each row then holds the key (32), the allocation (8) and the extent's locator (8), then each field the
+//! - A compact data unit (form 1) states once, from byte 8, each field its mask names, in mask-bit order: bit 0 the
+//!   session (8 bytes), bit 1 the cache version (8), bit 2 the deadline (8), bit 3 the lifetime (4), bit 4 the tail
+//!   (2), bit 5 the extent's index (2) and bit 6 the entry's extent count (2); bit 7 is zero. Each row then holds the key (32), the allocation (8) and the extent's locator (8), then each field the
 //!   mask leaves out, packed in mask-bit order. The compact unit's row count is at most the room less 8 and the
 //!   stated fields, divided by the row's bytes. The room is `UNIT_LEN - UNIT_OVERHEAD`, or
 //!   `sector::room(UNIT_OVERHEAD)` behind the sector tags: 48 and 46 rows with no field stated, 81 and 79 with all
@@ -995,8 +997,9 @@ pub enum UnitDamage {
     Header { unit: u32, mismatch: HeaderMismatch },
     /// The payload's chunk crc differs from the header's.
     Chunk { unit: u32 },
-    /// A count, a reserved byte or a row is malformed, a data unit before the last is short, or the rows do not
-    /// regroup into the counted entries.
+    /// A count, a reserved byte or a row is malformed, a data unit before the last is short, two intact units name
+    /// different forms, a compact slot's row count exceeds the slot's charged capacity, or the rows do not regroup
+    /// into the counted entries.
     Content { unit: u32 },
     /// The unit count unit 0 records differs from the count the store names.
     Units { recorded: u32, named: u32 },
@@ -2269,10 +2272,9 @@ impl SlotDecode {
             + MOST * (window_row + facts_row);
         let per_dest = 2 * size_of::<Facts>() + size_of::<Vec<Facts>>();
         let (window_len, window_unit) = (window_len as u128, window_unit as u128);
-        let per_window = window_len
-            + size_of::<(Window, WindowOut)>() as u128
-            + window_len / UNIT_LEN as u128 * window_unit
-            + count as u128 * per_dest as u128;
+        let buffer = window_len + size_of::<(Window, WindowOut)>() as u128;
+        let decoded =
+            window_len / UNIT_LEN as u128 * window_unit + count as u128 * per_dest as u128;
         // A guard's list of spent buffers holds up to four handles.
         let guard = size_of::<Option<DestGuard>>()
             + size_of::<usize>()
@@ -2291,7 +2293,15 @@ impl SlotDecode {
             u128::from(units).div_ceil((window_len / UNIT_LEN as u128).max(1)) * count as u128;
         let chunk =
             4 * size_of::<Chunk>() + 4 * size_of::<usize>() + 2 * size_of::<[u64; 4]>() + 32;
-        let held = (windows as u128 + SPARES as u128).checked_mul(per_window)?;
+        // A slot of `units` units starting inside an aligned window touches at most `ceil((units - 1) / per) + 1`
+        // windows, and only those hold decoded rows; a spare holds its bytes alone.
+        let per = (window_len / UNIT_LEN as u128).max(1);
+        let touched = u128::from(units.saturating_sub(1)).div_ceil(per) + 1;
+        let spare = window_len + size_of::<Vec<u8>>() as u128;
+        let held = (windows as u128)
+            .checked_mul(buffer)?
+            .checked_add((windows as u128).min(touched).checked_mul(decoded)?)?
+            .checked_add((SPARES as u128).checked_mul(spare)?)?;
         let total = (rows * per_row as u128 + u128::from(units) * 8 + rows.div_ceil(4))
             .checked_add(held)?
             .checked_add(chunks.checked_mul(chunk as u128)?)?
@@ -2655,9 +2665,10 @@ impl SlotDecode {
     /// names, so it loads cold with the stale-write refusal. Every other damage keeps the entries of the intact units
     /// (`LossIsFaultLocal`).
     ///
-    /// Two intact units of different forms also load the slot cold with the stale-write refusal. So does a compact
-    /// slot whose row count exceeds the slot's capacity, whose nonfinal data unit holds fewer than [`least`] rows, or
-    /// whose total row count differs from the count in unit 0 when all units decode.
+    /// Two intact units of different forms load the slot cold with the stale-write refusal. So does a compact slot
+    /// whose row count exceeds the slot's charged capacity, whose nonfinal data unit holds fewer than [`least`] rows,
+    /// or whose unit 0 count lies outside the decoded rows plus what the undecoded data units hold: [`least`] to
+    /// [`most`] rows for one before the last, and 1 to [`most`] for the last.
     ///
     /// The verdict of an inconsistent slot is the stale-write refusal, whatever the guard decides. Otherwise it is the
     /// first failing rule of: the guard's rules over the slot's whole entries in the batch guard's order, then over the
