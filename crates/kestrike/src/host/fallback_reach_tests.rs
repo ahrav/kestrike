@@ -147,8 +147,10 @@ impl<'w> Host<'w> {
     }
 
     /// One restart of this host over `store` and `media` with its pair holding the shared reservation, its bring-up
-    /// over `storage`, and the fallback under a qualified gate over the bring-up's result. Returns how the load ended,
-    /// the cause its report names and how the fallback ended. `storage` is fresh: no volume was attached over it.
+    /// over `storage`, and the fallback under a qualified gate over the bring-up's result. Returns the session of the
+    /// restarted host's tenure, which is the fence its bring-up wrote on each coverage page of `store`, how the load
+    /// ended, the cause its report names and how the fallback ended. `storage` is fresh: no volume was attached over
+    /// it.
     ///
     /// The reservation is `own_holds`: the restart fixture's pair holds it and C's recorded pair is registered. So
     /// `store` is a restart fixture's whose volume record records C's pair, as `with_c` builds it, and `media` is a
@@ -163,13 +165,14 @@ impl<'w> Host<'w> {
     pub(crate) fn fallen(
         (store, media): (&Shared, &Media),
         storage: &Storage<TestPlatform>,
-    ) -> (MetadataOutcome, Option<LoadCause>, Fallback) {
+    ) -> (u64, MetadataOutcome, Option<LoadCause>, Fallback) {
         let registry = own_holds();
         Host::over((store, &registry, media), storage).run(|brought, _, _| {
             let Err(unbrought) = brought else {
                 panic!("the load reached Live");
             };
             let owner = owner(unbrought);
+            let fence = owner.tenure().get();
             let ended = owner.volume_metadata_outcome();
             let cause = owner.recovery_report().warm.cause;
             let fallen = fall_back(
@@ -178,7 +181,7 @@ impl<'w> Host<'w> {
                 &mut client(store),
                 &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
             );
-            (ended, cause, fallen)
+            (fence, ended, cause, fallen)
         })
     }
 }

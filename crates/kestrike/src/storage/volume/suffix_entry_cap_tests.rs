@@ -2182,8 +2182,9 @@ fn a_successor_of_fewer_slots_refuses_a_wider_writers_history() {
 /// What a history of the unit capacity showed: where the first tenure's stored record places the key whose entry
 /// the second tenure's load left out; the second tenure, the count of the records it appended to its suffix,
 /// where its pool holds the key of the wide fill, and where the landed blocks of its suffix place that key, `Ok`
-/// where they hold one record, the insert of that key, and the records they hold otherwise; the third tenure; and
-/// the store's records and the media they ran over.
+/// where they hold one record, the insert of that key, and the records they hold otherwise; the third tenure; the
+/// keys whose version 0 the coverage of the second and the third load held; and the store's records and the media
+/// they ran over.
 struct Capacity {
     absent: Located,
     second: Tenure,
@@ -2191,6 +2192,7 @@ struct Capacity {
     placed: Option<Located>,
     written: Result<Located, Vec<Record>>,
     third: Tenure,
+    covered: Vec<u8>,
     records: Shared,
     medium: Media,
 }
@@ -2205,12 +2207,18 @@ struct Capacity {
 /// block at the suffix's certified end, in the device unit the fault takes. The second tenure's load ends `Open`,
 /// installs an entry for every other key the first tenure acknowledged, and the tenure serves each of them. The
 /// store's coverage pages hold version 0 of each key of `covered` under the first tenure's fence, so a host that
-/// restarts over the store fences the coverage the two loads ran under.
+/// restarts over the store fences the coverage the two loads ran under. `covered` holds no key or `absent` alone:
+/// one key saturates neither a stored page nor the coverage of a load, so the pages and that coverage hold the
+/// same versions, and the history refuses any other list.
 fn capacity_history(
     (before, first): (u8, First),
     (covered, misread): (&[u8], u32),
     absent: u8,
 ) -> Capacity {
+    assert!(
+        covered.is_empty() || covered == [absent],
+        "premise: the coverage holds no key or the absent key {absent} alone: {covered:?}"
+    );
     ENTRIES.with(|entries| entries.set(2 * UNIT_ENTRIES as u32));
     let storage = capacity_storage();
     let (records, medium, kept) = first_tenure_on(&storage, before, first);
@@ -2279,6 +2287,7 @@ fn capacity_history(
         placed,
         written,
         third,
+        covered: covered.to_vec(),
         records,
         medium,
     }
@@ -2318,13 +2327,17 @@ fn judge_acknowledged(seen: &Capacity) {
 
 /// Judges a history of the unit capacity that registers the defect, in the order of its steps. The second tenure
 /// acknowledged the wide fill, its one record ([`judge_acknowledged`]). The third tenure's load refused the record
-/// `Units` for a limit. A host that then restarts over the same record refuses its load the same way, its fallback
-/// drops the checkpoint, and the record names no checkpoint, cut 0 and no suffix. Ahead of the restart the record
-/// named a checkpoint and a suffix at cut 0, so the drop is judged by the checkpoint and the suffixes it clears,
-/// and the cut reads 0 on both sides of it. The load of the third tenure is judged before the host restarts, so
-/// its end is reported whatever the restart does.
+/// `Units` for a limit. A host that then restarts over the same record fences the store's coverage pages, refuses
+/// its load the same way, its fallback drops the checkpoint, and the record names no checkpoint, cut 0 and no
+/// suffix. Behind the restart every coverage page stands under the restarted host's fence, and the pages hold
+/// version 0 of each key the coverage of the two loads held and no other entry, so the host fenced the coverage
+/// those loads ran under. Ahead of the restart the record named a checkpoint and a suffix at cut 0, so the drop is
+/// judged by the checkpoint and the suffixes it clears, and the cut reads 0 on both sides of it. The load of the
+/// third tenure is judged before the host restarts, so its end is reported whatever the restart does.
 fn judge_registered(seen: &Capacity) {
+    use crate::failover::records::CoveragePage;
     use crate::host::fallback::{Fallback, reach_tests::Host};
+    use crate::storage::page_coverage::{Interval, encode_entries, page_of};
     let refused = (
         MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Units),
         Some(LoadCause::Limit),
@@ -2341,7 +2354,33 @@ fn judge_registered(seen: &Capacity) {
         before.checkpoint.is_some() && !before.ancestry.as_slice().is_empty() && before.cut == 0,
         "premise: ahead of the restart the record names a checkpoint and a suffix, at cut 0: {before:?}"
     );
-    let (ended, cause, fallen) = Host::fallen((&seen.records, &seen.medium), &capacity_storage());
+    let (fence, ended, cause, fallen) =
+        Host::fallen((&seen.records, &seen.medium), &capacity_storage());
+    let version = crate::storage::CacheVersion(0);
+    let interval = Interval::new(version, version).expect("an interval of one version");
+    let stand: Vec<CoveragePage> = (0..before.pages.get())
+        .map(|page| {
+            let read = client(&seen.records).read::<CoveragePage>(StoreKey::Page(shard(), page));
+            (read.expect("premise: the coverage page reads").value()).clone()
+        })
+        .collect();
+    let fenced: Vec<CoveragePage> = (0..before.pages.get())
+        .map(|page| {
+            let held = (seen.covered.iter().map(|&n| (key(n), interval)))
+                .filter(|(key, _)| page_of(key, before.pages) == page);
+            CoveragePage {
+                fence,
+                saturated: false,
+                entries: encode_entries(&held.collect::<Vec<_>>()),
+            }
+        })
+        .collect();
+    assert_eq!(
+        stand, fenced,
+        "behind the restart every coverage page stands under the restarted host's fence, and the pages hold \
+         version 0 of keys {:?}, which the coverage of the two loads held, and no other entry",
+        seen.covered
+    );
     assert_eq!(
         (ended, cause),
         refused,
