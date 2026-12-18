@@ -123,8 +123,10 @@ impl Tree {
 
     /// `cwd` returns the row's working directory. The name holds ordinary components alone, is
     /// empty or is `.`, the tree's root, so a row names no directory outside the tree. `cwd`
-    /// panics on any other name, and if any path component is a symbolic link. It judges the
-    /// recorded name as the tree stands at the call and confines no child behind it.
+    /// panics on any other name, if any path component is a symbolic link, and where the name
+    /// does not read, by its own status, as a directory that stands: with no link on the way,
+    /// each component above it is then a directory too. It judges the recorded name as the tree
+    /// stands at the call and confines no child behind it.
     fn cwd(&self, row: &Object) -> PathBuf {
         let below = name(member(row, "cwd"));
         let plain = Path::new(&below)
@@ -135,7 +137,10 @@ impl Tree {
             "{below:?} names a working directory below the tree"
         );
         self.unlinked(Path::new(&below), true);
-        self.path().join(below)
+        let path = self.path().join(&below);
+        let stands = fs::symlink_metadata(&path).is_ok_and(|status| status.is_dir());
+        assert!(stands, "{below:?} is no directory that stands in the tree");
+        path
     }
     /// `unlinked` panics where a component of `below` above its last is a symbolic link as the
     /// tree stands at the call, and under `whole` where its last component is one.
@@ -647,14 +652,17 @@ fn an_entry_below_a_link_is_refused_and_the_link_s_target_stays_as_it_was() {
     }
 }
 
-/// A row's working directory lies below its tree. A recorded name that is absolute, here an
-/// existing directory outside the tree, or that holds `..` is refused where the row's working
-/// directory is read, which is ahead of each child's start; the empty name and a nested one give
-/// the tree's root and a directory below it.
+/// A row's working directory lies below its tree and stands there. A recorded name that is
+/// absolute, here an existing directory outside the tree, or that holds `..` is refused where the
+/// row's working directory is read, which is ahead of each child's start, and so is a name that
+/// is absent or a file; the empty name and a nested one give the tree's root and a directory
+/// below it.
 #[test]
 fn a_working_directory_outside_the_tree_is_refused() {
     let tree = Tree::made("chaos-contract-freeze-cwd");
     let outside = Tree::made("chaos-contract-freeze-beside");
+    fs::create_dir_all(tree.path().join("tree/two")).expect("the directories are made");
+    fs::write(tree.path().join("tree/file"), "").expect("the file is written");
     let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
     let row = |cwd: &str| match json::parse(&format!(r#"{{"cwd": "{}"}}"#, hex(cwd))) {
         Ok(Value::Object(row)) => row,
@@ -665,17 +673,22 @@ fn a_working_directory_outside_the_tree_is_refused() {
         "../{}",
         outside.path().file_name().unwrap().to_str().unwrap()
     );
-    for cwd in [beside, above.as_str(), "tree/../.."] {
+    let outer = "names a working directory below the tree";
+    let absent = "is no directory that stands in the tree";
+    for (cwd, refusal) in [
+        (beside, outer),
+        (above.as_str(), outer),
+        ("tree/../..", outer),
+        ("tree/absent", absent),
+        ("tree/file", absent),
+    ] {
         let row = row(cwd);
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.cwd(&row)));
         let payload = read.expect_err("the working directory is refused");
         let said = payload
             .downcast_ref::<String>()
             .expect("a formatted message");
-        assert!(
-            said.contains("names a working directory below the tree"),
-            "{cwd}: {said}"
-        );
+        assert!(said.contains(refusal), "{cwd}: {said}");
     }
     assert_eq!(tree.cwd(&row("")), tree.path());
     assert_eq!(tree.cwd(&row("tree/two")), tree.path().join("tree/two"));
