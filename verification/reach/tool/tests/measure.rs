@@ -3090,6 +3090,80 @@ fn the_script_ends_with_the_tool_s_status_line_as_the_tool_wrote_it() {
     assert!(!host.root.join("state").exists());
 }
 
+/// Each `HOLDS` entry identifies a `reach-measure hold` invocation by label
+/// and shell argument predicate. The third field is the ordinal of the
+/// script's `exec {stop}>&-` command that follows the invocation, and the
+/// fourth is the path the next phase creates.
+const HOLDS: [(&str, &str, &str, &str); 3] = [
+    (
+        "campaign-executable",
+        "\"$1 $2 $3 ${13-}\" = 'reach-measure hold 3 campaign-executable'",
+        "1",
+        "state",
+    ),
+    (
+        "pool",
+        "\"$1 $2 $3\" = 'reach-measure hold --group'",
+        "2",
+        "scratch/run.json",
+    ),
+    (
+        "batches",
+        "\"$1 $2 $3 ${13-}\" = 'reach-measure hold 3 batches'",
+        "3",
+        "scratch/export.json",
+    ),
+];
+
+/// The `stop=` DEBUG trap marks a point after the selected descriptor close.
+const BEHIND_THE_CLOSE: &str = "reach_closes=0\n\
+    trap 'if [[ $BASH_COMMAND == \"exec {stop}>&- \"* ]]; then\n  \
+    reach_closes=$((reach_closes + 1))\n\
+    elif [[ $BASH_COMMAND == \"stop=\" && $reach_closes == \"$REACH_START\" && ! -e $REACH_FIXTURE/sent ]]; then\n  \
+    : > \"$REACH_FIXTURE/sent\"\n  \
+    kill -s \"$REACH_SIGNAL\" $$\n\
+    fi' DEBUG";
+
+/// A signal that `measure.sh` takes after it closes the stop and status
+/// descriptors leaves the exit status that the stand-in for
+/// `reach-measure hold` reported on descriptor 4, and 125 when the stand-in
+/// reported none.
+#[test]
+fn a_signal_behind_the_close_of_a_start_s_two_ends_leaves_the_tool_s_answer() {
+    let mut legs = Vec::new();
+    for hold in HOLDS {
+        for (name, _, _) in SIGNALS {
+            legs.push((hold, name, "125\\n", 125));
+        }
+    }
+    for (name, _, _) in SIGNALS {
+        legs.push((HOLDS[0], name, "7\\n", 7));
+        legs.push((HOLDS[0], name, "", 125));
+    }
+    let mut wrong = Vec::new();
+    for ((word, test, close, next), name, answer, code) in legs {
+        let leg = format!("{word} {name} {answer:?}");
+        let mut host = Host::new(&format!("closed-{word}-{name}"));
+        let stand_in =
+            format!("  printf '{answer}' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0");
+        host.ahead_where(test, &stand_in);
+        let mut command = host.measure_behind(BEHIND_THE_CLOSE);
+        command.env("REACH_START", close).env("REACH_SIGNAL", name);
+        let (ended, _, stderr) = within(&mut host, &mut command, 120);
+        assert!(
+            host.root.join("sent").exists(),
+            "premise: {leg}: the signal went to the script behind its close: {stderr}"
+        );
+        let said = stderr.contains("measure.sh: reach-measure hold gave no status");
+        if ended != Some(code) || said != answer.is_empty() {
+            wrong.push(format!("{leg}: exit {ended:?}, not {code}: {stderr}"));
+        }
+        assert!(!host.root.join(next).exists(), "{leg}: {next}");
+        assert_eq!(host.temporary(), [] as [&str; 0], "{leg}: {stderr}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_signal_to_the_script_s_group_that_ends_the_tool_s_launcher_ends_the_script_with_its_code() {
     for (name, signal, code) in SIGNALS {
