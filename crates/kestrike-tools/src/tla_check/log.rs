@@ -99,27 +99,29 @@ fn count(digits: &str) -> Result<Integer, Error> {
     python::decimal(digits).map_err(refused)
 }
 
-fn generated_count<'a>(rest: &mut Cursor<'a>) -> Option<&'a str> {
+/// `generated_at` reads `>: distinct:generated`, an optional carriage return and the line's end at the
+/// start of `tail`, and returns the generated count as the log writes it.
+fn generated_at(tail: &str) -> Option<&str> {
+    let mut rest = Cursor(tail);
     rest.literal(">: ")?;
     rest.digits()?;
     rest.literal(":")?;
-    rest.digits()
+    let states = rest.digits()?;
+    let end = rest.0.strip_prefix('\r').unwrap_or(rest.0);
+    (end.is_empty() || end.starts_with('\n')).then_some(states)
 }
 
-/// The actions of `case.coverage`, in its order, whose last coverage line in `log` reports no generated
-/// state; a missing coverage line counts as zero. `uncovered` tries every `<` at the start of `log` or
-/// behind a line feed, so a coverage line inside another's location counts. A coverage line holds,
-/// after `<`, the action, ` line`, a location that can span line feeds and ends at the first `>`,
-/// then `: distinct:generated`, an optional carriage return and the line's end. `case` must have
-/// passed [`Case::checked`].
-///
-/// # Errors
-///
-/// [`Error::Refused`] where the generated count of an action of `case.coverage` holds more than 4,300
-/// digits.
-pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
-    let mut generated: HashMap<&str, &str> = HashMap::new();
+/// `coverage_lines` passes the action and the generated count of each coverage line of `log` to
+/// `each`, in log order. `read` takes the log from a `>` on and returns the generated count of the
+/// coverage line that this `>` closes. `read` runs once for each such `>`, even when several line
+/// starts share it.
+fn coverage_lines<'a>(
+    log: &'a str,
+    mut read: impl FnMut(&'a str) -> Option<&'a str>,
+    mut each: impl FnMut(&'a str, &'a str),
+) {
     let mut close = 0;
+    let mut states = None;
     for at in line_starts(log, "<") {
         let mut rest = Cursor(&log[at + 1..]);
         let Some(action) = rest.word() else {
@@ -134,18 +136,38 @@ pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
                 break;
             };
             close = from + next;
+            states = read(&log[close..]);
         }
-        if close == from {
-            continue;
-        }
-        let mut rest = Cursor(&log[close..]);
-        if let Some(states) = generated_count(&mut rest) {
-            let end = rest.0.strip_prefix('\r').unwrap_or(rest.0);
-            if end.is_empty() || end.starts_with('\n') {
-                generated.insert(action, states);
-            }
+        if close > from
+            && let Some(states) = states
+        {
+            each(action, states);
         }
     }
+}
+
+/// The actions of `case.coverage`, in its order, whose last coverage line in `log` reports no generated
+/// state; a missing coverage line counts as zero. `uncovered` tries every `<` at the start of `log` or
+/// behind a line feed, so a coverage line inside another's location counts. A coverage line holds,
+/// after `<`, the action, ` line`, a location that can span line feeds and ends at the first `>`,
+/// then `: distinct:generated`, an optional carriage return and the line's end. `case` must have
+/// passed [`Case::checked`].
+///
+/// # Errors
+///
+/// [`Error::Refused`] where the generated count of an action of `case.coverage` holds more than 4,300
+/// digits.
+pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
+    let mut generated: HashMap<&str, &str> = case
+        .coverage
+        .iter()
+        .map(|action| (action.as_str(), "0"))
+        .collect();
+    coverage_lines(log, generated_at, |action, states| {
+        if let Some(last) = generated.get_mut(action) {
+            *last = states;
+        }
+    });
     let zero = Integer::from(0u64);
     let mut missing = Vec::new();
     for action in &case.coverage {

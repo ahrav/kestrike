@@ -343,9 +343,13 @@ const EDITS: [&str; 20] = [
 ];
 
 fn edited(line: &str) -> Vec<String> {
+    edited_with(line, &EDITS)
+}
+
+fn edited_with(line: &str, edits: &[&str]) -> Vec<String> {
     let mut lines = vec![line.to_owned()];
     for (at, c) in line.char_indices() {
-        for edit in EDITS {
+        for edit in edits {
             lines.push(format!(
                 "{}{edit}{}",
                 &line[..at],
@@ -356,7 +360,7 @@ fn edited(line: &str) -> Vec<String> {
             }
         }
     }
-    for edit in &EDITS[1..] {
+    for edit in edits.iter().filter(|edit| !edit.is_empty()) {
         lines.push(format!("{line}{edit}"));
     }
     lines
@@ -594,4 +598,131 @@ fn the_readers_ask_for_bytes_that_stay_under_a_bound_while_the_log_grows() {
         "{bytes} bytes asked for a log of {}",
         log.len()
     );
+}
+
+fn covering(actions: &[&str]) -> crate::tla_check::Case {
+    crate::tla_check::Case::new(
+        "put",
+        "Lifecycle.cfg",
+        "LifecycleMC",
+        "Lifecycle.tla",
+        actions,
+    )
+}
+
+fn coverage_read(log: &str) -> (usize, Vec<(&str, &str)>) {
+    let mut reads = 0;
+    let mut found = Vec::new();
+    super::coverage_lines(
+        log,
+        |tail| {
+            reads += 1;
+            super::generated_at(tail)
+        },
+        |action, states| found.push((action, states)),
+    );
+    (reads, found)
+}
+
+#[test]
+fn the_count_behind_a_closer_is_read_once_for_all_the_line_starts_that_share_it() {
+    let case = covering(&["Next", "Other"]);
+    for (starts, digits) in [(64, 64), (20_000, 4_000)] {
+        let open = "<Next line 3\n".repeat(starts);
+        let states = "7".repeat(digits);
+        let shared = format!("{open}>: 1:{states}\n");
+        let (reads, found) = coverage_read(&shared);
+        assert_eq!(reads, 1, "{starts} line starts ahead of one closer");
+        assert_eq!(found, vec![("Next", states.as_str()); starts]);
+        assert_eq!(
+            uncovered(&case, &shared).expect("the count converts"),
+            ["Other"]
+        );
+        let refused = format!("{open}>: 1:{states} \n<Other line 4>: 0:{states}\n");
+        let (reads, found) = coverage_read(&refused);
+        assert_eq!(reads, 2, "{starts} line starts ahead of a refused count");
+        assert_eq!(found, [("Other", states.as_str())]);
+        assert_eq!(
+            uncovered(&case, &refused).expect("the count converts"),
+            ["Next"]
+        );
+    }
+}
+
+#[test]
+fn uncovered_asks_for_the_same_bytes_whatever_the_count_of_other_actions_in_the_log() {
+    let case = covering(&["Next", "Other"]);
+    let asked = |others: usize| {
+        let mut log: String = (0..others)
+            .map(|at| format!("<Action{at} line 3, col 1 to line 3, col 9 of module M>: 1:1\n"))
+            .collect();
+        log.push_str("<Next line 3, col 1 to line 3, col 9 of module M>: 2:5\n");
+        let (found, bytes) = crate::heap::asked(|| uncovered(&case, &log));
+        assert_eq!(found.expect("the counts convert"), ["Other"]);
+        bytes
+    };
+    let _ = asked(1);
+    let (few, many) = (asked(16), asked(20_000));
+    assert_eq!(few, many, "bytes asked for 16 and for 20,000 other actions");
+    assert!(many < 1_024, "{many} bytes asked");
+}
+
+fn coverage_by_pattern<'l>(coverage: &regex::Regex, log: &'l str) -> Vec<(&'l str, &'l str)> {
+    log.match_indices('<')
+        .filter(|&(at, _)| at == 0 || log.as_bytes()[at - 1] == b'\n')
+        .filter_map(|(at, _)| {
+            let found = coverage.captures(&log[at + 1..])?;
+            Some((found.get(1)?.as_str(), found.get(3)?.as_str()))
+        })
+        .collect()
+}
+
+#[test]
+fn the_coverage_matcher_reads_each_edit_of_a_coverage_log_as_its_pattern_does() {
+    let coverage = pattern(r"\A({word}+) line[^>]+>: ({digit}+):({digit}+)\r?(?m:$)");
+    let case = covering(&["A", "B", "C", "Next"]);
+    let zero = Integer::from(0u64);
+    let edits: Vec<&str> = EDITS.into_iter().chain(["\n"]).collect();
+    let mut matched = 0;
+    for base in [
+        "<A line 3, col 1 to line 3, col 9 of module M>: 0:1\n<B line 3\n<C line 4, col 1 to\n line 5>: 2:0\r\n<A line>: 1:5\n<Next line 9",
+        "<A line 1\n<B line 2\n<C line>: 3:4\r\n<Next line 7>: 0:0\n",
+    ] {
+        for log in edited_with(base, &edits) {
+            let expected = coverage_by_pattern(&coverage, &log);
+            let (_, found) = coverage_read(&log);
+            assert_eq!(found, expected, "{log:?}");
+            matched += expected.len();
+            let missing: Vec<&str> = case
+                .coverage
+                .iter()
+                .map(String::as_str)
+                .filter(|action| {
+                    let last = expected.iter().rev().find(|(name, _)| name == action);
+                    let states = last.map_or("0", |&(_, states)| states);
+                    crate::python::decimal(states).expect("a short count converts") == zero
+                })
+                .collect();
+            assert_eq!(
+                uncovered(&case, &log).expect("the counts convert"),
+                missing,
+                "{log:?}"
+            );
+        }
+    }
+    assert!(matched > 10_000, "{matched}");
+}
+
+#[test]
+fn a_coverage_line_needs_both_counts_a_nonempty_text_behind_line_and_its_closer() {
+    let place = "line 3, col 1 to line 3, col 9 of module M";
+    let case = covering(&["A", "B"]);
+    let read = |log: &str| uncovered(&case, log).expect("the counts convert");
+    assert_eq!(
+        read(&format!("<A {place}>: 0:1\n<B line 3, col 1 to")),
+        ["B"]
+    );
+    assert_eq!(read("<A line 3\n<B line>: 0:2\n"), ["B"]);
+    assert_eq!(read(&format!("<A {place}>: :1\n<B {place}>: 0:2\n")), ["A"]);
+    assert!(read("<A line3>: 0:1\n<B line4>: 0:1\n").is_empty());
 }
