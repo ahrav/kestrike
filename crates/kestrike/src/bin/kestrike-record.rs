@@ -394,11 +394,10 @@ fn written(text: &str) -> ExitCode {
     }
 }
 
-fn input() -> Result<Vec<u8>, String> {
+fn input(reader: impl Read) -> Result<Vec<u8>, String> {
     let mut value = Vec::new();
     let limit = ITEM_LIMIT as u64 + 1;
-    io::stdin()
-        .lock()
+    reader
         .take(limit)
         .read_to_end(&mut value)
         .map_err(|error| format!("reading standard input: {error}"))?;
@@ -412,7 +411,8 @@ fn input() -> Result<Vec<u8>, String> {
 }
 
 fn main() -> ExitCode {
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    // With `SIGXFSZ` ignored ahead of the first write, a write past the file size limit returns `EFBIG`, which
+    // `written` reports as exit 2.
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }
@@ -429,7 +429,7 @@ fn main() -> ExitCode {
     let Some(key) = key(pk) else {
         return usage(&format!("{pk:?} is no key of a store record"));
     };
-    let value = match input() {
+    let value = match input(io::stdin().lock()) {
         Ok(value) => value,
         Err(cause) => return usage(&cause),
     };
@@ -513,10 +513,18 @@ mod tests {
     }
 
     fn assert_line(out: &str, wanted: &str) {
-        assert!(
-            out.lines().any(|line| line == wanted),
-            "{wanted:?} in {out}"
-        );
+        let name = &wanted[..=wanted.find(':').unwrap()];
+        let held: Vec<&str> = out.lines().filter(|line| line.starts_with(name)).collect();
+        assert_eq!(held, [wanted], "{out}");
+    }
+
+    #[test]
+    fn input_stops_reading_one_byte_past_the_item_limit() {
+        let mut over = io::Cursor::new(vec![0; ITEM_LIMIT + 2]);
+        assert!(input(&mut over).is_err());
+        assert_eq!(over.position(), ITEM_LIMIT as u64 + 1);
+        let mut exact = io::Cursor::new(vec![0; ITEM_LIMIT]);
+        assert_eq!(input(&mut exact).map(|value| value.len()), Ok(ITEM_LIMIT));
     }
 
     #[test]
@@ -529,9 +537,9 @@ mod tests {
             modification: None,
             layout: Layout {
                 units: 64,
-                slots: 3,
+                slots: 4,
                 slot_units: 3,
-                entries: 64,
+                entries: 65,
             },
             next: 0,
             forced: false,
@@ -610,14 +618,16 @@ mod tests {
     #[test]
     fn each_receipt_phase_prints_its_word() {
         let phases = [
-            (Phase::Open, "phase: open"),
-            (Phase::Issued, "phase: issued"),
+            (Phase::Open, "phase: open", false, false),
+            (Phase::Issued, "phase: issued", false, true),
             (
                 Phase::Created(VolumeId::new("vol-0c").unwrap()),
                 "phase: created vol-0c",
+                true,
+                false,
             ),
         ];
-        for (phase, wanted) in phases {
+        for (phase, wanted, held, released) in phases {
             let receipt = Receipt {
                 request: Request {
                     namespace: Namespace::new([7; 16]).unwrap(),
@@ -626,19 +636,20 @@ mod tests {
                 },
                 layout: Layout {
                     units: 64,
-                    slots: 3,
+                    slots: 4,
                     slot_units: 3,
-                    entries: 64,
+                    entries: 65,
                 },
                 attempt: 2,
                 phase,
-                held: false,
-                released: true,
+                held,
+                released,
             };
             let out = printed(|out| receipt_lines(out, &receipt));
             assert_line(&out, wanted);
-            assert_line(&out, "held: false");
-            assert_line(&out, "released: true");
+            assert_line(&out, &format!("held: {held}"));
+            assert_line(&out, &format!("released: {released}"));
+            assert_line(&out, "layout: units 64 slots 4 slot_units 3 entries 65");
         }
     }
 

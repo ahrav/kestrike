@@ -13,30 +13,49 @@ the store writes it, each number in decimal with no leading zero:
 
 Standard input holds the bytes of the item's val, the record's encoding, at
 most 409600 bytes, the store's item limit. The command reads no store, no
-file and no credential: a strongly consistent read of the store, under the
-operator file's read-only profile, Region and table, gives the item's ver and
-val from one reply, as in
+file and no credential. In bash, a strongly consistent read of the store,
+under the operator file's store-read profile, Region and table, gives the
+item's ver and val from one reply, as in
 
   pk='shard#7'
   (
-    reply=$(aws dynamodb get-item --profile <profile> --region <region> \
-        --table-name <table> --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
-        --query 'Item.[ver.N, val.B]' --output text) || { echo 'read failed'; exit 2; }
-    [ "$reply" != None ] || { echo 'no item'; exit 2; }
-    IFS=$'\t' read -r ver val <<< "$reply"
-    case $ver in ''|*[!0-9]*|0*|?????????????????????*) echo 'item unreadable'; exit 2;; esac
-    [ ${#ver} -lt 20 ] || [ "$ver" \< 18446744073709551616 ] || { echo 'item unreadable'; exit 2; }
-    case $val in ''|None) echo 'item unreadable'; exit 2;; esac
-    raw=$(mktemp) || exit 2
+    printf x | kestrike-record "$pk" > /dev/null 2>&1
+    [ $? = 1 ] || { echo 'key refused'; exit 2; }
+    reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true aws dynamodb get-item \
+        --profile <profile> --region <region> --table-name <table> \
+        --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
+        --query 'Item.[ver.N, val.B]' --output text && echo .) ||
+      { echo 'read failed'; exit 2; }
+    [ "$reply" != $'None\n.' ] || { echo 'no item'; exit 2; }
+    row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})\n\\.$'
+    [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
+      { echo 'item unreadable'; exit 2; }
+    ver=${BASH_REMATCH[1]} val=${BASH_REMATCH[2]}
+    [ ${#ver} -lt 20 ] || [ "$ver" \< 18446744073709551616 ] ||
+      { echo 'item unreadable'; exit 2; }
+    printf '%s' "$val" | base64 -d > /dev/null ||
+      { echo 'item unreadable'; exit 2; }
+    raw=$(mktemp) || { echo 'not staged'; exit 2; }
     trap 'rm -f -- "$raw"' EXIT
-    printf '%s' "$val" | base64 -d > "$raw" || { echo 'item unreadable'; exit 2; }
+    printf '%s' "$val" | base64 -d >| "$raw" || { echo 'not staged'; exit 2; }
     echo "ver: $ver"; kestrike-record "$pk" < "$raw"
   )
 
-`read failed` leaves the record unread. `no item` is a reading: the strongly
-consistent read shows that no item stands under the key. `item unreadable`
-leaves the record unread as well: the reply's version or value is not one the
-store writes. Each ends with exit 2 before the command runs.
+`key refused` leaves the record unread: the command takes no such key, and
+no read is made. `read failed` leaves the record unread. `no item` is a
+reading of the key as written: the strongly consistent read shows that no
+item stands under that key. `item unreadable` leaves the record unread as
+well: the reply is not the one line of a version and a value that the store
+writes. `not staged` leaves it unread too: the host could not write the
+value's bytes to a temporary file. Each ends with exit 2 before the value is
+decoded. The read ignores the endpoint URLs that the shell's environment and
+the profile's configuration set, so it goes to the Region's own endpoint;
+that selects the endpoint and authenticates no table. The example checks the
+item's ver and val alone, and the store client also refuses an item whose
+wid is not 16 bytes, so a decoded value shows what the item holds and not
+what the reconciler accepts. The value's bytes pass through a file that
+mktemp makes under TMPDIR, a directory where no other user can rename or
+replace the operator's files, as in a sticky /tmp.
 
 It prints `key:` and the key, then `format:` and the format version the
 value carries behind its 4-byte magic, then each field under its name:
@@ -62,8 +81,10 @@ value carries behind its 4-byte magic, then each field under its name:
   `attempt`, `phase` (open, issued, or created with its volume), `held`,
   `released` and `token`, the create request's token.
 
-Hosts print by their fleet number, volumes and instances by their IDs. A session and a fence print as
-the number g * 2^32 + a of their generation g and epoch a.
+Hosts print by their fleet number, volumes and instances by their IDs. A
+session prints as the number g * 2^32 + a of its generation g and epoch a,
+and so does a volume's nonzero fence; a volume's fence of 0 is no fence yet.
+A page's fence prints as the page stores it.
 
 A coverage page holds no shard and no page number of its own, so a page's
 value read under another page's key decodes and prints as that key's page.
@@ -81,4 +102,8 @@ Exit status:
      longer than the limit, or a read or write error; the message gives the
      usage.
 
-`--help` or `-h` as the one argument prints this text and exits 0.
+A message goes to standard error where it can be written, and a failed write
+of it leaves the exit status as it stands.
+
+`--help` or `-h` as the one argument prints this text and exits 0, or 2
+where the text cannot be written.
