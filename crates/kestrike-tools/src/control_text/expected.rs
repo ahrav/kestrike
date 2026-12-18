@@ -102,9 +102,11 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// where the run of attributes ends at code that the reader's mask shows blank in a part, from
 /// the last `;`, `{`, `}` or `]` ahead of it on: the function
 /// the compiler reads there is then not known to be the one the reader selected. It gives the
-/// same answer where one of the two masks shows an `fn` or a `mod` keyword below that line that
-/// the other blanks: such a keyword can open a place of the function, or a module on the way
-/// to it, that the reader did not take or took alone. The read holds the text of the selected
+/// same answer where one of the two masks shows an `fn` or a `mod` keyword or the word
+/// `include` below that line that
+/// the other blanks: such a word can open a place of the function, a module on the way
+/// to it or an `include!` call of a root, that the reader did not take or took alone. The read
+/// holds the text of the selected
 /// scope: a place that such a line hides in the text of a module above it, behind a `mod` line
 /// or an `include!` call there, is not seen here.
 /// The rule of a file's head holds for a `source` that opens a file, which `opens_file` says:
@@ -160,11 +162,12 @@ pub(super) fn expected_panic(
     }
 }
 
-/// Whether two masks of one text show the keywords `fn` and `mod` at the same offsets: whether
+/// Whether two masks of one text show the keywords `fn` and `mod` and the word `include` at the
+/// same offsets: whether
 /// each of them that one mask shows as a word of its own stands in the other as well.
 fn same_items(read: &str, code: &str) -> bool {
     let shown = |mask: &str, other: &str| {
-        ["fn", "mod"].into_iter().all(|word| {
+        ["fn", "mod", "include"].into_iter().all(|word| {
             mask.match_indices(word).all(|(at, _)| {
                 let end = at + word.len();
                 other.as_bytes()[at..end] == *word.as_bytes()
@@ -184,12 +187,13 @@ fn same_items(read: &str, code: &str) -> bool {
 /// where a `;` outside every `(..)` and `[..]` ends a declaration with no body, where a `)`, a
 /// `]` or a `}` that the header did not open closes what holds the declaration, as the input of
 /// a macro call, where the header of another named function stands outside every `(..)` and
-/// `[..]` ahead of a body, as behind a declaration of a macro's input that a comma ends, and
+/// `[..]` ahead of a body, where a `,` outside every `(..)`, `[..]` and `<..>` stands ahead of
+/// a `where` clause, as behind a declaration of a macro's input that a comma ends, and
 /// where the text ends first.
 fn body_open(code: &str, from: usize) -> Option<usize> {
     let bytes = code.as_bytes();
     let (mut groups, mut angles) = (0_usize, 0_usize);
-    let mut named = false;
+    let (mut named, mut clause) = (false, false);
     let mut at = from;
     loop {
         match *bytes.get(at)? {
@@ -199,6 +203,9 @@ fn body_open(code: &str, from: usize) -> Option<usize> {
             // Each `{` of the header is passed over with its block, so this one closes another.
             b'}' => return None,
             b';' if groups == 0 => return None,
+            // Ahead of a `where` clause a signature holds a comma inside its groups alone.
+            b',' if groups == 0 && angles == 0 && !clause => return None,
+            b'w' if groups == 0 && word_at(code, at, "where") => clause = true,
             // The header's own `fn` and name come first; a second names another function.
             b'f' if groups == 0 && named_fn(code, at) => {
                 if named {
@@ -220,19 +227,25 @@ fn body_open(code: &str, from: usize) -> Option<usize> {
     }
 }
 
+/// Whether `word` stands at `at` of `code` as a word of its own, plain and not raw.
+fn word_at(code: &str, at: usize, word: &str) -> bool {
+    let head = &code[..at];
+    code[at..].strip_prefix(word).is_some_and(|tail| {
+        !head.ends_with(is_xid_continue)
+            && !head.ends_with('#')
+            && !tail.starts_with(is_xid_continue)
+    })
+}
+
 /// Whether the keyword `fn` stands at `at` of `code` with a name behind it: the word on its
 /// own, plain and not raw, white space, and the first character of an identifier. The type of
 /// a function pointer is `fn` with a `(` behind it and names none.
 fn named_fn(code: &str, at: usize) -> bool {
-    let head = &code[..at];
-    let Some(tail) = code[at..].strip_prefix("fn") else {
-        return false;
-    };
-    let name = tail.trim_start_matches(is_white);
-    !head.ends_with(is_xid_continue)
-        && !head.ends_with('#')
-        && name.len() < tail.len()
-        && name.starts_with(|first| first == '_' || is_xid_start(first))
+    word_at(code, at, "fn") && {
+        let tail = &code[at + 2..];
+        let name = tail.trim_start_matches(is_white);
+        name.len() < tail.len() && name.starts_with(|first| first == '_' || is_xid_start(first))
+    }
 }
 
 /// Whether `head` ends in the name and the `!` of a macro call, whose input follows. The name

@@ -361,6 +361,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "below an `include!` call that a comment of the interpreter line hides from the reader",
+            "#!/usr/bin/env tool /*\ninclude!(\"real.rs\");\n// */\nconst SEP: () = ();\n#[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
             "an attribute that a macro reads",
             "#[panics_with(\"a text\")]\n#[test]\nfn t() {}\n",
             NoText,
@@ -514,6 +519,21 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "in an inner attribute of the next function of a macro's input behind a declaration that a comma ends",
             "decl! {\n    #[test]\n    fn t(),\n    fn other() {\n        #![should_panic]\n    }\n}\n",
             NoText,
+        ),
+        (
+            "in an inner attribute of the next function of a macro's input behind a declaration that nothing ends",
+            "decl! {\n    #[test]\n    fn t()\n    fn other() {\n        #![should_panic]\n    }\n}\n",
+            NoText,
+        ),
+        (
+            "above a declaration of a macro's input that a comma ends, ahead of a module with the word in an inner attribute",
+            "decl! {\n    #[should_panic(expected = \"own\")]\n    #[test]\n    fn t(),\n    mod m {\n        #![should_panic]\n    }\n}\n",
+            text("own"),
+        ),
+        (
+            "in an inner attribute of a body behind a `where` clause that holds a comma",
+            "#[test]\nfn t<A, B>()\nwhere\n    A: Copy,\n    B: Copy,\n{\n    #![should_panic]\n}\n",
+            Unreadable,
         ),
         (
             "above a declaration that a macro's brace ends, ahead of a function with the word in an inner attribute",
@@ -822,7 +842,9 @@ static INCLUDE_CALL: LazyLock<Regex> = LazyLock::new(|| compiled(r"include!\s*[(
 /// alone, the one the reader's splice takes: a call whose `!` white space or a comment parts
 /// from the word is none here. A call is found in the masked code, so one
 /// spelled in a comment or in a string is none, and its literal is the first string behind its
-/// opening delimiter, with white space and comments alone between the two. A source whose text
+/// opening delimiter, with white space and comments alone between the two; the two direction
+/// marks, which the compiler takes as white space, are none here, behind the `!` or ahead of
+/// the literal, and the reader's splice takes no call with one. A source whose text
 /// holds no `include!` is not masked.
 fn escaped_includes(source: &str) -> Vec<&str> {
     if !source.contains("include!") {
@@ -1087,7 +1109,8 @@ fn no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return() {
 /// `mod` line and with an ordinary name, is named with the offset of its `#`, and so is one
 /// whose `#` a block comment alone parts from its `[` and one whose `[` stands on the line
 /// below a line comment that follows the `#`. An attribute of another first word whose `#`
-/// stands apart is named as well: one that spells the name raw, and one of another name that
+/// stands apart is named as well: one that spells the name raw, one that gives the path inside
+/// `cfg_attr`, and one of another name that
 /// stands between an adjacent `#[path]` and its `mod` line, with its offset in the file.
 #[test]
 fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
@@ -1127,6 +1150,10 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
             "#// a note\n[path = \"plain.rs\"]\nmod lined;\n",
         ),
         ("rawed.rs", "# [r#path = \"plain.rs\"]\nmod rawed;\n"),
+        (
+            "gated.rs",
+            "# [cfg_attr(all(), path = \"plain.rs\")]\nmod gated;\n",
+        ),
         (
             "cut.rs",
             "#[path = \"plain.rs\"]\n# [allow(dead_code)]\nmod cut;\n",
@@ -1174,6 +1201,7 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
         "j/src/main.rs: an interpreter line that opens a comment or a literal",
         "k/src/again.rs: byte 6",
         "k/src/cut.rs: an attribute with its # apart from its [, byte 21",
+        "k/src/gated.rs: an attribute with its # apart from its [, byte 0",
         "k/src/last.rs: byte 9",
         "k/src/lib.rs: byte 9",
         "k/src/lined.rs: an attribute with its # apart from its [, byte 0",
@@ -1194,6 +1222,6 @@ fn a_source_the_read_rests_on_the_absence_of_is_named_with_its_file() {
     ];
     assert_eq!(
         unread_sources(&top.0),
-        (21, held.map(str::to_owned).to_vec())
+        (22, held.map(str::to_owned).to_vec())
     );
 }
