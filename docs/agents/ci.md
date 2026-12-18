@@ -652,7 +652,9 @@ removal that fails ends the tool 1 behind one more line, which names the
 directory and the error and stands behind the line of the four statuses: a
 run whose statuses are each 0 then ends 1 with `exit 0` in its second to last
 line. The tool
-ends 1 with one line, having started no command, where a user other than its
+ends 1 with one line, having started no command, where the path of that
+parent does not resolve or resolves to another directory, by device and
+inode, than a lookup of its spelling finds, where a user other than its
 own and root owns that parent, where the parent's group or other users can
 write it without the sticky bit, where the path of its directory there, of
 the tools binary or of the top level is no UTF-8 text, which the runner word
