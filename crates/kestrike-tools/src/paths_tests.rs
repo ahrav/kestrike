@@ -1427,18 +1427,8 @@ const TAKEN_FILTER: &str = "paths::tests::role_that_meets_a_taken_name";
 #[test]
 fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
     let scratch = Scratch::new("paths-taken");
-    let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
-        .args(["--exact", TAKEN_FILTER, "--test-threads=1"])
-        .env(TAKEN, &scratch.0)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("the role starts");
-    let printed = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(output.status.success(), "{printed}");
+    let (passed, printed) = taken_role(&scratch.0);
+    assert!(passed, "{printed}");
     let left = names_in(&scratch.0);
     let [planted] = left.as_slice() else {
         panic!("the role left {left:?}: {printed}");
@@ -1447,11 +1437,48 @@ fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
     assert_eq!(names_in(&scratch.0.join(planted)), ["kept"]);
 }
 
+/// `taken_role` starts this executable again as [`role_that_meets_a_taken_name`], with `parent`
+/// in the role's variable and standard input closed, and returns whether the child succeeded and
+/// what it printed.
+fn taken_role(parent: &Path) -> (bool, String) {
+    let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
+        .args(["--exact", TAKEN_FILTER, "--test-threads=1"])
+        .env(TAKEN, parent)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the role starts");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), printed)
+}
+
+/// The role takes its parent from its variable, so it makes its scratches by the checking entry:
+/// a start with a parent that group and others can write, with no sticky bit, fails with the
+/// entry's refusal and leaves that parent empty.
+#[test]
+fn the_role_that_meets_a_taken_name_makes_nothing_in_a_parent_that_others_can_write() {
+    let scratch = Scratch::new("paths-taken-open");
+    let open = scratch.0.join("open");
+    private(&open);
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("the mode is set");
+    let (passed, printed) = taken_role(&open);
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    assert!(!passed, "{printed}");
+    let refusal = "which another account owns or which group or others can write";
+    assert!(printed.contains(refusal), "{printed}");
+    assert!(names_in(&open).is_empty(), "{printed}");
+}
+
 /// The role of [`the_constructor_passes_over_a_taken_name_and_leaves_it`]: it returns at once
-/// unless it was started as that case starts it. Alone in its process, it makes a first scratch,
-/// plants a directory with a file at the one next name and makes a second scratch, whose counter
-/// must be exactly two past the first. The second is gone behind its drop and the planted file
-/// stands; the first goes with the role's end, so the planted directory is all the role leaves.
+/// unless it was started as that case starts it. Alone in its process, it makes a first scratch
+/// by [`Scratch::within`], which checks the lineage of the parent its variable names, plants a
+/// directory with a file at the one next name in the first scratch's own parent, and makes a
+/// second scratch there, whose counter must be exactly two past the first. The second is gone
+/// behind its drop and the planted file stands; the first goes with the role's end, so the
+/// planted directory is all the role leaves.
 #[test]
 fn role_that_meets_a_taken_name() {
     let started: Vec<String> = std::env::args().skip(1).collect();
@@ -1461,7 +1488,6 @@ fn role_that_meets_a_taken_name() {
     let Some(parent) = std::env::var_os(TAKEN) else {
         return;
     };
-    let parent = Path::new(&parent);
     let counter = |path: &Path| -> (String, usize) {
         let name = path.file_name().and_then(OsStr::to_str);
         let (stem, at) = name
@@ -1469,12 +1495,13 @@ fn role_that_meets_a_taken_name() {
             .expect("a counter");
         (stem.to_owned(), at.parse().expect("a counter"))
     };
-    let first = Scratch::under(parent, "taken");
+    let first = Scratch::within(Path::new(&parent), "taken");
+    let parent = first.0.parent().expect("a scratch has a parent").to_owned();
     let (stem, at) = counter(&first.0);
     let planted = parent.join(format!("{stem}-{}", at + 1));
     private(&planted);
     fs::File::create_new(planted.join("kept")).expect("a file is planted");
-    let second = Scratch::under(parent, "taken");
+    let second = Scratch::within(&parent, "taken");
     let made = second.0.clone();
     assert_eq!(counter(&made), (stem, at + 2), "{}", made.display());
     drop(second);
