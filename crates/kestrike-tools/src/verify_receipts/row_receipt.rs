@@ -266,7 +266,8 @@ fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
 
 /// `keyed` refuses a row's id or a detail line that holds an absolute path, which a second run
 /// of the row would hold under another name, so that no `key` and no report of a verdict
-/// holds one.
+/// holds one. The caller asks it of each outcome that leaves a receipt; a tool failure's
+/// detail ends at the refusal's code and holds no word of a lane's run.
 pub(super) fn keyed(row: &str, detail: &str) -> Result<(), Fault> {
     match [row, detail].into_iter().find(|text| absolute(text)) {
         None => Ok(()),

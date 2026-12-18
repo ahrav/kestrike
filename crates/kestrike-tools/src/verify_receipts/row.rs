@@ -123,7 +123,8 @@ pub(super) struct Run<'a> {
 }
 
 /// A run's outcome, the detail line of its receipt, and what the run says of an incomplete
-/// outcome beside that line: `said` stands in the report and on standard error and in no key.
+/// outcome or of a tool failure beside that line: `said` stands in the report and on
+/// standard error and in no key.
 pub(super) struct Verdict {
     pub outcome: Outcome,
     pub detail: String,
@@ -133,14 +134,15 @@ pub(super) struct Verdict {
 impl Verdict {
     /// `ended` is the verdict of a run that did not credit the selection of `judge`, with the
     /// detail `<record>: <job> <code>: <reason>`, a selection of exact tests named by its
-    /// package and target. An incomplete outcome's detail ends at the code, and the reason,
+    /// package and target. The detail of an incomplete outcome and of a tool failure ends at
+    /// the code, and the reason,
     /// which a lane or a child words by its own run, is what the run says beside it: two
     /// incomplete runs of one row then hold equal keys, and no path or host of a run stands
-    /// in one.
+    /// in one or in the detail of a report.
     pub(super) fn ended(judge: &Judge<'_>, outcome: Outcome, code: &str, reason: &str) -> Self {
         let named = format!("{}: {} {code}", judge.subject(), judge.job);
         let (detail, said) = match outcome {
-            Outcome::Incomplete => (named, reason.to_owned()),
+            Outcome::Incomplete | Outcome::Failure => (named, reason.to_owned()),
             _ => (format!("{named}: {reason}"), String::new()),
         };
         Self {
@@ -386,14 +388,21 @@ pub(super) fn reported(
 /// credits no row that names this one. A record's test is judged by its name, as `credit`
 /// judges it: the inventory binds a record's tests to their targets. With none of these, a run with a refusal of any kind is a tool failure, as is a
 /// record the run did not judge. What is left is credited, its detail the selection's entries
-/// behind `credited at <revision>` and ahead of each record of `assumed`.
+/// behind `credited at <revision>` and ahead of each record of `assumed`. Where the run is
+/// `mutated`, one under `--mutant`, what is a mismatch otherwise is a tool failure: the
+/// mutant is applied behind a credited judgment alone, so the run gives no verdict on it.
 fn verdict(
     run: &Run<'_>,
     arm: &dyn Arm,
     lane: &Judged,
     assumed: &[&str],
+    mutated: bool,
 ) -> Result<Verdict, Fault> {
     let judge = run.judge;
+    let unmet = match mutated {
+        true => Outcome::Failure,
+        false => Outcome::Mismatch,
+    };
     let ended =
         |outcome, code: &str, reason: &str| Ok(Verdict::ended(judge, outcome, code, reason));
     let names = |refused: &Refused| match (&refused.record, judge.record()) {
@@ -405,7 +414,7 @@ fn verdict(
     };
     if let Some(decides) = lane.refusals.iter().find(stands) {
         let outcome = match decides.code {
-            MISSING if names(decides) => Outcome::Mismatch,
+            MISSING if names(decides) => unmet,
             code if STOPPED.contains(&code) => Outcome::Incomplete,
             _ => Outcome::Failure,
         };
@@ -427,7 +436,7 @@ fn verdict(
                     false => format!(" under the target {own} of the lane's run"),
                 };
                 let reason = format!("{test} has no ok outcome{place}");
-                return ended(Outcome::Mismatch, MISSING, &reason);
+                return ended(unmet, MISSING, &reason);
             }
             parts.push(arm.entry(run.checkout, test)?);
         }
@@ -477,12 +486,14 @@ fn verdict(
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
 /// `stored` names, or a run of the lane's own recipe in a clean scratch copy of the judged
 /// commit, which is removed behind the judgment. A recipe that a signal interrupted is an
-/// incomplete run.
+/// incomplete run. `mutated` says that the run is one under `--mutant`, as [`verdict`] reads
+/// it.
 fn live(
     run: &Run<'_>,
     arm: &dyn Arm,
     stored: Option<&Path>,
     assumed: &[&str],
+    mutated: bool,
 ) -> Result<Verdict, Fault> {
     let judged_from = |evidence: &Path| {
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
@@ -490,7 +501,7 @@ fn live(
         let (saved, read_only) = (Some(saved.as_os_str()), true);
         let lane = ("credit", &job, None, evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
-        verdict(run, arm, &lane, assumed)
+        verdict(run, arm, &lane, assumed, mutated)
     };
     if let Some(evidence) = stored {
         return judged_from(evidence);
@@ -641,7 +652,7 @@ fn stated<'a>(
 /// `report` is the run's report: one JSON object on standard output with the exit code, the
 /// row `id`, the `mode`, as `evidence` whether the lane run was a stored one or the command's
 /// own from a clean tree, the outcome, the detail line, the receipt's place and, as `said`,
-/// what an incomplete run says beside its detail, and for every
+/// what an incomplete run or a tool failure says beside its detail, and for every
 /// outcome but credited the outcome, the detail and that text on standard error.
 fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option<&Path>) -> Output {
     let Verdict {
@@ -838,7 +849,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     }
     let mut judged = match stopped {
         Some(reason) => Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason),
-        None => live(&run, arm, stored.as_deref(), &assumed)?,
+        None => live(&run, arm, stored.as_deref(), &assumed, mutated)?,
     };
     let mut applied = false;
     if mutated {
@@ -852,10 +863,6 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
                 let reason = format!("signal {signal} ahead of the mutant's run");
                 Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason)
             }
-            (Outcome::Mismatch, _) => Verdict {
-                outcome: Outcome::Failure,
-                ..judged
-            },
             _ => judged,
         };
     }

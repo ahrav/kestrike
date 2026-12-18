@@ -553,8 +553,9 @@ struct Case {
     /// the evidence directory `e`.
     receipt: &'static str,
     exit: u8,
-    /// A part of the detail line, or of the crash where the run refuses its request; `{head}`
-    /// names the checkout's head.
+    /// A part of the detail line, of the detail line with what the run says beside it, the
+    /// two parted by `: ` as on standard error, or of the crash where the run refuses its
+    /// request; `{head}` names the checkout's head.
     said: &'static str,
     /// The outcome of the receipt the run leaves, and empty for a run that leaves none.
     leaves: &'static str,
@@ -997,17 +998,26 @@ const OUTCOMES: [&str; 4] = ["credited", "mismatch", "tool-failure", "incomplete
 /// standard error, names the lane run it judged as a stored one or its own from a clean tree,
 /// and leaves the case's receipt: the row, the run's mode, the judge's words, the digests of
 /// the row's statement file and mutant target at the commit, the verifier's name with a
-/// digest, the report's outcome and detail, and the head as the judged commit.
+/// digest, the report's outcome and detail, and the head as the judged commit. A report's
+/// detail holds one line and no word that opens with `/`. A report of a tool failure or of
+/// an incomplete run ends its detail at the code, as `<subject>: <job> <code>`, and says the
+/// case's text in that detail with what the run says beside it.
 fn difference(case: &Case, run: &Ran) -> Option<String> {
     let report = json::parse(&run.stdout).unwrap_or(Value::Null);
     let said = case.said.replace("{head}", &run.head);
     let detail = text(member(&report, "detail"));
+    let worded = format!("{detail}: {}", text(member(&report, "said")));
     let told = [&detail, &text(member(&report, "crash")), &run.stderr];
     let judged = member(&report, "outcome") != &Value::Null;
+    let unkept = judged && matches!(case.exit, 2 | 3);
+    let placed = detail.split_whitespace().any(|word| word.starts_with('/'));
     let outcome = OUTCOMES[usize::from(case.exit)];
     let evidence = if case.stored { "stored" } else { "clean-tree" };
     let mut holds = run.code == case.exit
         && told.iter().any(|told| told.contains(&said))
+        && !placed
+        && !detail.contains('\n')
+        && (!unkept || detail.matches(": ").count() == 1 && worded.contains(&said))
         && (!judged || text(member(&report, "outcome")) == outcome)
         && (!judged || text(member(&report, "evidence")) == evidence)
         && (case.exit == 2 || judged)
@@ -1094,6 +1104,13 @@ const SELECTION: &[Edit] = &[(
     "e/report.json",
     r#""credited": true, "module": null, "policy_gaps": [], "reason": null"#,
     r#""credited": false, "module": null, "policy_gaps": [], "reason": "the saved judgment refused""#,
+)];
+/// The selection's saved report as a refused judgment whose reason names a place of the
+/// lane's host.
+const SELECTION_PLACED: &[Edit] = &[(
+    "e/report.json",
+    r#""credited": true, "module": null, "policy_gaps": [], "reason": null"#,
+    r#""credited": false, "module": null, "policy_gaps": [], "reason": "the saved judgment refused at /srv/lane/report.json""#,
 )];
 const CANCELLED: &[Edit] = &[(
     "e/run.txt",
@@ -1207,6 +1224,10 @@ const CASES: &[Case] = &[
         shows: "RW1: exit 0 on passed-over refusals alone",
         evidence: SELECTION,
         said: "unit-one: workspace selection-refused: the saved judgment refused; no refusal names the row's selection", ..REFUSED },
+    Case { name: "a refusal of the lane's run whose reason names a place of the lane's host",
+        shows: "RW2: a report's detail that holds an absolute path: a tool failure's detail ends at the code, as an incomplete run's does, and the lane's own words stand beside it in what the run says; exit 2 and no receipt",
+        evidence: SELECTION_PLACED,
+        said: "unit-one: workspace selection-refused: the saved judgment refused at /srv/lane/report.json; no refusal names the row's selection", ..REFUSED },
     Case { name: "a run that executed nothing",
         shows: "RW1: exit 0 on zero executions, which are passed over: the record's own refusal behind them decides; exit 1",
         evidence: NOTHING_RAN, judged: true, exit: 1,
@@ -1516,7 +1537,7 @@ const SCRATCH: &[Case] = &[
         row: UNFROZEN,
         said: "no item of frozen_paths of the project file verification/unfrozen.yaml covers the mutant's target crates/replay/src/lib.rs", ..UNJUDGED },
     Case { name: "a live mismatch under --mutant",
-        shows: "a live exit 1 becomes 2 under --mutant, and no mutant is run",
+        shows: "a live exit 1 becomes 2 under --mutant, and no mutant is run: a tool failure in a tool failure's form, its detail ending at the code",
         row: GUEST, said: "replay lib: workspace missing-result: guest::binds has no ok outcome", ..UNJUDGED },
     Case { name: "a rerun that a signal interrupts",
         shows: "an interrupted run: the reproducer's interruption is exit 3",
