@@ -220,14 +220,31 @@ const END: &str = "end";
 const FORMAT: &str = "1";
 /// The bytes a record holds at most.
 const RECORD_BYTES: u64 = 1 << 16;
-const RECORDS: crate::bind::Family<'static> = crate::bind::Family {
-    names: &|name| name == READY.as_bytes() || name == END.as_bytes(),
-    bound: RECORD_BYTES,
-    whole: &|file| {
-        let bytes = Mappings::read_opened(file, RECORD_BYTES, |_| true)?;
-        Ok(String::from_utf8(bytes).is_ok_and(|text| Record::pairs(&text).is_some()))
+const RECORDS: [crate::bind::Family<'static>; 2] = [
+    crate::bind::Family {
+        names: &|name| name == READY.as_bytes(),
+        bound: RECORD_BYTES,
+        whole: &|file| {
+            Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| served(&pairs, &last).is_some()))
+        },
     },
-};
+    crate::bind::Family {
+        names: &|name| name == END.as_bytes(),
+        bound: RECORD_BYTES,
+        whole: &|file| {
+            Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| End::of(&pairs, &last).is_some()))
+        },
+    },
+];
+
+fn staged_pairs(
+    file: &std::fs::File,
+) -> std::io::Result<Option<(BTreeMap<String, String>, String)>> {
+    let bytes = Mappings::read_opened(file, RECORD_BYTES, |_| true)?;
+    Ok(String::from_utf8(bytes)
+        .ok()
+        .and_then(|text| Record::pairs(&text)))
+}
 /// How long a served start waits between two reads of the stop request.
 const TURN: Duration = Duration::from_millis(50);
 /// How long the ready datagram waits on a notify socket that takes none,
@@ -749,6 +766,10 @@ fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
 /// holds a run, name no start.
 pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
     let (pairs, last) = Record::read(state, READY, trusted)?;
+    served(&pairs, &last)
+}
+
+fn served(pairs: &BTreeMap<String, String>, last: &str) -> Option<String> {
     let text = |key: &str| pairs.get(key).map(String::as_str);
     let served = text("word")? == Kind::Serve.word();
     let run = text("run").filter(|run| !run.is_empty())?;
@@ -928,6 +949,10 @@ impl End {
     /// verdict, that names no run or that holds no page size or no backing.
     fn read(state: &HeldDirectory, trusted: Trusted) -> Option<Self> {
         let (pairs, last) = Record::read(state, END, trusted)?;
+        Self::of(&pairs, &last)
+    }
+
+    fn of(pairs: &BTreeMap<String, String>, last: &str) -> Option<Self> {
         let text = |key: &str| pairs.get(key).map(String::as_str);
         let asked = |key: &str| match text(key)? {
             "unasked" => Some(None),
@@ -1581,7 +1606,7 @@ pub(crate) fn admitted_on(
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
-    let kept = crate::bind::sweep(state, &[RECORDS]);
+    let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
         let kept = crate::bind::KeptStaging::joined(&kept);
         return Err(format!("the state directory: {kept}"));

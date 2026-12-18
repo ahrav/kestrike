@@ -2857,11 +2857,33 @@ fn staged_record(path: &Path, bytes: &[u8]) {
         .unwrap();
 }
 
+fn published_records() -> [(&'static str, Vec<u8>); 2] {
+    let client = Client::new("serve", false);
+    mappings(false)
+        .write(&client.bound.join("mappings"))
+        .unwrap();
+    let admitted = super::hosted::admitted(&client.start, Duration::ZERO);
+    let (locks, _, _) = admitted.expect("the start is admitted");
+    let counts = no_share(free(10), free(6), free(10));
+    let shown = run_in(
+        client.kind,
+        &client.start,
+        &held(&client.state),
+        (None, None),
+        &counts,
+        true,
+    );
+    drop(locks);
+    assert!(shown.ok && shown.reported, "{:?}", shown.said);
+    ["ready", "end"].map(|name| (name, std::fs::read(client.state.join(name)).unwrap()))
+}
+
 #[test]
 fn a_start_removes_a_whole_or_empty_staged_record_and_then_publishes_its_records() {
+    let [(_, ready), (_, end)] = published_records();
     for (name, staged) in [
-        ("ready.tmp", &b"format=1\nword=serve\nrun=earlier\n"[..]),
-        ("end.tmp", &b"format=1\nword=serve\nrun=earlier\n"[..]),
+        ("ready.tmp", &ready[..]),
+        ("end.tmp", &end[..]),
         ("ready.tmp", &b""[..]),
         ("end.tmp", &b""[..]),
     ] {
@@ -2906,4 +2928,36 @@ fn a_start_refuses_a_cut_staged_record_by_name_and_leaves_the_records_as_they_st
         .filter(|(name, _)| name != "bind.lock")
         .collect();
     assert_eq!(left, stood, "the records and the staged file stand");
+}
+
+#[test]
+fn a_start_refuses_a_staged_record_cut_at_a_pair_boundary_by_name() {
+    for (name, whole) in published_records() {
+        let ends: Vec<usize> = whole
+            .iter()
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'\n')
+            .map(|(at, _)| at + 1)
+            .collect();
+        assert!(ends.len() > 2, "{name}: {ends:?}");
+        for &cut in &ends[..ends.len() - 1] {
+            let client = Client::new("serve", false);
+            mappings(false)
+                .write(&client.bound.join("mappings"))
+                .unwrap();
+            let staging = format!("{name}.tmp");
+            staged_record(&client.state.join(&staging), &whole[..cut]);
+            let stood = files(&client.state);
+            let refused = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
+            let named = format!(
+                "the state directory: kept the staging entry {staging:?}: bytes its record's proof refuses"
+            );
+            assert_eq!(refused, Err(named), "{name} cut at {cut}");
+            let left: Vec<_> = files(&client.state)
+                .into_iter()
+                .filter(|(entry, _)| entry != "bind.lock")
+                .collect();
+            assert_eq!(left, stood, "{name} cut at {cut}");
+        }
+    }
 }
