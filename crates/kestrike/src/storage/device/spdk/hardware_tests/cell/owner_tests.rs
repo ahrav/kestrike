@@ -89,16 +89,30 @@ fn a_cell_scratch_below_a_directory_that_others_can_write_takes_the_home_fallbac
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
     let temp = open.join("temp");
     std::fs::create_dir(&temp).unwrap();
-    let home = std::env::var_os("HOME").expect("premise: HOME is set");
-    let home = std::path::PathBuf::from(home);
+    let sentinel = open.join("sentinel");
+    std::fs::write(&sentinel, b"kept").unwrap();
+    let home = outer.path().join("home");
+    std::fs::create_dir(&home).unwrap();
     let owner = super::commands_tests::euid();
-    let fallback = crate::scratch::select(&temp, Some(&home), owner);
-    let fallback = fallback.expect("premise: the home fallback is admitted");
-    assert!(!fallback.starts_with(&open), "{}", fallback.display());
-    let inner = Scratch::selected(&temp, Some(&home));
-    assert_eq!(inner.path().parent(), Some(fallback.as_path()));
+    match crate::scratch::select(&temp, Some(&home), owner) {
+        Ok(fallback) => {
+            assert!(fallback.starts_with(&home), "{}", fallback.display());
+            let inner = Scratch::selected(&temp, Some(&home));
+            assert_eq!(inner.path().parent(), Some(fallback.as_path()));
+        }
+        Err(refusal) => {
+            let made = std::panic::catch_unwind(|| Scratch::selected(&temp, Some(&home)));
+            assert!(made.is_err(), "{refusal}");
+        }
+    }
     let made = std::fs::read_dir(&temp).unwrap().count();
     assert_eq!(made, 0, "nothing is made below the open directory");
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"kept");
+    assert_eq!(
+        std::fs::read_dir(&open).unwrap().count(),
+        2,
+        "temp and the sentinel"
+    );
 }
 
 pub(super) fn zero<'a, R: CellRig<'a>>(

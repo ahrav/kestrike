@@ -1868,7 +1868,7 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     assert_eq!(own.unstopped(&[]), None, "a live owner holds the lock");
     assert_eq!(own.attempts.get(), 1, "beside the lock");
     drop(lock);
-    let identity = own.state.join(super::super::super::record::IDENTITY);
+    let identity = own.held().join(super::super::super::record::IDENTITY);
     std::fs::remove_file(identity).unwrap();
     let admitted = "the preflight admits a stop over no identity record";
     assert_eq!(own.unstopped(&[]), None, "{admitted}");
@@ -6706,14 +6706,19 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
             if refusal.is_some() {
                 let unidentified = planted();
                 let identity = unidentified
-                    .state
+                    .held()
                     .join(super::super::super::record::IDENTITY);
                 std::fs::remove_file(identity).unwrap();
                 let what = format!("{what} with no identity record");
                 assert_eq!(unidentified.unstopped(&["WORKLOAD"]), refused, "{what}");
                 assert_eq!(unidentified.attempts.get(), attempts, "{what}");
                 let unread = unidentified.stood();
-                if let (false, Some((exit, stopped, _))) = (current, unidentified.stop_run()) {
+                let ran = if current {
+                    None
+                } else {
+                    unidentified.stop_run()
+                };
+                if let Some((exit, stopped, _)) = ran {
                     assert_eq!((exit, stopped.len()), (2, 0), "{what}");
                     assert_eq!(unidentified.stood(), unread, "{what}");
                 }
