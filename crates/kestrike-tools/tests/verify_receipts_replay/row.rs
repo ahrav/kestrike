@@ -256,7 +256,8 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// another directory in the place of its temporary directory, and the lane's next step then
 /// leaves a file in the receipts' directory; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
-/// lane did not run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
+/// lane did not run, and so it does under `home-lock`, `ancestor-lock` and `unread-config`,
+/// the three under which no lane may run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
 /// command judges, which changes no file and no index entry, and writes the evidence; with
 /// `ROW_STANDIN=move-copy-head` it adds such a commit to the scratch copy it runs in, and with
 /// `ROW_STANDIN=move-receipts` it moves the receipts' directory aside and puts in its place a
@@ -268,6 +269,8 @@ fn ledger(mutant: [&str; 2]) -> String {
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
+  workspace:home-lock | workspace:ancestor-lock | workspace:unread-config)
+    : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran-under-a-configuration-it-did-not-rule-out" ;;
   summary:link-tmp) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-step-ran-behind-the-linked-tmp" ;;
   workspace:interrupt)
     read -r _ _ _ judge _ < "/proc/$PPID/stat"
@@ -369,10 +372,17 @@ exec "$git" "$@"
 /// the package's name, and `dashed-target` the integration test under a name with a `-`.
 /// Started in a scratch copy
 /// with the name of a shell's start-up file in its environment, it leaves a file in the
-/// receipts' directory that says so. Each call in a scratch copy is one of the two children
+/// receipts' directory that says so. Its reading of the configuration in effect, which the
+/// lane's recipe asks ahead of its steps as `-Zunstable-options config get --format json`,
+/// prints the table of the files Cargo reads for the working directory: the `resolver`
+/// table with a lock file's path where a `.cargo/config.toml` of that directory or of one
+/// above it, or the `config.toml` of the Cargo home, names one, and a table without it
+/// otherwise; with `ROW_STANDIN=unread-config` it fails. That call requires no path of a
+/// lock file in its environment, as the lane's steps hold none. Every other call in a
+/// scratch copy is one of the two children
 /// that the command starts itself, the reading of the package's targets and the reproducer
 /// with its build, and requires the path of the copy's own lock file under Cargo's name for
-/// it: a file in the receipts' directory says that it held none or another. So it does where
+/// it: a file in the receipts' directory says which of the two a call held otherwise. So it does where
 /// `ROW_STANDIN=linked-lock`, under which no Cargo may start. A word that opens with `+`, by
 /// which a caller names a toolchain, is stepped past.
 const CARGO: &str = r#"#!/bin/sh
@@ -381,13 +391,34 @@ case "$PWD" in
   */tmp/verify-receipts-row-*/tree)
     [ -z "${BASH_ENV-}${ENV-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-start-up-file"
-    [ "${CARGO_RESOLVER_LOCKFILE_PATH-}" = "$PWD/Cargo.lock" ] \
-      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-no-lock-file-of-its-copy"
+    case "$1" in
+      -Zunstable-options)
+        [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
+          || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-the-path-of-a-lock-file" ;;
+      *)
+        [ "${CARGO_RESOLVER_LOCKFILE_PATH-}" = "$PWD/Cargo.lock" ] \
+          || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-no-lock-file-of-its-copy" ;;
+    esac
     [ "${ROW_STANDIN-}" != linked-lock ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-ran-over-a-linked-lock-file" ;;
 esac
 case "$1" in
   -V) echo "cargo 1.99.0 (stand-in)" ;;
+  -Zunstable-options)
+    [ "$*" = "-Zunstable-options config get --format json" ] && [ "${RUSTC_BOOTSTRAP-}" = 1 ] || exit 9
+    [ "${ROW_STANDIN-}" != unread-config ] || exit 101
+    named=
+    directory=$PWD
+    while [ -n "$directory" ]; do
+      ! grep -qs '^lockfile-path' "$directory/.cargo/config.toml" || named=1
+      directory=${directory%/*}
+    done
+    ! grep -qs '^lockfile-path' "${CARGO_HOME-}/config.toml" || named=1
+    if [ -n "$named" ]; then
+      printf '{"resolver": {"lockfile-path": "/elsewhere/Cargo.lock"}}\n'
+    else
+      printf '{"build": {"jobs": 2}}\n'
+    fi ;;
   metadata)
     library='{"kind": ["lib"], "name": "replay", "doctest": false}'
     case "${ROW_STANDIN-}" in
@@ -556,7 +587,9 @@ struct Case {
     /// directory `scripts` in the receipts' directory, a name the checkout holds a directory
     /// under, `replace` puts the
     /// ledger's blob in the statement's place by a
-    /// replace ref, and `assume-unchanged` marks the statement file in the index. Three change
+    /// replace ref, and `assume-unchanged` marks the statement file in the index. Two write a
+    /// Cargo configuration file that names a lock file: `home-lock` the one of the caller's
+    /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Three change
     /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
@@ -660,6 +693,10 @@ fn built(
     write(
         "Cargo.lock",
         "# The lock file of the fixture's workspace.\nversion = 4\n",
+    );
+    write(
+        "nested/Cargo.lock",
+        "# The lock file of a workspace of its own below the fixture's.\nversion = 4\n",
     );
     for (path, text) in PROJECTS {
         write(path, text);
@@ -772,6 +809,17 @@ fn ran(case: &Case) -> Ran {
     }
     if case.standin == "move-receipts" {
         fs::create_dir(out.join("scripts")).expect("the receipt's directory is made");
+    }
+    // A Cargo configuration file that names a lock file: in the Cargo home that the caller's
+    // home directory holds, or in the scratch directory, which lies above the temporary
+    // directory and so above every scratch copy of the run.
+    for (standin, above) in [("home-lock", &home), ("ancestor-lock", &scratch)] {
+        if case.standin == standin {
+            let directory = above.join(".cargo");
+            fs::create_dir(&directory).expect("the configuration's directory is made");
+            let named = "[resolver]\nlockfile-path = \"/elsewhere/Cargo.lock\"\n";
+            fs::write(directory.join("config.toml"), named).expect("the configuration is written");
+        }
     }
     if case.standin == "replace" {
         let blob = |path: &str| {
@@ -1478,8 +1526,17 @@ const CASES: &[Case] = &[
 #[rustfmt::skip]
 const SCRATCH: &[Case] = &[
     Case { name: "the lane's recipe in a clean scratch copy",
-        shows: "live from a clean tree: a stand-in of the lane's recipe, judged through the credit path",
+        shows: "live from a clean tree: a stand-in of the lane's recipe, judged through the credit path; the judged commit holds a second lock file, a nested workspace's own, which is no ground of a refusal",
         stored: false, said: CREDITED, ..GOOD },
+    Case { name: "a configuration file of the caller's Cargo home that names a lock file",
+        shows: "one full commit: a lane whose Cargo resolves from a lock file outside its copy: the recipe reads the configuration in effect for the copy ahead of its first step and refuses one that names a lock file; exit 2 and no receipt, and no lane ran, which would leave its trace",
+        stored: false, standin: "home-lock", said: "names a lock file", ..REFUSED },
+    Case { name: "a configuration file above the scratch copy that names a lock file",
+        shows: "one full commit: the same refusal for a configuration file in a directory above the copy, which Cargo reads for a build in the copy as it reads the Cargo home's",
+        stored: false, standin: "ancestor-lock", said: "names a lock file", ..REFUSED },
+    Case { name: "a Cargo configuration that cannot be read",
+        shows: "one full commit: a lane run under a configuration that was not read: where Cargo gives no table, no lock file outside the copy is ruled out; exit 2 and no receipt ahead of the lane's first step",
+        stored: false, standin: "unread-config", said: "cannot be read", ..REFUSED },
     Case { name: "a clean-tree run whose lane leaves no evidence",
         shows: "RW1: exit 0 on a lane run that judged nothing",
         committed: NO_EVIDENCE, stored: false, said: "unit-one: workspace skipped: ", ..REFUSED },

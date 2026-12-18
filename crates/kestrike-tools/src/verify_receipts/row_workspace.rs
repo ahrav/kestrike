@@ -33,6 +33,7 @@ use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG
 use crate::selector::{self, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
 use crate::text::newlines;
+use crate::tools::cargo_config::{LIMIT, merged};
 use crate::tools::weaken_orderings::{TERM, scalars};
 
 #[cfg(test)]
@@ -567,7 +568,8 @@ fn stored(
 /// build's intermediate units, the second of [`BUILD_DIRECTORIES`], under which a child's
 /// Cargo would compile the copy, and start its test executables, outside the copy. The
 /// function takes those variables out and reads no Cargo configuration file. The lane's
-/// steps run under what it returns; the command's own two children hold both names again,
+/// steps run under what it returns, behind [`unlocked`], which refuses a configuration file
+/// that names a lock file; the command's own two children hold both names again,
 /// set to their copy's places by [`children`]. A home of
 /// [`HOMES`] that the caller names by a relative path is joined behind the directory this
 /// process runs in, the caller's: a child starts in its copy's worktree, where the path as
@@ -594,6 +596,41 @@ fn inherited(environ: &Environ) -> Result<Environ, Fault> {
         }
     }
     Ok(inherited)
+}
+
+/// `unlocked` refuses a lane's run in the worktree `tree` where the Cargo configuration in
+/// effect there under `environ` names a lock file, and where it cannot be read. The table is
+/// the one that `cargo config get` gives for the directory, read by the tool's bounded reader
+/// of the merged configuration under the toolchain that `environ` holds as `STABLE`, the
+/// lane's own Cargo: the files of the directories above the worktree and of the Cargo home.
+/// The lane's steps hold no lock file's path in their environment, by [`inherited`], and are
+/// given none: a path set there would reach every Cargo that the steps and their tests
+/// start. So a `resolver.lockfile-path` of a configuration file is the one way left by which
+/// the lane would resolve from another lock file than the judged commit's, and the run ends
+/// ahead of the lane's first step.
+///
+/// # Errors
+///
+/// Cargo's configuration cannot be read, by a refusal of [`merged`], or its `resolver` table
+/// names a lock file or is no table.
+fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
+    let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
+    let config = merged(environ, tree.as_os_str(), stable, LIMIT).map_err(|unread| {
+        refusal(format!(
+            "no lane run: the Cargo configuration in effect for the scratch copy cannot be read, so no lock file outside the copy is ruled out: {unread}"
+        ))
+    })?;
+    let named = match config.get("resolver") {
+        None => false,
+        Some(Value::Object(resolver)) => resolver.get("lockfile-path").is_some(),
+        Some(_) => true,
+    };
+    match named {
+        false => Ok(()),
+        true => Err(refusal(
+            "no lane run: a Cargo configuration file in effect for the scratch copy names a lock file, as resolver.lockfile-path, and the lane resolves from the judged commit's own; take that entry out of the configuration of the Cargo home or of the directory above the temporary directory that holds it".to_owned(),
+        )),
+    }
 }
 
 /// `children` is the environment of a mutant run's children in `copy`: what each child of the
@@ -1016,7 +1053,7 @@ impl Arm for Workspace {
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
     /// workflow's count of Cargo's jobs and of test threads, Cargo's terminal settings in their
     /// plain form, [`TERM`] and [`CONCISE`], whatever the caller holds under those names,
-    /// none of the caller's step files or start-up files, no lock file's path of the caller's and a home directory
+    /// none of the caller's step files or start-up files, no lock file's path of the caller's, under no Cargo configuration file that names one, which [`unlocked`] refuses ahead of the first step, and a home directory
     /// beside the worktree, made by the recipe itself for the caller alone whatever the caller's umask, with no entry taken that stands at its name, under which the lane script keeps its build directory. The
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
     /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
@@ -1035,7 +1072,7 @@ impl Arm for Workspace {
     /// # Errors
     ///
     /// The judged commit holds no workflow of UTF-8 text or its workflow states a pin in no
-    /// form [`pinned`] takes, ahead of the lane's first step; the refusal of [`inherited`]; the copy's directories cannot be
+    /// form [`pinned`] takes, ahead of the lane's first step; the refusal of [`inherited`]; the refusals of [`unlocked`], ahead of the lane's first step; the copy's directories cannot be
     /// made; a child of the lane was not seen to stop; the copy departs from the judged commit
     /// behind the lane's steps; and the refusals of the receipt step.
     fn recipe(
@@ -1062,6 +1099,7 @@ impl Arm for Workspace {
             environ::set(&mut environ, name, value.into());
         }
         pinned(&mut environ, &workflow(run)?)?;
+        unlocked(&environ, &copy.tree())?;
         let mut stopped = None;
         for (at, step) in RECIPE.iter().enumerate() {
             let argv = ["/bin/sh", "-c", step].map(OsStr::new);
