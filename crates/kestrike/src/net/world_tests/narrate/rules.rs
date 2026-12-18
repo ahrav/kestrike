@@ -43,6 +43,9 @@ const OBSERVER: &[&str] = &[
 ];
 
 /// The oracle's rules, which a world raises as an oracle verdict or, in a recovery run, as its Restart violation.
+/// The list also holds the two rules of the takeover harness's report match
+/// (`net::takeover_history_tests::report_match`), which that harness raises as Restart violations over its
+/// recorded rows, behind the oracle's verdict and the ownership monitor's.
 const ORACLE: &[&str] = &[
     "Expired without a published label past its deadline",
     "NotStarted after the owner saw the attempt",
@@ -80,6 +83,8 @@ const ORACLE: &[&str] = &[
     "a hit of a version no linearized fill published",
     "a holder took a completed incarnation",
     "a known attempt result changed",
+    "a load's failed units differ from the damaged units of its slot",
+    "a load's installed count differs from the restores of its tenure",
     "a lookup answered after the cache closed",
     "a production report disagreed with the independent count",
     "a publication acknowledged without a clock sample",
