@@ -4336,14 +4336,22 @@ fn default_sigxfsz() -> io::Result<()> {
     dispose(libc::SIGXFSZ, Action::Default)
 }
 
-/// Blocks SIGXFSZ in the process that calls it and sends that process one instance of the signal,
-/// which then stands pending, with the signal at its default action: the state in which a
-/// program starts that inherits the signal blocked and pending.
+/// Blocks SIGXFSZ in the thread that calls it and sends the process of that thread one instance
+/// of the signal, which then stands pending, with the signal at its default action: the state in
+/// which a program starts that inherits the signal blocked and pending.
+///
+/// The caller is the one thread of its process. The block is the calling thread's alone and
+/// the instance is the process's: in a process of more threads the kernel can hand the instance
+/// to a thread that leaves the signal unblocked, where the default action ends the process. A
+/// case calls this between `fork` and `execve` of a process it starts, which has one thread,
+/// and from no thread of the test process.
 fn pend_sigxfsz() -> io::Result<()> {
     dispose(libc::SIGXFSZ, Action::Default)?;
     let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
     // SAFETY: `sigemptyset` initializes the set that `set` names, `sigaddset` adds one signal to that
-    // initialized set, and `sigprocmask` reads it; a null old set makes it write nothing back.
+    // initialized set, and `sigprocmask` reads it; a null old set makes it write nothing back. The
+    // call blocks the signal in the calling thread alone, which is the one thread of its
+    // process by the function's premise.
     let blocked = unsafe {
         libc::sigemptyset(set.as_mut_ptr());
         libc::sigaddset(set.as_mut_ptr(), libc::SIGXFSZ);
@@ -4353,7 +4361,10 @@ fn pend_sigxfsz() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `getpid` takes no argument, and `kill` takes two integers: the calling process
-    // sends itself a signal that it has blocked, which runs no handler and ends nothing.
+    // sends itself a signal that its one thread has blocked, by the function's premise, so the
+    // instance stands pending, runs no handler and ends nothing. In a process of more threads
+    // a thread that leaves the signal unblocked could take it, and the default action would end
+    // the process.
     if unsafe { libc::kill(libc::getpid(), libc::SIGXFSZ) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -5285,7 +5296,9 @@ fn a_program_started_through_the_entry_gets_a_signal_that_stood_blocked_and_pend
         .arg("a line\n")
         .arg(&record);
     // SAFETY: `pend_sigxfsz` and `no_further_process` make async-signal-safe system calls
-    // alone, set no handler and touch no memory the parent shares.
+    // alone, set no handler and touch no memory the parent shares. They run between `fork` and
+    // `execve` in the started process, which has one thread there: the premise of
+    // `pend_sigxfsz`.
     unsafe {
         command.pre_exec(|| {
             pend_sigxfsz()?;
