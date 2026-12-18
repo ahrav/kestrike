@@ -521,3 +521,23 @@ fn a_word_is_saved_only_where_nothing_stands_at_its_name() {
     assert_eq!(words(&rig), [(standing, b"another file\n".to_vec())]);
     assert!(!rig.said().contains("WORD"), "{}", rig.said());
 }
+
+/// An issuer whose record refused a line hands no word: it starts no further trial itself, so it admits the
+/// holder to none. Its output refuses the trial's `TRIAL` line, and the trial, which reads `counted` over a
+/// region that holds a stamp of the trial, leaves no word file and no `handoff` line.
+#[test]
+fn an_issuer_whose_record_refused_its_trials_line_hands_no_word() {
+    let (rig, [holder, issuer]) = Rig::new();
+    let (mut writing, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
+    let mut table = rig.table(holder, 1);
+    take(&mut writing, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let device = &rig.pace.devices[0];
+    device.write_device(5 * BLOCK, &stamped(0x5eed, 0, 5));
+    let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
+    rig.lines.1.set(Some("TRIAL"));
+    assert_eq!(recorded(&mut issuing, &trial), Word::Counted);
+    assert!(issuing.record.refused().is_some(), "the output's refusal");
+    let (text, lines) = rig.record("issuer");
+    assert_eq!(lines.len(), 2, "a header and the trial's line: {text}");
+    assert!(words(&rig).is_empty(), "{:?}", words(&rig));
+}

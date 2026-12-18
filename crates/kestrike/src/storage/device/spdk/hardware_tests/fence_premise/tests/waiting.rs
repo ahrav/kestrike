@@ -94,11 +94,13 @@ fn the_issuer_waits_past_every_other_table_for_the_holders_pair_to_hold_alone() 
 /// An issuer that no holder comes to waits the window and a minute and no longer. Its Reports, one every 10 ms,
 /// each show nobody holding: the first one taken behind the window and a minute ends the wait, the trial fails
 /// with that Report kept whole as its only one, and the issuer has sent Reports alone, neither a Register nor a
-/// fence.
+/// fence. Behind its first trial the issuer waits the margin of its word longer, since the holder takes the
+/// reservation back only behind that word: on a margin of two seconds its trial 1 fails two seconds later.
 #[test]
 fn an_issuer_no_holder_comes_to_fails_at_the_window_and_a_minute_with_its_last_report_kept() {
     let (rig, [_, issuer]) = Rig::new();
     let mut issuing = rig.side(2, 7, PLAN);
+    issuing.inputs.word = 2_000 * MS;
     let (driver, trial) = fenced(&rig, &mut issuing, issuer, 0);
     assert!(driver.is_some(), "the idle table released its driver");
     assert_eq!(
@@ -114,6 +116,13 @@ fn an_issuer_no_holder_comes_to_fails_at_the_window_and_a_minute_with_its_last_r
     assert_eq!(rig.pace.now(), patience + 10 * MS);
     assert!(trial.fence.is_none() && trial.scans.is_none());
     assert_eq!(trial.word(), Word::Failure);
+    let started = rig.pace.now();
+    let (_, later) = fenced(&rig, &mut issuing, driver.unwrap(), 1);
+    let waited = later
+        .reports
+        .last()
+        .map(|(step, at, _)| (*step, *at - started));
+    assert_eq!(waited, Some(("waited", patience + 2_010 * MS)));
     let registry = rig.registry.borrow();
     assert!(
         registry.log.iter().all(|command| command.is_report()),

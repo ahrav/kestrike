@@ -103,7 +103,8 @@
 //! served write, has no word, and the issuer's record says why in its `handoff` line. Both sides' lines hold
 //! both clocks, so the time from the word's save to the holder's admission reads from the two records.
 //!
-//! The issuer starts first: it waits the window and a minute for the holder's pair to hold. The holder writes,
+//! The issuer starts first: it waits the window and a minute for the holder's pair to hold, and behind its
+//! first trial the margin of its word longer. The holder writes,
 //! and keeps every write in memory, until the fence meets it, the window and a minute pass, or its budget of
 //! 8,388,608 writes a trial is spent. A side writes its record's header ahead of its attach, so a record that
 //! holds its header alone is a side that ended ahead of its first trial's end, a failed attach among the causes.

@@ -142,7 +142,7 @@ fn finish(env: Environment, guard: AbortOnUnwind, clean: bool) {
     drop(guard);
     assert!(
         clean,
-        "the side ends with a landing, a failure or a refused line"
+        "the side ends with a landing, a failure, a refused line or a trial it was not admitted to"
     );
 }
 

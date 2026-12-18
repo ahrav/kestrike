@@ -40,7 +40,8 @@ pub(super) struct Inputs {
     /// The time between two planned scans of the fencing side; a writer's steps read it nowhere.
     pub(super) interval: u64,
     /// The margin behind the window's end through which a holder looks for the issuer's word on the trial just
-    /// ended, counted from the fence's meeting; the fencing side's steps read it nowhere.
+    /// ended, counted from the fence's meeting. An issuer waits that much longer for the holder's pair to hold
+    /// behind its first trial.
     pub(super) word: u64,
 }
 

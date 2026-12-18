@@ -74,7 +74,9 @@ fn view<'p>(side: &Side<'p>, number: u32) -> View<'p> {
 /// with its own row absent, waits the trial's seeded time from that Report, registers, and sends the fence: the
 /// Preempt-and-Abort of the holder's key, resolved from that Report and timed at its start and its end. Returns
 /// the gate value of the issuer's pair where the confirming Report shows it as the one holder. The wait for the
-/// holder lasts the window and a minute: behind that bound the last Report is kept and the trial fails.
+/// holder lasts the window and a minute, and behind the first trial the margin of the issuer's word longer, since
+/// the holder takes the reservation back only behind that word and may look for it through that margin: behind
+/// that bound the last Report is kept and the trial fails.
 ///
 /// A waiting Report that shows two holding pairs, or a count its entries do not bear, is a table no step of a
 /// trial leaves under a reservation one pair holds. The wait ends there: the Report is kept whole and the trial
@@ -86,7 +88,13 @@ fn preempt<D: Disk>(
     holder: Pair,
 ) -> Result<Fenced, String> {
     let (own, bounds, pace) = (side.steps.own, side.steps.bounds, side.steps.pace);
-    let (deadline, mut waited) = (pace.now() + side.inputs.patience(), 0_u32);
+    let margin = if trial.number > 0 {
+        side.inputs.word
+    } else {
+        0
+    };
+    let patience = side.inputs.patience().saturating_add(margin);
+    let (deadline, mut waited) = (pace.now().saturating_add(patience), 0_u32);
     let seen = loop {
         let seen = side.steps.report(table)?;
         match seen.holding(&bounds) {
