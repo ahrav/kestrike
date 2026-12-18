@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 
@@ -27,7 +28,9 @@ fn a_tree_file_is_read_through_directories_alone() {
     symlink("a.rs", top.join("src/inner/link.rs")).expect("the link is made");
     let read = |path: &str| in_tree(top, path).expect("the read has a result");
     assert_eq!(read("src/inner/a.rs"), Some(b"text\n".to_vec()));
-    let _socket = UnixListener::bind(top.join("src/socket")).expect("the socket is bound");
+    let directory = fs::File::open(top.join("src")).expect("the directory opens");
+    let short = format!("/proc/self/fd/{}/socket", directory.as_raw_fd());
+    let _socket = UnixListener::bind(short).expect("the socket is bound");
     fs::create_dir_all(top.join(".git")).expect("the directory is made");
     fs::write(top.join(".git/config"), "text\n").expect("the file is written");
     let long = format!("src/{}", "a".repeat(300));

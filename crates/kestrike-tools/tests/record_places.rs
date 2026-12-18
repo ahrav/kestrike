@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
@@ -312,8 +313,9 @@ fn pinned_reads_the_repository_at_the_top_under_a_caller_s_git_variables() {
 #[test]
 fn a_socket_and_a_name_past_the_limit_are_faults_beside_the_others() {
     let fixture = fixture("record-places-special");
-    let _socket =
-        UnixListener::bind(fixture.repo.repo.join("src/socket")).expect("the socket is bound");
+    let directory = fs::File::open(fixture.repo.repo.join("src")).expect("the directory opens");
+    let short = format!("/proc/self/fd/{}/socket", directory.as_raw_fd());
+    let _socket = UnixListener::bind(short).expect("the socket is bound");
     let long = "a".repeat(300);
     let rows = format!(
         "`src/socket`: \"words\"\n`src/{long}`: \"words\"\n`.git/config`: \"bare\"\n`src/a.rs`: \"absent\"\n"
