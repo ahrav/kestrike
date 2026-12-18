@@ -52,9 +52,13 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   for it), and open the procedure of each label; for `store-regression-reconciler` a `status.json` that the journal
   line outranks is recorded with its `tick` and `observed_at_us`, adds no label and opens no procedure. Where the
   labels recorded for a `store-regression-reconciler` alarm hold `regression` or `checkpoint` beside `log`, open
-  the store restore first and read the `log` procedure behind it: that procedure's step 3 first reads the hold
-  that the store restore's step R1 recorded and starts nothing for a unit under it; the sentence orders the
-  opening alone, and each procedure's own steps decide. For `store-regression-reconciler` the journal line
+  the store restore first, and open the `log` procedure only once the store restore's step R1 has recorded the
+  stopped reconciler's unit in its Evidence: that procedure's step 3 first reads from that Evidence whether
+  step R1 recorded the unit and still holds it, and starts nothing for a unit under the hold. A unit that step
+  R1 has not yet recorded is not shown to be free of the hold, and until step R1 records it the `log`
+  procedure waits. The order is of step R1's record of the unit ahead of step 3's read of the hold: this guide
+  starts and stops nothing, and every stop and every start is a step of the two procedures, whose own steps
+  decide. For `store-regression-reconciler` the journal line
   outranks a `status.json` that disagrees with it, as the Deviation states, and does not outrank the firing: the
   line names the client's alarm and no writer boot and no sequence (`Exit` in
   `crates/kestrike-reconciler/src/run.rs`), so it is not shown to be of the run whose status raised the firing.
