@@ -2690,12 +2690,14 @@ fn stray_cut(shard: bool, lone: Option<&str>, record: &str, refusal: &str) {
         let before = volume_session(&mut lock, "vol-0a").unwrap_err();
         assert!(before.contains(refusal), "before the reset: {before}");
     }
+    // The watermark stands in every store of these cases: a directory that folds case resolves another
+    // spelling of its name.
+    assert!(
+        fs::symlink_metadata(store.join("WATERMARK")).is_err(),
+        "the case needs a directory that does not fold case: \"WATERMARK\" resolves beside the watermark"
+    );
     let stray = match lone {
         Some(lone) => {
-            assert!(
-                fs::symlink_metadata(store.join(lone)).is_err(),
-                "the case needs a directory that does not fold case: {lone:?} resolves"
-            );
             fs::write(store.join(lone), b"a stray").unwrap();
             lone.to_owned()
         }
@@ -2714,11 +2716,13 @@ fn stray_cut(shard: bool, lone: Option<&str>, record: &str, refusal: &str) {
         ),
     };
     assert!(refused.contains(refusal), "{refused}");
-    let gated = gated_client(&lock).map(drop);
-    assert!(
-        gated.is_err(),
-        "the gated client's open took the store a reset left at its cut, with {stands:?} standing"
-    );
+    let gated = match gated_client(&lock).map(drop) {
+        Err(gated) => gated,
+        Ok(()) => panic!(
+            "the gated client's open took the store a reset left at its cut, with {stands:?} standing"
+        ),
+    };
+    assert!(gated.contains(refusal), "the gated client's open: {gated}");
     assert!(
         cut.contains(&format!("the entry {record:?} is not removed")),
         "with the stray {stray:?}: {cut}"
@@ -2729,6 +2733,12 @@ fn stray_cut(shard: bool, lone: Option<&str>, record: &str, refusal: &str) {
     assert_eq!(names(&store), [""; 0]);
     let first = volume_session(&mut lock, "vol-0a").unwrap();
     assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
+    let opened = gated_client(&lock).map(drop);
+    assert_eq!(
+        opened,
+        Ok(()),
+        "the gated client opens the store of the first run behind the reset"
+    );
     drop(lock);
     remove(&state);
 }
