@@ -475,7 +475,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 true => Reason::Unhealthy,
                 false => Reason::Unconfirmed,
             };
-            let overdue = self.fence_overdue(shard, records, tick.surveyed_us);
+            let overdue = self.fence_overdue(tick, shard, records);
             if refused.is_none() && !admitted && overdue {
                 return (Verdict::Alarm(Reason::Fence), None);
             }
@@ -1001,7 +1001,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 instance: entry.instance,
             })
             .collect();
-        let witness = match self.reconciler.displacement(shard, target, spare, &peers) {
+        let witness = match (self.reconciler).displacement(gate, shard, target, spare, &peers) {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),

@@ -35,7 +35,6 @@
 use std::collections::BTreeMap;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
-use crate::failover::loss::Request;
 use crate::failover::reconcile::{
     Displacement, Listing, ReconcileError, Settle, StandbyGate, end_binds,
 };
@@ -87,9 +86,7 @@ pub(crate) type DetachTurns = BTreeMap<(VolumeId, InstanceId), (Shard, u64)>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Fencing {
-    request: Request,
-    attempt: u32,
-    volume: VolumeId,
+    witness: Displacement,
     from_us: Option<u64>,
     last: Option<Sent>,
     kept: Option<(u64, Vec<String>)>,
@@ -98,9 +95,7 @@ pub(crate) struct Fencing {
 impl Fencing {
     fn of(witness: &Displacement) -> Self {
         Self {
-            request: witness.request(),
-            attempt: witness.attempt(),
-            volume: witness.volume(),
+            witness: witness.clone(),
             from_us: None,
             last: None,
             kept: None,
@@ -114,8 +109,13 @@ impl Fencing {
     }
 
     fn fences(&self, witness: &Displacement) -> bool {
-        let held = (witness.request(), witness.attempt(), witness.volume());
-        (self.request, self.attempt, self.volume) == held
+        self.witness == *witness
+    }
+
+    fn overdue(&self, floor: u64, settle_us: u64, at: u64) -> bool {
+        let bound = settle_us.saturating_mul(FENCE_PERIODS);
+        let from = self.from_us.map(|from| from.max(floor));
+        from.is_some_and(|from| at >= from.saturating_add(bound))
     }
 
     pub(super) fn stamp(&mut self, now_us: u64) {
@@ -126,8 +126,10 @@ impl Fencing {
     }
 
     pub(super) fn stands(&self, held: &ShardRecords) -> bool {
+        let witness = &self.witness;
         let receipt = pending(held).map(|receipt| (receipt.request, receipt.attempt));
-        held.record.active == self.volume && receipt == Some((self.request, self.attempt))
+        let attempt = (witness.request(), witness.attempt());
+        held.record.active == witness.volume() && receipt == Some(attempt)
     }
 }
 
@@ -166,7 +168,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             })
         });
         for fencing in self.fences.values_mut() {
-            let mut rows = rows.iter().filter(|row| row.volume == fencing.volume);
+            let volume = fencing.witness.volume();
+            let mut rows = rows.iter().filter(|row| row.volume == volume);
             let readable = |id: &String| InstanceId::new(id).is_some();
             if rows.any(|row| row.attachments.iter().any(readable)) {
                 fencing.kept = None;
@@ -183,6 +186,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.clean.retain(|(held, _), kept| {
             *held != volume || ids.iter().all(|id| id != kept.instance.as_str())
         });
+        let readable = |id: &String| InstanceId::new(id).is_some();
+        if ids.iter().any(readable) {
+            let fenced = self.fences.values_mut();
+            let sighted = fenced.filter(|fencing| fencing.witness.volume() == volume);
+            sighted.for_each(|fencing| fencing.kept = None);
+        }
         fresh.entry(volume).or_default().extend(ids.iter().cloned());
     }
 
@@ -384,6 +393,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             },
             None => tick.started_us.saturating_add(tick_us),
         };
+        let requested = match self.detached.get(&(volume, instance)) {
+            Some(sent) => match sent.returned_us {
+                Some(returned) => requested.max(returned),
+                None => return (Verdict::Wait(Reason::Settling), None),
+            },
+            None => requested,
+        };
         let at = tick.surveyed_us;
         if at < requested.saturating_add(settle_us) {
             return (Verdict::Wait(Reason::Settling), None);
@@ -464,7 +480,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (settle_us, tick_us) = (config.detach_settle_us, config.tick_us);
         let floor = tick.started_us.saturating_add(tick_us);
         let at = tick.surveyed_us;
-        let bound = settle_us.saturating_mul(FENCE_PERIODS);
         let fencing = self
             .fences
             .entry(shard)
@@ -472,8 +487,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !fencing.fences(witness) {
             *fencing = Fencing::of(witness);
         }
-        let from = fencing.from_us.map(|from| from.max(floor));
-        let overdue = from.is_some_and(|from| at >= from.saturating_add(bound));
+        let overdue = fencing.overdue(floor, settle_us, at);
         let reached = at.max(floor);
         let stopped = |fencing: &mut Fencing, reason| {
             fencing.reach(reached);
@@ -488,7 +502,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         self.saw(&mut tick.fresh, volume, &fresh);
         let surveyed = listing(tick.view, volume);
-        let ids = || fresh.iter().chain(surveyed.into_iter().flatten());
+        let rows = tick.view.volumes.as_ref().ok().into_iter().flatten();
+        let rows = rows.filter(|row| row.volume == volume);
+        let sighted = tick.fresh.get(&volume).into_iter().flatten();
+        let ids = || {
+            sighted
+                .clone()
+                .chain(rows.clone().flat_map(|row| &row.attachments))
+        };
         let readable = |id: &String| InstanceId::new(id).is_some();
         let Some(fencing) = self.fences.get_mut(&shard) else {
             return Fenced::Stop(Verdict::Wait(Reason::Moved));
@@ -502,9 +523,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fencing.kept = None;
             let listed = fresh.iter().filter_map(|id| witness.bound(id));
             let mut due: Vec<InstanceId> = listed.map(|bound| bound.instance()).collect();
-            due.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-            due.dedup();
-            due.retain(|instance| !self.detach_settling(&(volume, *instance), tick.now_us));
+            self.fence_turns(volume, &mut due, tick.now_us);
             return Fenced::Listed { due, overdue };
         }
         if surveyed.is_none() || !ids().all(readable) {
@@ -539,14 +558,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    fn fence_requested(&self, witness: &Displacement, floor: u64) -> Option<u64> {
+    /// Orders `due` for the fence's calls: each instance with no detach request first, then by its last request,
+    /// oldest first, so first detach requests take priority over retries.
+    pub(super) fn fence_turns(&self, volume: VolumeId, due: &mut Vec<InstanceId>, now_us: u64) {
+        let last = |instance: &InstanceId| {
+            let sent = self.detached.get(&(volume, *instance));
+            sent.map(|sent| sent.at_us)
+        };
+        due.sort_by(|a, b| (last(a), a.as_str()).cmp(&(last(b), b.as_str())));
+        due.dedup();
+        due.retain(|instance| !self.detach_settling(&(volume, *instance), now_us));
+    }
+
+    pub(super) fn fence_requested(&self, witness: &Displacement, floor: u64) -> Option<u64> {
         let volume = witness.volume();
         let own = self
             .fences
             .get(&witness.shard())
             .and_then(|fencing| fencing.last);
-        let detaches = (witness.entries().iter())
-            .filter_map(|&(_, _, instance)| self.detached.get(&(volume, instance?)).copied());
+        let detaches = (witness.instances())
+            .filter_map(|instance| self.detached.get(&(volume, instance)).copied());
         let sent = own.into_iter().chain(detaches).map(|sent| sent.returned_us);
         let attaches = (witness.entries().iter())
             .filter_map(|&(_, seq, _)| self.requests.get(&(volume, seq)))
@@ -561,6 +592,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             returned_us: None,
         };
         self.detached.insert((witness.volume(), instance), sent);
+        let volume = witness.volume();
+        self.clean
+            .retain(|(held, _), kept| *held != volume || kept.instance != instance);
         if let Some(fencing) = self.fences.get_mut(&witness.shard()) {
             fencing.last = Some(sent);
             fencing.kept = None;
@@ -574,15 +608,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    pub(super) fn fence_overdue(&self, shard: Shard, held: &ShardRecords, at: u64) -> bool {
+    pub(super) fn fence_overdue(&self, tick: &Tick<'_>, shard: Shard, held: &ShardRecords) -> bool {
         let config = self.bounds.config();
-        let bound = config.detach_settle_us.saturating_mul(FENCE_PERIODS);
+        let floor = tick.started_us.saturating_add(config.tick_us);
         let fencing = self
             .fences
             .get(&shard)
             .filter(|fencing| fencing.stands(held));
-        let from = fencing.and_then(|fencing| fencing.from_us);
-        from.is_some_and(|from| at >= from.saturating_add(bound))
+        fencing.is_some_and(|fencing| {
+            fencing.overdue(floor, config.detach_settle_us, tick.surveyed_us)
+        })
     }
 }
 

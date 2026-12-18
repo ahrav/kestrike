@@ -1015,7 +1015,8 @@ pub(super) fn peer_flip(
             instance: entry.instance,
         })
         .collect();
-    let witness = peer.displacement(shard(1), target, spare, &peers)?;
+    let gate = StandbyGate::qualified();
+    let witness = peer.displacement(&gate, shard(1), target, spare, &peers)?;
     let listings = witness.emptied([S, 2 * S]);
     let timing = Settle {
         requested: 0,
@@ -1026,7 +1027,7 @@ pub(super) fn peer_flip(
         listings: &listings,
         timing,
     };
-    peer.flip_to(&StandbyGate::qualified(), fence)
+    peer.flip_to(&gate, fence)
 }
 
 /// Ticks until shard 1's replacement record holds its attach event, and returns the replacement.
@@ -6882,6 +6883,7 @@ fn a_second_flip_keeps_the_first_displaced_volume_s_retirement() {
         let listed = (cell.fixture.world.volumes.iter()).find(|row| row.volume == displaced);
         assert!(listed.unwrap().attachments.is_empty(), "{displaced:?}");
     }
+    cell.clean();
 }
 
 /// Lists shard 1 in the directory the next survey reads, or omits it.

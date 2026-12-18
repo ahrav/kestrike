@@ -465,6 +465,11 @@ impl Displacement {
             instance,
         })
     }
+
+    pub(crate) fn instances(&self) -> impl Iterator<Item = InstanceId> + '_ {
+        let entries = self.entries.iter().filter_map(|entry| entry.2);
+        entries.chain(self.looked_up.iter().map(|entry| entry.2))
+    }
 }
 
 #[cfg(test)]
@@ -1381,6 +1386,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// attempt.
     pub fn displacement(
         &mut self,
+        _gate: &StandbyGate,
         shard: Shard,
         target: Target,
         spare: (VolumeId, Host),
@@ -1410,6 +1416,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let held = read.value();
+        nameable(held, shard)?;
+        let made = self.client.read::<VolumeRecord>(Key::Volume(spare.0))?;
+        if !unused(made.value(), spare.1) {
+            return Err(ReconcileError::Conflict);
+        }
+        nameable(made.value(), shard)?;
         let lookup = |host: Host| peers.iter().find(|peer| peer.host == host);
         let unbound = |event: &&AttachmentEvent| {
             event.instance.is_none() && matches!(event.kind, EventKind::Attach | EventKind::Ended)
@@ -2218,9 +2230,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     }
 
     /// FLIP-FENCE: `flip_to` applies [`Reconciler::flip`] to `fence.witness.shard` when the shard and listings
-    /// satisfy the witness checks. The shard read must equal the witness's target, active volume and spare, and
-    /// `fenced` must accept `fence`. `flip_to` requires the displaced volume's bound entries to match
-    /// `witness.entries` ahead of `flip_read` and its first write.
+    /// satisfy the witness checks. The shard read must equal the witness's target, active volume and spare.
+    /// `flip_to` requires `fenced(&fence)` and a receipt matching both `witness.request` and `witness.attempt`.
     ///
     /// # Errors
     ///
@@ -2245,13 +2256,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if record.active != witness.volume || !named || !fenced(&fence) {
             return Err(ReconcileError::Conflict);
         }
-        let displaced = self
-            .client
-            .read::<VolumeRecord>(Key::Volume(witness.volume))?;
-        if bound_entries(displaced.value()) != witness.entries {
+        shared(record)?;
+        let receipt = self.receipt(witness.shard)?;
+        let attempt = receipt.map(|held| (held.value().request, held.value().attempt));
+        if attempt != Some((witness.request, witness.attempt)) {
             return Err(ReconcileError::Conflict);
         }
-        self.flip_read(read)
+        self.flip_over(read, Some(witness))
     }
 
     /// SINGLE-REACH-SUCCESSOR: the successor write commits only over a read that [`single_reach`] provisions, and the
@@ -2420,6 +2431,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     fn flip_read(&mut self, read: Read<ShardRecord>) -> Result<Flip, ReconcileError> {
         shared(read.value())?;
+        self.flip_over(read, None)
+    }
+
+    fn flip_over(
+        &mut self,
+        read: Read<ShardRecord>,
+        witness: Option<&Displacement>,
+    ) -> Result<Flip, ReconcileError> {
         let after = flipped(read.value()).map_err(StoreError::Flip)?;
         let spare = self
             .client
@@ -2436,6 +2455,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let mut activated = spare.value().clone();
         activated.shard = shard;
         self.client.replace(&spare, activated)?;
+        let entries = witness.map(|witness| witness.entries.as_slice());
+        if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
+            return Err(ReconcileError::Conflict);
+        }
         if active.value().state < VolumeState::Active || active.value().shard != shard {
             let mut displaced = active.value().clone();
             displaced.state = displaced.state.max(VolumeState::Active);

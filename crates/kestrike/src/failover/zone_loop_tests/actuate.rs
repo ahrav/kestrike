@@ -2636,8 +2636,16 @@ pub(super) fn plant_volume(cell: &Cell, number: u32, change: impl FnOnce(&mut Vo
 
 /// Stores `volume`'s record with `change` applied, by a store write that asks no successor rule.
 pub(super) fn plant_record(cell: &Cell, volume: VolumeId, change: impl FnOnce(&mut VolumeRecord)) {
+    plant_stored(cell.store(), volume, change);
+}
+
+pub(super) fn plant_stored(
+    store: &Shared,
+    volume: VolumeId,
+    change: impl FnOnce(&mut VolumeRecord),
+) {
     let key = Key::Volume(volume);
-    let mut store = cell.store().clone();
+    let mut store = store.clone();
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut planted: VolumeRecord = stored(&store, key);
     change(&mut planted);

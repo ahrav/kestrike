@@ -6,7 +6,8 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::{CreateError, ListedLayout, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::records::{
-    EventKind, Host, Layout, LayoutRefusal, Namespace, Record, VolumeId, VolumeRecord,
+    AttachmentEvent, EventKind, Host, Layout, LayoutRefusal, Namespace, Record, VolumeId,
+    VolumeRecord,
 };
 use crate::failover::report::MAX_LEN;
 use crate::failover::standbys::Zone;
@@ -60,6 +61,9 @@ pub(crate) struct Faults {
     pub(crate) attach: VecDeque<AttachFault>,
     /// The replies of the next detach requests, in order; a request past the list detaches and is accepted.
     pub(crate) detach: VecDeque<DetachFault>,
+    /// Listings return `Err(Unlisted)` when `attachments` is true or `unlisted` contains the volume. Otherwise, each
+    /// listing consumes the volume's next queued reply or looks up the row if the queue is empty.
+    pub(crate) listings: BTreeMap<VolumeId, VecDeque<Vec<String>>>,
 }
 
 /// A scripted detach reply: an unknown reply after a detach that `detached` says landed or did not, or an accepted
@@ -165,6 +169,10 @@ impl World {
         self.record(Event::Attachments(volume));
         if self.faults.attachments || self.faults.unlisted.contains(&volume) {
             return Err(Unlisted);
+        }
+        let scripted = self.faults.listings.get_mut(&volume);
+        if let Some(scripted) = scripted.and_then(VecDeque::pop_front) {
+            return Ok(scripted);
         }
         let listed = self.volumes.iter().find(|listed| listed.volume == volume);
         listed
@@ -420,9 +428,16 @@ impl World {
                 (record.spare).is_some_and(|(spare, _)| receipt.phase == Phase::Created(spare));
             record.active == volume && next && named && !receipt.held
         });
+        let binds = |event: &AttachmentEvent| match event.instance {
+            Some(bound) => bound == instance,
+            None => {
+                let unbound = matches!(event.kind, EventKind::Attach | EventKind::Ended);
+                unbound && named(event.host, &instance)
+            }
+        };
         let bound = current(&Key::Volume(volume))
             .and_then(|value| VolumeRecord::decode(&value).ok())
-            .is_some_and(|held| (held.events.iter()).any(|event| event.instance == Some(instance)));
+            .is_some_and(|held| held.events.iter().any(binds));
         drop(held);
         if !(fenced && bound) {
             self.breaks.push(format!(

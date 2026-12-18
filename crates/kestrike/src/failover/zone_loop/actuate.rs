@@ -1092,9 +1092,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let landed = landed(view, held, made) == Some(true);
                 let named = (held.record.spare)
                     .is_some_and(|(spare, host)| spare == made && attacher == Some(host));
-                let displaced = view.listing(held.record.active);
-                let fences = named && landed && displaced.is_none_or(|ids| !ids.is_empty());
-                admitted && available && live && kept && ((requests && !landed) || fences)
+                admitted && available && live && kept && ((requests && !landed) || named)
             }
         }
     }
@@ -1594,7 +1592,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
         (self.fences).retain(|shard, fencing| match records(view, *shard) {
             Some(held) => fencing.stands(held),
-            None => true,
+            None => listed.contains(shard),
         });
         self.owed
             .retain(|shard, owing| match records(view, *shard) {

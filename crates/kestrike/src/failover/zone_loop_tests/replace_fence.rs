@@ -7,8 +7,9 @@ use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::DetachReply;
 use crate::storage::store::Key;
+use crate::storage::store::sim::Shared;
 
-use super::super::actuate::{Cell, plant_record, shard};
+use super::super::actuate::{Cell, plant_record, plant_stored, shard};
 use super::super::directory::instance;
 use super::super::observe::{S, in_use};
 use super::super::turns::replace_of;
@@ -521,7 +522,7 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
     ];
     let gate = StandbyGate::qualified();
     let witness = peer(&cell)
-        .displacement(shard(1), target, named, &[])
+        .displacement(&gate, shard(1), target, named, &[])
         .unwrap();
     let timing = Settle {
         requested: 0,
@@ -643,6 +644,7 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
         event.instance = Some(instance(9));
     });
     let planted = versions(&cell, &keys);
+    let spared = record_of(&cell, spare);
     let listings = [first, second];
     let fence = Fence {
         witness: &witness,
@@ -651,9 +653,13 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
     };
     let refused = peer(&cell).flip_to(&gate, fence);
     assert_eq!(refused, Err(ReconcileError::Conflict), "an entry moved");
-    assert_eq!(versions(&cell, &keys), planted, "an entry moved");
+    let unwritten = [keys[0], keys[2], keys[3]];
+    let kept = [planted[0], planted[2], planted[3]];
+    assert_eq!(versions(&cell, &unwritten), kept, "an entry moved");
+    assert_eq!(record_of(&cell, spare), spared, "an entry moved");
+    assert_eq!(cell.shard(1), record, "an entry moved");
     let witness = peer(&cell)
-        .displacement(shard(1), target, named, &[])
+        .displacement(&gate, shard(1), target, named, &[])
         .unwrap();
     let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
     let fence = Fence {
@@ -667,4 +673,217 @@ fn flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_recor
     ));
     assert_eq!(cell.shard(1).active, spare);
     let _ = (Phase::Open, TICK_US);
+}
+
+#[test]
+fn the_fence_sends_no_detach_over_a_displaced_or_spare_record_that_names_another_shard() {
+    for foreign in [Foreign::Displaced, Foreign::Spare] {
+        let Fenced {
+            mut cell,
+            lost,
+            spare,
+            ..
+        } = fenced_zone();
+        let volume = match foreign {
+            Foreign::Displaced => lost.active,
+            Foreign::Spare => spare,
+        };
+        plant_record(&cell, volume, |held| held.shard = Some(shard(2)));
+        for _ in 0..4 {
+            let refused = turn(&mut cell);
+            assert!(refused.detaches.is_empty(), "{foreign:?}");
+            assert!(!flipped(&cell, &lost), "{foreign:?}");
+        }
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "{foreign:?}");
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Foreign {
+    Displaced,
+    Spare,
+}
+
+fn rebound(store: Shared, volume: VolumeId) -> Box<dyn FnOnce()> {
+    Box::new(move || {
+        plant_stored(&store, volume, |held| {
+            let event = held.events.iter_mut().find(|e| e.kind == EventKind::Attach);
+            event.unwrap().instance = Some(instance(9));
+        });
+    })
+}
+
+#[test]
+fn a_binding_the_displaced_record_gains_in_the_flip_s_tick_writes_no_flip() {
+    let Fenced {
+        mut cell,
+        lost,
+        spare,
+        ..
+    } = fenced_zone();
+    let at = kept(&mut cell);
+    while cell.now_us < at + SETTLE_US {
+        let waited = turn(&mut cell);
+        assert_eq!(verdict(&waited), Some(Verdict::Wait(Reason::Settling)));
+    }
+    let gained = rebound(cell.store().clone(), lost.active);
+    cell.faults.borrow_mut().before = Some((Key::Volume(spare), gained));
+    let refused = turn(&mut cell);
+    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
+    assert!(!flipped(&cell, &lost));
+    assert_ne!(
+        refused.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    assert!(cell.store().0.borrow().flips.is_empty());
+}
+
+#[test]
+fn a_relisting_another_step_reads_drops_the_first_listing_and_postpones_the_flip() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let at = kept(&mut cell);
+    let owner = instance(lost.owner.get());
+    let mut fresh = std::collections::BTreeMap::new();
+    let relisted = [owner.as_str().to_owned()];
+    cell.zone.saw(&mut fresh, lost.active, &relisted);
+    assert_eq!(cell.zone.fence_kept(shard(1)), None);
+    let seen = cell.now_us;
+    assert!(seen > at, "{seen} {at}");
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at >= seen + SETTLE_US, "{flip_at} {seen}");
+    generation_once(&cell, &lost);
+}
+
+#[test]
+fn a_survey_row_that_shows_an_unbound_instance_beside_an_unreadable_entry_alarms_foreign() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let owner = instance(lost.owner.get()).as_str().to_owned();
+    let world = &mut cell.fixture.world;
+    let row = world
+        .volumes
+        .iter_mut()
+        .find(|row| row.volume == lost.active);
+    let row = row.unwrap();
+    row.attachments = vec![
+        owner.clone(),
+        instance(9).as_str().to_owned(),
+        String::new(),
+    ];
+    let scripted = std::iter::repeat_n(vec![owner], 8).collect();
+    world.faults.listings.insert(lost.active, scripted);
+    for _ in 0..4 {
+        let alarmed = turn(&mut cell);
+        assert_eq!(verdict(&alarmed), Some(Verdict::Alarm(Reason::Foreign)));
+        assert!(alarmed.detaches.is_empty(), "{:?}", alarmed.detaches);
+        assert!(!flipped(&cell, &lost));
+    }
+}
+
+#[test]
+fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
+    use crate::failover::attachments::Peer;
+    use crate::failover::zone_loop::reclaim::Sent;
+    let Fenced { cell, lost, .. } = fenced_zone();
+    let owner = instance(lost.owner.get());
+    plant_record(&cell, lost.active, |held| {
+        let bound = held.events.iter_mut().filter(|e| e.instance == Some(owner));
+        bound.for_each(|event| event.instance = None);
+    });
+    let record = cell.shard(1);
+    let peers: Vec<Peer> = (cell.fixture.directory().zone_hosts())
+        .map(|entry| Peer {
+            host: entry.host,
+            instance: entry.instance,
+        })
+        .collect();
+    let gate = StandbyGate::qualified();
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let mut peer = peer(&cell);
+    let witness = peer.displacement(&gate, shard(1), target, named, &peers);
+    let witness = witness.unwrap();
+    assert!(witness.bound(owner.as_str()).is_some());
+    let mut zone = cell.zone;
+    let returned = cell.now_us + 7 * S;
+    let sent = Sent {
+        at_us: cell.now_us,
+        returned_us: Some(returned),
+    };
+    zone.detached.insert((lost.active, owner), sent);
+    let requested = zone.fence_requested(&witness, 0);
+    assert!(requested.is_some_and(|at| at >= returned), "{requested:?}");
+}
+
+#[test]
+fn a_fence_gives_an_unsent_instance_its_call_ahead_of_a_repeat() {
+    use crate::failover::zone_loop::reclaim::Sent;
+    let Fenced {
+        mut cell,
+        lost,
+        bound,
+        ..
+    } = fenced_zone();
+    let [first, second] = sorted(bound)[..] else {
+        panic!("two bound instances");
+    };
+    let now = cell.now_us + 4 * SETTLE_US;
+    let sent = Sent {
+        at_us: cell.now_us,
+        returned_us: Some(cell.now_us + TICK_US),
+    };
+    cell.zone.detached.insert((lost.active, first), sent);
+    let mut due = vec![first, second, first];
+    cell.zone.fence_turns(lost.active, &mut due, now);
+    assert_eq!(due, [second, first]);
+    cell.zone
+        .detached
+        .insert((lost.active, second), Sent { at_us: now, ..sent });
+    let mut due = vec![second, first];
+    cell.zone
+        .fence_turns(lost.active, &mut due, now + SETTLE_US);
+    assert_eq!(due, [first, second]);
+}
+
+#[test]
+fn a_relisting_the_writing_step_alone_reads_sends_its_detach_and_writes_no_flip() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let at = kept(&mut cell);
+    while cell.now_us < at + SETTLE_US {
+        turn(&mut cell);
+    }
+    let owner = instance(lost.owner.get());
+    let relisted = vec![owner.as_str().to_owned()];
+    let world = &mut cell.fixture.world;
+    world.faults.listings.insert(lost.active, [relisted].into());
+    let refused = turn(&mut cell);
+    assert_eq!(refused.detaches, [(lost.active, owner)]);
+    assert_eq!(verdict(&refused), Some(Verdict::Wait(Reason::Settling)));
+    assert!(!flipped(&cell, &lost));
+    assert_eq!(cell.zone.fence_kept(shard(1)), None);
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at >= refused.at + 2 * SETTLE_US, "{flip_at}");
+    generation_once(&cell, &lost);
+}
+
+#[test]
+fn a_survey_that_shows_a_bound_instance_drops_the_first_listing() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let at = kept(&mut cell);
+    let owner = instance(lost.owner.get()).as_str().to_owned();
+    let world = &mut cell.fixture.world;
+    let row = world.volumes.iter_mut().find(|row| row.volume == lost.active);
+    row.unwrap().attachments = vec![owner];
+    world.faults.listings.insert(lost.active, [Vec::new()].into());
+    let sighted = turn(&mut cell);
+    assert!(sighted.detaches.is_empty(), "{:?}", sighted.detaches);
+    assert_eq!(cell.zone.fence_kept(shard(1)), None);
+    assert!(!flipped(&cell, &lost));
+    let world = &mut cell.fixture.world;
+    let row = world.volumes.iter_mut().find(|row| row.volume == lost.active);
+    row.unwrap().attachments.clear();
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at > at + SETTLE_US, "{flip_at} {at}");
+    generation_once(&cell, &lost);
 }
