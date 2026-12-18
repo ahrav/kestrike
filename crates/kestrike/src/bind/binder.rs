@@ -205,9 +205,27 @@ impl fmt::Display for BindError {
             Self::Mappings(error) => write!(f, "Mappings({error:?})"),
             Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
             Self::Network(state) => write!(f, "Network({state:?})"),
-            Self::Unrestored(pair) => write!(f, "Unrestored(({:?}, {:?}))", pair.0, pair.1),
+            Self::Unrestored(pair) => {
+                write!(f, "Unrestored(({}, {}))", Nested(&pair.0), Nested(&pair.1))
+            }
             Self::VfioInUse => f.write_str("VfioInUse"),
             Self::VfioGroup(step) => write!(f, "VfioGroup({step:?})"),
+        }
+    }
+}
+
+/// `Nested` prints a refusal that `Unrestored` holds in its derived `Debug`
+/// form, with each `Wc` through `WcError`'s `Display`.
+struct Nested<'a>(&'a BindError);
+
+impl fmt::Display for Nested<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            BindError::Wc(error) => write!(f, "Wc({error})"),
+            BindError::Unrestored(pair) => {
+                write!(f, "Unrestored(({}, {}))", Nested(&pair.0), Nested(&pair.1))
+            }
+            other => write!(f, "{other:?}"),
         }
     }
 }
@@ -353,15 +371,16 @@ impl Trusted {
             .map_err(|_| refused(PathFault::Unread))?;
         match file_system_type(held.as_fd()) {
             Ok(kind) if local_fs::local(kind) => {}
-            Ok(_) => return Err(refused(PathFault::Remote)),
+            Ok(kind) => return Err(refused(PathFault::FileSystem(kind))),
             Err(_) => return Err(refused(PathFault::Unread)),
         }
         let meta = held.metadata().map_err(|_| refused(PathFault::Unread))?;
-        if meta.uid() == self.overflow {
-            return Err(refused(PathFault::Unmapped(meta.uid())));
-        }
-        if !self.admits(meta.uid()) {
-            return Err(refused(PathFault::Owner(meta.uid())));
+        let uid = meta.uid();
+        if !self.admits(uid) {
+            return Err(refused(match uid == self.overflow {
+                true => PathFault::Overflow(uid),
+                false => PathFault::Owner(uid),
+            }));
         }
         if !meta.file_type().is_symlink() && meta.mode() & 0o022 != 0 {
             return Err(refused(PathFault::Writable(meta.mode() & 0o7777)));
@@ -381,15 +400,17 @@ pub enum PathFault {
     /// The walk failed to open the entry, determine its file system type, or
     /// read its metadata.
     Unread,
-    /// The entry stands on a remote file system type; the walk requires a
-    /// local one.
-    Remote,
+    /// `FileSystem` carries the `f_type` that `fstatfs` reported for an
+    /// entry whose type is outside the walk's list: tmpfs, ext2/3/4, XFS,
+    /// Btrfs, F2FS, bcachefs and overlayfs.
+    FileSystem(i64),
     /// Carries the entry's UID. The walk rejects the overflow UID and
     /// otherwise accepts UID 0 or the configured owner UID.
     Owner(u32),
-    /// `Unmapped` carries the overflow UID, which the kernel uses to
-    /// represent owners outside the caller's UID mapping.
-    Unmapped(u32),
+    /// `Overflow` carries the entry's UID, which equals the overflow UID. The
+    /// kernel reports that UID for an owner outside the caller's UID mapping,
+    /// and for an owner whose mapped UID equals the overflow UID.
+    Overflow(u32),
     /// The permission bits of an entry that grants its group or others write
     /// permission.
     Writable(u32),
@@ -397,8 +418,9 @@ pub enum PathFault {
     /// directory or a link's target, or passed more links than the kernel
     /// follows.
     Unresolved,
-    /// The hosted client's walk reports `Proc` for entries at or below
-    /// `/proc` or a `proc` mount.
+    /// `Proc` names an entry at or below `/proc` or a `proc` mount, which
+    /// `Trusted::canonical_outside_proc` refuses. [`prepare_state_dir`] walks
+    /// with `Trusted::canonical`.
     Proc,
 }
 
@@ -466,7 +488,14 @@ impl fmt::Display for StateDirRefusal {
     }
 }
 
-impl std::error::Error for StateDirRefusal {}
+impl std::error::Error for StateDirRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.fault {
+            StateDirFault::Untrusted(_) => None,
+            StateDirFault::Create(error) => Some(error),
+        }
+    }
+}
 
 impl From<StateDirRefusal> for io::Error {
     fn from(refusal: StateDirRefusal) -> Self {
