@@ -346,6 +346,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             text("a text"),
         ),
         (
+            "below a place of the function under another text that a comment of the interpreter line hides from the reader",
+            "#!/usr/bin/env tool /*\n#[cfg(test)]\n#[should_panic(\n    expected = \"real\"\n)]\n#[test]\nfn t() {}\n// */\nconst SEP: () = ();\n#[cfg(not(test))]\n#[should_panic(\n    expected = \"decoy\"\n)]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
+            "below a module that a comment of the interpreter line hides from the reader",
+            "#!/usr/bin/env tool /*\nmod hidden {}\n// */\nconst SEP: () = ();\n#[should_panic(expected = \"a text\")]\n#[test]\nfn t() {}\n",
+            Unreadable,
+        ),
+        (
             "an attribute that a macro reads",
             "#[panics_with(\"a text\")]\n#[test]\nfn t() {}\n",
             NoText,

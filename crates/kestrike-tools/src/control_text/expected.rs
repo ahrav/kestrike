@@ -101,7 +101,12 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// [`ExpectedPanic::Unreadable`] where the two masks differ on the item from its header on, or
 /// where the run of attributes ends at code that the reader's mask shows blank in a part, from
 /// the last `;`, `{`, `}` or `]` ahead of it on: the function
-/// the compiler reads there is then not known to be the one the reader selected.
+/// the compiler reads there is then not known to be the one the reader selected. It gives the
+/// same answer where one of the two masks shows an `fn` or a `mod` keyword below that line that
+/// the other blanks: such a keyword can open a place of the function, or a module on the way
+/// to it, that the reader did not take or took alone. The read holds the text of the selected
+/// scope: a place that such a line hides in the text of a module above it, behind a `mod` line
+/// or an `include!` call there, is not seen here.
 /// The rule of a file's head holds for a `source` that opens a file, which `opens_file` says:
 /// the body of an inline module opens none, so the compiler discards no line of it.
 pub(super) fn expected_panic(
@@ -118,7 +123,10 @@ pub(super) fn expected_panic(
     let behind = (opens_file && interpreted(source))
         .then(|| " ".repeat(line) + &rust_text::code(&source[line..]));
     let read = behind.as_deref().unwrap_or(code);
-    if behind.is_some() && read[header..item.end] != code[header..item.end] {
+    if behind.is_some()
+        && (read[header..item.end] != code[header..item.end]
+            || !same_items(&read[line..], &code[line..]))
+    {
         return ExpectedPanic::Unreadable;
     }
     if body_open(read, header).is_some_and(|open| inner_names(read, open + 1)) {
@@ -150,6 +158,22 @@ pub(super) fn expected_panic(
         (Some(one), None) => one,
         (Some(_), Some(_)) => ExpectedPanic::Unreadable,
     }
+}
+
+/// Whether two masks of one text show the keywords `fn` and `mod` at the same offsets: whether
+/// each of them that one mask shows as a word of its own stands in the other as well.
+fn same_items(read: &str, code: &str) -> bool {
+    let shown = |mask: &str, other: &str| {
+        ["fn", "mod"].into_iter().all(|word| {
+            mask.match_indices(word).all(|(at, _)| {
+                let end = at + word.len();
+                other.as_bytes()[at..end] == *word.as_bytes()
+                    || mask[..at].ends_with(is_xid_continue)
+                    || mask[end..].starts_with(is_xid_continue)
+            })
+        })
+    };
+    shown(read, code) && shown(code, read)
 }
 
 /// The `{` that opens the body of the `fn` whose header starts at `from` in `code`: the first
