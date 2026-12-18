@@ -16,9 +16,9 @@ use super::super::cell::tools::{Hashed, Pinned, Tools, sha256_of};
 use super::admission::admitted;
 use super::characterize::{
     Collected, FIO_BYTES, JOB, NAMED_ELSEWHERE, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums,
-    class_admitted, executable_sha256, fio_of, fio_placed, guarded_lock, guarded_lock_by,
-    held_admitted, limit_admitted, misses_admitted, node_of, node_opened, printed, procfs_devices,
-    through_procfs, unbound, under_targets, volume_admitted,
+    class_admitted, executable_sha256, fio_listed, fio_named, fio_of, fio_placed, guarded_lock,
+    guarded_lock_by, held_admitted, limit_admitted, misses_admitted, node_of, node_opened, printed,
+    procfs_devices, through_procfs, unbound, under_targets, volume_admitted,
 };
 use super::measure::{CAPTURE_SAMPLES, HELD_BY_A_RUN, reserved_input};
 use super::measure_tests::{inputs, once_free, quoted};
@@ -1589,6 +1589,34 @@ fn fio_s_program_through_procfs_is_refused_by_its_variable_ahead_of_the_state_di
         640 28 0:58 / /srv/jail/proc rw,relatime - proc none rw\n";
     let mounted = [libc::makedev(0, 21), libc::makedev(0, 58)];
     assert_eq!(procfs_devices(rows), mounted);
+}
+
+/// `admission` calls `fio_named` before creating the state directory. `fio_named` passes the process mount-list read result to `fio_listed`. `fio_listed` returns `Err("KESTRIKE_CELL_FIO")` on a read error. A list whose one `proc` row names a device off the path passes the mount check, and so does an empty list.
+#[test]
+fn a_mount_list_that_cannot_be_read_refuses_fio_s_variable_ahead_of_the_state_directory() {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    let held = Dir::new();
+    let fio = held.path().join("fio");
+    std::fs::write(&fio, b"#!/bin/sh\n").unwrap();
+    let named = |_: &str| Some(fio.as_os_str().to_owned());
+    let rows = b"28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/root rw\n\
+        640 28 4000:999999 / /srv/jail/proc rw,relatime - proc none rw\n";
+    assert_eq!(procfs_devices(rows), [libc::makedev(4000, 999_999)]);
+    let taken = Ok(fio.clone());
+    assert_eq!(fio_listed(&named, Ok(rows.to_vec())), taken, "no row");
+    assert_eq!(fio_listed(&named, Ok(Vec::new())), taken, "an empty list");
+    assert_eq!(fio_named(&named), taken, "the process's own list");
+    for kind in [PermissionDenied, NotFound] {
+        let refused = Err("KESTRIKE_CELL_FIO".to_owned());
+        assert_eq!(fio_listed(&named, Err(kind.into())), refused, "{kind:?}");
+    }
+    let source = include_str!("characterize.rs");
+    let read = "fio_listed(var, std::fs::read(MOUNTS))";
+    assert_eq!(source.matches(read).count(), 1, "the read handed over");
+    let (_, admission) = source.split_once("\nfn admission(").expect("the admission");
+    let asked = admission.find("fio_named(var)?;").expect("the first read");
+    let created = admission.find("settled(&inputs.state, 0)?;");
+    assert!(asked < created.expect("the state directory's creation"));
 }
 
 /// `Workload::parse` admits `0`, `0.0`, and `0.000000000` for `rates.miss_share`; `misses_admitted` rejects all three but accepts `0.000000001`.
