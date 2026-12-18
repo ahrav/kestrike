@@ -1964,7 +1964,7 @@ fn the_store_s_markers_and_their_staging_names_are_looked_up_by_name() {
         let entry = held.join(name);
         std::fs::write(&entry, "7 11\n").unwrap();
         let found = std::fs::symlink_metadata(&entry).unwrap();
-        let (numbers, _) = reserved_numbers_by(held, &absent, &unlisted).unwrap();
+        let numbers = reserved_numbers_by(held, &absent, &unlisted).unwrap();
         assert_eq!(
             Vec::from_iter(numbers),
             [(found.dev(), found.ino())],
@@ -1972,7 +1972,7 @@ fn the_store_s_markers_and_their_staging_names_are_looked_up_by_name() {
         );
         std::fs::remove_file(&entry).unwrap();
     }
-    let (numbers, _) = reserved_numbers_by(held, &absent, &unlisted).unwrap();
+    let numbers = reserved_numbers_by(held, &absent, &unlisted).unwrap();
     assert!(numbers.is_empty(), "no entry gives no numbers");
 
     std::fs::write(held.join("a"), "").unwrap();
