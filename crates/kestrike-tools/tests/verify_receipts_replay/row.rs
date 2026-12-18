@@ -63,8 +63,10 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// header as a command line; under `git-dir` the Git directory of another repository, a valid
 /// one with a commit of its own, and under `git-stores` that repository's directory as the
 /// common directory and its object store; under `tmp-in-evidence` a temporary directory that
-/// stands inside the stored evidence directory, which the fixture makes there.
-const CALLER: [(&str, &str, &str); 16] = [
+/// stands inside the stored evidence directory, which the fixture makes there; under
+/// `git-trace` and `git-events` a trace variable of Git's that names a file in the receipts'
+/// directory, and under `git-trace-stderr` one that sends the trace to standard error.
+const CALLER: [(&str, &str, &str); 19] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -89,6 +91,9 @@ const CALLER: [(&str, &str, &str); 16] = [
         "{work}/other/.git/objects",
     ),
     ("tmp-in-evidence", "TMPDIR", "{work}/e/tmp"),
+    ("git-trace", "GIT_TRACE", "{out}/trace.txt"),
+    ("git-events", "GIT_TRACE2_EVENT", "{out}/events.json"),
+    ("git-trace-stderr", "GIT_TRACE", "true"),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -1123,15 +1128,18 @@ fn ran(case: &Case) -> Ran {
         fs::remove_file(out.join("link")).expect("the link is taken away");
     }
     let left: Vec<_> = fs::read_dir(&out).expect("the receipts list").collect();
-    // A place that the run refuses for its directory is left as it stood: the earlier receipt
+    // A place that the run refuses for its directory is left as it stood, and so is every
+    // place where the run ends ahead of its reading of the place, as under a trace variable
+    // of Git's that names a file: the earlier receipt
     // stands there with its bytes. The case's own comparison then reads the directory without
     // it, as one that holds no receipt of this run.
-    if case.standin == "shared-receipts" {
+    let untaken = ["shared-receipts", "git-trace", "git-events"].contains(&case.standin);
+    if untaken {
         let kept = fs::read_to_string(&receipt).ok();
         assert_eq!(
             (kept.as_deref(), left.len()),
             (Some(EARLIER), 1),
-            "{}: the run removed or wrote a file in a directory it refuses",
+            "{}: the run removed or wrote a file in a directory it refuses, or ahead of its reading of the place",
             case.name
         );
         fs::remove_file(&receipt).expect("the earlier receipt is taken away");
@@ -1147,7 +1155,7 @@ fn ran(case: &Case) -> Ran {
     let receipt = fs::read_to_string(&receipt).ok();
     assert_eq!(
         left.len(),
-        usize::from(receipt.is_some() || case.standin == "shared-receipts"),
+        usize::from(receipt.is_some() || untaken),
         "{}: the run left {left:?}",
         case.name
     );
@@ -1419,6 +1427,15 @@ const CASES: &[Case] = &[
     Case { name: "a temporary directory inside the stored evidence directory",
         shows: "RW4: a file written into the stored evidence: the admission's census makes its directory under the process's temporary directory and writes two files there on every run, so a temporary directory inside the tree, its Git directories or the stored evidence is refused ahead of the census; exit 2 with no receipt and nothing made there. Every stored row of the table is the control with a temporary directory outside",
         standin: "tmp-in-evidence", said: "stands inside", ..REFUSED },
+    Case { name: "a caller whose Git appends its trace to a file",
+        shows: "RW4: a file that the command did not ask for: each Git child of a run would append its trace to the file that the caller's GIT_TRACE names, ahead of and behind the reading of the receipt's place; exit 2 ahead of any Git call, with nothing written and the earlier receipt as it stood",
+        standin: "git-trace", said: "GIT_TRACE names a file", ..REFUSED },
+    Case { name: "a caller whose Git writes its event trace to a file",
+        shows: "RW4: the same for a trace variable of the second trace library",
+        standin: "git-events", said: "GIT_TRACE2_EVENT names a file", ..REFUSED },
+    Case { name: "a caller whose Git sends its trace to standard error",
+        shows: "a trace that names no file stays the caller's: the run is judged as before",
+        standin: "git-trace-stderr", said: CREDITED, ..GOOD },
     Case { name: "a tracked change behind an index mark",
         shows: "one full commit: Git's status shows no change of a file the index marks as unchanged; exit 2",
         change: TRACKED, standin: "assume-unchanged", said: "the index marks an entry as other than a plain tracked file", ..REFUSED },

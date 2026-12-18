@@ -25,7 +25,8 @@
 //! An [`Arm`] is the interface a lane fills. A further lane is added as one arm in a file of
 //! its own and one item of [`ARMS`], with no change of a standing arm.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -71,6 +72,11 @@ const MISSING: &str = "missing-result";
 const STOPPED: [&str; 2] = ["timeout", "exhausted"];
 /// The lock file from which the Cargo of a scratch copy resolves its build.
 pub(super) const LOCK: &str = "Cargo.lock";
+/// The opening of each variable by which a caller has Git write a trace: `GIT_TRACE`, the
+/// variables of its kinds (`GIT_TRACE_SETUP`, `GIT_TRACE_PACKET`, `GIT_TRACE_PERFORMANCE`
+/// and the others) and those of the second trace library (`GIT_TRACE2`, `GIT_TRACE2_EVENT`,
+/// `GIT_TRACE2_PERF`).
+const TRACE: &[u8] = b"GIT_TRACE";
 /// The section of the declared test inventory that lists each package's test targets by the
 /// names under which a lane of Cargo's test targets reports them.
 const ORDINARY: &str = "ordinary";
@@ -694,7 +700,7 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
     }
 }
 
-/// `ran` runs the steps of one row's judgment in this order: the receipt's place, the command's
+/// `ran` runs the steps of one row's judgment in this order: Git's trace variables, the receipt's place, the command's
 /// words, the one commit, the row of the named ledger, the digests of the row's two files, the
 /// place of the process's temporary directory, the catalog's admission, the project file, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
@@ -719,7 +725,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 ///
 /// # Errors
 ///
-/// A request the command refuses: the refusals of [`asked`]; a receipt named twice or at no
+/// A request the command refuses: a trace variable of Git's that names a file, ahead of every
+/// other step, so that a file at the receipt's place stays as it stood; the refusals of [`asked`]; a receipt named twice or at no
 /// path, at a place inside the tree, its Git directories or the evidence, or in or below a
 /// directory that another user owns or can write; an `EVIDENCE`
 /// that is set and empty; a head that names no one commit; a ledger that is no
@@ -738,6 +745,20 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// refusals of the arm's runs.
 fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> {
     let (started, clock) = (stamp_now(), Instant::now());
+    // A trace variable of Git's whose value is an absolute path has each Git child append its
+    // trace to that file, or write files into that directory: a file the command did not ask
+    // for, ahead of and behind its reading of the receipt's place. Git's manual names the
+    // variables, each of which opens with `GIT_TRACE`; a value that sends the trace to
+    // standard error or to a descriptor names no file and stays the caller's.
+    let traced = |(name, value): &&(OsString, OsString)| {
+        name.as_bytes().starts_with(TRACE) && value.as_bytes().starts_with(b"/")
+    };
+    if let Some((name, _)) = environ.iter().find(traced) {
+        return Err(refusal(format!(
+            "{} names a file: each Git call of the command would write its trace there, a file the command does not write; unset it, or send the trace to standard error",
+            name.to_string_lossy()
+        )));
+    }
     let mut environ = environ.clone();
     environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "1".into());
     // A caller's environment, a hook of Git among the callers, can name another repository,
