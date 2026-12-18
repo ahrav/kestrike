@@ -2561,6 +2561,19 @@ fn a_reset_s_order_tells_a_record_by_what_its_exact_name_resolves_to_and_refuses
         ["WATERMARK", "Shard-1", "watermark"],
         "no shard record, and a stray of each name"
     );
+    // The same strays listed ahead of the records they spell: the order is the look's and not the listing's.
+    let stray_first = ["Watermark", "SHARD-1", "page-1-0", "shard-1", "watermark"];
+    assert_eq!(
+        apart(&stray_first, Some(3), Some(4)).unwrap(),
+        ["watermark", "Watermark", "SHARD-1", "page-1-0", "shard-1"],
+        "a stray of each record, listed ahead of both"
+    );
+    let shardless_first = ["Shard-1", "WATERMARK", "watermark"];
+    assert_eq!(
+        apart(&shardless_first, None, Some(2)).unwrap(),
+        shardless_first,
+        "no shard record, and a stray of each name listed ahead of the watermark"
+    );
     let unread = ["Shard-1", "page-1-0", "WATERMARK"];
     assert_eq!(
         apart(&unread, None, None).unwrap(),
@@ -2658,14 +2671,17 @@ fn stray_listed_behind(store: &Path, record: &str) -> String {
 }
 
 /// A reset that is stopped at the removal of its last entry, over a store directory that holds a stray:
-/// a regular file under another ASCII case of `record`'s name, listed behind `record`. With `shard`, the
+/// a regular file under another ASCII case of a record's name. With `lone` the stray stands under that
+/// name, a spelling of a record that does not stand; without it the stray is a spelling of `record`, listed
+/// behind `record`. With `shard`, the
 /// store holds the shard record and a watermark with the shard's mark; without it, the shard record is
 /// taken away first, which leaves a store the open refuses with `refusal` before the reset as well. Every
-/// removal ahead of the last entry passes. The open then refuses the store with `refusal`: the entry that
+/// removal ahead of the last entry passes. The session's open and the gated client's open then refuse the
+/// store, the first with `refusal`: the entry that
 /// stands is `record` under its exact name, and the stray went with the other entries. A further reset
 /// completes, and the next run is a first run.
-fn stray_cut(shard: bool, record: &str, refusal: &str) {
-    let state = state(&format!("reset-stray-{record}"));
+fn stray_cut(shard: bool, lone: Option<&str>, record: &str, refusal: &str) {
+    let state = state(&format!("reset-stray-{}", lone.unwrap_or(record)));
     let mut lock = lock(&state);
     volume_session(&mut lock, "vol-0a").unwrap();
     let store = state.join(STORE_DIR);
@@ -2674,7 +2690,17 @@ fn stray_cut(shard: bool, record: &str, refusal: &str) {
         let before = volume_session(&mut lock, "vol-0a").unwrap_err();
         assert!(before.contains(refusal), "before the reset: {before}");
     }
-    let stray = stray_listed_behind(&store, record);
+    let stray = match lone {
+        Some(lone) => {
+            assert!(
+                fs::symlink_metadata(store.join(lone)).is_err(),
+                "the case needs a directory that does not fold case: {lone:?} resolves"
+            );
+            fs::write(store.join(lone), b"a stray").unwrap();
+            lone.to_owned()
+        }
+        None => stray_listed_behind(&store, record),
+    };
     let mut outcomes = vec![(RecordStep::Unlink, Scripted::Pass); names(&store).len() - 1];
     outcomes.push((RecordStep::Unlink, Scripted::Errno(libc::EIO)));
     let (cut, _) = scripted_run(&outcomes, |_| {}, || emptied(&mut lock, &[]));
@@ -2688,12 +2714,17 @@ fn stray_cut(shard: bool, record: &str, refusal: &str) {
         ),
     };
     assert!(refused.contains(refusal), "{refused}");
+    let gated = gated_client(&lock).map(drop);
+    assert!(
+        gated.is_err(),
+        "the gated client's open took the store a reset left at its cut, with {stands:?} standing"
+    );
     assert!(
         cut.contains(&format!("the entry {record:?} is not removed")),
         "with the stray {stray:?}: {cut}"
     );
     assert_eq!(stands, [record], "the stray {stray:?} went ahead");
-    assert_eq!(names(&store), [record], "the open writes nothing");
+    assert_eq!(names(&store), [record], "neither open writes anything");
     assert_eq!(emptied(&mut lock, &[]), Ok(1), "the reset completes");
     assert_eq!(names(&store), [""; 0]);
     let first = volume_session(&mut lock, "vol-0a").unwrap();
@@ -2710,7 +2741,7 @@ fn stray_cut(shard: bool, record: &str, refusal: &str) {
 #[test]
 fn a_reset_cut_ahead_of_its_last_entry_leaves_the_shard_record_and_no_stray_of_its_name_for_the_open_to_refuse()
  {
-    stray_cut(true, "shard-1", "watermark");
+    stray_cut(true, None, "shard-1", "watermark");
 }
 
 /// The same over a store with no shard record, whose watermark holds the shard's mark: the open refuses it
@@ -2721,6 +2752,22 @@ fn a_reset_cut_over_a_store_with_no_shard_record_leaves_the_watermark_and_no_str
  {
     stray_cut(
         false,
+        None,
+        "watermark",
+        "shard 1 is absent while the watermark holds its mark",
+    );
+}
+
+/// A store with no shard record, a watermark that holds the shard's mark and a lone file under an upper-case
+/// spelling of the shard record's name: no open reads that file, so the watermark is the entry a reset keeps
+/// last, wherever the directory lists the two. An order that takes the spelling for a standing shard record
+/// removes the watermark first and keeps the stray, and the open takes what its cut leaves for a first run.
+#[test]
+fn a_reset_cut_over_a_marked_watermark_beside_a_stray_of_the_shard_record_s_name_leaves_the_watermark_for_the_open_to_refuse()
+ {
+    stray_cut(
+        false,
+        Some("SHARD-1"),
         "watermark",
         "shard 1 is absent while the watermark holds its mark",
     );
