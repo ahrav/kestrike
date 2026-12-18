@@ -8708,6 +8708,70 @@ fn an_entry_that_names_a_parent_step_is_covered_where_a_mount_stands_on_the_thre
     }
 }
 
+/// An entry that is not absolute is counted as one that names a `..`. The kernel looks it up from the working
+/// directory, where the rule walks it from the canonical name of its base, so the lookup can start on a tree the
+/// rule keeps out of its candidates. A host whose `proc` base is the relative name of the fixture's directory
+/// reads through the working directory of the case's own thread. Under a table that lists a mount on the thread's
+/// root directory, whose tree holds a cover over the boot ID, the boot ID below that base counts as covered, with
+/// the admitted bind and with the whole `proc` alone, while the same entry spelled from the root reads. With no
+/// mount on the root directory the entry below the relative base reads under the whole `proc` alone and is
+/// refused under the admitted bind, as an entry that names a `..` is.
+#[test]
+fn an_entry_that_is_not_absolute_is_counted_as_one_that_names_a_parent_step() {
+    super::fixture::in_own_working_directory(|| {
+        let fixture = Fixture::new(4096);
+        let host = &fixture.host;
+        std::env::set_current_dir(&fixture.root).unwrap();
+        let relative = Host {
+            proc: PathBuf::from("proc"),
+            ..host.clone()
+        };
+        let boot = host.proc.join("sys/kernel/random/boot_id");
+        let below = relative.proc.join("sys/kernel/random/boot_id");
+        let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+        let stack = "30 20 0:50 / / rw - tmpfs tmpfs rw\n\
+                     31 30 0:24 / /proc rw - proc proc rw\n\
+                     32 31 0:51 /boot_id /proc/sys/kernel/random/boot_id ro - tmpfs tmpfs rw\n";
+        for (rows, read, layout) in [
+            (
+                format!("{root}{OWN_SYS_PROC}{OWN_SYS_BIND}{stack}"),
+                None,
+                "the admitted bind, a mount on the root directory",
+            ),
+            (
+                format!("{root}{OWN_SYS_PROC}{stack}"),
+                None,
+                "the whole proc alone, a mount on the root directory",
+            ),
+            (
+                format!("{root}{OWN_SYS_PROC}"),
+                Some(BOOT),
+                "the whole proc alone, no mount on the root directory",
+            ),
+            (
+                format!("{root}{OWN_SYS_PROC}{OWN_SYS_BIND}"),
+                None,
+                "the admitted bind, no mount on the root directory",
+            ),
+        ] {
+            fixture.table(&rows);
+            let text = host.mount_table().unwrap();
+            let checked = super::identity::Mounts::of(&text, host).is_ok();
+            assert!(checked, "premise: the table's check passes {rows:?}");
+            assert_eq!(
+                host.kernel_text(&boot).as_deref(),
+                Some(BOOT),
+                "premise: the boot ID spelled from the root, {layout}"
+            );
+            assert_eq!(
+                relative.kernel_text(&below).as_deref(),
+                read,
+                "the boot ID below a base that is not absolute, {layout}"
+            );
+        }
+    });
+}
+
 /// A mount answers for an entry only where the base as spelled stands on it. The table names the mount on top at
 /// the base's canonical name, and a base spelled through the working directory or a link can stand on another
 /// mount under that name: the lower of two `proc` mounts stacked at the base, whose cover over the boot ID the

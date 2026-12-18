@@ -2015,7 +2015,8 @@ impl Host {
     /// mounts of sysfs subtrees retain the `sysfs` type, so a mount
     /// strictly below `sys` counts as coverage regardless of type, and a
     /// mount at `sys` counts unless it is a `sysfs` mount whose root is
-    /// `/` and `sys` as spelled [stands on](Self::stands_on) it. Resolution failures and paths outside `sys` also count as
+    /// `/` and `sys` as spelled [stands on](Self::stands_on) it. Resolution
+    /// failures and paths outside `sys` also count as
     /// coverage.
     fn sysfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.sys, "sysfs", entry)
@@ -2046,7 +2047,9 @@ impl Host {
     /// mode is no part of it: the bind ahead of its read-only remount shows
     /// the same directory. The layout answers for an entry spelled as a
     /// descent alone. An entry whose path names a `..`, below `proc` or in
-    /// the spelling of `proc` itself, counts as covered under the bind. The
+    /// the spelling of `proc` itself, counts as covered under the bind, and
+    /// so does an entry that is not absolute, which the kernel looks up
+    /// from the working directory. The
     /// rule resolves `proc` to its canonical name, so its lookups walk no
     /// `..` of that spelling, and they step a `..` below `proc` back
     /// lexically; the kernel's step up to the thread's root directory
@@ -2149,10 +2152,13 @@ impl Host {
     /// [`Host::system`] stand apart, so no entry lies under both of them.
     ///
     /// The answer assumes of its caller a base spelled as [`Host::system`]
-    /// spells it, an absolute path of plain names, and an entry whose
-    /// lookup passes no descriptor link: the rule walks a link by its text,
-    /// and the text of a descriptor link is the path the kernel prints for
-    /// the open file, which a lookup through the link does not walk.
+    /// spells it and an entry that is absolute, names no `..` and passes no
+    /// descriptor link on its lookup: the rule walks the entry from its
+    /// base's canonical name and a link by its text, where the kernel
+    /// starts an entry that is not absolute at the working directory, steps
+    /// up at a `..` into a mount on the thread's root directory, and
+    /// follows a descriptor link to the open file, not along the path it
+    /// prints for that file.
     ///
     /// # Errors
     ///
@@ -2251,14 +2257,15 @@ impl Host {
     /// it unless `base` is [`proc`](Self::proc), `own` is `proc`, the mount
     /// is the only candidate below `base`, it is the
     /// [bind of that base's `sys` directory on itself](Mounts::own_sys_bind)
-    /// and `entry` names no `..`, the exception
+    /// and `entry` is absolute and names no `..`, the exception
     /// [`procfs_covered`](Self::procfs_covered) states. An
     /// entry whose mounts at or below `base` are all
-    /// [hidden](Mounts::hidden) counts as covered. An entry that names a
-    /// `..` counts as covered where the table lists a mount
-    /// [on the thread's root directory](Mounts::on_root): the kernel's step
-    /// up to that directory enters the mount, and the candidates hold no
-    /// mount of its tree. Resolution failures and
+    /// [hidden](Mounts::hidden) counts as covered. An entry that is not
+    /// absolute or that names a `..` counts as covered where the table
+    /// lists a mount [on the thread's root directory](Mounts::on_root):
+    /// the kernel starts the first at the working directory and steps up
+    /// at the second to that directory, into the mount, and the candidates
+    /// hold no mount of its tree. Resolution failures and
     /// entries outside `base` count as covered.
     ///
     /// A mount answers for the entry only where `base` as spelled
@@ -2342,11 +2349,14 @@ impl Host {
             }
         }
         let indices: Vec<usize> = on_path.iter().map(|&(index, _)| index).collect();
-        // The candidates hold no mount of a tree stacked on the thread's
-        // root directory, which a step up to that directory enters, and the
-        // lookups do not trace where a `..` leads.
-        let stepped = entry.components().any(|part| part == Component::ParentDir);
-        if stepped && indices.iter().any(|&index| mounts.on_root(index)) {
+        // The lookups follow the entry down from the canonical name of
+        // `base`. The kernel starts an entry that is not absolute at the
+        // working directory, and its step up at a `..` to the thread's root
+        // directory enters a mount on that directory, whose tree the
+        // candidates leave out.
+        let strays =
+            !entry.is_absolute() || entry.components().any(|part| part == Component::ParentDir);
+        if strays && indices.iter().any(|&index| mounts.on_root(index)) {
             return true;
         }
         let hidden = mounts.hidden(&indices);
@@ -2374,7 +2384,7 @@ impl Host {
                     // `base`, the mount `base` must stand on.
                     base != self.proc
                         || own != "proc"
-                        || stepped
+                        || strays
                         || !mounts.own_sys_bind(&candidates, top, own)
                         || !(mounts.parent(top))
                             .is_some_and(|whole| self.stands_on(base, table[whole].id))
