@@ -1308,7 +1308,9 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
     const FILLS: u64 = 2000;
     const BOUND: u64 = 64;
-    const LOAD_POLLS: u64 = 2251;
+    const WRITES: u64 = 9000;
+    const ROOM: u32 = 4;
+    const LOAD_POLLS: u64 = WRITES / ROOM as u64 + 1;
     let class = |metadata, body| Class { metadata, body };
     let classes = vec![
         class(48, 8192),
@@ -1335,12 +1337,13 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
         (staged + unit).next_multiple_of(unit) as u64
     };
     let headroom: u64 = 24 << 20;
+    let pinned = r#"{"read_ops":8,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
     let tuned = Shape {
         bytes: ((0..FILLS).map(per_fill).sum::<u64>() + headroom).next_multiple_of(1 << 20),
         keys: FILLS,
         classes: classes.clone(),
         concurrency: 8,
-        record: None,
+        record: Some(super::shape::Record::parse(pinned.as_bytes()).unwrap()),
         cpus: None,
     };
     let scratch = Scratch::new();
@@ -1349,6 +1352,8 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
     let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    assert_eq!(tenure.volume().write_room(), ROOM, "the write room");
+    let control = rig.control().expect("the simulated device").clone();
     let polls = std::cell::Cell::new(0);
     let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
     let mut counted = Counted { ops, polls: &polls };
@@ -1381,12 +1386,20 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
         assert_eq!(samples.len(), FILLS as usize, "{op:?}");
         (samples, polls.get() - begin)
     };
+    let accepted = control.capture().accepted;
     let (filled, spent) = load(Op::Fill, Outcome::Acked);
-    assert!(spent <= LOAD_POLLS, "the load took {spent} polls");
+    let writes = control.capture().accepted - accepted;
+    assert_eq!(
+        writes, WRITES,
+        "the commands the device accepted over the load"
+    );
     let waited = filled.iter().map(|sample| sample.end_us - sample.start_us);
     let waited = waited.max().expect("a fill");
-    assert!(waited <= BOUND, "{waited} polls");
+    assert!(waited <= BOUND, "the longest fill took {waited} polls");
+    assert!(spent <= LOAD_POLLS, "the load took {spent} polls");
     load(Op::Get, Outcome::Hit);
+    drop(counted);
+    stop(&mut rig, tenure).unwrap();
 }
 
 /// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Error`.

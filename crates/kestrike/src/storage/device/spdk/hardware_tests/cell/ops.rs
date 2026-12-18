@@ -149,6 +149,7 @@ fn filled(mut bytes: Vec<u8>, pattern: Pattern, len: usize) -> Vec<u8> {
 
 pub(crate) struct Pattern {
     stream: SplitMix64,
+    /// `word[used..]` holds the unread pattern bytes of a word already drawn from `stream`. At `used == 8`, `stream` supplies the next word.
     word: [u8; 8],
     used: usize,
 }
