@@ -256,7 +256,7 @@ fn stored(
     let extent = crate::storage::ExtentLocator::from_bits(*bits);
     let first = storage.pool().descriptor().geometry.metadata_units() + extent.start_unit();
     Some(Located {
-        slot: (entry.allocation >> 32) as usize,
+        slot: entry.slot(),
         units: first..first + u64::from(extent.len_units()),
     })
 }
