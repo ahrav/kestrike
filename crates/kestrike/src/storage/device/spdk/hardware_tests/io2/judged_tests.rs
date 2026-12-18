@@ -800,7 +800,7 @@ fn a_failed_seal_s_record_reads_judged_cut_and_is_refused_with_exit_0() {
     assert_eq!(checked(run.state.path()), (1, None), "with exit 0");
 }
 
-/// A run whose standard output refused its lines reads `judged:cut`: the measure case publishes its record ahead of the lines' delivery and, where a write of them fails, publishes it once more with exit 1 and the error's kind under `undelivered`, so the record of a command that ended with status 1 and delivered no output does not read `ok`. The record's `undelivered` is held to null or a text.
+/// A run whose standard output refused its lines reads `judged:cut`: the measure case publishes its record ahead of the lines' delivery and, where a write of them fails, publishes it once more with exit 1 and the error's kind under `undelivered`, so the record of a command that ended with status 1 and delivered no output does not read `ok`. That second record keeps its `arms` and its `seen` as the first stated them, both arms printed and both events seen beside their figures, and `RESULT` states both recovery figures as null for it: a record whose exit is not 0 restates none. The record's `undelivered` is held to null or a text.
 #[test]
 fn a_run_whose_lines_were_not_delivered_reads_judged_cut() {
     let run = Run::new(None);
@@ -816,11 +816,21 @@ fn a_run_whose_lines_were_not_delivered_reads_judged_cut() {
         (&record["exit"], &record["undelivered"], &record["cut"]),
         (&json!(1), &json!("BrokenPipe"), &Value::Null)
     );
+    let both = json!({"first_recovered_hit": true, "refill_time": true});
+    assert_eq!(record["seen"], both, "premise: the repair keeps seen");
+    assert!(record["first_recovered_hit"].is_number() && record["refill_time"].is_number());
+    let printed = ["none", "capture"].map(|arm| &record["arms"][arm]["printed"]);
+    assert_eq!(printed, [&json!(true); 2], "premise: and its arms");
     let (exit, result) = checked(run.state.path());
     let result = result.expect("a RESULT line");
     assert_eq!(
         (exit, &result["ok"], &result["reason_code"]),
         (0, &json!(false), &json!("judged:cut"))
+    );
+    assert_eq!(
+        (&result["first_hit_ms"], &result["refill_s"]),
+        (&Value::Null, &Value::Null),
+        "no recovery figure of a record whose exit is not 0"
     );
 
     for (what, stated) in [
@@ -1461,9 +1471,42 @@ fn a_record_whose_seen_contradicts_its_own_members_is_refused() {
             record["seen"]["refill_time"] = refill.clone();
         })
     };
-    assert_eq!(undelivered(&yes), read, "a failed delivery");
+    let unstated = (0, Some((Value::Null, Value::Null)));
+    assert_eq!(undelivered(&yes), unstated, "a failed delivery");
     assert_eq!(undelivered(&no), (1, None), "a failed delivery");
     assert_eq!(figured(state, &|_| {}), read, "the whole record once more");
+}
+
+/// An arm stated as withheld relayed no line, so the measure case states an empty `targets` for it, and the checker refuses one that lists a target, at every exit: the flags of `seen` are read against the ids of `arms.none.targets`, and no id of an arm that printed nothing shows an event. Here the whole record's arm "none" is stated as withheld beside the seven ids it relayed, with both events stated as seen beside their figures: the record is refused at exit 0 and at exit 1, where the same arm with no id and no word of `seen` prints `RESULT` with both figures null.
+#[test]
+fn an_arm_stated_as_withheld_that_lists_a_relayed_target_gives_no_result() {
+    let dir = holding();
+    let state = dir.path();
+    let read = |exit: u64, word: &str, ids: &[&str]| {
+        figured(state, &|record| {
+            record["exit"] = exit.into();
+            record["arms"]["none"] = arm_stated(Some(word), ids, Some(&OWED_NONE));
+            let capture = record["arms"]["capture"]["targets"]
+                .as_array()
+                .unwrap()
+                .len();
+            record["measures"] = (capture + ids.len()).into();
+            if ids.len() < NONE_IDS.len() {
+                record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
+            }
+        })
+    };
+    let unstated = (0, Some((Value::Null, Value::Null)));
+    for (exit, word) in [(0, "lines"), (1, "exit")] {
+        assert_eq!(read(exit, word, &[]), unstated, "no id at exit {exit}");
+        assert_eq!(
+            read(exit, word, &NONE_IDS),
+            (1, None),
+            "its ids at exit {exit}"
+        );
+        let one = [NONE_IDS[0]];
+        assert_eq!(read(exit, word, &one), (1, None), "one id at exit {exit}");
+    }
 }
 
 /// With `targets_sha256` null, the checker emits `RESULT` when `seen.first_recovered_hit` is false at the 120 s restart boundary or null above it. For null `refill_time`, the checker accepts null `seen.refill_time` when `arms.none.targets` includes `made.refill-time` and false when the list omits that id.
@@ -1540,7 +1583,7 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
     assert_eq!(exit, (1, None), "exit 1: a restart span of no hit");
 }
 
-/// For record `exit` values 0 and 1, the checker prints `first_hit_ms` for a one-hit `restart` span beside `seen.first_recovered_hit = true`. For a zero-hit `restart` span beside `seen.first_recovered_hit = false`, it prints a null `first_hit_ms`.
+/// At exit 0, the checker prints `first_hit_ms` for a one-hit `restart` span beside `seen.first_recovered_hit = true`; at exit 1 the same record is admitted and both figures are null, as for every record whose exit is not 0. For a zero-hit `restart` span beside `seen.first_recovered_hit = false`, it prints a null `first_hit_ms`.
 #[test]
 fn a_first_recovered_hit_seen_beside_a_restart_span_of_one_hit_reads_its_figure() {
     let dir = holding();
@@ -1553,7 +1596,8 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_one_hit_reads_its_figure(
         record["exit"] = 1.into();
         record["undelivered"] = "BrokenPipe".into();
     });
-    assert_eq!(exit, read, "exit 1: a restart span of one hit");
+    let unstated = (0, Some((Value::Null, Value::Null)));
+    assert_eq!(exit, unstated, "exit 1: a restart span of one hit");
     let unseen = figured(state, &|record| {
         restarted(record, 0);
         record["first_recovered_hit"] = json!(120.0);
@@ -1595,7 +1639,7 @@ fn the_usage_text_names_both_refusals_of_an_arm_s_member_and_each_holds_at_every
     let source = include_str!("judged.rs");
     for (text, times) in [
         (
-            "Exit 1 as well, at every exit, for an arm of the record that is stated as printed with a word of why not or as\nwithheld with none, and for an arm stated as printed with no relayed target or with an owed that is null or an\nempty list. An arm stated as withheld can state an owed of null.",
+            "Exit 1 as well, at every exit, for an arm of the record that is stated as printed with a word of why not or as\nwithheld with none, and for an arm stated as printed with no relayed target or with an owed that is null or an\nempty list, and for an arm stated as withheld that lists a relayed target. An arm stated as withheld can state\nan owed of null.",
             1,
         ),
         (
@@ -1634,6 +1678,10 @@ fn the_usage_text_names_both_refusals_of_an_arm_s_member_and_each_holds_at_every
         ),
         (arm_stated(None, &OWED_CAPTURE, None), "an owed of null"),
         (arm_stated(None, &OWED_CAPTURE, Some(&[])), "an empty owed"),
+        (
+            arm_stated(Some("judge"), &OWED_CAPTURE, Some(&OWED_CAPTURE)),
+            "withheld with a relayed target",
+        ),
     ];
     for (capture, row) in refused {
         assert_eq!(read(capture), (1, None), "{row}");
