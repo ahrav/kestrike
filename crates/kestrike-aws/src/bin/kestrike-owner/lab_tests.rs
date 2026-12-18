@@ -865,14 +865,14 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     }
 }
 
-/// `init` on a host whose instance cannot be read fails with status 1 ahead of the owner lock and writes
-/// nothing.
+/// `init` on a host whose instance or boot cannot be read fails with status 1 ahead of the owner lock and
+/// writes nothing: the host's identity is one read of both, and the line names both.
 #[test]
 fn init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock() {
     let (files, state, config) = lab_host("unread", None);
     let before = snapshot([&files, &state]);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
-    let unread = "kestrike-owner: init: the host's instance cannot be read\n";
+    let unread = "kestrike-owner: init: the host's instance or its boot cannot be read\n";
     assert_eq!(
         invoked(&words, None),
         (Some(FAILED), String::new(), unread.to_owned())

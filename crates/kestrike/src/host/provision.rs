@@ -58,8 +58,10 @@
 //!   clients and its PUT grant, ahead of the lock; the assignment's bytes are the signer's, which verifies what
 //!   it signed.
 //!
-//! The keys are lab constants, [`lab_key`] of each principal: the file holds no secret, and a cell may carry it
-//! to a client.
+//! The keys the provision writes are lab constants, [`lab_key`] of each principal: a key file the provision
+//! wrote holds no secret, and a cell may carry it to a client. A key file that stood and was kept is its
+//! writer's: the key source loaded it for the configuration's clients, it may hold other keys than the lab's,
+//! and nothing here says that it may leave the host.
 //!
 //! The writer's rule for a later change, which the provision never makes: a change of the keys is a whole new
 //! key file under a name no configuration has named, synced with its directory, and then one replacement of the
@@ -151,7 +153,8 @@ enum Unplaced {
     /// The file stands in the state directory under a name the owner uses there.
     Entry(Place),
     /// The file stands in the state directory under a name that is not plain ASCII or that ends in a period
-    /// or a space, which a directory that folds names could resolve to an entry the owner uses there.
+    /// or a space, which a directory that folds names by case or drops such an ending could resolve to an
+    /// entry the owner uses there.
     Spelling(Place),
     /// The file stands at or below the store directory, whose every regular file a reset removes.
     Store(Place),
@@ -320,8 +323,14 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// store directory, `None` where no store directory stands. The file's directory is held to both by identity,
 /// so another mount or another case of either is the same directory, and a directory whose identity cannot
 /// be read is refused and never taken for another directory. In the state directory a name is held to plain
-/// ASCII with no period or space at its end, so the names [`entry`] refuses are every spelling a directory
-/// that folds names resolves to them.
+/// ASCII with no period or space at its end, so the names [`entry`] refuses cover the ASCII case variants of
+/// the owner's entries and their spellings with such an ending, and no more: a directory that gives a name a
+/// second spelling by another rule, as one that keeps short aliases of long names or folds beyond ASCII does,
+/// can resolve an admitted name to an entry of the owner's, and the rule does not see it. The state
+/// directory stands on a file system with no such rule; no code checks that. The path is split as the record
+/// writer splits it, the file's directory is held to a directory, and the file's own path to no mount of a
+/// `proc` file system. The store directory's identity is the one the admission read ahead of this walk: a
+/// store directory that an owner's open makes between that read and this walk is not compared.
 fn placed(
     place: Place,
     path: &Path,
@@ -565,6 +574,8 @@ struct Signs<'a> {
 
 /// The lab assignment of the host `signs` names for `volume`: the instance as its own owner, its zone, a
 /// volume that outlasts its instance, as admission asks of a shared volume, and every other field a constant.
+/// That the volume outlasts its instance is the lab's word and no observation: the provision reads no
+/// attachment, and a lab volume that is deleted with its instance is its operator's to exclude.
 fn lab_assignment(signs: Signs<'_>, volume: String) -> Assignment {
     Assignment {
         id: ID,
@@ -659,7 +670,10 @@ impl Provision {
     }
 
     /// Whether `lock` is the owner lock of the state directory whose places were admitted, by the identity
-    /// the admission read: a directory that took the admitted one's path since is another directory.
+    /// the admission read: a directory that took the admitted one's path since is another directory. The
+    /// identity is the pair of the directory's device and inode numbers, and the provision holds no
+    /// descriptor of the directory: the pair names the admitted directory while that directory stands, and
+    /// a directory made behind its removal can be given the same pair, which this comparison does not see.
     ///
     /// # Errors
     ///
@@ -874,7 +888,10 @@ fn line(
 pub struct LabProvision(Provision);
 
 /// The provision of a lab host for the configuration at `path`, on `host`, with the configuration the loader
-/// read from that path: the place that is checked and the configuration that is admitted are one file's. It
+/// read from that path. The loader reads the configuration through one descriptor and the admission resolves
+/// `path` a second time for the walk of its place, so the place that is checked and the configuration that
+/// is admitted are one file's only while no process of the same user or of root retargets a link on that
+/// path between the two: the admission guards its paths against other users alone. It
 /// writes nothing and takes no lock (PLACES-BEFORE-LOCK, PROVISION-LOADS).
 ///
 /// # Errors
@@ -924,12 +941,19 @@ impl LabProvision {
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
     /// the store's records, their watermark and the volume's local records go, the host's identity stays, and
-    /// nothing is seeded, as [`emptied`] states it. The admitted places stand outside the store directory, so
-    /// the reset removes neither the configuration nor its key file (PLACES-BEFORE-LOCK). The caller holds
+    /// nothing is seeded, as [`emptied`] states it. The admitted places stood outside the store directory at
+    /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as
+    /// they were admitted (PLACES-BEFORE-LOCK). The places are judged once, at the admission: the state
+    /// directory alone is held to the lock, by its device and inode numbers, and the store directory and the
+    /// key file's directory are resolved by their names at the reset. A move of the configuration, of its key
+    /// file's directory or of the store's path behind the admission, which the same user or root can make, is
+    /// not seen, and it asks for a new admission. The caller holds
     /// the owner lock, so no owner process runs over the directory meanwhile, and holds it exclusively, so
     /// no client of the store that borrows this lock lives across the reset: the lab door's documentation
-    /// holds that to a compile error. A reset ends the cycle, and no value read through an earlier client
-    /// of the store is used behind it. Returns the count of entries
+    /// holds that to a compile error. A reset ends the store cycle. The store ties a value read through a
+    /// client, and every witness built on such a value, to no cycle, and a record made behind a reset starts
+    /// again at its first version, so the caller discards every such value ahead of the reset and uses none
+    /// behind it; no code holds a caller to that duty. Returns the count of entries
     /// removed.
     ///
     /// # Errors

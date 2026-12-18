@@ -18,7 +18,10 @@
 //!
 //! A lab cycle's reset (`emptied`, compiled for tests and under the lab cfg alone) ends that life: it removes
 //! every record and the watermark, so the next run is a first run and the sessions start again. It leaves the
-//! volume's bytes as they are, so a volume that is not wiped behind it refuses its bootstrap as above.
+//! volume's bytes as they are and reads none of them: the wipe of the volume ahead of a cycle is its
+//! operator's, and no code checks it. The `StaleSession` refusal compares one open's session with the roots'
+//! and is no check of a wipe: the sessions that start again behind a reset pass the roots' in time, and a
+//! volume that was not wiped then opens.
 //!
 //! HELD-DIRECTORY: [`store_dir`] opens the store directory once, checks the opened directory and returns it as a
 //! [`HeldDir`]. The store client and its watermark log name every record, staging file and the watermark through
@@ -981,8 +984,15 @@ fn reset_order(names: &mut [String]) {
 /// a store the next open refuses, until a reset completes. Where no shard record stands the next open takes
 /// the store for a first run, before the reset and behind any cut of it alike: the last entry then guards
 /// nothing, and the reset makes no open take what it refused before. It keeps the host key,
-/// the assignment, the mappings and every other entry, and it seeds nothing: the store directory stands empty
-/// behind it, created where it was absent as every open of the store creates it. A sync answers for the
+/// the assignment, the mappings and every other entry but the spellings of a local record's name, and it
+/// seeds nothing: the store directory stands empty
+/// behind it, created where it was absent as every open of the store creates it. A local record is told by
+/// its name alone ([`local_record`]): on a state directory that does not fold case, the reset also removes
+/// the regular files whose names are an ASCII-case spelling of the authority record's name or a staged
+/// spelling of it (the staging suffix in any ASCII case, with a trailing period behind it among them), or
+/// that open with a retained record's prefix in any ASCII case. No writer of the owner's
+/// makes such a name, the admission refuses the configuration and the key file under each, and only the
+/// directory's user or root can place one. A sync answers for the
 /// removals of its own run: it proves nothing of a removal whose sync an earlier run reported as failed,
 /// which the next mount of the file system shows.
 /// It removes records alone: ahead of the first removal each entry of the store directory and each local

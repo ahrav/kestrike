@@ -17,8 +17,11 @@
 //!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
 //!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it empties the store's
 //!   records, its watermark and the volume's local records, keeps the host's identity and seeds nothing. A
-//!   restart and a takeover run none, and it leaves the volume's bytes as they are. No
-//!   item of the door resets a directory whose places were not admitted.
+//!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:
+//!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. No
+//!   item of the door resets a directory whose places were not admitted, by the device and inode numbers the
+//!   admission read of it; the store directory and the key file's directory are resolved by their names at
+//!   the reset, so a move of either behind the admission, which the same user or root can make, is not seen.
 //!
 //! The door is the one path to the client, the stop guard and the lab clock, whose modules are private to the
 //! crate. The listing's type also stands in the public module `host::config`, and its constructor is a method
@@ -40,10 +43,13 @@
 //!
 //! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset.
 //!
-//! A reset ends the cycle: no value read through an earlier client of the store is used behind it, since a
-//! record made behind a reset starts again at its first version. The client holds its lock's exclusive
-//! borrow for its life and the reset takes the lock exclusively, so a reset under a lock whose client still
-//! lives does not compile:
+//! A reset ends the store cycle. The store ties a value read through a client, and every witness built on
+//! such a value, to no cycle, and a record made behind a reset starts again at its first version, so a
+//! value read ahead of a reset can match a record of the next cycle. The caller's duty follows: it discards
+//! every value read through a client, and every witness built on one, ahead of the reset, and uses none
+//! behind it. No code holds a caller to that duty. What the types hold is the client itself: the client
+//! holds its lock's exclusive borrow for its life and the reset takes the lock exclusively, so a reset under
+//! a lock whose client still lives does not compile:
 //!
 //! ```compile_fail,E0499
 //! fn live(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {

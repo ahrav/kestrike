@@ -43,8 +43,10 @@ writes a lab host's principal key file, its host key and an assignment the host 
 that compiles for tests and under the lab cfg alone, and `reset` empties a volume's
 store records, their watermark and its local records and seeds nothing. `reset` runs at the start of a lab
 cycle alone: a restart and a takeover run no `reset`. It neither wipes nor reads the volume, and the store's
-sessions start again behind it, so a volume whose roots still hold a session at or above the store's next one
-refuses its bootstrap until it is wiped. A build made with the lab cfg stands
+sessions start again behind it. The wipe of a volume ahead of a lab cycle is its operator's precondition, and
+no code checks it: the refusal of a bootstrap over roots that hold a session at or above the store's next one
+compares one open's session with the roots' and is no wipe interlock, since the sessions that start again
+pass the roots' in time and a volume that was not wiped then opens. A build made with the lab cfg stands
 outside this procedure under three conditions, which no code enforces. A setter of the cfg built it: on this
 tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter
 when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of
@@ -63,7 +65,9 @@ directory is synced. That rename replaces no entry: where a file took the name b
 publication, `init` ends with status 1, says that a file took the name during the run and is kept, leaves it
 byte for byte as it stood and leaves no staging file, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
 state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
-record, the mappings, the store directory or a retained record; another name in that directory is admitted),
+record, the mappings, the store directory or a retained record; of the other names in that directory, one
+of plain ASCII with no period or space at its end is admitted, and another spelling is refused, since a
+directory that folds names could read it as one of the owner's),
 names a staging name anywhere, stands at or below the store directory, whose files `reset`
 removes, or reaches its file through a process's own view, a view mounted at the file's own name among
 them; a `keys` path that continues past its file's name, or whose directory is a file, is refused as well;
@@ -87,12 +91,24 @@ since `init` writes no kept file again as it was. A file that
 stands is kept only where a start accepts it: `init` loads a key file that stands and verifies an assignment
 that stands, and where either refuses it ends with status 1, names the file and writes nothing. A later change
 of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,
+created exclusively and closed to group and others ahead of its first byte, as the new configuration is,
 syncs that file and its directory, and then replaces the configuration: it writes the new configuration, whose
 `keys` line names the new file, beside the old one, syncs that file, renames it into place and syncs the
 directory. That rename is the one publication point of both files. The
 earlier key file stays until every owner process that started before the replacement has ended and the
 directory sync behind the replacement has succeeded; until then both key files stand. The configuration, each
-key file and the directories that lead to them stand on storage that outlasts a boot and honours a sync.
+key file and the directories that lead to them stand on storage that outlasts a boot and honours a sync, and
+the state directory on a file system that gives a name no second spelling beyond ASCII case and a trailing
+period or space, which no code checks. `init` and `reset` judge the places once, at their admission, and
+guard their paths against other users alone: they read the configuration through one descriptor and admit
+its place by a second resolution of its path, and they resolve the store directory and the key file's
+directory by name behind the admission, so a move of one of them by the same user or root between the two
+is not seen. On a state directory that does not fold case, `reset` also removes the regular files whose
+names are an ASCII-case spelling of `authority` or a staged spelling of it (`.tmp` in any ASCII case, with a
+trailing period behind it among them), or that open with
+`authority-refused-` or `authority-unconfirmed-` in any ASCII case; no writer of the owner's makes such a
+name, the admission refuses the configuration and the key file under each, and only the directory's user or
+root can place one.
 
 ### Step 1: The supervisor backs off and keeps retrying
 

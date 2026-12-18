@@ -17,7 +17,8 @@
 //!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
 //!   local records. It keeps the
 //!   host key, the assignment and the key file, and it seeds nothing. It runs at the start of a lab cycle
-//!   alone: a restart and a takeover run none. It neither wipes nor reads the volume.
+//!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
+//!   ahead of a cycle is its operator's, and no code checks it.
 //!
 //! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
 //! stands in this module.
@@ -121,8 +122,11 @@ impl Lab<'_> {
         status
     }
 
-    /// The configuration at `path`, as the loader reads it, with the provision that admitted its places, or
-    /// the status of the refusal of either: the lab door loads the file it checks.
+    /// The value `admitted` holds, the lab door's answer for `command`, or the status of its refusal behind
+    /// the line that says so. The lab door reads the configuration through one descriptor and admits its
+    /// place by a second resolution of its path, so it guards the paths against other users alone: a process
+    /// of the same user or of root that retargets a link on the path between the two can have a
+    /// configuration read from one place admitted under another.
     fn admitted<P>(&mut self, command: &str, admitted: Result<P, String>) -> Result<P, u8> {
         admitted.map_err(|refusal| {
             let line = format!("{command}: the configuration is refused: {refusal}");
@@ -149,7 +153,10 @@ impl Lab<'_> {
             Err(status) => return status,
         };
         let Some((instance, boot)) = (self.identity)() else {
-            return self.ended(FAILED, "init: the host's instance cannot be read");
+            return self.ended(
+                FAILED,
+                "init: the host's instance or its boot cannot be read",
+            );
         };
         // The zone is read ahead of the lock, so a metadata request that waits holds no owner out. It is the
         // zone admission reads at a start, held to the same rule of a zone's name: a host whose zone cannot
@@ -174,7 +181,7 @@ impl Lab<'_> {
 
     fn reset(&mut self, path: &Path) -> u8 {
         // The places `init` admits: a reset removes every regular file of the store directory, and neither the
-        // configuration nor its key file stands there. The admitted value is what resets.
+        // configuration nor its key file stood there at the admission. The admitted value is what resets.
         let (provision, config) = match self.admitted("reset", lab_provision(path, self.host)) {
             Ok(admitted) => admitted,
             Err(status) => return status,

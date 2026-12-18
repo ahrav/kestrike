@@ -39,12 +39,17 @@ use std::io::{self, Write};
 /// operation writes and syncs the hold file, then opens and syncs its
 /// directory.
 ///
-/// A lab cycle's reset of the soak store (`soak::store::emptied`) unlinks each
-/// record of the store directory as [`RecordStep::Unlink`], opens and syncs
-/// that directory through
-/// [`Mappings::sync_directory_of`](super::Mappings::sync_directory_of), and
-/// removes each of the volume's local records through
-/// [`Mappings::remove_in`](super::Mappings::remove_in).
+/// A lab cycle's reset of the soak store (`soak::store::emptied`) takes its
+/// steps in this order: it unlinks each record of the store directory but
+/// the last as [`RecordStep::Unlink`], with an open and a sync of that
+/// directory behind the first, through
+/// [`Mappings::sync_directory_of`](super::Mappings::sync_directory_of);
+/// removes the authority record and its staging entry through
+/// [`Mappings::remove_in`](super::Mappings::remove_in); reads the authority
+/// record's name as [`RecordStep::Probe`]; removes the refusals and holds
+/// that were retained for the record through the same removal; syncs the
+/// store directory, unlinks its last entry, and syncs the store directory at
+/// its end.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
