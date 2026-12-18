@@ -140,24 +140,15 @@ pub(crate) fn swept(
     owner: u32,
     families: &[Family<'_>],
 ) -> Vec<KeptStaging> {
-    let names = match directory.names() {
+    let listed = directory.names_where(|name| matched(name, families).is_some());
+    let names = match listed {
         Ok(names) => names,
         Err(error) => return vec![KeptStaging(Kept::Sweep(Failure::Listing(error)))],
     };
     let mut kept = Vec::new();
     let mut removed = false;
     for name in names {
-        let Some(record) = staged_record(name.as_bytes()) else {
-            continue;
-        };
-        let folded = record.to_ascii_lowercase();
-        let Some((family, spelled)) = families.iter().find_map(|family| {
-            match ((family.names)(record), (family.names)(&folded)) {
-                (true, _) => Some((family, true)),
-                (false, true) => Some((family, false)),
-                (false, false) => None,
-            }
-        }) else {
+        let Some((record, family, spelled)) = matched(name.as_bytes(), families) else {
             continue;
         };
         let exact =
@@ -175,6 +166,23 @@ pub(crate) fn swept(
         kept.push(KeptStaging(Kept::Sweep(Failure::Unsynced(error))));
     }
     kept
+}
+
+/// `matched` returns the record that [`staged_record`] maps `name` to, and the first family of `families` that
+/// recognizes the record as it stands (`true`) or in ASCII lowercase (`false`).
+fn matched<'n, 'f>(
+    name: &'n [u8],
+    families: &'f [Family<'f>],
+) -> Option<(&'n [u8], &'f Family<'f>, bool)> {
+    let record = staged_record(name)?;
+    let folded = record.to_ascii_lowercase();
+    families.iter().find_map(
+        |family| match ((family.names)(record), (family.names)(&folded)) {
+            (true, _) => Some((record, family, true)),
+            (false, true) => Some((record, family, false)),
+            (false, false) => None,
+        },
+    )
 }
 
 /// `removed_staging` pins `name` once with `O_PATH | O_NOFOLLOW` and attempts to unlink `name` when the pinned

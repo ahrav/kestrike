@@ -272,6 +272,36 @@ fn a_sweep_whose_listing_fails_reports_it_and_removes_nothing() {
 }
 
 #[test]
+fn the_sweep_s_allocations_do_not_grow_with_the_plain_entries_of_its_directory() {
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let measured = |count: usize| {
+        let dir = scratch(&format!("plain-{count}"));
+        for at in 0..count {
+            private(&dir.join(format!("plain-{at:05}")), b"");
+        }
+        private(&dir.join("mappings.tmp"), b"");
+        let held = HeldDirectory::open(&dir).unwrap();
+        let before = crate::instrument::allocations();
+        let kept = swept(&held, user, &OWNER_RECORDS);
+        let allocations = crate::instrument::allocations() - before;
+        let names = listed(&dir).len();
+        drop(held);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(reports(&kept), Vec::<String>::new(), "{count}");
+        assert_eq!(
+            names, count,
+            "{count}: the sweep removed the empty staging file"
+        );
+        allocations
+    };
+    let (few, many) = (measured(10), measured(2_000));
+    assert_eq!(
+        many, few,
+        "allocations over 2,000 plain entries and over 10"
+    );
+}
+
+#[test]
 fn a_failed_unlink_keeps_its_staging_file_and_a_failed_sync_is_reported_behind_the_removal() {
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let rows = [

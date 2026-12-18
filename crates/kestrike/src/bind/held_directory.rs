@@ -414,10 +414,25 @@ impl HeldDirectory {
     ///
     /// `names` propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
+        self.names_where(|_| true)
+    }
+
+    /// `names_where` runs `keep` on each name [`Directory::rest`] yields, borrowed from the listing's buffer, and
+    /// copies the names `keep` accepts, in the listing's order.
+    ///
+    /// # Errors
+    ///
+    /// `names_where` propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
+    pub(crate) fn names_where(
+        &self,
+        mut keep: impl FnMut(&[u8]) -> bool,
+    ) -> io::Result<Vec<OsString>> {
         let listing = Directory::from(self.readable()?);
         let mut names = Vec::new();
         listing.rest(&mut vec![0; RECORDS], |name| {
-            names.push(OsString::from_vec(name.to_bytes().to_vec()));
+            if keep(name.to_bytes()) {
+                names.push(OsString::from_vec(name.to_bytes().to_vec()));
+            }
         })?;
         Ok(names)
     }
