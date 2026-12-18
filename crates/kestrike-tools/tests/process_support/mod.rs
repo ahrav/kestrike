@@ -835,7 +835,10 @@ fn a_pin_tells_its_process_s_stat_record_from_one_of_another_field_or_of_an_ende
 /// file's device and inode from its descriptor, and for a FIFO and a symlink the identity found
 /// at the name after creation. [`Scratch::removed`] attempts to unlink a name beneath its held
 /// parent after a lookup of the named entry itself returns the recorded identity. The name can
-/// change between lookup and unlink. This `Scratch` stays apart from the tools crate's checked
+/// change between lookup and unlink. It holds no descriptor of a file, a FIFO or a link behind
+/// the entry's making, so a recorded identity is a pair of numbers read once: an entry made at
+/// the name behind the original's removal can take that pair, and is then unlinked in the
+/// original's place. This `Scratch` stays apart from the tools crate's checked
 /// helper: it removes each entry beneath a directory it holds open and by the entry's recorded
 /// identity, where the helper removes its tree by name.
 struct Scratch {

@@ -423,13 +423,20 @@ fn scratch_cleanup_preserves_a_replacement_directory() {
 
 /// A directory made again at the name, behind the original's removal, is another directory than
 /// the one `Kept` holds a handle on, and the drop leaves it with its file. The handle is what
-/// tells the two apart: without it the file system is free to give the new directory the
-/// original's inode, and a drop that compared numbers it had stored would remove the new one.
+/// tells the two apart, and the case holds its effect by a reading of its own: while the handle
+/// is open, the new directory's device and inode differ from the pair the handle reads, which a
+/// file system can otherwise hand out again. The survival alone shows less: a drop that compared
+/// numbers it had stored passes it wherever the new directory happens to take another inode.
 #[test]
 fn scratch_cleanup_preserves_a_directory_made_again_at_the_name() {
     let scratch = Kept::new();
     fs::remove_dir(&scratch.0).unwrap();
     let (again, sentinel) = replaced(&scratch.0);
+    let (held, named) = (
+        scratch.1.metadata().unwrap(),
+        again.symlink_metadata().unwrap(),
+    );
+    assert_ne!((named.dev(), named.ino()), (held.dev(), held.ino()));
     drop(scratch);
     assert_eq!(fs::read(sentinel).unwrap(), b"kept");
     fs::remove_dir_all(again).unwrap();
