@@ -1768,7 +1768,9 @@ fn a_load_that_began_no_warm_read_reports_no_failed_unit() {
 /// with the unit of the last object's row flipped, and C's takeover and bootstrap, each load noted from C's owner.
 ///
 /// - The load that opens and the load that the reader of `Plant::AllOrNothing` refuses as unloadable are decided.
-///   So is the load that ends `MetadataFailed` behind the stage that recorded its account: the pool's gate is
+///   So is the load that opens and installs no entry, with every object invalidated before the loss: its commit
+///   decides its account though it installs nothing. So is the load that ends `MetadataFailed` behind the stage
+///   that recorded its account: the pool's gate is
 ///   poisoned ahead of the attach, so the load reads its slot, records one failed unit and fails at its first
 ///   hold of the pool. Each is judged: its own report passes, and with no failed unit counted it fails by the leg.
 /// - The load that ends `MetadataFailed` ahead of that stage, where a slot job of its read panics, recorded no
@@ -1801,8 +1803,14 @@ fn a_warm_load_is_judged_by_the_owners_decision_of_its_account() {
         (world, outcome, decision)
     };
     let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
-    let decided: [(&str, Spoil, MetadataOutcome, u64); 3] = [
+    let decided: [(&str, Spoil, MetadataOutcome, u64); 4] = [
         ("a load that opens", |_, _| {}, MetadataOutcome::Open, 41),
+        (
+            "a load that opens and installs no entry",
+            |world, _| (1..=50).for_each(|n| world.invalidate(n)),
+            MetadataOutcome::Open,
+            0,
+        ),
         (
             "a load refused as unloadable",
             |_, _| PLANT.with(|planted| planted.set(Some(Plant::AllOrNothing))),
