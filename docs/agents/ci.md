@@ -533,7 +533,13 @@ time it lists them. The tool prints the build step's output and then each
 stream's output whole in the table's order, the first stream's as it is
 written, and runs the judge over the joined listings, the streams' output as
 it printed it, in
-the table's order, and the suite's status. A listing holds the targets of
+the table's order, and the suite's status. Where the output of a stream that
+is not the last holds a byte and ends at no line feed, the tool writes one
+line feed behind it, on standard output and in the judged text alike and
+ahead of the stream's standard-error section, so the next stream's first line
+starts at a line's start; the joins between the calls of one stream and the
+joins inside each listing's file stay as the calls wrote them, so a call's
+open last line there stands on one line with the next call's first bytes. A listing holds the targets of
 `kestrike-tools` first. Where every stream passes and the judge credits the
 run, its report is one command's, and the closing line is where the two
 listings' statuses are too. A run that the judge refuses is refused under
@@ -558,7 +564,10 @@ prints no closing line, so it is no run of the suite. The entry follows no
 link at the file's name or at the name of the file's directory, takes that
 directory only as one of its own user that neither its group nor other users
 can write, and takes the file only as a regular file of its own
-user that has one name. The runner word names the tools binary by its path,
+user that has one name. These checks bind a program's standard error to the
+stream's file against a link and against another user's entry alone: the
+binding holds against no writer of the same user or of root, which can put
+another file at that name and can write the streams' files themselves. The runner word names the tools binary by its path,
 so the binary stands there until the last test program of a run has started;
 a start that finds none fails, and its call ends above 0. The judged text of
 such a call so holds Cargo's lines and the
@@ -578,7 +587,13 @@ taken out ahead of the parser, so a marker inside a color sequence
 is found, and it stands in the judged text as a whole line of its own without
 the sequence; a marker behind other terminal formatting is found by neither
 the tool nor the judge. No other line of a test program's standard error enters the
-judged text. A line of more bytes than that reader takes of an input is a
+judged text. A marker is carried where a line of the standard-error file
+matches the marker rule by itself, cut at that file's own line ends: the tool
+keeps no order between a test program's writes to its two streams, and that
+order can give another verdict than one command's in either direction, a
+refusal for a marker that stood glued to standard output's bytes in one
+command's text, and a credit where a line end of standard output made the
+marker a line of its own there. A line of more bytes than that reader takes of an input is a
 fault of the tool, which ends 1; the tool counts a line between two line
 breaks of one byte, so across the three longer line breaks that the reader
 also knows. The runner is no shell,

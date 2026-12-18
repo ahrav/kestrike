@@ -124,7 +124,12 @@
 //! the reader's one pass left, so that the judge's reader, which reads the line again, leaves it as
 //! it stands. The judge
 //! then refuses the run with its line on the marker, and the suite's status and the listings' stay as
-//! they were. No other byte of FILE reaches the judge. A `--doc` call carries no such word: rustdoc
+//! they were. No other byte of FILE reaches the judge. A marker is carried where a line of FILE
+//! matches the marker rule by itself, cut at FILE's own line ends: the tool keeps no order between a
+//! test program's writes to its two streams, and that order can give another verdict than one
+//! command's in either direction, a refusal for a marker that stood glued to standard output's bytes
+//! in one command's text, and a credit where a line end of standard output made the marker a line
+//! of its own there. A `--doc` call carries no such word: rustdoc
 //! starts each doc test
 //! itself and captures both of its streams, and under a runner it would run a crate's doc tests in one
 //! process. The tool reads no Cargo configuration. Beside the word, a runner that the caller declares
@@ -163,7 +168,13 @@
 //! where its file ended when the tool's last copy of it began: the first copy of a pass that began
 //! once the tool had read the end of the stream's last call. What a process that outlives that call
 //! writes into the file behind that end is neither printed nor
-//! judged, and each copy stops at the file's end as it stood when the copy began. Where a
+//! judged, and each copy stops at the file's end as it stood when the copy began. Where a stream
+//! that is not the last has ended, and its text holds a byte and ends at no line feed, the tool
+//! writes one line feed behind it, on standard output and in the judge's text alike and ahead of the
+//! stream's standard-error section, so the next stream's first line starts at a line's start; the
+//! joins between the calls of one stream and the joins inside each listing's file stay as the calls
+//! wrote them, and a call's open last line there stands on one line with the next call's first
+//! bytes. Where a
 //! stream's
 //! standard-error file holds a byte, the tool writes ahead of it one line of its own,
 //! `suite-with-selection: what the test programs of the stream NAME wrote to standard error, apart from
@@ -253,7 +264,10 @@
 //! or other users can write.
 //! An entry that opened its file ahead of the removal starts its program. So does one that finds a
 //! directory of the tool's user at the directory's name, which neither its group nor other users
-//! can write, and in it a regular file of the tool's user with one name under its file's name.
+//! can write, and in it a regular file of the tool's user with one name under its file's name. The
+//! entry's checks so bind a test program's standard error to the stream's file against a link and
+//! against another user's entry alone: the binding holds against no writer of the same user or of
+//! root, which can put another file at that name and can write the streams' files themselves.
 //!
 //! A caller that has stopped reading does not hold a stop back where the stream is a pipe that the tool
 //! alone writes. The tool writes to its two streams in
