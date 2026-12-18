@@ -1,0 +1,457 @@
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use crate::verify::{self, CHECK};
+use crate::{Call, Ended, STATE_ROOT, WORKLOAD, driven, json, options, seeds, sha256, slow, taken};
+
+const STAND_IN: &str = r#"#!/bin/sh
+run=check-$$-1-000000001
+state=$CAMPAIGN_PERF_STATE_ROOT/$run
+mkdir -p "$state" || exit 128
+printf '%s\n' "$@" > "$state/arguments"
+env > "$state/environment"
+echo "verify: run $run: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567 is the Git tree id of the checkout's files"
+if [ "${STAND_IN_SAMPLES-}" != none ]; then
+cat > "$state/cell-samples" <<EOF
+{"form":1,"kind":"ebs","seed":${STAND_IN_SEED-$5},"workload_sha256":"ab","run":"$run"}
+{"phase":"load","begin_us":1}
+[1,1,2,"fill",$5,8192,"acked"]
+{"phase":"load","end_us":2}
+{"phase":"steady","begin_us":3}
+{"phase":"steady","end_us":5}
+{"phase":"saturation","begin_us":6}
+[6,6,16,"get",$5,8192,"hit"]
+[6,7,10,"get",$5,8192,"hit"]
+[7,8,9,"get",$5,8192,"hit"]
+{"phase":"saturation","end_us":20}
+{"phase":"restart","begin_us":21,"command_us":22}
+{"phase":"restart","end_us":24}
+{"phase":"refill","begin_us":25,"command_us":26}
+[26,26,27,"fill",$5,8192,"acked"]
+{"phase":"refill","end_us":28}
+EOF
+fi
+echo
+echo 'MEASURE {"target": "ebs.hit-throughput", "value": 1052000849, "low": 1, "high": 2, "members": {"warm_install_run": 1048576}}'
+echo 'MEASURE {"target": "ebs.fill-throughput", "value": 880321041, "low": 1, "high": 2, "members": {"warm_install_run": 1048576}}'
+echo "BUSY {\"busy_ns\":20000000,\"busy_turns\":2,\"cpu_ns\":60000000,\"hits\":${STAND_IN_HITS-3},\"idle_turns\":5,\"owner_cpu_ns\":59000000,\"phase\":\"saturation\",\"span_us\":14}"
+if [ -n "${STAND_IN_HOLD-}" ]; then sleep "$STAND_IN_HOLD" & fi
+if [ "${STAND_IN_EXIT-0}" != 0 ]; then exit "$STAND_IN_EXIT"; fi
+echo "verify: run $run: the saturation's 3 get rows hold 3 hits and no error row"
+"#;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(case: &str) -> Self {
+        let base = std::env::temp_dir();
+        for attempt in 0..100u32 {
+            let path = base.join(format!("driver-{case}-{}-{attempt}", std::process::id()));
+            if fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
+                return Self(path);
+            }
+        }
+        panic!(
+            "no scratch directory could be made under {}",
+            base.display()
+        );
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn script(path: &Path, text: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the writer starts");
+    let mut input = writer.stdin.take().expect("a pipe");
+    input.write_all(text.as_bytes()).expect("written");
+    drop(input);
+    assert!(writer.wait().expect("the writer ends").success());
+}
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+struct Rig {
+    _scratch: Scratch,
+    top: PathBuf,
+    root: PathBuf,
+}
+
+const RUN_FILE: &str = "{\"bytes\": 4096, \"limit_s\": 60}\n";
+
+impl Rig {
+    fn new(case: &str) -> Self {
+        let scratch = Scratch::new(case);
+        let (top, root) = (scratch.0.join("top"), scratch.0.join("state"));
+        fs::create_dir_all(top.join("target/campaign-perf")).expect("made");
+        fs::create_dir_all(top.join("campaign-perf/bench")).expect("made");
+        fs::create_dir(&root).expect("made");
+        script(&top.join(CHECK), STAND_IN);
+        let workload = "{\"kind\": \"ebs\", \"seeds\": [1, 2, 3, 4, 5]}\n";
+        fs::write(top.join(WORKLOAD), workload).expect("written");
+        fs::write(top.join("run.json"), RUN_FILE).expect("written");
+        Self {
+            _scratch: scratch,
+            top,
+            root,
+        }
+    }
+
+    fn call(&self, vars: &[(&str, &str)]) -> Call {
+        let path = std::env::var_os("PATH").expect("a PATH");
+        let root = self.root.clone().into_os_string();
+        let mut all = vec![
+            (OsString::from("PATH"), path),
+            (OsString::from(STATE_ROOT), root),
+        ];
+        all.extend(
+            vars.iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+        );
+        Call {
+            top: self.top.clone(),
+            arguments: vec![OsString::from("run.json")],
+            vars: all,
+            grace: Duration::from_secs(30),
+        }
+    }
+
+    fn run(&self, call: &Call) -> (Result<(), Ended>, String) {
+        let mut out = Vec::new();
+        let ended = driven(call, &mut out, &mut slow::processor_ns);
+        (ended, String::from_utf8(out).expect("UTF-8"))
+    }
+
+    fn driven(&self, vars: &[(&str, &str)]) -> (Result<(), Ended>, String) {
+        self.run(&self.call(vars))
+    }
+
+    fn printed(&self, vars: &[(&str, &str)]) -> Vec<String> {
+        let (ended, out) = self.driven(vars);
+        assert_eq!(ended, Ok(()), "{out}");
+        out.lines().map(str::to_owned).collect()
+    }
+
+    fn kept(&self, name: &str) -> String {
+        let mut runs = fs::read_dir(&self.root).expect("the state root lists");
+        let run = runs.next().expect("one run").expect("an entry").path();
+        assert!(runs.next().is_none(), "one run directory");
+        fs::read_to_string(run.join(name)).expect("the run's file reads")
+    }
+}
+
+fn unknown(ended: (Result<(), Ended>, String), part: &str) {
+    let (ended, out) = ended;
+    assert!(
+        matches!(&ended, Err(Ended::Unknown(reason)) if reason.contains(part)),
+        "{part}: {ended:?}"
+    );
+    assert!(!out.contains("METRIC ") && !out.contains("WORK "), "{out}");
+}
+
+fn work(lines: &[String]) -> &str {
+    let found: Vec<&str> = (lines.iter())
+        .filter_map(|line| line.strip_prefix("WORK "))
+        .collect();
+    let [digest] = found.as_slice() else {
+        panic!("one WORK line: {lines:?}");
+    };
+    digest
+}
+
+#[test]
+fn a_verified_run_prints_each_metric_once_and_one_work_line() {
+    let rig = Rig::new("verified");
+    let lines = rig.printed(&[("CAMPAIGN_SEED", "7"), ("CAMPAIGN_RUN", "4")]);
+    let folded = "judge-seed 7\nkind ebs\nseed 3\nworkload ab\nphase load\nfill 3 8192 acked\n\
+        phase steady\nphase saturation\nget 3 8192 hit\nphase restart\nphase refill\nfill 3 8192 acked\n";
+    let wanted = [
+        "driver: CAMPAIGN_SEED 7 takes seed 3 of campaign-perf/bench/workload.json".to_owned(),
+        "METRIC busy_ns_per_hit=6666666.666667".to_owned(),
+        "METRIC hit_throughput=1052000849".to_owned(),
+        "METRIC fill_throughput=880321041".to_owned(),
+        "METRIC verified_hits=3".to_owned(),
+        "METRIC hit_p99_us=10".to_owned(),
+        "METRIC busy_ns=20000000".to_owned(),
+        "METRIC cpu_ns=60000000".to_owned(),
+        format!("WORK {}", sha256::hex(folded.as_bytes())),
+    ];
+    assert_eq!(lines, wanted);
+    assert_eq!(
+        rig.kept("arguments"),
+        "verify\n--bytes\n4096\n--seed\n3\n--limit-s\n60\n"
+    );
+    let environment = rig.kept("environment");
+    assert!(
+        environment.contains("CAMPAIGN_PERF_STATE_ROOT="),
+        "{environment}"
+    );
+    for judge in verify::JUDGE_NAMES {
+        assert!(!environment.contains(judge), "{judge}: {environment}");
+    }
+}
+
+#[test]
+fn one_judge_seed_gives_one_work_line_and_another_seed_another() {
+    let rig = Rig::new("seeds");
+    let first = rig.printed(&[("CAMPAIGN_SEED", "7")]);
+    let again = Rig::new("seeds-again").printed(&[("CAMPAIGN_SEED", "7")]);
+    assert_eq!(work(&first), work(&again));
+    let same_workload_seed = Rig::new("seeds-12").printed(&[("CAMPAIGN_SEED", "12")]);
+    assert_eq!(
+        same_workload_seed[0],
+        first[0].replace("CAMPAIGN_SEED 7", "CAMPAIGN_SEED 12")
+    );
+    assert_ne!(work(&same_workload_seed), work(&first));
+    let other = Rig::new("seeds-8").printed(&[("CAMPAIGN_SEED", "8")]);
+    assert!(other[0].contains("takes seed 4 of"), "{other:?}");
+    assert_ne!(work(&other), work(&first));
+    let largest = Rig::new("seeds-max").printed(&[("CAMPAIGN_SEED", "18446744073709551615")]);
+    assert!(largest[0].contains("takes seed 1 of"), "{largest:?}");
+}
+
+#[test]
+fn a_stretched_run_adds_the_spend_to_busy_ns_and_keeps_every_other_line() {
+    let rig = Rig::new("stretched");
+    let plain = rig.printed(&[("CAMPAIGN_SEED", "7")]);
+    let rig = Rig::new("stretched-fake");
+    let mut now = 0u64;
+    let mut clock = || {
+        now += 1_000_000;
+        Ok(now)
+    };
+    let mut out = Vec::new();
+    let call = rig.call(&[("CAMPAIGN_SEED", "7"), ("CAMPAIGN_SLOW", "0.5")]);
+    assert_eq!(driven(&call, &mut out, &mut clock), Ok(()));
+    let slowed: Vec<String> = String::from_utf8(out)
+        .expect("UTF-8")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(slowed[1], "METRIC busy_ns_per_hit=10000000.000000");
+    assert_eq!(slowed[6], "METRIC busy_ns=30000000");
+    let others = |lines: &[String]| [&lines[..1], &lines[2..6], &lines[7..]].concat();
+    assert_eq!(others(&slowed), others(&plain));
+    assert!(!rig.kept("environment").contains("CAMPAIGN_SLOW"));
+    let rig = Rig::new("stretched-real");
+    let real = rig.printed(&[("CAMPAIGN_SEED", "7"), ("CAMPAIGN_SLOW", "0.9")]);
+    let busy_ns: u64 = (real[6]
+        .strip_prefix("METRIC busy_ns=")
+        .and_then(|text| text.parse().ok()))
+    .expect("busy_ns");
+    assert!(busy_ns >= 38_000_000, "{busy_ns}");
+    assert_eq!(
+        real[1],
+        format!("METRIC busy_ns_per_hit={:.6}", busy_ns as f64 / 3.0)
+    );
+}
+
+#[test]
+fn the_check_s_status_other_than_0_ends_the_driver_with_that_status_and_no_metric() {
+    for status in [1u8, 101, 128] {
+        let rig = Rig::new("status");
+        let exit = status.to_string();
+        let (ended, out) = rig.driven(&[("CAMPAIGN_SEED", "7"), ("STAND_IN_EXIT", &exit)]);
+        assert_eq!(ended, Err(Ended::Check(status)));
+        assert_eq!(out.lines().count(), 1, "{out}");
+    }
+}
+
+#[test]
+fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
+    let seed = ("CAMPAIGN_SEED", "7");
+    unknown(Rig::new("unset").driven(&[]), "CAMPAIGN_SEED is unset");
+    unknown(
+        Rig::new("letters").driven(&[("CAMPAIGN_SEED", "7x")]),
+        "no whole number of 64 bits",
+    );
+    let past = ("CAMPAIGN_SEED", "18446744073709551616");
+    unknown(
+        Rig::new("past").driven(&[past]),
+        "no whole number of 64 bits",
+    );
+    unknown(
+        Rig::new("slow").driven(&[seed, ("CAMPAIGN_SLOW", "2")]),
+        "CAMPAIGN_SLOW holds \"2\"",
+    );
+    let none = ("STAND_IN_SAMPLES", "none");
+    unknown(
+        Rig::new("no-samples").driven(&[seed, none]),
+        "cell-samples cannot be read",
+    );
+    let other = ("STAND_IN_SEED", "9");
+    unknown(
+        Rig::new("other-seed").driven(&[seed, other]),
+        "and seed 9, and the check ran",
+    );
+    let fewer = ("STAND_IN_HITS", "2");
+    unknown(
+        Rig::new("fewer").driven(&[seed, fewer]),
+        "BUSY states 2 hits",
+    );
+    let rig = Rig::new("held");
+    let mut call = rig.call(&[seed, ("STAND_IN_HOLD", "3")]);
+    call.grace = Duration::from_millis(200);
+    unknown(rig.run(&call), "stayed open 0 seconds behind it");
+}
+
+#[test]
+fn a_call_with_another_argument_count_run_file_or_state_root_ends_as_unknown() {
+    let seed = ("CAMPAIGN_SEED", "7");
+    let rig = Rig::new("arguments");
+    let mut call = rig.call(&[seed]);
+    call.arguments.clear();
+    unknown(rig.run(&call), "the driver takes one run file");
+    call.arguments = vec![OsString::from("run.json"), OsString::from("run.json")];
+    unknown(rig.run(&call), "the driver takes one run file");
+    call.arguments = vec![OsString::from("absent.json")];
+    unknown(rig.run(&call), "absent.json cannot be read");
+    call.arguments = vec![OsString::from("campaign-perf")];
+    unknown(rig.run(&call), "campaign-perf is no regular file");
+    for (text, fault) in [
+        (
+            "{\"bytes\": 4096, \"limit_s\": 60, \"seed\": 1}",
+            "members are not exactly",
+        ),
+        ("{\"bytes\": 4096}", "members are not exactly"),
+        ("{\"bytes\": 0, \"limit_s\": 60}", "whole numbers above 0"),
+        (
+            "{\"bytes\": 4096, \"limit_s\": 60.5}",
+            "whole numbers above 0",
+        ),
+        (
+            "{\"bytes\": 4096, \"bytes\": 4096, \"limit_s\": 60}",
+            "stands twice",
+        ),
+    ] {
+        let rig = Rig::new("run-file");
+        fs::write(rig.top.join("run.json"), text).expect("written");
+        unknown(rig.driven(&[seed]), fault);
+    }
+    let rig = Rig::new("state-root");
+    let mut call = rig.call(&[seed]);
+    call.vars.retain(|(name, _)| name != STATE_ROOT);
+    unknown(rig.run(&call), "CAMPAIGN_PERF_STATE_ROOT is unset");
+    call.vars
+        .push((OsString::from(STATE_ROOT), OsString::from("state")));
+    unknown(
+        rig.run(&call),
+        "CAMPAIGN_PERF_STATE_ROOT is no absolute path",
+    );
+    let rig = Rig::new("workload");
+    fs::write(rig.top.join(WORKLOAD), "{\"seeds\": []}").expect("written");
+    unknown(
+        rig.driven(&[seed]),
+        "seeds is no array of one whole number or more",
+    );
+    let rig = Rig::new("no-check");
+    fs::remove_file(rig.top.join(CHECK)).expect("removed");
+    unknown(rig.driven(&[seed]), "check cannot start");
+}
+
+fn tracked(path: &str) -> String {
+    let path = repository().join(path);
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn the_committed_run_file_holds_the_correctness_command_s_bytes_and_limit() {
+    let project = tracked("campaign-perf/project.toml");
+    let (_, rest) = project
+        .split_once("\ncorrectness = [")
+        .expect("the command stands");
+    let (body, _) = rest.split_once(']').expect("the command closes");
+    let words: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+    let run =
+        options(&tracked("campaign-perf/bench/ebs-hit-path/run.json")).expect("the run file reads");
+    let wanted = [
+        CHECK.to_owned(),
+        "verify".to_owned(),
+        "--bytes".to_owned(),
+        run.bytes.to_string(),
+        "--seed".to_owned(),
+        "1".to_owned(),
+        "--limit-s".to_owned(),
+        run.limit_s.to_string(),
+    ];
+    assert_eq!(words, wanted);
+}
+
+#[test]
+fn the_committed_workload_s_seed_follows_the_judge_s_seed_by_its_remainder() {
+    let seeds = seeds(&tracked(WORKLOAD)).expect("the workload reads");
+    assert_eq!(seeds, [1, 2, 3, 4, 5]);
+    assert_eq!(taken(&seeds, 0), Some(1));
+    assert_eq!(taken(&seeds, 4), Some(5));
+    assert_eq!(taken(&seeds, 5), Some(1));
+    assert_eq!(taken(&seeds, 11_457_830_140_244_447_029), Some(5));
+    assert_eq!(taken(&[], 3), None);
+}
+
+#[test]
+fn the_driver_prints_each_metric_the_committed_row_declares() {
+    let ledger =
+        json::parse(&tracked("campaign-perf/ledger/ebs-hit-path.json")).expect("the ledger reads");
+    let rows = ledger
+        .member("rows")
+        .and_then(json::Value::items)
+        .expect("rows");
+    let [row] = rows else {
+        panic!("one row");
+    };
+    let perf = row.member("perf").expect("perf");
+    let bench: Vec<&str> = (perf
+        .member("bench")
+        .and_then(json::Value::items)
+        .expect("bench"))
+    .iter()
+    .filter_map(json::Value::text)
+    .collect();
+    assert_eq!(
+        bench,
+        [
+            "target/campaign-perf/driver",
+            "campaign-perf/bench/ebs-hit-path/run.json"
+        ]
+    );
+    let guardrails = perf
+        .member("guardrails")
+        .and_then(json::Value::items)
+        .expect("guardrails");
+    let mut declared: Vec<&str> = (guardrails.iter())
+        .map(|guardrail| {
+            guardrail
+                .member("metric")
+                .and_then(json::Value::text)
+                .expect("a metric")
+        })
+        .collect();
+    declared.push(
+        perf.member("metric")
+            .and_then(json::Value::text)
+            .expect("the metric"),
+    );
+    assert_eq!(declared.len(), 5);
+    let printed = Rig::new("declared").printed(&[("CAMPAIGN_SEED", "7")]);
+    for metric in declared {
+        let lines = printed
+            .iter()
+            .filter(|line| line.starts_with(&format!("METRIC {metric}=")));
+        assert_eq!(lines.count(), 1, "{metric}");
+    }
+}
