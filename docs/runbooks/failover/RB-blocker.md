@@ -49,22 +49,30 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
 - **Precondition:** an entry point fired, or an entry point's report entry was read by hand.
 - **Target proof:** the shard number from the alarm's series, the `status.json` row, or the report entry's
   `entries.shard`. Where the alarm's series names a zone, as that of `shard-blocked` does, the document's `zone` is
-  that zone: such an alarm counts over a zone and names no shard.
+  that zone: such an alarm counts over a zone and names no shard. The document prints no writer: it is held to the
+  alarm's zone alone, and where more than one reconciler has published for the zone it is not shown to be the
+  document of the writer whose statuses the alarm counted.
 - **Action:** list every row of `status.json` whose `class` reads `Blocked`, from one read of the document
   ([reading the reconciler status](README.md#reading-the-reconciler-status) gives the command), and record beside
   the list that document's `format`, `zone`, `tick` and `observed_at_us`. A row's `class` is the class its tick
   counted for the shard, so the list names every shard that tick counted as blocked, not only the one an entry
   point named. Where the document's `observed_at_us` is after the alarm's time, label the list as later: a shard
   can have left the class or joined it since the firing. The two times are read on two clocks, the reconciler
-  host's wall clock and the evaluator's receive clock, so a list with no label is not shown to be the firing
-  tick's. A document whose `format` reads below 4 prints no `class`, and its empty list shows nothing.
+  host's wall clock and the evaluator's receive clock, so the comparison orders the list against the firing in
+  neither direction: a list with no label is not shown to be the firing tick's, and a labelled list is not shown
+  to be a later tick's. A document whose `format` reads below 4 prints no `class`, and its empty list shows nothing.
   An empty list does not show that no owner is parked: the reconciler of this tree reads no host report
   ([reading a host report](README.md#reading-a-host-report)), so no owner entry gives a row its class. The shard
   of an owner that holds or parks then reads `Silent` where its state fixes no other class (`Fresh` where the
-  directory lists the owner's host retired), and that owner's report entry is the read. The list holds each
-  listed row whole. Where an entry point named a shard the list lacks, read that shard's row as well, from a read
-  of the whole document, which also gives its `tick` and `observed_at_us`. On each row read `state`, `blocker`,
-  `target`. The class `blocked` that `shard-blocked` counts holds the states
+  loop reads the owner's host lost, as it reads a host the directory lists retired in the document's zone), and
+  that owner's report entry is the read. A shard that the tick could not read prints the state `Unobserved` and
+  reads `Silent`, so the list does not hold it, whatever the shard read on an earlier tick. The list holds each
+  listed row whole. Where an entry point, or a step or a guide that sends this procedure to step 1 for a shard,
+  named a shard the list lacks, read that shard's row as well, from a read of the whole document, which also
+  gives its `tick` and `observed_at_us`. On each row read `state`, `blocker`, `target`. Take each listed row, and
+  each row read outside the list, through the Deviation and, where it does not end the row's pass, through steps 2
+  and 3, one shard at a time: a branch that stops or opens another runbook ends that shard's pass and no
+  other's. The class `blocked` that `shard-blocked` counts holds the states
   `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed`, and, at `E > 0` while the owner's report is fresh,
   an owner entry at the record's tenure, `entries.tenure` `(g, 2E)`, that reads held, parked, hold `held` or
   metadata unloadable (`ShardState::class` in `zone_loop/status.rs`, `entry_class` in `report/status/build.rs`).
@@ -93,11 +101,18 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
   reserve, reads unknown or in conflict on the loop's host evidence. The volume read above does not apply to it,
   and no step of this procedure settles a host's verdict: record the row and the counts under `verdicts` in
   `status.json`, read the next documents, and escalate to `{escalation_owner}` with them when the blocker stays.
+  An alarm whose series names a zone and no shard, beside a list that is empty or a document that prints no
+  `class`: record the alarm's series and time with the document's `format`, `zone`, `tick` and `observed_at_us`,
+  and read the next document on the next tick. Where that document's list is empty as well, or it prints no
+  `class`, escalate to `{escalation_owner}` with the alarm record and both documents' records, and stop: no shard
+  goes to step 2 on a guess.
 - **Retry or reconcile:** read again on the next tick; states are recomputed every tick.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the alarm's series and time where an alarm fired; the list of rows of class `Blocked` with its
   document's `format`, `zone`, `tick` and `observed_at_us`, marked later where that `observed_at_us` is after the
-  alarm's time; and each row read outside the list with its own document's `tick` and `observed_at_us`.
+  alarm's time, a mark that compares two clocks as the Action states; each row read outside the list with its own
+  document's `tick` and `observed_at_us`; and, for each row, the branch of the Deviation or the step its pass
+  went on to.
 
 ### Step 2: Read the owner's recovery fields
 
@@ -292,7 +307,7 @@ process held, and a standby the record names on another host takes the shard ove
 ([RB-unknown-write](RB-unknown-write.md)). The entry's tenure is the `(g, 2E)` of the record the restart read,
 and the bump reached no record. The record leaves that `E` by another write alone: an earlier restart's bump
 of unknown outcome that commits behind the hold moves it to `E + 1`. The reconciler reads the entry as no owner entry,
-so the shard's row shows no blocker for it and reads class `silent`. The deploy gate reads the hold all the same:
+so the shard's row shows no blocker for it and its `class` reads `Silent`. The deploy gate reads the hold all the same:
 on a shard it watches an action of, its view reads this entry in the owner's last report as `RestartHeld`
 (`observe::ShardRecords::unsent`, read by `owner_hold` in `failover/zone_loop/plan.rs`), and
 the gate halts `restart-refused` ([RB-wave](RB-wave.md#step-5-a-halted-wave)) while the row prints no `RestartHeld`.
