@@ -2655,9 +2655,7 @@ fn control_a_capture_that_overflowed_fails_the_sweep_at_its_first_cut() {
     let warm = planted(Planted::Overflow, || {
         crate::host::serve::tests::inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
     });
-    let failure = warm
-        .err()
-        .expect("the capture of the planted tenure overflows");
+    let failure = warm.expect_err("the capture of the planted tenure overflows");
     assert!(failure.contains("the capture overflowed"), "{failure}");
 }
 
@@ -2668,17 +2666,13 @@ fn control_a_capture_that_lost_a_waiting_write_s_submit_fails_each_sweep_that_re
     let warm = planted(Planted::Capture, || {
         inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
     });
-    let failure = warm
-        .err()
-        .expect("a cut of the warm tenure finds a write waiting");
+    let failure = warm.expect_err("a cut of the warm tenure finds a write waiting");
     assert!(failure.contains(LOST), "{failure}");
     inline(|| {
         let base = dropped_volume().unwrap_or_else(|failure| panic!("{failure}"));
         let open = || sweep_open("cold", &base, &Held::new(), 1);
         let cold = planted(Planted::Capture, open);
-        let failure = cold
-            .err()
-            .expect("a cut of the cold open finds a write waiting");
+        let failure = cold.expect_err("a cut of the cold open finds a write waiting");
         assert!(failure.contains(LOST), "{failure}");
     });
 }
