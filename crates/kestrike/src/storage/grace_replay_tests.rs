@@ -291,15 +291,16 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
 }
 
 /// The line of the model's `step`: the eleven choices that `committed_grace_traces_replay_against_the_grace_words` lists with their outcomes. The line names the actions and no outcome.
-const STEP: &str = "  action step = any {somePin, someObserve, someUnpin, remove, retire, elsewhere, begin, visit, complete, release, reuse}\n";
+const STEP: &str = "  action step = any {somePin, someObserve, someUnpin, remove, retire, elsewhere, begin, visit, complete, release, reuse}";
 
-/// Requires `model`, a text of `quint/grace.qnt`, to hold [`STEP`].
+/// Requires `model`, a text of `quint/grace.qnt`, to name `action step` on one line alone, and that line to be [`STEP`].
 ///
 /// # Errors
 ///
-/// A text whose `step` chooses among other actions than that line names.
+/// A text whose `step` chooses among other actions than that line names, or that names `action step` on a second line: a text that keeps the line in a comment beside a changed `step` is refused.
 fn step_line(model: &str) -> Result<(), &'static str> {
-    if model.contains(STEP) {
+    let mut steps = model.lines().filter(|line| line.contains("action step"));
+    if steps.next() == Some(STEP) && steps.next().is_none() {
         Ok(())
     } else {
         Err("the model's step chooses among other actions than the replay drives")
@@ -509,16 +510,23 @@ fn negative_control_a_negative_smallest_pin_fails_at_its_state() {
     }
 }
 
-/// A text of the model whose `step` holds one more choice, ahead of its first or behind its last, is refused by the function that holds the committed text to its `step` line.
+/// A text of the model whose `step` holds one more choice, ahead of its first or behind its last, is refused by the function that holds the committed text to its `step` line. So is a text that keeps the committed line, byte for byte, in a line comment or in a block comment above that grown `step`.
 #[test]
 fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
     let model = std::str::from_utf8(MODEL).unwrap();
-    for (at, grown) in [("any {", "any {rest, "), ("}\n", ", rest}\n")] {
-        let text = model.replacen(STEP, &STEP.replacen(at, grown, 1), 1);
+    let refused = Err("the model's step chooses among other actions than the replay drives");
+    for (at, grown) in [("any {", "any {rest, "), ("}", ", rest}")] {
+        let grown = STEP.replacen(at, grown, 1);
+        let text = model.replacen(STEP, &grown, 1);
         assert_ne!(text, model, "premise: the text holds the step line");
-        assert_eq!(
-            step_line(&text),
-            Err("the model's step chooses among other actions than the replay drives")
-        );
+        assert_eq!(step_line(&text), refused);
+        for kept in [
+            format!("//{STEP}\n{grown}"),
+            format!("/*\n{STEP}\n*/\n{grown}"),
+        ] {
+            let text = model.replacen(STEP, &kept, 1);
+            assert!(text.contains(STEP), "premise: the committed line stays");
+            assert_eq!(step_line(&text), refused, "{kept}");
+        }
     }
 }
