@@ -8253,7 +8253,9 @@ fn lines_behind(dir: &Path) -> Vec<Value> {
 /// of that instant armed where `armed`, over a medium that reads other than zero in the payload area. A
 /// state of a fill is reached by the cell's fill of the cases' pattern, on a client's thread; a state of
 /// the open needs none. The park notes what it finds and raises the tenure's stop, as a case's park does,
-/// and the read at the hold turns the simulated devices.
+/// and the read at the hold turns the simulated devices. A client that unwinds fails the case, and so
+/// does a fill that ends short with no hold standing: a fill ends short only where the park raised the
+/// tenure's stop under it, so a tenure that held nothing filled whole.
 fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung {
     let acts = acts();
     let sized = sizing::sized(&shape(), counted(&acts), &BOUNDS).unwrap();
@@ -8297,7 +8299,7 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
     }
     let mut recording = Recording::new(Doubled::new(), writes);
     let (pattern, dir) = (counted(&acts), setup.state.clone());
-    let tenured = std::thread::scope(|threads| {
+    let (tenured, filled) = std::thread::scope(|threads| {
         let client = (!instant.opens()).then(|| {
             threads.spawn(|| {
                 let _stop = Raised(&stop);
@@ -8316,11 +8318,17 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
             ..Run::of(1)
         };
         let tenured = tenured_by(rig, &mut recording, setup, run);
-        drop(client.map(|client| client.join()));
-        tenured
+        let filled = client.map(|client| client.join().expect("the client's thread"));
+        (tenured, filled)
     });
     assert!(!recording.latched(), "{tenured:?}");
     let at_park = found.borrow_mut().take();
+    if let Some(Err(why)) = filled {
+        assert!(
+            at_park.is_some(),
+            "a fill that ended short, and no hold: {why}"
+        );
+    }
     Hung {
         tenured,
         at_park,
