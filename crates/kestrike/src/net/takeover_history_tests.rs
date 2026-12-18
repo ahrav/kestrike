@@ -51,9 +51,12 @@
 //! shard, so [`check_clients`] first judges the client's acceptances over the whole recorded history. The oracle
 //! judges at most `MAX_KEYS` keys a history, so the recorded events are then judged once for each group of that
 //! many objects, every group beside the activations, the damage rows and the cut records, and the accounts of one
-//! activation are summed over the groups; each object is in exactly one group. Each tenure that serves looks up
-//! every object it knows, so a key's own first lookup, which bounds the damage that excuses it, is in its group.
-//! `World::judged` asserts that premise for every tenure that read before a damage row.
+//! activation are summed over the groups; each object is in exactly one group. The groups are cut from the objects
+//! the World lists, so the rows of an object it does not list stand in no group. `World::judged_history` refuses a
+//! history in which an event other than a read, or a read that was served bytes, names such an object. A read of
+//! an unlisted object that was served no byte passes that refusal and is judged by no group. Each tenure that
+//! serves looks up every object it knows, so a key's own first lookup, which bounds the damage that excuses it, is
+//! in its group. `World::judged` asserts that premise for every tenure that read before a damage row.
 //!
 //! A cut the history records holds the entries its capture found, which can be no key of a group and can be no
 //! entry at all. The World therefore writes one cut record, the row of the cut's existence, where it records a
@@ -1407,6 +1410,46 @@ impl World {
         }
     }
 
+    /// Asserts the premise under which the key groups hold every row the judgment reads for an object: an event
+    /// names an object the world does not list only as a read that was served no byte. The groups are cut from the
+    /// listed objects, so every row of an unlisted object stands in no group and no judgment reads it: the summed
+    /// accounts would lack each entry a cut captured of it. The premise therefore refuses a publication, a capture,
+    /// an invalidation, an eviction or a restore of such an object, and a read of it that was served bytes. A read
+    /// of it that was served no byte passes, and no group judges that read.
+    fn only_unserved_reads_name_unlisted_objects(&self) {
+        let listed = |n: u8| self.objects.iter().any(|object| object.n == n);
+        let mut unlisted: Vec<String> = Vec::new();
+        for event in &self.events {
+            let (n, kind) = match event {
+                Event::Publish { n, .. } => (*n, "a publication"),
+                Event::Captured { n, .. } => (*n, "a capture"),
+                Event::Invalidate { n, .. } => (*n, "an invalidation"),
+                Event::Evict { n, .. } => (*n, "an eviction"),
+                Event::Restore { n, .. } => (*n, "a restore"),
+                Event::Read {
+                    n,
+                    answer: Answer::Hit(_, bytes) | Answer::Cut(_, bytes),
+                    ..
+                } if !bytes.is_empty() => (*n, "a read that was served bytes"),
+                Event::Read { .. }
+                | Event::Cut { .. }
+                | Event::Damaged { .. }
+                | Event::VolumeLost
+                | Event::Activate { .. }
+                | Event::Dropped { .. } => continue,
+            };
+            let named = format!("{kind} of object {n}");
+            if !listed(n) && !unlisted.contains(&named) {
+                unlisted.push(named);
+            }
+        }
+        assert!(
+            unlisted.is_empty(),
+            "the history names objects the world does not list, which no key group holds: {}",
+            unlisted.join(", ")
+        );
+    }
+
     /// The verdict of the history of `group` beside the activations, the damage rows and the cut records.
     fn judged_group(&self, group: &[u8]) -> Result<Vec<Preserved>, Verdict> {
         preserved(&self.history(Some(group)))
@@ -1453,7 +1496,15 @@ impl World {
     /// ([`World::key_groups`]) the checker's verdict and the positive-preservation judgment of each activation,
     /// summed over the groups. A failing client judgment gives the verdict, then the first group's violation, then
     /// the first group's other failure.
+    ///
+    /// # Panics
+    ///
+    /// When an event other than a read, or a read that was served bytes, names an object the world does not list
+    /// ([`World::only_unserved_reads_name_unlisted_objects`]); a read of an unlisted object that was served no
+    /// byte passes and is judged by no group. When a damage row breaks the premise of the grouped judgment
+    /// ([`World::damage_outside_reads`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
+        self.only_unserved_reads_name_unlisted_objects();
         self.damage_outside_reads();
         check_clients(&self.history(None))?;
         let judged: Vec<_> = (self.key_groups().iter())
@@ -1579,6 +1630,92 @@ fn a_volume_loss_row_between_two_reads_of_one_tenure_is_refused() {
     world.events.push(Event::VolumeLost);
     world.events.push(missed(1, tenure));
     world.damage_outside_reads();
+}
+
+/// `tenure` activates the seeded cut of `world` and drops it behind a refused read of object `refused`.
+fn drop_behind_a_refused_read(world: &mut World, tenure: Tenure, refused: u8) {
+    let cut = Some(CUT);
+    world.events.push(Event::Activate { tenure, cut });
+    world.events.push(Event::Read {
+        n: refused,
+        tenure,
+        high_water: Some(tenure),
+        accepted: true,
+        answer: Answer::Refused,
+    });
+    world.events.push(Event::Dropped {
+        tenure,
+        cut: CUT,
+        cause: LoadCause::Saved,
+    });
+}
+
+/// The whole-history judgment refuses a history in which an event other than a read names an object the world does
+/// not list. The world lists object 1 alone; the history publishes object 200, the seeded cut captures it ahead of
+/// the activation, and the activating tenure drops the cut behind a refused read of object 1. The whole history
+/// holds two keys, so [`preserved`] judges it as it stands and reads both entries dropped, where the one key group
+/// reads one: a sum over the key groups would leave the entry of object 200 out.
+#[test]
+#[should_panic(expected = "a capture of object 200")]
+fn a_whole_history_that_names_an_unlisted_object_is_refused() {
+    let mut world = World::new(1, false);
+    let (n, label) = (200, first(200));
+    world.events.push(Event::Publish {
+        n,
+        label,
+        tenure: None,
+    });
+    let (row, payload) = world.units(1);
+    let units = (row + 64, payload + 64);
+    world.events.push(Event::Captured {
+        n,
+        label,
+        units,
+        cut: CUT,
+    });
+    drop_behind_a_refused_read(&mut world, Tenure { g: 3, a: 10 }, 1);
+    assert_eq!(world.key_groups(), [[1]]);
+    let whole = account(preserved(&world.history(None)));
+    let listed = account(world.judged_group(&[1]));
+    assert_eq!((whole.dropped, listed.dropped), (2, 1));
+    let judged = world.judged_history();
+    panic!("the whole-history judgment returned {judged:?}");
+}
+
+/// The whole-history judgment refuses a history in which a read that was served bytes names an object the world
+/// does not list: no key group judges the bytes.
+#[test]
+#[should_panic(expected = "a read that was served bytes of object 200")]
+fn a_whole_history_with_a_served_read_of_an_unlisted_object_is_refused() {
+    let mut world = World::new(1, false);
+    let tenure = Tenure { g: 3, a: 10 };
+    drop_behind_a_refused_read(&mut world, tenure, 1);
+    let (n, label) = (200, first(200));
+    world.events.push(Event::Read {
+        n,
+        tenure,
+        high_water: Some(tenure),
+        accepted: true,
+        answer: Answer::Hit(label, content(n, label)),
+    });
+    let judged = world.judged_history();
+    panic!("the whole-history judgment returned {judged:?}");
+}
+
+/// A read of an unlisted object that was served no byte passes the whole-history judgment, and no key group judges
+/// it. The world lists object 1 alone, and the activating tenure drops the seeded cut behind a refused read of
+/// object 200. The judgment returns the account of the listed key alone, 0 members and 1 dropped, which is also
+/// what [`preserved`] reads on the whole history.
+#[test]
+fn a_read_of_an_unlisted_object_that_was_served_nothing_is_judged_by_no_key_group() {
+    let mut world = World::new(1, false);
+    drop_behind_a_refused_read(&mut world, Tenure { g: 3, a: 10 }, 200);
+    assert_eq!(world.key_groups(), [[1]]);
+    let figures = |account: Preserved| (account.members, account.served, account.dropped);
+    let summed = figures(account(world.judged_history()));
+    assert_eq!(summed, (0, 0, 1));
+    assert_eq!(summed, figures(account(world.judged_group(&[1]))));
+    assert_eq!(summed, figures(account(preserved(&world.history(None)))));
 }
 
 /// A published cut is judged against its tenure's entries at each point its pass can have walked
