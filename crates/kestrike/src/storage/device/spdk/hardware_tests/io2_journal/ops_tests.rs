@@ -14,9 +14,9 @@ use super::super::cell::sim::Sim;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::tenure::{
-    Holder, Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured,
+    Holder, Journal, Logged, Tenure, drained, first_pass, journal, logged, open, shut, tenured,
 };
-use super::tenure_tests::{Dir, Latching, RECORDS, plan, shape};
+use super::tenure_tests::{Dir, Latching, RECORDS, plan, sealed, shape};
 use crate::storage::checkpoint::PossiblyNamed;
 use crate::storage::device::sim::{Capture, Captured, Fault, SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
@@ -582,6 +582,134 @@ fn the_check_behind_a_run_names_ended_metadata_that_the_shut_does_not() {
     assert_eq!(tenure.whole(&mut rig), Err(ended));
     assert_eq!(shut(&mut rig, tenure.volume), Ok(()));
     assert_eq!((rig.attached(), rig.stops), (false, 1));
+}
+
+/// What a case makes of a tenure ahead of its drain's steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// A read failure that the rig reports at one reading and at none behind it.
+    Once,
+    /// A read failure that the rig latched.
+    Latched,
+    /// The device refuses its next submit as a device that is gone.
+    Lost,
+    /// Each write of the sealed block fails at the device, past the volume's retries.
+    Metadata,
+    /// The volume is closed.
+    Closed,
+    /// The capture mutex is poisoned, which closes the log at its next take.
+    Poisoned,
+    /// Nothing: the tenure stands whole.
+    Whole,
+    /// Another holder has the capture mutex until the drain's third step.
+    Freed,
+    /// Another holder has the capture mutex through every step.
+    Held,
+}
+
+/// One drain over a tenure of `plan` with its log open and one sealed block that no poll staged, with `ends` made ahead of it, over a rig with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0: what the drain's steps returned, the steps they took and the log behind them.
+fn drain_under<const POLLS: usize>(
+    plan: &Planned,
+    ends: Ends,
+) -> (Result<(), Cut>, usize, Option<Logged>) {
+    let dir = Dir::new();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::new(&arena, plan.shape.bytes);
+    let holder = Holder::default();
+    let (_, tenure) = open(&mut sim, None, dir.path(), plan, &holder, &mut || Ok(()));
+    let mut tenure = tenure.unwrap();
+    tenure.log(&mut sim, &mut || Ok(())).unwrap();
+    let storage = holder.storage().unwrap();
+    let control = sim.control().unwrap().clone();
+    let unit = first_block(plan, tenure.record().expect("the store's record").cut);
+    sealed(&mut sim, &mut tenure);
+    match ends {
+        Ends::Lost => control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::DeviceGone,
+            code: None,
+        }),
+        Ends::Metadata => {
+            let mut ops = Journaled::new(&mut sim, &mut tenure, SEED).unwrap();
+            let faulted = failed(&mut || idled(&mut ops), (&control, storage), unit);
+            assert_eq!(faulted.len(), storage.metadata_retries as usize + 1);
+        }
+        Ends::Closed => drop(tenure.volume.close()),
+        Ends::Poisoned => {
+            let mut capture = storage.pool().capture_membership_lock().unwrap();
+            capture.poison();
+        }
+        _ => {}
+    }
+    let taken = || storage.pool().capture_membership_lock().unwrap();
+    let held = (ends == Ends::Held).then(taken);
+    let mut freed = (ends == Ends::Freed).then(taken);
+    let mut frees = |step: usize| {
+        if step == 3 {
+            freed.take();
+        }
+    };
+    let mut rig = Latching::<POLLS>::over(&mut sim);
+    rig.each = Some(&mut frees);
+    match ends {
+        Ends::Once => rig.once.set(Some("once".to_owned())),
+        Ends::Latched => rig.failed = Some("made".to_owned()),
+        _ => {}
+    }
+    let blocks = plan.bounds.limits.queue_blocks;
+    let ended = drained(&mut rig, &mut tenure.volume, blocks);
+    assert_eq!(
+        rig.read_failure(),
+        rig.failed,
+        "no failure but a latched one"
+    );
+    let steps = rig.steps;
+    drop((rig, held));
+    let log = logged(storage);
+    shut(&mut sim, tenure.volume).unwrap();
+    (ended, steps, log)
+}
+
+/// A drain that failed is an error with the cut of what ended it, and a drain that is done is `Ok`. Over a tenure with its log open and one sealed block that no poll staged, each of these ends the drain's steps with its cut, the cut that the check behind a run names for it: a read failure that the rig reports at one reading and at none behind it, with no step taken, a read failure that the rig latched, a volume that the device's refusal of the block's submit lost, metadata that the block's write ended by failing past its retries, a volume that was closed, and a log that a poisoned capture mutex closed. Over a tenure whose log never opened the cut is the log's. The steps over a whole tenure end `Ok` behind the step that counted the block written. A capture mutex that another holds through the drain's first two steps ends nothing, and the drain ends `Ok` behind it with the block read written; one that another holds through every step of a patience of eight polls fails the drain behind the eighth, as a log that was not read, and the block stands unwritten.
+#[test]
+fn a_drain_that_failed_is_an_error_with_the_cut_of_what_ended_it() {
+    let plan = plan(RECORDS);
+    let unread = "suffix: the log does not read open behind the run";
+    let failed = [
+        (Ends::Once, "read-step once", 0),
+        (Ends::Latched, "read-step made", 0),
+        (Ends::Lost, "volume lost true, metadata Open", 1),
+        (
+            Ends::Metadata,
+            "volume lost false, metadata MetadataFailed",
+            0,
+        ),
+        (Ends::Closed, "volume readiness Closed", 0),
+        (Ends::Poisoned, unread, 0),
+    ];
+    for (ends, cut, taken) in failed {
+        let (ended, steps, _) = drain_under::<0>(&plan, ends);
+        assert_eq!((ended, steps), (Err(Cut::new(cut)), taken), "{ends:?}");
+    }
+    let (ended, steps, log) = drain_under::<0>(&plan, Ends::Whole);
+    assert_eq!((ended, steps, log), (Ok(()), 2, Some(read(1, 1, 1))));
+    let (ended, steps, log) = drain_under::<0>(&plan, Ends::Freed);
+    assert_eq!((ended, steps > 3, log), (Ok(()), true, Some(read(1, 1, 1))));
+    let (ended, steps, log) = drain_under::<8>(&plan, Ends::Held);
+    let unwritten = Some(read(1, 1, 0));
+    assert_eq!((ended, steps, log), (Err(Cut::new(unread)), 8, unwritten));
+
+    // A tenure whose log never opened: the drain's first reading fails it.
+    let dir = Dir::new();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::new(&arena, plan.shape.bytes);
+    let holder = Holder::default();
+    let (_, tenure) = open(&mut sim, None, dir.path(), &plan, &holder, &mut || Ok(()));
+    let mut tenure = tenure.unwrap();
+    let mut rig = Latching::<0>::over(&mut sim);
+    let ended = drained(&mut rig, &mut tenure.volume, 1);
+    assert_eq!((ended, rig.steps), (Err(Cut::new(unread)), 0), "unopened");
+    assert_eq!(tenure.whole(&mut rig), Err(Cut::new(unread)), "the check");
+    shut(&mut sim, tenure.volume).unwrap();
 }
 
 /// Behind a run that returned, the frame reads the volume only once each sealed block's write has ended and the volume's writer has counted that end. A run returns on the poll that delivers the end of its last block's write, with the capture mutex held over that poll so the writer does not count the end: the log still reads the block unwritten and the metadata open. Where that write was the one whose failure passes the retries, the frame's steps count it, the metadata ends and the frame exits 1 with no run value; where the write succeeded, the frame's steps count it written and the frame exits 0 with the run's value.

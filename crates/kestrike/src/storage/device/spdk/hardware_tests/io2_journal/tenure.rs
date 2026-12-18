@@ -25,6 +25,7 @@ use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, open_suffix, publish,
 };
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::suffix::SuffixLog;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Read};
 use crate::storage::store_tests::record;
@@ -46,12 +47,7 @@ pub(crate) struct Logged {
 /// The reading of `storage`'s suffix log, or `None` where the log is not open, the storage is no longer live or one try of the capture mutex does not take it. The reading changes no content of the log and publishes no due time to the volume's writer. It takes the capture mutex by that one try and holds it for its own length, the mutex that a fill's publication takes within its bounded tries and a fill's settle by one try: a publication that found it held through its tries would be refused, and a settle that found it held leaves its fills for the next settle. No code of this module reads the log on another thread than its operations'.
 pub(crate) fn logged(storage: &Storage<TestPlatform>) -> Option<Logged> {
     let capture = storage.live_pool()?.capture_lock().ok()?;
-    let (log, start) = (&capture.suffix, capture.suffix.recorded().start);
-    log.is_open().then(|| Logged {
-        records: log.next_seq(),
-        sealed: log.head() - start,
-        written: log.durable() - start,
-    })
+    read(&capture.suffix).1
 }
 
 /// The state of a tenure's suffix log at one try of the capture mutex.
@@ -68,13 +64,25 @@ pub(super) enum Journal {
 /// The state of `storage`'s suffix log, or `None` where the storage is no longer live or one try of the capture mutex does not take it. The try is the one a membership change makes: on a poisoned mutex it closes the log, as that change would.
 pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<Journal> {
     let capture = storage.live_pool()?.capture_membership_lock().ok()?;
+    Some(read(&capture.suffix).0)
+}
+
+/// The state of `log` beside its reading where it is open, for a caller that holds the capture mutex: one take of the mutex reads both.
+fn read(log: &SuffixLog) -> (Journal, Option<Logged>) {
+    let start = log.recorded().start;
     // The log keeps its tenure's pair from its opening on, through a close.
-    let opened = capture.suffix.tenure().is_some();
-    Some(match (capture.suffix.is_open(), opened) {
-        (true, _) => Journal::Open,
-        (false, true) => Journal::Closed,
-        (false, false) => Journal::Unopened,
-    })
+    match (log.is_open(), log.tenure().is_some()) {
+        (true, _) => {
+            let read = Logged {
+                records: log.next_seq(),
+                sealed: log.head() - start,
+                written: log.durable() - start,
+            };
+            (Journal::Open, Some(read))
+        }
+        (false, true) => (Journal::Closed, None),
+        (false, false) => (Journal::Unopened, None),
+    }
 }
 
 /// What refuses an open over a [`Holder`] that holds a storage.
@@ -584,91 +592,121 @@ impl<T> Ended<T> {
     }
 }
 
-/// What ends the frame behind a run that returned `Ok`, read in this order: a read failure the rig latched, a volume that is lost or whose metadata is no longer open, a readiness other than `Live`, and a log that does not read open at one try of the capture mutex.
-fn unsound<'a, R: CellRig<'a>>(rig: &R, volume: &RigVolume<'_, 'a, R::Disk>) -> Option<Cut> {
+/// What a reading of the drain makes of a capture mutex that its one try does not take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Busy {
+    /// A step of the drain follows the reading: the mutex's holder is left that step, and the reading ends nothing.
+    Waits,
+    /// No step follows the reading: behind the last permitted step no reading of the log stands, and a run is not kept over a log that was not read.
+    Cuts,
+}
+
+/// What one reading of a tenure finds of the drain behind a run that returned `Ok`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Drain {
+    /// The drain goes on: a sealed block waits for the count of its write, with the blocks this reading counts written, or with `None` where one try of the capture mutex did not take it.
+    Going(Option<u64>),
+    /// The drain is done: one take of the capture mutex read the log open and each block it sealed written.
+    Done,
+    /// The drain failed, with the cut of what ended it.
+    Failed(Cut),
+}
+
+/// What fails a drain whose log does not read open.
+const UNREAD: &str = "suffix: the log does not read open behind the run";
+
+/// One reading of `volume` for the drain behind a run that returned `Ok`, which takes no step of the rig. It is the one statement of what ends that drain: the drain's steps and the check behind them both read it. The conditions are read in this order, and the first that holds is the reading's answer: a read failure of the rig, a volume that is lost or whose metadata is no longer open, a readiness other than `Live`, and the log, at one try of the capture mutex by the try a membership change makes. The loss is read ahead of the readiness, which a loss withdraws, and the log is not read behind an earlier condition, since that try closes the log on a poisoned mutex. Each of the first three fails the drain with its cut, as does a log that never opened or is no longer open. An open log whose every sealed block reads written in that one take ends the drain done, and an open log with a sealed block unwritten leaves it going. The two readers differ in one arm, a capture mutex that the try does not take, which `busy` names: [`Busy::Waits`] leaves the drain going and [`Busy::Cuts`] fails it.
+fn drain<'a, R: CellRig<'a>>(rig: &R, volume: &RigVolume<'_, 'a, R::Disk>, busy: Busy) -> Drain {
     if let Some(failure) = misread(rig) {
-        return Some(Cut::new(failure));
+        return Drain::Failed(Cut::new(failure));
     }
     let (lost, metadata) = (volume.is_lost(), volume.metadata_outcome());
     if lost || metadata != MetadataOutcome::Open {
         let metadata = label(&metadata);
-        return Some(Cut::new(format!("volume lost {lost}, metadata {metadata}")));
+        let ended = format!("volume lost {lost}, metadata {metadata}");
+        return Drain::Failed(Cut::new(ended));
     }
     let readiness = volume.readiness();
     if readiness != Readiness::Live {
-        return Some(Cut::new(format!("volume readiness {readiness:?}")));
+        return Drain::Failed(Cut::new(format!("volume readiness {readiness:?}")));
     }
-    let open = journal(volume.storage()) == Some(Journal::Open);
-    (!open).then(|| Cut::new("suffix: the log does not read open behind the run"))
+    let pool = volume.storage().live_pool();
+    let taken = pool.and_then(|pool| pool.capture_membership_lock().ok());
+    match (taken.as_deref().map(|capture| read(&capture.suffix)), busy) {
+        (Some((Journal::Open, Some(log))), _) if log.sealed == log.written => Drain::Done,
+        (Some((Journal::Open, Some(log))), _) => Drain::Going(Some(log.written)),
+        (Some(_), _) => Drain::Failed(Cut::new(UNREAD)),
+        // The arm in which the two readers differ, each for the reason its variant of `Busy` states.
+        (None, Busy::Waits) => Drain::Going(None),
+        (None, Busy::Cuts) => Drain::Failed(Cut::new(UNREAD)),
+    }
 }
 
-/// One reading of the tenure for [`drained`], which takes no step: `Some(true)` where the steps end, `Some(false)` where the log counted a block written since the reading before, and `None` where a sealed block still waits. The steps end where each sealed block reads written, and where the rig latched a read failure, the volume is lost, its metadata is no longer open, its readiness left `Live` or its log is not open, each of which [`unsound`] reads behind them in that order. A try of the capture mutex that does not take it ends nothing.
-fn observed<'a, R: CellRig<'a>>(
+/// One reading of the drain for its steps, as [`drain`] reads it with a step to follow: `None` while the drain goes on with no block counted written since the reading before, and else what the reading found, which is `Going` where the log counted a block written since then.
+fn progressed<'a, R: CellRig<'a>>(
     rig: &R,
     volume: &RigVolume<'_, 'a, R::Disk>,
     counted: &mut Option<u64>,
-) -> Option<bool> {
-    let storage = volume.storage();
-    let ended = rig.read_failure().is_some()
-        || volume.is_lost()
-        || volume.metadata_outcome() != MetadataOutcome::Open
-        || volume.readiness() != Readiness::Live
-        || journal(storage).is_some_and(|journal| journal != Journal::Open);
-    let log = logged(storage);
-    if ended || log.is_some_and(|log| log.sealed == log.written) {
-        return Some(true);
+) -> Option<Drain> {
+    match drain(rig, volume, Busy::Waits) {
+        Drain::Going(written) if counted.is_some() && written > *counted => {
+            *counted = written;
+            Some(Drain::Going(written))
+        }
+        Drain::Going(written) => {
+            *counted = counted.or(written);
+            None
+        }
+        ended => Some(ended),
     }
-    let written = log.map(|log| log.written);
-    if counted.is_some() && written > *counted {
-        *counted = written;
-        return Some(false);
-    }
-    *counted = counted.or(written);
-    None
 }
 
-/// Steps the tenure behind a run that returned `Ok` until each block its log sealed reads written, as a unit command's own poll steps it: one step of the rig a turn, under the rig's patience for each of `blocks` writes at the most, the blocks the plan's bounds let the log hold unwritten. A run can return on the poll that delivered the end of a block's write, with that end not yet counted: the volume's writer counts it at its next stage, and a failure it counts past its retries ends the metadata there. The tenure is read once ahead of each block's wait and again behind every step, as [`observed`] reads it, so the step the patience allowed last is read as each step before it, and a tenure that needs no step takes none. The steps end early where the rig latched a read failure, the volume is lost, its metadata is no longer open, its readiness left `Live` or its log is not open, each of which [`unsound`] reads behind them. No figure of a run is taken here.
+/// Steps the tenure behind a run that returned `Ok` until each block its log sealed reads written, as a unit command's own poll steps it: one step of the rig a turn, under the rig's patience for each of `blocks` writes at the most, the blocks the tenure's bounds let the log hold unwritten. A run can return on the poll that delivered the end of a block's write, with that end not yet counted: the volume's writer counts it at its next stage, and a failure it counts past its retries ends the metadata there. The tenure is read once ahead of each block's wait and again behind every step, as [`drain`] reads it, so the step the patience allowed last is read as each step before it, and a tenure that needs no step takes none. A reading that finds the drain done ends the steps with `Ok`, and one that finds it failed ends them with its cut, which is so the cut of that reading also where a later reading would not find it again. A capture mutex that a reading's try does not take ends nothing while a step is left. Behind the last permitted step the tenure is read once more, with no step between, as the check that has no step to follow. No figure of a run is taken here.
 ///
 /// # Errors
 ///
-/// `journal: a sealed block stands unwritten behind the run` where the bound passed with a sealed block not read written, as under a capture mutex that stays held.
-fn drained<'a, R: CellRig<'a>>(
+/// The cut of the first reading that failed: `read-step` with a read failure of the rig, `volume lost L, metadata M` for a volume that is lost or whose metadata is no longer open, `volume readiness R` for a readiness other than `Live`, and `suffix: the log does not read open behind the run` for a log that never opened or is no longer open, and behind the last permitted step also for a capture mutex that one try does not take. `journal: a sealed block stands unwritten behind the run` where the reading behind the last permitted step still finds a sealed block unwritten.
+pub(super) fn drained<'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
     blocks: usize,
 ) -> Result<(), Cut> {
     let (mut out, mut counted) = (Vec::with_capacity(EVENTS), None);
     for _ in 0..blocks.max(1) {
-        let quiet = observed(rig, volume, &mut counted).or_else(|| {
+        let quiet = progressed(rig, volume, &mut counted).or_else(|| {
             waited::<R, _>(|| {
                 idle(rig, volume, &mut out);
-                observed(rig, volume, &mut counted)
+                progressed(rig, volume, &mut counted)
             })
         });
         match quiet {
-            Some(true) => return Ok(()),
-            Some(false) => {}
+            Some(Drain::Done) => return Ok(()),
+            Some(Drain::Failed(cut)) => return Err(cut),
+            Some(Drain::Going(_)) => {}
             None => break,
         }
     }
-    Err(Cut::new(
-        "journal: a sealed block stands unwritten behind the run",
-    ))
-}
-
-impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
-    /// The check behind a run over the tenure that returned `Ok`, ahead of the shut: [`tenured`] makes it, and a caller of [`open`], [`Tenure::log`] and [`shut`] makes it itself. The tenure is stepped until each block its log sealed reads written, as [`drained`] states, for each of the blocks that the tenure's bounds let the log hold unwritten, and the volume is then read as [`unsound`] reads it. A tenure that the check cut is still its caller's to shut.
-    ///
-    /// # Errors
-    ///
-    /// The cut of [`drained`], or the first of these that holds: `read-step` with a read failure the rig latched, `volume lost L, metadata M` for a volume that is lost or whose metadata is no longer open, `volume readiness R` for a readiness other than `Live`, and `suffix: the log does not read open behind the run`.
-    pub(crate) fn whole<R: CellRig<'a, Disk = D>>(&mut self, rig: &mut R) -> Result<(), Cut> {
-        drained(rig, &mut self.volume, self.bounds.limits.queue_blocks)?;
-        unsound(rig, &self.volume).map_or(Ok(()), Err)
+    match drain(rig, volume, Busy::Cuts) {
+        Drain::Done => Ok(()),
+        Drain::Failed(cut) => Err(cut),
+        Drain::Going(_) => Err(Cut::new(
+            "journal: a sealed block stands unwritten behind the run",
+        )),
     }
 }
 
-/// Runs `run` over one tenure of `plan` in the state directory `dir`, which the open admits under `lock` as [`open`] states: a holder of the frame's own, the cold open, which builds the plan's storage into that holder, the log's opening under the plan's bounds, `run` over the tenure with its log open, and the shut. A plan whose storage is refused ends the frame with the cut `shape` and that refusal, with no session drawn. `run` is not called there, where the tenure did not open or where its log reads not open. Behind a `run` that returned `Ok`, the frame makes the check [`Tenure::whole`]: it steps the tenure until each sealed block reads written, and then ends with a cut and no run value where a sealed block stands unwritten at the bound of those steps, the rig latched a read failure, the volume is lost, its metadata is no longer open, its readiness left `Live`, or its log does not read open: a block write that failed past its retries ends the metadata behind the acknowledgments of its fills, and a log that closed dropped the records of its open block. The frame keeps the value of a run that returned `Ok` over a volume that check read whole, also where the shut behind it fails, and drops the value of a run that the check cut. A tenure that opened is shut at every return of its log's opening and of `run`. A `run` the frame did not call and a run value it does not hand back are dropped behind that shut's return, so an unwind out of either's drop finds the shut returned: where it returned `Ok` the volume is closed and its driver stopped, and where it returned a cut the unwind takes that cut with it. An unwind out of `admit`, of the log's opening, of `run` or of the check behind it skips the shut, and the volume drops with no close and no stop of its driver through the rig.
+impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
+    /// The check behind a run over the tenure that returned `Ok`, ahead of the shut: [`tenured`] makes it, and a caller of [`open`], [`Tenure::log`] and [`shut`] makes it itself. The tenure is stepped until each block its log sealed reads written, as [`drained`] states, for each of the blocks that the tenure's bounds let the log hold unwritten, and the check's answer is that drain's: `Ok` where a reading found the drain done, and no other reading is made behind it. A tenure that the check cut is still its caller's to shut.
+    ///
+    /// # Errors
+    ///
+    /// The cut of [`drained`].
+    pub(crate) fn whole<R: CellRig<'a, Disk = D>>(&mut self, rig: &mut R) -> Result<(), Cut> {
+        drained(rig, &mut self.volume, self.bounds.limits.queue_blocks)
+    }
+}
+
+/// Runs `run` over one tenure of `plan` in the state directory `dir`, which the open admits under `lock` as [`open`] states: a holder of the frame's own, the cold open, which builds the plan's storage into that holder, the log's opening under the plan's bounds, `run` over the tenure with its log open, and the shut. A plan whose storage is refused ends the frame with the cut `shape` and that refusal, with no session drawn. `run` is not called there, where the tenure did not open or where its log reads not open. Behind a `run` that returned `Ok`, the frame makes the check [`Tenure::whole`]: it steps the tenure until each sealed block reads written, and ends with a cut and no run value where a reading of those steps finds a read failure of the rig, a volume that is lost, metadata that is no longer open, a readiness that left `Live` or a log that does not read open, and where the reading behind the last of them finds a sealed block unwritten or does not take the capture mutex: a block write that failed past its retries ends the metadata behind the acknowledgments of its fills, and a log that closed dropped the records of its open block. The frame keeps the value of a run that returned `Ok` over a volume that check read whole, also where the shut behind it fails, and drops the value of a run that the check cut. A tenure that opened is shut at every return of its log's opening and of `run`. A `run` the frame did not call and a run value it does not hand back are dropped behind that shut's return, so an unwind out of either's drop finds the shut returned: where it returned `Ok` the volume is closed and its driver stopped, and where it returned a cut the unwind takes that cut with it. An unwind out of `admit`, of the log's opening, of `run` or of the check behind it skips the shut, and the volume drops with no close and no stop of its driver through the rig.
 pub(crate) fn tenured<'a, R: CellRig<'a>, T>(
     rig: &mut R,
     lock: Option<&OwnerLock>,

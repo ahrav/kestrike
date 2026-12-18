@@ -73,7 +73,7 @@ fn admitted() -> Result<(), Cut> {
     Ok(())
 }
 
-/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is the read failure a case plants, which its step `latch_at` sets; a planted failure leaves the volume as it stood, where the cell's rigs close the volume in the step that latches one, so it is a control of the cases' checks. With none planted the rig reports the simulated rig's own. While `held` its steps take no step of the simulated rig, neither its device's tick nor its volume's poll, so a volume under it submits nothing, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives. `chunks` counts the chunks the simulated rig's steps gave it, for a case that holds the count beside its operations. Its step `close_at` closes the volume behind the simulated rig's step, with no failure latched.
+/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is the read failure a case plants, which its step `latch_at` sets; a planted failure leaves the volume as it stood, where the cell's rigs close the volume in the step that latches one, so it is a control of the cases' checks. With none planted the rig reports the simulated rig's own. While `held` its steps take no step of the simulated rig, neither its device's tick nor its volume's poll, so a volume under it submits nothing, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives. `chunks` counts the chunks the simulated rig's steps gave it, for a case that holds the count beside its operations. Its step `close_at` closes the volume behind the simulated rig's step, with no failure latched. `once` is a read failure that it reports at one reading and at none behind it, ahead of `failed`: the cell's rigs keep a failure they latched, so it is a control of the checks that read one. `each` is the case's own act at the start of each step, which is handed that step's number.
 pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) sim: &'r mut Sim<'a>,
     pub(super) steps: usize,
@@ -81,6 +81,8 @@ pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) held: bool,
     pub(super) free_at: usize,
     pub(super) failed: Option<String>,
+    pub(super) once: Cell<Option<String>>,
+    pub(super) each: Option<&'r mut dyn FnMut(usize)>,
     pub(super) seen: Option<Logged>,
     pub(super) swaps: bool,
     pub(super) chunks: Rc<Cell<usize>>,
@@ -98,6 +100,8 @@ impl<'r, 'a, const POLLS: usize> Latching<'r, 'a, POLLS> {
             held: false,
             free_at: 0,
             failed: None,
+            once: Cell::new(None),
+            each: None,
             seen: None,
             swaps: false,
             chunks: Rc::default(),
@@ -141,6 +145,9 @@ impl<'a, const POLLS: usize> Rig<'a> for Latching<'_, 'a, POLLS> {
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
         self.steps += 1;
+        if let Some(each) = &mut self.each {
+            each(self.steps);
+        }
         if self.steps == self.latch_at {
             self.failed = Some("latched".to_owned());
         }
@@ -165,7 +172,8 @@ impl<'a, const POLLS: usize> Rig<'a> for Latching<'_, 'a, POLLS> {
 
     fn read_failure(&self) -> Option<String> {
         let own = || self.sim.read_failure();
-        self.failed.clone().or_else(own)
+        let latched = || self.failed.clone();
+        self.once.take().or_else(latched).or_else(own)
     }
 
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Checkpointed) {
