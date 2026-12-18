@@ -286,6 +286,8 @@ pub(crate) enum Scenario {
     /// The supervisor of the process reads the end under no label, hands the final status the process left over
     /// to the volume's cell, and its core starts the next incarnation with the next number; that incarnation
     /// restarts the shard on H0 and serves its retained set. No standby takes a shard over: H0's agent keeps reporting.
+    /// The layout's two reconcilers run, as the scenario is none of those [`Scenario::repairs`] leaves out, and
+    /// the scenario's credit does not read the settle verdict ([`Scenario::judges`]).
     SupervisedKill,
 }
 
