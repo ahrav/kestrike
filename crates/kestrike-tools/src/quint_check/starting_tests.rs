@@ -111,6 +111,47 @@ fn the_checked_runs_are_the_writer_s_first_recipes_under_their_names() {
     assert_eq!(BOUND, starting_fixtures::STEPS.to_string());
 }
 
+const SUMMARY: &str = "9 states generated, 7 distinct states found, 0 states left on queue.\n";
+const END: &str = "Model checking completed. No error has been found.\n[ok] No violation found\n";
+
+fn depth_line(depth: &str) -> String {
+    format!("The depth of the complete state graph search is {depth}.\n")
+}
+
+/// `searched` returns the log of a completed search of depth `depth` that found no violation.
+fn searched(depth: usize) -> String {
+    format!("{SUMMARY}{}{END}", depth_line(&depth.to_string()))
+}
+
+/// `traced` returns the log of a violation whose trace holds `states` states, each a header of the form
+/// `State <number>: ` with no body.
+fn traced(states: usize) -> String {
+    let states: String = (1..=states)
+        .map(|at| format!("State {at}: made\n"))
+        .collect();
+    format!(
+        "17 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete \
+         state graph search is 5.\nError: Invariant q_inv is violated.\n[violation] Found an issue\n{states}"
+    )
+}
+
+fn case_named<'c>(cases: &'c [Case], name: &str) -> &'c Case {
+    let case = cases.iter().find(|case| case.fields().name == name);
+    case.unwrap_or_else(|| panic!("no case {name}"))
+}
+
+fn judged(case: &Case, log: &str, status: u64) -> Result<Object, Refused> {
+    let status = Value::Integer(Integer::from(status));
+    judge(&DISPATCH, case, log, &status, &SessionModel::no_session())
+}
+
+fn sentence(refused: Result<Object, Refused>) -> String {
+    match refused {
+        Err(Refused::Mismatch(sentence)) => sentence,
+        other => panic!("a mismatch: {other:?}"),
+    }
+}
+
 /// The judge credits a completed safety search at the depth of `BOUND` steps and a witness trace of two
 /// states to `BOUND + 1`, and refuses a completed search of another depth and a trace of more states, each
 /// with the counts and the end lines of a run it would credit. The depth is the one the line directly behind
@@ -121,45 +162,29 @@ fn the_checked_runs_are_the_writer_s_first_recipes_under_their_names() {
 #[test]
 fn the_judge_refuses_a_safety_search_off_the_bound_s_depth_and_a_witness_trace_off_the_bound() {
     let cases = listed();
-    let named = |name: &str| {
-        let case = cases.iter().find(|case| case.fields().name == name);
-        case.unwrap_or_else(|| panic!("no case {name}"))
-    };
-    let session = SessionModel::no_session();
-    let judged = |case: &Case, log: &str, status: u64| {
-        let status = Value::Integer(Integer::from(status));
-        judge(&DISPATCH, case, log, &status, &session)
-    };
-    let sentence = |refused: Result<Object, Refused>| match refused {
-        Err(Refused::Mismatch(sentence)) => sentence,
-        other => panic!("a mismatch: {other:?}"),
-    };
-    let searched = |depth: usize| {
-        format!(
-            "9 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete \
-             state graph search is {depth}.\nModel checking completed. No error has been found.\n[ok] No \
-             violation found\n"
-        )
-    };
-    let safety = named("starting-safety");
+    let safety = case_named(&cases, "starting-safety");
     let deep: usize = BOUND.parse().unwrap();
     assert!(judged(safety, &searched(deep + 1), 0).is_ok());
     assert_eq!(
         sentence(judged(safety, &searched(5), 0)),
         "starting-safety: the search reached depth 5, not 17"
     );
-    let summary = "9 states generated, 7 distinct states found, 0 states left on queue.\n";
-    let depth = |depth: &str| format!("The depth of the complete state graph search is {depth}.\n");
-    let end = "Model checking completed. No error has been found.\n[ok] No violation found\n";
     let bound = (deep + 1).to_string();
     for (log, shown) in [
-        (format!("{summary}{}{summary}{end}", depth(&bound)), "None"),
         (
-            format!("{summary}{}note: {}{end}", depth("5"), depth(&bound)),
+            format!("{SUMMARY}{}{SUMMARY}{END}", depth_line(&bound)),
+            "None",
+        ),
+        (
+            format!(
+                "{SUMMARY}{}note: {}{END}",
+                depth_line("5"),
+                depth_line(&bound)
+            ),
             "5",
         ),
         (
-            format!("{summary}{}{end}", depth(&format!("{bound}.5"))),
+            format!("{SUMMARY}{}{END}", depth_line(&format!("{bound}.5"))),
             "None",
         ),
     ] {
@@ -169,17 +194,8 @@ fn the_judge_refuses_a_safety_search_off_the_bound_s_depth_and_a_witness_trace_o
             "{log}"
         );
     }
-    let traced = |states: usize| {
-        let states: String = (1..=states)
-            .map(|at| format!("State {at}: made\n"))
-            .collect();
-        format!(
-            "17 states generated, 7 distinct states found, 0 states left on queue.\nThe depth of the complete \
-             state graph search is 5.\nError: Invariant q_inv is violated.\n[violation] Found an issue\n{states}"
-        )
-    };
     for witness in WITNESSES {
-        let reach = named(&format!("starting-reach-{witness}"));
+        let reach = case_named(&cases, &format!("starting-reach-{witness}"));
         for states in [2, deep + 1] {
             assert!(judged(reach, &traced(states), 1).is_ok(), "{witness}");
         }
@@ -198,6 +214,69 @@ fn the_judge_refuses_a_safety_search_off_the_bound_s_depth_and_a_witness_trace_o
                 )
             );
         }
+    }
+}
+
+const QUOTED: &str =
+    "note: 1552604 states generated, 392012 distinct states found, 0 states left on queue.\n";
+
+/// A search's counts are those of the last whole line that is a state-count summary. A line that quotes a
+/// summary behind other words is none: with the bound's depth sentence behind it, the search ahead of it
+/// keeps its own depth of 5 and is refused.
+#[test]
+fn a_quoted_summary_with_the_bound_s_depth_behind_a_search_of_another_depth_is_refused() {
+    let cases = listed();
+    let safety = case_named(&cases, "starting-safety");
+    let log = format!("{}{QUOTED}{}", searched(5), depth_line("17"));
+    let refused = "starting-safety: the search reached depth 5, not 17";
+    assert_eq!(
+        judged(safety, &log, 0),
+        Err(Refused::Mismatch(refused.into()))
+    );
+}
+
+/// A search of the bound's depth keeps its counts and its depth where a line behind it quotes a summary of
+/// other counts: the quoting line is no summary, so the judge reads the search's own and the depth behind it.
+#[test]
+fn a_search_of_the_bound_s_depth_keeps_its_counts_and_depth_behind_a_quoted_summary() {
+    let cases = listed();
+    let safety = case_named(&cases, "starting-safety");
+    let own = judged(safety, &searched(17), 0);
+    assert!(own.is_ok(), "{own:?}");
+    assert_eq!(judged(safety, &format!("{}{QUOTED}", searched(17)), 0), own);
+}
+
+/// The last line that opens as a state-count summary, with a first word and ` states generated` behind any
+/// spaces or tabs, is the search's summary whether or not it reads. Where a count of it is no number, the
+/// line is cut short or it is indented, the judge refuses the log and reads no earlier summary in its place,
+/// the whole one of a search of the bound's depth included. Such a line ahead of the last summary is not
+/// the search's, and the log passes.
+#[test]
+fn a_final_summary_with_an_unreadable_count_refuses_the_log_as_does_a_cut_or_an_indented_one() {
+    let cases = listed();
+    let safety = case_named(&cases, "starting-safety");
+    let lines = [
+        "9 states generated, seven distinct states found, 0 states left on queue.",
+        "9,000 states generated, 7 distinct states found, 0 states left on queue.",
+        "9 states generated, 7 distinct sta",
+        "  9 states generated, 7 distinct states found, 0 states left on queue.",
+    ];
+    let last = |line| format!("{}{line}\n{}", searched(17), depth_line("17"));
+    let refused = |line| {
+        Err(Refused::Mismatch(format!(
+            "starting-safety: the log's last state-count summary is '{line}', not one of the form '<count> \
+             states generated, <count> distinct states found, <count> states left on queue'"
+        )))
+    };
+    assert_eq!(
+        lines.map(|line| judged(safety, &last(line), 0)),
+        lines.map(refused)
+    );
+    let own = judged(safety, &searched(17), 0);
+    assert!(own.is_ok(), "{own:?}");
+    for line in lines {
+        let first = format!("{line}\n{}", searched(17));
+        assert_eq!(judged(safety, &first, 0), own, "{line}");
     }
 }
 

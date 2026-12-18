@@ -134,8 +134,9 @@ patterns! {
     CONNECT = r"(?m)^q1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all$";
     LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
-    STATES = r"(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue";
-    DEPTH = r"\A\.?\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
+    STATES = r"(?m)^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?$";
+    SUMMARY = r"(?m)^[ \t]*[^\s]* states generated";
+    DEPTH = r"\A\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
     LABEL = r"(?m)^State ([^\s:]+): ";
     HEADING = r"(?m)^State[ \t]+[^\s:]+[ \t]*:.?";
 }
@@ -204,6 +205,32 @@ fn blocks(log: &str) -> Result<BTreeMap<Integer, &str>, Refused> {
         states.insert(number(&header[1])?, &log[header.get_match().end()..end]);
     }
     Ok(states)
+}
+
+/// `summary` returns the counts of the search's state-count summary. The summary is the last line of `log`
+/// that opens as one: spaces or tabs or none, characters other than white space or none, and
+/// ` states generated`. Its counts read where the whole line is `<count> states generated, <count>
+/// distinct states found, <count> states left on queue`, with or without a final period. A line that
+/// holds those words behind other words, as `note: 9 states generated` does, opens as no summary: it
+/// names no counts, and the line behind it names no depth. `summary` returns `Ok(None)` where no line
+/// opens as a summary.
+///
+/// # Errors
+///
+/// `summary` returns the last line that opens as a summary where that line is not of the whole form: a
+/// count that is no number, an indented line, a line cut short or one with more behind its last word. No
+/// earlier summary stands in for it: the counts and the depth behind an earlier summary are not those
+/// the log ends on, so reading them would credit a search whose own end does not read.
+fn summary(log: &str) -> Result<Option<regex::Captures<'_>>, &str> {
+    let Some(opening) = SUMMARY.find_iter(log).last() else {
+        return Ok(None);
+    };
+    let at = opening.start();
+    let whole = STATES.captures_at(log, at);
+    let whole = whole.filter(|whole| whole.get_match().start() == at);
+    whole
+        .map(Some)
+        .ok_or_else(|| log[at..].split('\n').next().unwrap_or_default())
 }
 
 /// `stray_header` returns the first line of `log` that opens as a state header does, with `State`, spaces
@@ -285,7 +312,8 @@ fn lasso(log: &str) -> Result<Value, Refused> {
 /// `judge` returns the facts of `case`'s run, which `log` and `status` record, as [`Value`] members in
 /// their order: the counts of a replay, the traces, lengths and witnesses of a simulation, and for a TLC
 /// case its state counts, its depth, a violation's trace length and the broken variant's loop. The
-/// counts are the log's last state-count summary, and the depth is the one the line directly behind
+/// counts are those of the log's last line that opens as a state-count summary, read as a whole line: a
+/// line that quotes a summary behind other words is none. The depth is the one the line directly behind
 /// that summary states as a whole line, null where that line states none: a depth sentence behind an
 /// earlier summary, inside another line or with more than a number names no depth of the search. A
 /// passing typecheck returns an empty object. Only the TLC arm reads the case's `expected`; a typecheck,
@@ -297,9 +325,11 @@ fn lasso(log: &str) -> Result<Value, Refused> {
 /// `judge` first returns [`Refused::Mismatch`] for a status that is no integer, then
 /// [`Refused::Incomplete`] for an integer outside `0..=255` or equal to 124, 130, 137 or 143, then
 /// [`Refused::Value`] for a family the dispatch refuses, all before reading `log`. The command's checks
-/// follow. Among them, a violation's log is refused as a mismatch where a line opens as a state header
-/// in another form than `State <label>: `, ahead of the count of the trace's states. Only the lasso's
-/// walk over the trace's states returns [`Refused::Key`].
+/// follow. Among them, a TLC log is refused as a mismatch where its last line that opens as a
+/// state-count summary is no whole summary, with no earlier summary read in its place, and a violation's
+/// log is refused as a mismatch where a line opens as a state header in another form than
+/// `State <label>: `, ahead of the count of the trace's states. Only the lasso's walk over the trace's
+/// states returns [`Refused::Key`].
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -509,8 +539,13 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
         }
     }
-    let Some(states) = STATES.captures_iter(log).last() else {
-        refuse! { Mismatch, name, "TLC reports no explored state" }
+    let states = match summary(log) {
+        Ok(Some(states)) => states,
+        Ok(None) => refuse! { Mismatch, name, "TLC reports no explored state" },
+        Err(line) => {
+            let line = python::repr(&Value::String(line.into()));
+            refuse! { Mismatch, name, "the log's last state-count summary is {line}, not one of the form '<count> states generated, <count> distinct states found, <count> states left on queue'" }
+        }
     };
     if number(&states[2])? == Integer::from(0u64) {
         refuse! { Mismatch, name, "TLC reports no explored state" }
