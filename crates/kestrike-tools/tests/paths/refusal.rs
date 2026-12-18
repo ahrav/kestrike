@@ -25,7 +25,9 @@ fn set_mode(path: &Path, mode: u32) {
 /// inside it. The case makes its directories under the scratch root, whose lineage the check
 /// passes, so the open directory is the first member from the root that it refuses. It makes them
 /// by the helper's `private_dir`, which sets the mode behind the `mkdir`, so a umask that clears
-/// an owner bit does not fail the making of the inner directory ahead of the refusal.
+/// an owner bit does not fail the making of the inner directory ahead of the refusal. The case
+/// ends by handing its scratch to the helper's `removed`, which returns the removal's error: this
+/// build's own case of the helper calls that entry on every host.
 #[test]
 fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_mkdir() {
     let scratch = Scratch::within(scratch_root(), "paths-refusal");
@@ -71,4 +73,9 @@ fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_m
     let passed = std::panic::catch_unwind(|| Scratch::within(&inner, "paths-refusal-inner"));
     set_mode(&open, 0o700);
     assert!(passed.is_ok(), "1777: the lineage check passes {inner:?}");
+    drop(passed);
+    let root = scratch.0.clone();
+    if let Err(error) = scratch.removed() {
+        panic!("{} is not removed: {error}", root.display());
+    }
 }
