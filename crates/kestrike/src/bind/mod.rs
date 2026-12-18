@@ -297,6 +297,8 @@ mod next_hop_refusal_tests;
 #[cfg(test)]
 mod other_format_tests;
 #[cfg(test)]
+mod reading_label_tests;
+#[cfg(test)]
 mod reading_order_tests;
 #[cfg(test)]
 mod record_removal_tests;
