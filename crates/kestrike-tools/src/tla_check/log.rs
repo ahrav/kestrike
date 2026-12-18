@@ -12,7 +12,7 @@ use regex::{Captures, Regex};
 
 use super::{Case, Error};
 use crate::classes::{self, SPACE};
-use crate::json::{Integer, MAX_INTEGER_DIGITS};
+use crate::json::Integer;
 use crate::python;
 use crate::text::{self, Text};
 
@@ -79,17 +79,22 @@ pub fn parsed(case: &Case, log: &str) -> bool {
         })
 }
 
-/// [`python::decimal`] gives the same integer as [`Integer::from_digits`] for a run of at most 4,300
-/// ASCII digits.
+/// A run of at most 19 ASCII digits spells a `u64`, the integer [`python::decimal`] reads from it.
 ///
 /// # Errors
 ///
 /// [`Error::Refused`] with the statement of [`python::decimal`] for a run of more than 4,300 digits.
 fn count(digits: &str) -> Result<Integer, Error> {
-    if digits.len() <= MAX_INTEGER_DIGITS
-        && let Some(value) = Integer::from_digits(false, digits)
-    {
-        return Ok(value);
+    if digits.len() <= 19 {
+        let mut value = 0u64;
+        let mut ascii = !digits.is_empty();
+        for byte in digits.bytes() {
+            ascii &= byte.is_ascii_digit();
+            value = value.wrapping_mul(10).wrapping_add(u64::from(byte & 0xf));
+        }
+        if ascii {
+            return Ok(Integer::from(value));
+        }
     }
     python::decimal(digits).map_err(refused)
 }
@@ -163,7 +168,10 @@ struct Cursor<'a>(&'a str);
 
 impl<'a> Cursor<'a> {
     fn literal(&mut self, expected: &str) -> Option<()> {
-        self.0 = self.0.strip_prefix(expected)?;
+        if !self.0.as_bytes().starts_with(expected.as_bytes()) {
+            return None;
+        }
+        self.0 = &self.0[expected.len()..];
         Some(())
     }
 
@@ -179,9 +187,12 @@ impl<'a> Cursor<'a> {
             let rest = &self.0[end..];
             end += rest.find(|c| !member(c)).unwrap_or(rest.len());
         }
-        let (run, rest) = self.0.split_at(end);
-        self.0 = rest;
-        (!run.is_empty()).then_some(run)
+        if end == 0 {
+            return None;
+        }
+        let run = &self.0[..end];
+        self.0 = &self.0[end..];
+        Some(run)
     }
 
     fn digits(&mut self) -> Option<&'a str> {
@@ -463,24 +474,43 @@ const INITIAL: &str = "State 1: <Initial predicate>";
 /// The longest line, in code points, that a counterexample's block may hold with a double quote in it.
 const QUOTED_LINE_LIMIT: usize = 65536;
 
-/// `state_words` counts the case-insensitive matches of `state` in `line`. Under simple case folding
-/// `s` also matches U+017F, and `t`, `a` and `e` match their two ASCII cases.
-fn state_words(line: &str) -> usize {
-    let bytes = line.as_bytes();
-    let mut count = 0;
-    let mut at = 2;
-    while at + 2 < bytes.len() {
-        if bytes[at] | 0x20 == b'a'
-            && bytes[at - 1] | 0x20 == b't'
-            && bytes[at + 1] | 0x20 == b't'
-            && bytes[at + 2] | 0x20 == b'e'
-            && (bytes[at - 2] | 0x20 == b's' || bytes[..at - 1].ends_with("\u{17f}".as_bytes()))
-        {
-            count += 1;
+/// Under simple case folding `s` also matches U+017F, and `t`, `a` and `e` match their two ASCII
+/// cases.
+fn state_words(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let bytes = text.as_bytes();
+    let folds =
+        move |at: usize, letter: u8| bytes.get(at).is_some_and(|byte| byte | 0x20 == letter);
+    let mut lower = text.match_indices('a').map(|(at, _)| at).peekable();
+    let mut upper = text.match_indices('A').map(|(at, _)| at).peekable();
+    std::iter::from_fn(move || match (lower.peek(), upper.peek()) {
+        (Some(small), Some(capital)) if capital < small => upper.next(),
+        (Some(_), _) => lower.next(),
+        (None, _) => upper.next(),
+    })
+    .filter_map(move |at| {
+        if at < 2 || !folds(at - 1, b't') || !folds(at + 1, b't') || !folds(at + 2, b'e') {
+            None
+        } else if folds(at - 2, b's') {
+            Some(at - 2)
+        } else if bytes[..at - 1].ends_with("\u{17f}".as_bytes()) {
+            Some(at - 3)
+        } else {
+            None
         }
-        at += 1;
-    }
-    count
+    })
+}
+
+fn state_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut read = 0;
+    state_words(text).filter_map(move |at| {
+        if at < read {
+            return None;
+        }
+        let start = text[..at].rfind('\n').map_or(0, |feed| feed + 1);
+        let line = line_at(text, start);
+        read = start + line.len();
+        Some(line)
+    })
 }
 
 /// `closed_places` counts, from left to right, the non-overlapping source locations of `line` that
@@ -518,9 +548,6 @@ static STATE: LazyLock<Regex> = LazyLock::new(|| {
 /// folding the phrase opens only at `b` or `B`, and `state` only at `s`, `S` or U+017F, so those code
 /// points are the starts it tries.
 fn state_header(text: &str, from: usize) -> Option<usize> {
-    if state_words(&text[from..]) == 0 {
-        return None;
-    }
     text[from..]
         .char_indices()
         .filter(|&(_, c)| matches!(c, 'b' | 'B' | 's' | 'S' | '\u{17f}'))
@@ -580,7 +607,7 @@ fn nested(arguments: &str) -> bool {
 /// Returns the action of state `number` when `line` is that step of a TLC trace, by the rules
 /// `takes_step` states.
 fn step(line: &str, text: &str, number: usize) -> Option<String> {
-    if text.contains('"') || state_words(line) != 1 || closed_places(line) != 1 {
+    if text.contains('"') || state_words(line).count() != 1 || closed_places(line) != 1 {
         return None;
     }
     let mut rest = Cursor(text);
@@ -621,25 +648,34 @@ fn trace(log: &str) -> Option<(Vec<String>, &str)> {
     let (Some(heading), None) = (headings.next(), headings.next()) else {
         return None;
     };
-    let mut rest = log[heading..].split_once('\n').map_or("", |(_, rest)| rest);
-    let mut found = Vec::new();
-    let mut opened = false;
-    while !rest.is_empty() {
-        let (line, behind) = rest.split_once('\n').unwrap_or((rest, ""));
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.starts_with(REPORT_OPENS) || summary(line).is_some() {
-            break;
-        }
-        rest = behind;
-        if line.len() > QUOTED_LINE_LIMIT
-            && line.contains('"')
-            && line.chars().count() > QUOTED_LINE_LIMIT
-        {
+    let behind = log[heading..].split_once('\n').map_or("", |(_, rest)| rest);
+    let opens = line_starts(behind, REPORT_OPENS)
+        .next()
+        .unwrap_or(behind.len());
+    let mut read = 0;
+    let closes = occurrences(&behind[..opens], "queue.").find_map(|at| {
+        if at < read {
             return None;
         }
-        if state_words(line) == 0 {
-            continue;
-        }
+        let start = behind[..at].rfind('\n').map_or(0, |feed| feed + 1);
+        let line = line_at(behind, start);
+        read = start + line.len();
+        summary(line).map(|()| start)
+    });
+    let (block, rest) = behind.split_at(closes.unwrap_or(opens));
+    if block.len() > QUOTED_LINE_LIMIT
+        && block.split('\n').any(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            line.len() > QUOTED_LINE_LIMIT
+                && line.contains('"')
+                && line.chars().count() > QUOTED_LINE_LIMIT
+        })
+    {
+        return None;
+    }
+    let mut found = Vec::new();
+    let mut opened = false;
+    for line in state_lines(block) {
         if !opened {
             if line != INITIAL {
                 return None;
@@ -677,8 +713,7 @@ pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
     found
         .pop()
         .is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
-        && !behind.split('\n').any(|line| {
-            let line = line.strip_suffix('\r').unwrap_or(line);
+        && !state_lines(behind).any(|line| {
             state_header(line, 0).is_some() && header(line).is_none() && span(line).is_none()
         })
 }
