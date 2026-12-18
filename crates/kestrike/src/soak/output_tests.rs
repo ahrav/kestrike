@@ -64,6 +64,34 @@ fn hung_up(reader: &std::fs::File) -> bool {
     polled(reader, 0, SETTLED) & libc::POLLHUP != 0
 }
 
+fn unwaited() -> bool {
+    let (_reader, writer) = pipe();
+    let byte = [FILL];
+    let vector = libc::iovec {
+        iov_base: byte.as_ptr().cast_mut().cast(),
+        iov_len: byte.len(),
+    };
+    // SAFETY: `vector` names the one readable byte of `byte`, and `pwritev2` reads that one `iovec` and that byte
+    // during the call.
+    let taken = unsafe {
+        libc::pwritev2(
+            writer.as_raw_fd(),
+            &raw const vector,
+            1,
+            -1,
+            libc::RWF_NOWAIT,
+        )
+    };
+    let refused = std::io::Error::last_os_error();
+    match (taken, refused.raw_os_error()) {
+        (1, _) => true,
+        (-1, Some(libc::EOPNOTSUPP | libc::ENOSYS)) => false,
+        other => {
+            panic!("an empty pipe answered a write of one byte that does not wait with {other:?}")
+        }
+    }
+}
+
 fn drained(mut reader: std::fs::File) -> Vec<u8> {
     assert!(hung_up(&reader), "a write end of the pipe stayed open");
     let mut left = Vec::new();
@@ -80,6 +108,11 @@ fn timed_out(printed: std::io::Result<()>) {
 
 #[test]
 fn a_line_that_fits_the_last_page_of_a_pipe_lands_while_the_pipe_reports_no_room() {
+    if !unwaited() {
+        return eprintln!(
+            "not run: a pipe of this kernel refuses a write with `RWF_NOWAIT`, which a pipe takes from Linux 6.4"
+        );
+    }
     let line = "kestrike-soak: line";
     let (reader, writer, fill) = filled(512);
     assert_eq!(
