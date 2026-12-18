@@ -378,8 +378,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `{origin_baseline}`. The serving check reads three fields of the owner entry at the record's owner, active
   volume and tenure: `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal`
   reads null. The three fields are a sample taken when the entry was built, and the last two can change inside
-  one tenure. So take the entry from a report that still advances: a later read of the host's report shows a
-  higher `sequence`, or a new `writer.boot`, than an earlier read. A report that does not advance is the
+  one tenure. So take the entry from a report that advances when the step decides: read the host's report
+  twice then, one sealing period apart (`report_period_us` in the reconciler's configuration), and take the
+  entry from the second read where it shows a higher `sequence`, or a new `writer.boot`, than the first. A
+  report that does not advance between the two is the
   reading of a host that does not report, which this step's Deviation names, even where its entry stands at the
   record's tenure and reads the three fields. `entries.withheld` reads true while the owner's read gate
   answers each new GET as a miss, and a read admitted earlier still completes: its own read of the

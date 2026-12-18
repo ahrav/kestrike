@@ -91,7 +91,9 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   order against the time of the operator's read, so only a record read issued behind the entry's read is known
   to follow the unknown reply that the entry shows. A record read issued before the unknown reply is no
   evidence, and step 2 decodes the item saved last. Where a later item's `ver` is below an earlier saved item's
-  `ver`, or equals it over other bytes of `val`, the table went back: keep every item, decide no tenure from
+  `ver`, or equals it over other bytes of `val`, or where step 2's decode of a later item names a lower
+  generation, or a lower attempt count at the same generation, than an earlier item's decode, the table went
+  back: keep every item, decide no tenure from
   them, and follow [RB-store-degraded](RB-store-degraded.md), whose restore section reads such a table. For the
   blocker, where the item read again names another owner or another active volume than the item that chose the
   entry, keep that entry as evidence and read the entry of the owner's host and active volume that the later
@@ -135,7 +137,8 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   Step 1 made the first read of the record, ahead of the report entry, so this step makes no first read: it
   takes what the saved item names. A read this step repeats (Retry or reconcile) is the same strongly
   consistent read, saved raw with its `ver` and the time of the read, and its item is decoded in place of the
-  earlier one, unless its `ver` shows that the table went back, as step 1's Action reads two saved items.
+  earlier one, unless its `ver` or its decode shows that the table went back, as step 1's Action reads two
+  saved items.
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
 - **Deviation:** the read fails: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and

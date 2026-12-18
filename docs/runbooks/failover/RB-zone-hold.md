@@ -56,7 +56,9 @@ hold.
   there, and where no evidence names one, record that. A run is one execution of this runbook by itself, or of
   the runbook that sets or clears the hold through this step. The run that set a hold is the run whose Evidence
   records the latest change of the flag, by the directory `version` that each change raised, where that record
-  reads the hold's value as read `false`. Where the latest recorded change is a clear, where no Evidence records
+  reads the hold's value as read `false`. A rollback's write is such a change; an edit that the loop refused
+  and that was restored is none. Where the latest recorded change is a clear, where an edit of the file between
+  that change and the file's current `version` has no record, where no Evidence records
   a change, or where the search of the earlier runs' Evidence fails, no evidence names the reason of the hold
   now read: record that. A run changes the flag only
   where the value read is the opposite of the value it sets, and writes nothing otherwise. A hold that already
@@ -77,8 +79,10 @@ hold.
 - **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; follow
   the README's rule.
 - **Retry or reconcile:** none.
-- **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag. A run
-  that found the hold inherited and wrote nothing returns nothing: the hold stays set.
+- **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
+  the loop admitted that change and the flag read under the lock is still that run's own change. A run
+  that found the hold inherited and wrote nothing returns nothing: the hold stays set, and so does a hold that
+  another run set since.
 - **Evidence:** both versions, and the three things the Action records. A run that sets the hold records its
   own reason here, where a later run reads it as the hold's reason. A run that clears an inherited hold records
   what showed that the reason's event had ended.
