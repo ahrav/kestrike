@@ -4173,6 +4173,120 @@ fn a_store_step_over_a_held_read_that_names_no_checkpoint_keeps_the_omitted_unit
     }
 }
 
+/// A store step refuses a held read whose named checkpoint a warm load cannot read, ahead of the log and of every
+/// store request (REFUSE-BEFORE-ACK of `storage::recovery::suffix`). `open_suffix` refuses `Manifest` a record whose
+/// checkpoint names a slot at or past the layout's slot count or a unit count outside 1 to the slot's width, and
+/// the step holds its held read to the same rule, so it tells the log nothing of a record no load reads. Premise:
+/// the store of each refused arm holds a forged record, the tenure's record with the slot or the unit count of its
+/// checkpoint replaced, which no path of the program writes. The log of each arm is open under the set's tenure
+/// and charges one omitted unit, and the set holds the arm's read. The step over a forged record refuses
+/// `Manifest` and samples no signal; the log's inheritance flag, its charge, its capacity and its recorded suffix
+/// read as they did ahead of the step, and the store receives no request. Over the control's record, whose
+/// checkpoint a load reads, the same step commits its extension with one request.
+#[test]
+fn a_store_step_refuses_a_held_read_whose_checkpoint_does_not_fit_the_layout_ahead_of_the_log_and_the_store()
+ {
+    use super::super::super::checkpoint::WriteRefused;
+    use super::super::super::device::BlockWrite;
+    use super::super::super::store::Key;
+    let session = predecessor_session().get();
+    let tenure = (shard(), session);
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 6,
+        margin: 21,
+    };
+    let (slots, width) = (layout().slots, layout().slot_units);
+    let entries = layout().entries as usize;
+    let at_the_slot_count = NamedCheckpoint {
+        slot: slots,
+        ..named()
+    };
+    let of_no_unit = NamedCheckpoint {
+        units: 0,
+        ..named()
+    };
+    let past_the_width = NamedCheckpoint {
+        units: width + 1,
+        ..named()
+    };
+    // The checkpoint the stored record names, and whether a warm load reads it under the layout.
+    let arms = [
+        ("the checkpoint at slot 0 with one unit", named(), true),
+        (
+            "a slot at the layout's slot count",
+            at_the_slot_count,
+            false,
+        ),
+        ("a unit count of 0", of_no_unit, false),
+        ("a unit count past the slot's width", past_the_width, false),
+    ];
+    for (arm, checkpoint, fits) in arms {
+        let (storage, records) = open_below_the_cut(
+            BlockWrite::Atomic,
+            mine,
+            (tenure, tenure),
+            (checkpoint, None),
+        );
+        storage.with_suffix(|log| log.omits(1)).unwrap();
+        // The log's inheritance flag, whether it charges an omitted unit, its capacity and its recorded suffix.
+        let state = || {
+            storage
+                .with_suffix(|log| {
+                    (
+                        log.past_entry_cap(0, entries + 1),
+                        log.past_unit_capacity(|| 0, 0),
+                        log.capacity(),
+                        log.recorded(),
+                    )
+                })
+                .unwrap()
+        };
+        let key = Key::Shard(shard());
+        let requests = || records.0.borrow().requests(&key);
+        let mut host = client(&records);
+        let read = host.read::<ShardRecord>(key).unwrap();
+        assert_eq!(
+            read.value().checkpoint,
+            Some(checkpoint),
+            "{arm}: premise: the store holds the arm's record"
+        );
+        let own = Own::of(read.value());
+        let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
+        let (before, sent) = (state(), requests());
+        assert_eq!(
+            before,
+            (true, true, 22, mine),
+            "{arm}: premise: the log reads inherited, charges one omitted unit and holds the capacity of floor 0 \
+             and the tenure's recorded suffix"
+        );
+        let (stepped, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
+        if fits {
+            let extended =
+                stepped.map(|read| read.value().ancestry.as_slice().last().map(|own| own.end));
+            assert_eq!(
+                (extended, due.is_some(), requests() - sent),
+                (Ok(Some(10)), true, 1),
+                "{arm}: premise: the set holds the read, and the step over a record a load reads samples the log \
+                 and commits its extension"
+            );
+            continue;
+        }
+        assert_eq!(
+            (stepped.err(), due, state(), requests() - sent),
+            (Some(WriteRefused::Manifest), None, before, 0),
+            "{arm}: the step refuses its read as a bad manifest and samples no signal, the log's flag, charge, \
+             capacity and recorded suffix read as they did ahead of it, and the store receives no request"
+        );
+    }
+}
+
 #[test]
 fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the_sets_pair() {
     use super::super::super::device::BlockWrite;

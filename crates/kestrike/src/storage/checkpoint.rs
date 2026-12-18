@@ -846,7 +846,7 @@ pub fn required_history(record: &ShardRecord, layout: &Layout) -> (u64, u64) {
 }
 
 /// `named_slot` returns the first prefix unit of the slot `named` names under `layout` when `named.slot` is below `layout.slots` and `named.units` lies in `1..=layout.slot_units`, and `None` otherwise.
-/// [`SlotReader::with_read_len`] and [`open_suffix`] each refuse a checkpoint for which `named_slot` returns `None`.
+/// [`SlotReader::with_read_len`] and [`open_suffix`] each refuse a checkpoint for which `named_slot` returns `None`, and [`suffix_step`] refuses a held read that names one.
 /// [`reserve_suffix`] checks checkpoint presence and enforces the layout floor before issuing a request.
 fn named_slot(layout: &Layout, named: &NamedCheckpoint) -> Option<u64> {
     let first = layout.prefix_unit(named.slot, 0)?;
@@ -1106,12 +1106,16 @@ struct Sampled {
 /// the store records, and a certification never waits on an extension. A dropped suffix whose cut reached the
 /// tenure's bound writes nothing. Returns the last committed read, or the first [`WriteRefused`] with the earlier
 /// writes committed and the log refusing at its reserved and certified ends, beside the signals the log raised before
-/// the writes, which a refusal does not drop. The step returns the signals only when `possible` holds `read` under
-/// `own`, and `None` for them otherwise. A step whose one try of the capture mutex fails, on a held or poisoned
+/// the writes, which a refused write does not drop. The step returns the signals only when `possible` holds `read`
+/// under `own`, and `None` for them otherwise. A step whose one try of the capture mutex fails, on a held or poisoned
 /// mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None` for the
 /// signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
 /// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
-/// another, the step writes nothing and returns `read` with `None` for the signals.
+/// another, the step writes nothing and returns `read` with `None` for the signals. Ahead of each of these, a held
+/// read whose named checkpoint has a slot or a unit count that does not fit `possible.layout()` is refused
+/// `WriteRefused::Manifest`, as [`open_suffix`] refuses its record: the step reaches neither the log nor the store,
+/// whatever pair the storage is attached under and whoever holds the capture mutex, so the log's inheritance flag,
+/// its omitted units and its capacity stay, and the step returns `None` for the signals.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1121,6 +1125,12 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let held = possible.holds(read.value(), own);
     let tenure = possible.tenure;
+    // A warm load reads the named checkpoint at its slot under the layout, so the step tells the log nothing of a
+    // held record whose checkpoint's slot or unit count does not fit the layout, and writes nothing over it.
+    let unread = |named| named_slot(possible.layout(), &named).is_none();
+    if held && read.value().checkpoint.is_some_and(unread) {
+        return (Err(WriteRefused::Manifest), None);
+    }
     // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
     let update = held.then(|| {
         let floor = settled_floor(possible, read.value());
