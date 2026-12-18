@@ -1065,6 +1065,7 @@ fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line()
         "first_recovered_hit",
         "refill_time",
         "seen",
+        "spans",
         "undelivered",
         "form",
         "run",
@@ -1683,23 +1684,82 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
         record["undelivered"] = "BrokenPipe".into();
     });
     assert_eq!(exit, (1, None), "exit 1: a restart span of no hit");
-    for (what, hits) in [
-        ("null", Value::Null),
-        ("a text", json!("1")),
-        ("a negative number", json!(-1)),
-        ("a fraction", json!(1.5)),
-    ] {
-        let unread = figured(state, &|record| {
+    for exit in [0, 1] {
+        let ended = |record: &mut Value| {
+            if exit != 0 {
+                record["exit"] = exit.into();
+                record["undelivered"] = "BrokenPipe".into();
+            }
+        };
+        for (what, hits) in [
+            ("null", Value::Null),
+            ("a text", json!("1")),
+            ("a negative number", json!(-1)),
+            ("a fraction", json!(1.5)),
+        ] {
+            let unread = figured(state, &|record| {
+                restarted(record, 1);
+                record["spans"][3]["hits"] = hits.clone();
+                ended(record);
+            });
+            assert_eq!(unread, (1, None), "exit {exit}: hits that are {what}");
+        }
+        let unstated = figured(state, &|record| {
             restarted(record, 1);
-            record["spans"][3]["hits"] = hits.clone();
+            record["spans"][3].as_object_mut().unwrap().remove("hits");
+            ended(record);
         });
-        assert_eq!(unread, (1, None), "hits that are {what}");
+        assert_eq!(unstated, (1, None), "exit {exit}: a restart span, no hits");
     }
-    let unstated = figured(state, &|record| {
-        restarted(record, 1);
-        record["spans"][3].as_object_mut().unwrap().remove("hits");
-    });
-    assert_eq!(unstated, (1, None), "a restart span with no hits");
+}
+
+/// For records with `exit` 0 or 1, the checker accepts an empty `spans` array regardless of the tested `seen` flags. If `spans` is missing or has a non-array value, the checker exits 1 before emitting `RESULT`.
+#[test]
+fn a_record_whose_spans_is_absent_or_is_no_list_is_refused_at_every_exit() {
+    let dir = holding();
+    let state = dir.path();
+    let read = |exit: u64, seen: bool, spans: Option<Value>| {
+        figured(state, &|record| {
+            if exit != 0 {
+                record["exit"] = exit.into();
+                record["undelivered"] = "BrokenPipe".into();
+            }
+            if !seen {
+                unlisted(record, "made.first-recovered-hit");
+                unlisted(record, "made.refill-time");
+                (record["first_recovered_hit"], record["refill_time"]) = (Value::Null, Value::Null);
+                record["seen"] = json!({"first_recovered_hit": null, "refill_time": false});
+            }
+            let members = record.as_object_mut().unwrap();
+            match &spans {
+                Some(spans) => members.insert("spans".to_owned(), spans.clone()),
+                None => members.remove("spans"),
+            };
+        })
+    };
+    let figures = (0, Some((json!(60250), json!(412.5))));
+    let unstated = (0, Some((Value::Null, Value::Null)));
+    let stands = [
+        (0, true, figures),
+        (0, false, unstated.clone()),
+        (1, true, unstated.clone()),
+        (1, false, unstated),
+    ];
+    for (exit, seen, reads) in stands {
+        let empty = read(exit, seen, Some(json!([])));
+        assert_eq!(empty, reads, "exit {exit}, seen {seen}: an empty list");
+        for other in [
+            None,
+            Some(Value::Null),
+            Some(json!({})),
+            Some(json!({"phase": "restart", "hits": 1})),
+            Some(json!("restart")),
+            Some(json!(5)),
+        ] {
+            let refused = read(exit, seen, other.clone());
+            assert_eq!(refused, (1, None), "exit {exit}, seen {seen}: {other:?}");
+        }
+    }
 }
 
 /// A `refill` entry of the record's `spans` holds a true `seen.refill_time` to acknowledged fills, at exit 0 and at exit 1: its `completed` lies above its `fills_refused` and `fills_failed` together, each an unsigned whole number. The judge prints the refill's time only where acknowledged fills hold every key of the population, and the measure case counts each fill of the refill under `completed` and a refused or a failed one under the other two as well. A span of six fills with five refused or failed stands; one with no fill, with every fill refused or failed, with a count that is no unsigned whole number or with no count is refused, also where the three counts state the most a `u64` holds.

@@ -155,7 +155,8 @@ recovered hit from a get of the restart span that hit, and the measure counts th
 it prints the refill's time only where acknowledged fills hold every key of the population, and the measure
 counts each fill of the refill under completed, and a refused or a failed one under fills_refused or
 fills_failed as well. These rules read the restart and the refill entry of spans alone, where the record
-holds one. The record states
+holds one. At every exit the record states spans as a list: one with no spans, or with another value there,
+ends with exit 1. The record states
 targets_sha256, as null or a digest.
 Exit 1 as
 well where standard output refuses the line. Exit 2 with this text for a variable that is refused, and where
@@ -455,7 +456,7 @@ fn open_stands(record: &Value) -> Result<(), String> {
     ))
 }
 
-/// At every exit, a non-null `targets_sha256` requires both `seen` flags to be null. With `targets_sha256` null, a true flag requires a numeric figure and its `<kind>.<line>` ID in `arms.none.targets`. Those conditions require `seen.refill_time` to be true but permit `seen.first_recovered_hit` to be true or null, and to be false only beside a figure that is a whole number of seconds, 1 or more: the measure case states a recovered hit as not seen only where the figure equals the plan's restart span, which is such a number. The record states no restart span, so a false flag's figure is held to that form and to no span. A `restart` entry of the record's `spans` requires a true `seen.first_recovered_hit` to stand beside `hits` that are an unsigned whole number, 1 or more: the judge prints a figure below the restart span only for a get of that span's rows that hit, and the measure case counts the same samples text's rows under the entry's `hits`. A `refill` entry requires a true `seen.refill_time` to stand beside acknowledged fills: `completed` above `fills_refused` and `fills_failed` together, each an unsigned whole number. The judge prints the refill's time only where the acknowledged fills of the refill phase hold every key of the population, one key or more, and it reads the sealed copy of the samples text whose rows the measure case counts: every row of the refill span is a fill, counted under `completed`, and a refused or a failed one under `fills_refused` or `fills_failed` as well.
+/// At every exit, a non-null `targets_sha256` requires both `seen` flags to be null. With `targets_sha256` null, a true flag requires a numeric figure and its `<kind>.<line>` ID in `arms.none.targets`. Those conditions require `seen.refill_time` to be true but permit `seen.first_recovered_hit` to be true or null, and to be false only beside a figure that is a whole number of seconds, 1 or more: the measure case states a recovered hit as not seen only where the figure equals the plan's restart span, which is such a number. The record states no restart span, so a false flag's figure is held to that form and to no span. A `restart` entry of the record's `spans` requires a true `seen.first_recovered_hit` to stand beside `hits` that are an unsigned whole number, 1 or more: the judge prints a figure below the restart span only for a get of that span's rows that hit, and the measure case counts the same samples text's rows under the entry's `hits`. A `refill` entry requires a true `seen.refill_time` to stand beside acknowledged fills: `completed` above `fills_refused` and `fills_failed` together, each an unsigned whole number. The judge prints the refill's time only where the acknowledged fills of the refill phase hold every key of the population, one key or more, and it reads the sealed copy of the samples text whose rows the measure case counts: every row of the refill span is a fill, counted under `completed`, and a refused or a failed one under `fills_refused` or `fills_failed` as well. At every exit `spans` is required as a list, which the measure case writes in every record that states `arms`, empty where its samples closed no span.
 fn seen_stands(record: &Value, kind: &str) -> Result<(), String> {
     let targeted = !stated(record, "targets_sha256")?.is_null();
     let relayed = record["arms"]["none"]["targets"].as_array();
@@ -483,10 +484,10 @@ fn seen_stands(record: &Value, kind: &str) -> Result<(), String> {
             ));
         }
     }
-    let closed = record["spans"].as_array();
+    let closed = (stated(record, "spans")?.as_array()).ok_or("the record's spans are no list")?;
     let of = |phase: &'static str| {
         let named = move |span: &&Value| span["phase"] == phase;
-        closed.into_iter().flatten().filter(named)
+        closed.iter().filter(named)
     };
     let hit = seen(record, "first_recovered_hit")? == Some(true);
     let unhit = |span: &Value| span["hits"].as_u64().is_none_or(|hits| hits == 0);
