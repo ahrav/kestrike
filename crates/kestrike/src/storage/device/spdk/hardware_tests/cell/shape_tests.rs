@@ -1043,4 +1043,21 @@ fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budg
         charge <= ENGINE_BUDGET,
         "{charge} bytes charged for {population} objects"
     );
+    // Base-build charges set a regression ceiling for each tested population on the default shape.
+    let shape = with(&shape, DEFAULT);
+    let base = [
+        (1, 174_525_950),
+        (256_000, 204_306_780),
+        (420_000, 223_387_780),
+        (600_000, 244_333_468),
+        (807_167, 268_432_771),
+    ];
+    for (objects, base) in base {
+        let units = u32::try_from(crate::failover::records::slot_units(objects)).unwrap();
+        let charge = charge_of(&shape, Some(units));
+        assert!(
+            charge <= base && charge <= ENGINE_BUDGET,
+            "{charge} bytes charged for {objects} objects beside {base} at the base"
+        );
+    }
 }

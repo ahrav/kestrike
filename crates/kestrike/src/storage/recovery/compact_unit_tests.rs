@@ -788,12 +788,18 @@ fn torn_images() -> [Slot; 2] {
 
 #[test]
 fn every_torn_landing_of_a_compact_unit_reads_old_new_or_unit_header_or_unit_chunk() {
+    torn_landings_read_old_new_or_unit_header_or_unit_chunk(&torn_images(), 0..2);
+}
+
+fn torn_landings_read_old_new_or_unit_header_or_unit_chunk(
+    images: &[Slot; 2],
+    units: std::ops::Range<usize>,
+) {
     use super::sealed_tests::{LANDINGS, landings};
-    let images = torn_images();
-    for unit in 0..2 {
+    for unit in units {
         let mut seen = [0u32; 2];
         for (mix, torn) in landings(&images[0].units[unit][..], &images[1].units[unit][..]) {
-            for image in &images {
+            for image in images {
                 let mut fed = every(&image.units);
                 fed[unit] = Some(&torn);
                 let slot = image.read(&fed);
@@ -1400,4 +1406,111 @@ fn a_torn_compact_unit_whose_fewest_rows_pass_the_charge_loads_cold_beside_an_un
         );
         assert!(cold(&load), "{write:?}: {load:?}");
     }
+}
+
+fn in_order(load: &SlotLoad) -> Vec<Vec<CaptureEntry>> {
+    let shards = load.shards.iter().map(|chunks| {
+        let entries = chunks.iter().flat_map(super::checkpoint::Chunk::captured);
+        entries.map(|(entry, _)| entry).collect()
+    });
+    shards.collect()
+}
+
+fn held_windows(slot: &Slot, units: &[Option<&[u8]>]) -> (SlotLoad, Vec<(u32, usize, usize)>) {
+    super::checkpoint::HELD.set(Some(Vec::new()));
+    let load = slot.read(units);
+    (load, super::checkpoint::HELD.take().unwrap())
+}
+
+#[test]
+fn a_compact_unit_of_81_rows_decodes_in_order_across_two_windows_and_loads_its_twin_s_entries() {
+    for write in BOTH {
+        let full = capacity(write, ALL);
+        let entries = one_tenure(full + 1, |_| 2048);
+        let slot = Slot::whole(write, &entries, &[(ALL, full), (ALL, 1)]);
+        assert_eq!(slot.units.len(), 3, "{write:?}");
+        let (load, held) = held_windows(&slot, &every(&slot.units));
+        let split = [(1, 0, CHARGED), (1, CHARGED, full - CHARGED)];
+        assert_eq!(
+            held,
+            [&[(0, 0, 0)][..], &split, &[(2, 0, 1)]].concat(),
+            "{write:?}"
+        );
+        let present = twin(write, &entries);
+        let twin = twin_load(write, &entries, &present);
+        assert_eq!(twin.damage, None, "{write:?}");
+        assert_eq!(in_order(&load), in_order(&twin), "{write:?}");
+        assert_eq!(
+            whole(load),
+            GuardedLoad::Warm(canonical(entries)),
+            "{write:?}"
+        );
+    }
+}
+
+#[test]
+fn a_compact_unit_past_a_window_s_room_whose_42nd_row_is_malformed_adds_none_of_its_rows() {
+    // Each row under `mask` holds its extent's index and count.
+    let mask = ALL & !(1 << 5) & !(1 << 6);
+    for write in BOTH {
+        let full = capacity(write, mask);
+        assert!(full > CHARGED, "{write:?}");
+        let entries = one_tenure(full + 1, |_| 2048);
+        let plan = [(mask, full), (mask, 1)];
+        let fine = Slot::whole(write, &entries, &plan);
+        let (load, held) = held_windows(&fine, &every(&fine.units));
+        assert_eq!(
+            held[1..3],
+            [(1, 0, CHARGED), (1, CHARGED, full - CHARGED)],
+            "{write:?}"
+        );
+        assert_eq!(
+            whole(load),
+            GuardedLoad::Warm(canonical(entries.clone())),
+            "{write:?}"
+        );
+        let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+            if at == 1 {
+                let row = 8 + stated(mask) + CHARGED * row_len(mask);
+                payload[row + 48..row + 50].copy_from_slice(&1u16.to_le_bytes());
+            }
+        });
+        let (load, held) = held_windows(&slot, &every(&slot.units));
+        assert_eq!(held, [(0, 0, 0), (1, 0, 0), (2, 0, 1)], "{write:?}");
+        let (damage, load) = damaged(load);
+        let content = UnitDamage::Content { unit: 1 };
+        assert_eq!(
+            (damage.first, damage.failed),
+            (content, vec![1]),
+            "{write:?}"
+        );
+        assert_eq!(load, GuardedLoad::Warm(slot.outside(1)), "{write:?}");
+    }
+}
+
+fn wide_images() -> [Slot; 2] {
+    let write = BlockWrite::Sealed;
+    let full = capacity(write, ALL);
+    let new = one_tenure(full + 1, |_| 2048);
+    let old: Vec<CaptureEntry> = (new.iter().cloned())
+        .map(|entry| CaptureEntry {
+            version: 2,
+            ..entry
+        })
+        .collect();
+    let plan = [(ALL, full), (ALL, 1)];
+    let image =
+        |capture, entries: &[CaptureEntry]| Slot::of((write, capture), entries, &plan, |_, _| ());
+    [image(5, &old), image(6, &new)]
+}
+
+#[test]
+fn every_torn_landing_of_a_compact_unit_across_a_window_s_room_reads_old_new_or_its_damage() {
+    let images = wide_images();
+    for image in &images {
+        let (load, held) = held_windows(image, &every(&image.units));
+        assert_eq!(held.len(), 4, "capture {}: {held:?}", image.capture);
+        assert_eq!(whole(load), GuardedLoad::Warm(image.outside(0)));
+    }
+    torn_landings_read_old_new_or_unit_header_or_unit_chunk(&images, 1..2);
 }
