@@ -54,34 +54,40 @@
 //!
 //! In both fill arms D's load reads the data unit whole, reports no failed and no unread unit and installs all 50
 //! entries, and beside the arm's unflushed tails its loss record holds no other count and no cause, so it counts no
-//! entry omitted and none withheld: the lost entry is resident again on the payload unit its checkpoint row names,
-//! which holds the fill's record. The GET of its key ends with no byte handed out, and the entry keeps its unit:
-//! ahead of the GET and behind it the entry's slot names the unit and D's allocator holds it, absent from the
-//! allocator's free set. The arms differ at D in what its load reports of C's suffix. In `Unwritten`, as in the
+//! entry omitted and none withheld. D then holds resident the 50 objects of the cut and no other slot, each on the
+//! payload unit its checkpoint row names, so the lost entry is resident again on its unit, which holds the fill's
+//! record. The GET of its key ends with no byte handed out, and the entry keeps its extent: ahead of the GET and
+//! behind it the entry's slot names the unit with a length of one unit and D's allocator holds the unit, absent from
+//! the allocator's free set. The arms differ at D in what its load reports of C's suffix. In `Unwritten`, as in the
 //! control, the suffix's first block is a hole that ends its unflushed tail, which the report counts, and the load
 //! raises no certified end. In `Removed` the report counts no tail and the load raises one certified end, C's
 //! suffix through the block of the removal: the blocks below a certified end are those the load read whole and
 //! replayed.
 //!
-//! The client's outcome is `Missing` or `Failed(IntegrityError)`: the owner answers a first header that names
-//! another key `Missing`, as a lookup's fingerprint false positive, and any other failing header check
-//! `IntegrityError`, and the client reads the wire statuses `Missing` and `Expired` of a GET that handed out no
-//! byte as the one outcome `Missing`. A lookup that finds no entry also ends `Missing`, and the owner counts a
-//! false positive only for a first header that names another key, so the case holds that count around the GET: it
-//! rises by one where the GET ends `Missing` and stays where the GET ends otherwise. The history verifies the fill's
-//! header on the media as a first extent of this harness's one object size, so at D's read it passes the checks
-//! ahead of its key. In the control the same GET returns the entry's exact bytes.
+//! In both fill arms the client's outcome is `Missing`, and over the GET the owner's count of lookup false positives
+//! rises by one. The owner answers a first header that names another key `Missing`, as a lookup's fingerprint false
+//! positive, and any other failing header check `IntegrityError`, and the client reads the wire statuses `Missing`
+//! and `Expired` of a GET that handed out no byte as the one outcome `Missing`. A lookup that finds no entry also
+//! ends `Missing`, and the owner counts a false positive only for a first header that names another key, so the
+//! count tells this end from a lookup's miss. The history fixes which check the fill's header fails at D's read: it
+//! verifies the header on the media as a first extent of this harness's one object size, so the header passes the
+//! checks ahead of its key, and the header names another key. In the control the same GET returns the entry's exact
+//! bytes and the count stays. A GET that ends other than `Missing`, as the control's does, ends behind a read that
+//! D's device accepted between the GET's start and its end.
 //!
-//! The case's assertions are each load's own report, the certified ends D's load raises, the two resident sets,
-//! C's allocator's free set over the payload units of the cut's objects, D's allocator's hold of the lost entry's
-//! payload unit, the record on that unit and the blocks of C's suffix on the media, and the client's outcome with
-//! the owner's count of lookup false positives around the GET; the history oracle's verdict on the history lies
+//! The case's assertions are each load's own report, the certified ends D's load raises, the unit that C and that D
+//! holds each object of the cut on and the count of D's resident slots, C's allocator's free set over the payload
+//! units of the cut's objects, the extent of the lost entry's slot at D and D's allocator's hold of its payload
+//! unit, the record on that unit and the blocks of C's suffix on the media with the reads of them that D's device
+//! delivered, and the client's outcome with the owner's count of lookup false positives around the GET and the reads
+//! D's device accepted during it; the history oracle's verdict on the history lies
 //! outside them. The fault is the history's own, armed by [`attached_under_a_corrupt_read`] outside the world's
 //! list of lies ([`World::lies`]), which holds a lie for a history's last successor alone, and the history holds no
 //! damage row for it: here a second successor follows the one whose read is faulted.
 
 use super::*;
 use crate::storage::checkpoint::UnitDamage;
+use crate::storage::device::sim::Captured;
 use crate::storage::owner_fixture::units_free;
 use crate::storage::record::{
     ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, verify_header,
@@ -191,6 +197,23 @@ fn units_of(serving: &Serving<'_>, objects: &[u8]) -> (Vec<(u8, Option<u64>)>, u
 /// When the storage routes no key.
 fn unit_of(serving: &Serving<'_>, n: u8) -> Option<u64> {
     units_of(serving, &[n]).0[0].1
+}
+
+/// The first device unit and the length in units of the slot that `serving`'s storage holds resident for object
+/// `n`'s key, both from one slot fact, and `None` when it holds none.
+///
+/// # Panics
+///
+/// When the storage routes no key or its pool is not live.
+fn extent_of(serving: &Serving<'_>, n: u8) -> Option<(u64, u32)> {
+    let route = serving.storage.fingerprint_of(&object_key(n));
+    let fingerprint = route.expect("premise: the key routes").2;
+    let mut facts = Vec::new();
+    (serving.storage.slot_facts_into(&mut facts)).expect("premise: a live pool");
+    facts.iter().find_map(|fact| {
+        let held = fact.resident && fact.fingerprint == fingerprint;
+        held.then_some((fact.device_unit, fact.len_units))
+    })
 }
 
 /// C's tenure in `arm`: its takeover, its warm load under the corrupt read of the named slot's first data unit,
@@ -353,11 +376,16 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 ///   block of the removal and in the other arms none;
 /// - when D's loss record holds a count or a cause beside the arm's unflushed tails and the 50 entries installed,
 ///   such as an entry omitted or withheld. The record's `cold_root` is not compared, as at C;
-/// - when D holds the asked object elsewhere than on the payload unit its checkpoint row names, or D's allocator
-///   lists that unit free, ahead of the GET or behind it. Every object of this harness holds one payload unit, so
-///   the unit is the entry's whole extent;
-/// - when the owner's count of lookup false positives rises over the GET by other than one where the GET ends
-///   `Missing`, or by other than none where it ends otherwise.
+/// - when D's device capture is cut short, or holds for a whole block of C's suffix on the media, which only
+///   `Removed` leaves, no read delivered with success whose byte range covers the block's unit;
+/// - when, ahead of the GET, D holds resident other slots than those of the 50 objects of the cut, or holds one of
+///   them elsewhere than on the payload unit its checkpoint row names;
+/// - when, ahead of the GET or behind it, the asked object's slot names another first unit than that payload unit
+///   or another length than one unit, or D's allocator lists the unit free. Every object of this harness holds one
+///   payload unit, so the unit is the entry's whole extent;
+/// - when the GET ends other than `Missing` and D's device accepted no read between the GET's start and its end;
+/// - when the GET's outcome and the rise of the owner's count of lookup false positives over it are other than the
+///   arm's: `Missing` with a rise of one in a fill arm, `Complete` with none in the control.
 fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     let mut world = World::new(50, false);
     let at_rest = world.a.media.borrow().to_vec();
@@ -469,6 +497,12 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
         (Arm::Removed, Some(&(removal, _))) => vec![(suffix.session, removal + 1)],
         _ => Vec::new(),
     };
+    // Each object of the cut beside the payload unit its checkpoint row names. C's fill is an object of no cut and
+    // has no row.
+    let rows: Vec<(u8, Option<u64>)> = (world.objects.iter())
+        .filter_map(|object| Some((object.n, Some(u64::from(object.units?.1)))))
+        .collect();
+    let cut: Vec<u8> = rows.iter().map(|&(n, _)| n).collect();
     world.designate_fresh();
     let (outcome, bytes) = serve_taken(&mut world, d_host(), |_, serving, load| {
         let report = serving.owner.recovery_report().warm;
@@ -512,36 +546,86 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
             "{arm:?}: D's load raises the arm's certified ends, in `Removed` C's suffix through the block of the \
              removal and in the other arms none"
         );
-        let resident = Some(u64::from(held));
+        let capture = serving.control.capture();
+        assert!(
+            !capture.overflow,
+            "premise: D's device capture holds every command of its bootstrap"
+        );
+        // The device ranges, in bytes, of the reads that D's device delivered with success.
+        let delivered = successes(&capture);
+        let ranges: Vec<(u64, u64)> = (capture.events.iter())
+            .filter_map(|event| match *event {
+                Captured::Submitted {
+                    operation: Operation::Read,
+                    device,
+                    ordinal,
+                    ..
+                } if delivered.contains(&ordinal) => Some((device.start(), device.end())),
+                _ => None,
+            })
+            .collect();
+        let unit_len = IO_UNIT as u64;
+        let unread: Vec<u64> = (whole.iter().map(|&(lsn, _)| lsn))
+            .filter(|&lsn| {
+                let start = u64::from(block_unit(lsn)) * unit_len;
+                let covers = |&(from, to): &(u64, u64)| from <= start && start + unit_len <= to;
+                !ranges.iter().any(covers)
+            })
+            .collect();
+        assert!(
+            unread.is_empty(),
+            "{arm:?}: D's device delivers with success a read that covers the unit of each whole block of C's \
+             suffix; the blocks with no such read: {unread:?}, the byte ranges D read: {ranges:?}"
+        );
+        let (bound, slots) = units_of(serving, &cut);
+        assert_eq!(
+            (&bound, slots),
+            (&rows, cut.len()),
+            "{arm:?}: D holds resident the 50 objects of the cut and no other slot, each object on the payload \
+             unit its checkpoint row names"
+        );
+        let slot = Some((u64::from(held), 1));
         // The allocator counts units from the pool's first, behind the volume's metadata prefix.
         let extent = (u64::from(held) - PREFIX, 1);
         assert_eq!(
-            unit_of(serving, asked),
-            resident,
-            "{arm:?}: D holds object {asked} resident on the payload unit its checkpoint row names"
+            extent_of(serving, asked),
+            slot,
+            "{arm:?}: ahead of the GET D's slot of object {asked} names the payload unit its checkpoint row names \
+             and a length of one unit"
         );
         assert!(
             !units_free(serving.storage, extent),
             "{arm:?}: D's allocator holds unit {held}, object {asked}'s payload unit, ahead of the GET"
         );
         let foreign = serving.owner.report().false_positives;
+        let reads = serving.control.accepted(Operation::Read);
         let id = serving.send(object_key(asked));
         let (outcome, bytes, _) = serving.finish(id);
         let foreign = serving.owner.report().false_positives - foreign;
+        let reads = serving.control.accepted(Operation::Read) - reads;
+        assert!(
+            outcome == Fetched::Missing || reads > 0,
+            "{arm:?}: D's device accepts a read between the start and the end of a GET that ends other than \
+             `Missing`: {outcome:?}, {reads} reads accepted"
+        );
         assert_eq!(
-            unit_of(serving, asked),
-            resident,
-            "{arm:?}: object {asked} keeps its unit behind the GET"
+            extent_of(serving, asked),
+            slot,
+            "{arm:?}: behind the GET the slot of object {asked} keeps its unit and its length of one unit"
         );
         assert!(
             !units_free(serving.storage, extent),
             "{arm:?}: D's allocator holds unit {held}, object {asked}'s payload unit, behind the GET"
         );
+        let end = match arm {
+            Arm::Unwritten | Arm::Removed => (Fetched::Missing, 1),
+            Arm::NoFill(_) => (Fetched::Complete, 0),
+        };
         assert_eq!(
-            foreign,
-            u64::from(outcome == Fetched::Missing),
-            "{arm:?}: over the GET the owner counts one lookup false positive where the GET ends `Missing` and \
-             none where it ends otherwise: {outcome:?}"
+            (outcome, foreign),
+            end,
+            "{arm:?}: the GET's outcome and the lookup false positives the owner counts over it are the arm's, \
+             `Missing` with one in a fill arm and `Complete` with none in the control"
         );
         (outcome, bytes)
     });
@@ -549,22 +633,19 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
 }
 
 /// A second load installs an entry that the first load of the same checkpoint lost, over a payload unit that the
-/// tenure between the loads wrote, reports no failed and no unread unit, and a GET of the entry's key hands out
-/// no byte: the two fill arms of [`second_load`]. Beside each, the control runs the same history with no fill and
-/// none of C's steps behind it, and the GET of the same key returns the entry's exact bytes, so the key is one
-/// that D serves where C leaves its unit as tenure A wrote it.
+/// tenure between the loads wrote, reports no failed and no unread unit, and a GET of the entry's key ends
+/// `Missing` and hands out no byte: the two fill arms of [`second_load`]. Beside each, the control runs the same
+/// history with no fill and none of C's steps behind it, and the GET of the same key returns the entry's exact
+/// bytes, so the key is one that D serves where C leaves its unit as tenure A wrote it.
 #[test]
 fn a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_get_hands_out_no_byte()
  {
     for arm in [Arm::Unwritten, Arm::Removed] {
         let (asked, outcome, bytes) = second_load(arm);
-        let unserved = matches!(
-            outcome,
-            Fetched::Missing | Fetched::Failed(Status::IntegrityError)
-        );
         assert!(
-            unserved && bytes.is_empty(),
-            "{arm:?}: the GET of object {asked} ends with no byte handed out: {outcome:?}, {} bytes, the fill's: {}",
+            outcome == Fetched::Missing && bytes.is_empty(),
+            "{arm:?}: the GET of object {asked} ends `Missing` with no byte handed out: {outcome:?}, {} bytes, the \
+             fill's: {}",
             bytes.len(),
             bytes == content(FILLED, first(FILLED))
         );
