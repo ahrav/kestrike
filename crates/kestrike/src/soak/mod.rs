@@ -17,6 +17,8 @@
 //! The receipt is JSON lines under the shared artifact envelope, section
 //! `soak`: one line per cut and one final lifecycle line, each carrying
 //! cumulative Cancelled, Stalled and Missing violation counts. The lifecycle
+//! line's `fill_cause` contains `Some(cause)` only when the run's first failure is
+//! [`SoakFailure::Fill`]. The lifecycle
 //! line's `session` is the session the volume opened under, zero for a
 //! bootstrap that never opened, and its `tenure_session` is the session the
 //! run's serving authority holds, taken from the soak store before attach. [`Soak::close`]
@@ -399,6 +401,23 @@ pub enum Inconclusive {
     Ledger,
 }
 
+/// Why a fill failed; [`Soak::fill_cause`] returns it beside [`SoakFailure::Fill`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillCause {
+    /// The storage refused the fill's admission.
+    Admission,
+    /// The storage refused the fill's reservation with an error the soak retries on no later step.
+    Reservation,
+    /// The volume refused the fill's bytes with an error the soak retries on no later step.
+    Receive,
+    /// A write command of the fill ended with a failed terminal.
+    Write,
+    /// A write command of the fill was outstanding when the fill's patience ended, or when the close's drain ended.
+    Overdue,
+    /// The storage refused the fill's publication with an error the soak retries on no later step.
+    Publication,
+}
+
 struct Filling<'s, 'a, P: Platform> {
     id: u64,
     fill: WritableFill<'s, 'a, P>,
@@ -477,6 +496,8 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     /// The feed position of the last invalidation that returned `Ok`: positions go only to those, in order, so every lower one returned `Ok` and the soak advances coverage to each as it is assigned.
     feed: u64,
     failure: Option<SoakFailure>,
+    /// The cause of the first fill failure, recorded where the run held no failure before it.
+    fill_cause: Option<FillCause>,
     cancelled: u64,
     stalled: u64,
     missing: u64,
@@ -553,6 +574,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             refused: 0,
             feed: 0,
             failure: None,
+            fill_cause: None,
             cancelled: 0,
             stalled: 0,
             missing: 0,
@@ -580,6 +602,14 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
 
     pub fn failure(&self) -> Option<SoakFailure> {
         self.failure
+    }
+
+    /// `fill_cause` returns `Some(cause)` only when the run's first failure is [`SoakFailure::Fill`].
+    pub fn fill_cause(&self) -> Option<FillCause> {
+        match self.failure {
+            Some(SoakFailure::Fill { .. }) => self.fill_cause,
+            _ => None,
+        }
     }
 
     pub fn witnesses(&self) -> Witnesses {
@@ -627,6 +657,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
 
     fn fail(&mut self, failure: SoakFailure) {
         self.failure.get_or_insert(failure);
+    }
+
+    /// `fail_fill` stores `cause` only when the run holds no failure yet, so the stored cause belongs to the
+    /// [`SoakFailure::Fill`] that `fail` keeps.
+    fn fail_fill(&mut self, key: u8, cause: FillCause) {
+        if self.failure.is_none() {
+            self.fill_cause = Some(cause);
+        }
+        self.fail(SoakFailure::Fill { key });
     }
 
     /// Records that a SIGTERM ended the run, so the run fails as
@@ -771,7 +810,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         };
         let Decision::Admit(admitted) = self.storage.decide_admission(Some(0), Some(len)) else {
-            self.fail(SoakFailure::Fill { key: n });
+            self.fail_fill(n, FillCause::Admission);
             return Ok(());
         };
         let fill = match attempt.reserve_storage(admitted, Some(0), Some(len), TRIES, &mut budget())
@@ -792,7 +831,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 | FillReserveError::Bootstrapping,
             ) => return Ok(()),
             Err(_) => {
-                self.fail(SoakFailure::Fill { key: n });
+                self.fail_fill(n, FillCause::Reservation);
                 return Ok(());
             }
         };
@@ -831,7 +870,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         }
         if progress.failed || filling.begun.elapsed() > self.config.patience {
-            self.fail(SoakFailure::Fill { key: filling.key });
+            let cause = if progress.failed {
+                FillCause::Write
+            } else {
+                FillCause::Overdue
+            };
+            self.fail_fill(filling.key, cause);
             filling.fill.abort();
             self.settled += 1;
             return;
@@ -856,7 +900,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                         return;
                     }
                     Err(_) => {
-                        self.fail(SoakFailure::Fill { key: filling.key });
+                        self.fail_fill(filling.key, FillCause::Receive);
                         filling.fill.abort();
                         self.settled += 1;
                         return;
@@ -892,7 +936,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             Err(FillPublishError::Closed) if !self.storage.is_closed() && self.paused() => {
                 self.aborted_fill = true;
             }
-            Err(_) => self.fail(SoakFailure::Fill { key: n }),
+            Err(_) => self.fail_fill(n, FillCause::Publication),
         }
         self.settled += 1;
     }
@@ -1373,8 +1417,14 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     fn end_fill(&mut self, filling: Filling<'s, 'a, P>, wait: bool, #[cfg(test)] site: AbortSite) {
         let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
         let waits = outstanding && wait;
-        if filling.fill.terminal_failed(&self.volume) || (outstanding && !waits) {
-            self.fail(SoakFailure::Fill { key: filling.key });
+        let failed = filling.fill.terminal_failed(&self.volume);
+        if failed || (outstanding && !waits) {
+            let cause = if failed {
+                FillCause::Write
+            } else {
+                FillCause::Overdue
+            };
+            self.fail_fill(filling.key, cause);
         }
         if waits {
             self.filling = Some(filling);
@@ -1459,7 +1509,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let drained = quiesced && self.unsettled() == 0;
         let lifecycle = if drained { "drained" } else { "retained" };
         let table = self.volume.table_report();
-        let clock = self.volume.report().clock;
+        let report = self.volume.report();
+        let clock = report.clock;
         let record = match self.volume.window_basis() {
             Some(crate::storage::Basis::Record) => format!(
                 ", \"paused_turns\": {}, \"closed_reads\": {}, \"closures\": {}",
@@ -1467,8 +1518,25 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             ),
             _ => String::new(),
         };
+        let device = format!(
+            ", \"fill_cause\": \"{:?}\", \"device\": {{\"reads_submitted\": {}, \"reads_done\": {}, \"reads_failed\": {}, \"short\": {}, \"timed_out\": {}, \"header_mismatch\": {}, \"chunk_mismatch\": {}, \"writes_submitted\": {}, \"writes_done\": {}, \"writes_failed\": {}, \"metadata_submitted\": {}, \"metadata_done\": {}, \"metadata_failed\": {}}}",
+            self.fill_cause(),
+            report.reads_submitted,
+            report.reads_done,
+            report.reads_failed,
+            report.short,
+            report.timed_out,
+            report.header_mismatch,
+            report.chunk_mismatch,
+            report.writes_submitted,
+            report.writes_done,
+            report.writes_failed,
+            report.metadata_submitted,
+            report.metadata_done,
+            report.metadata_failed,
+        );
         let line = format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}{record}}}}}",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}{device}{record}}}}}",
             self.reason(),
             self.volume.session(),
             self.volume.tenure_session(),

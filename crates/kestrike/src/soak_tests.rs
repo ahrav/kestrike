@@ -1,7 +1,9 @@
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-use crate::soak::{Closed, Ended, Inconclusive, Soak, SoakConfig, SoakFailure, content, key};
+use crate::soak::{
+    Closed, Ended, FillCause, Inconclusive, Soak, SoakConfig, SoakFailure, content, key,
+};
 use crate::storage::owner_fixture::{
     Device, QuiesceMode, SESSION, SimControl, SimDisk, TestPlatform, arena_on,
     heap_storage_limited_on, heap_storage_on, last_read, poison_maintenance, poison_shard,
@@ -1183,4 +1185,117 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
             "{reach:?}"
         );
     }
+}
+
+fn member(line: &str, name: &str) -> u64 {
+    line.split(&format!("\"{name}\": "))
+        .nth(1)
+        .and_then(|rest| rest.split([',', '}']).next())
+        .unwrap_or_else(|| panic!("the receipt holds no {name}: {line}"))
+        .parse()
+        .unwrap_or_else(|_| panic!("{name} is no count: {line}"))
+}
+
+#[test]
+fn the_receipt_names_a_failed_write_as_the_cause_of_a_failed_fill() {
+    let (storage, arena) = fixture();
+    let (mut soak, control) = soak(&storage, &arena, CONFIG);
+    run(&mut soak, 200);
+    let mut seen = write_tokens(&control).len();
+    let mut faulted = false;
+    for _ in 0..10_000 {
+        let _ = soak.step();
+        if soak.failure().is_some() {
+            break;
+        }
+        let tokens = write_tokens(&control);
+        if !faulted {
+            faulted = tokens.iter().skip(seen).any(|token| {
+                control
+                    .try_fault(
+                        *token,
+                        crate::storage::owner_fixture::Fault::Status(
+                            crate::storage::DeviceStatus::Kernel(-5),
+                        ),
+                    )
+                    .is_ok()
+            });
+        }
+        seen = tokens.len();
+    }
+    assert!(faulted, "no write stayed pending behind a step");
+    assert!(
+        matches!(soak.failure(), Some(SoakFailure::Fill { .. })),
+        "{:?}",
+        soak.failure()
+    );
+    assert_eq!(soak.fill_cause(), Some(FillCause::Write));
+    let line = lifecycle(&soak.close());
+    assert!(line.contains("\"fill_cause\": \"Some(Write)\""), "{line}");
+    assert_eq!(member(&line, "writes_failed"), 1, "{line}");
+    assert_eq!(member(&line, "commands_pending"), 0, "{line}");
+}
+
+#[test]
+fn the_receipt_names_an_overdue_write_as_the_cause_of_a_failed_fill() {
+    let (storage, arena) = fixture();
+    let config = SoakConfig {
+        patience: Duration::from_millis(200),
+        ..CONFIG
+    };
+    let (mut soak, control) = soak(&storage, &arena, config);
+    run(&mut soak, 200);
+    let mut seen = write_tokens(&control).len();
+    let mut held = false;
+    let begun = std::time::Instant::now();
+    while soak.failure().is_none() && begun.elapsed() < Duration::from_secs(20) {
+        let _ = soak.step();
+        let tokens = write_tokens(&control);
+        if !held {
+            held = tokens
+                .iter()
+                .skip(seen)
+                .any(|token| control.try_hold(*token).is_ok());
+        }
+        seen = tokens.len();
+    }
+    assert!(held, "no write stayed pending behind a step");
+    assert!(
+        matches!(soak.failure(), Some(SoakFailure::Fill { .. })),
+        "{:?}",
+        soak.failure()
+    );
+    assert_eq!(soak.fill_cause(), Some(FillCause::Overdue));
+    let ended = soak.close();
+    assert!(matches!(ended.closed, Closed::Retained(_)));
+    let line = lifecycle(&ended);
+    assert!(line.contains("\"fill_cause\": \"Some(Overdue)\""), "{line}");
+    assert_eq!(member(&line, "writes_failed"), 0, "{line}");
+    assert!(member(&line, "commands_pending") >= 1, "{line}");
+}
+
+#[test]
+fn the_receipt_of_a_soak_with_no_fault_names_no_cause_and_counts_no_failed_write() {
+    let (storage, arena) = fixture();
+    let (mut soak, _control) = soak(&storage, &arena, CONFIG);
+    run(&mut soak, 2_000);
+    assert_eq!(soak.fill_cause(), None);
+    let line = lifecycle(&soak.close());
+    assert!(line.contains("\"fill_cause\": \"None\""), "{line}");
+    for name in [
+        "short",
+        "timed_out",
+        "header_mismatch",
+        "chunk_mismatch",
+        "writes_failed",
+        "metadata_failed",
+    ] {
+        assert_eq!(member(&line, name), 0, "{name}: {line}");
+    }
+    assert!(member(&line, "reads_done") > 0, "{line}");
+    assert!(member(&line, "writes_done") > 0, "{line}");
+    assert!(
+        member(&line, "writes_submitted") >= member(&line, "writes_done"),
+        "{line}"
+    );
 }
