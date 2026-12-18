@@ -1779,7 +1779,15 @@ receipt holds the bounds and, for a revision contrast, the bound verdict.
 `bash scripts/tool.sh measurement-frame ticket` reports the campaign again,
 refuses a receipt file it does not derive and prints the verdict above a
 `Gate head:` line with the receipt's SHA-256. Only PASS merges as a
-performance change.
+performance change. A revision contrast's bound verdict is `PASS`,
+`UNACCEPTABLE_REGRESSION` or `INCONCLUSIVE`. On this revision `report` takes
+each control's outcome and each block and calibration value as the campaign
+driver's declaration and bounds no request tail, so a contrast reads
+`UNACCEPTABLE_REGRESSION` or `INCONCLUSIVE`. It reads `INCONCLUSIVE`, whatever
+its blocks hold, while the policy's campaign authority is null or its platform
+row is unsupported: either withholds every bound verdict, a regression
+included. The reasons of the `ticket` block name each withheld judgment and
+each null input, and `check` lists the null inputs before a campaign runs.
 
 `verification/measurement/sizing.json` is the shared-volume warm-recovery
 sizing worksheet. It pins the frame and statistics versions it reads and
