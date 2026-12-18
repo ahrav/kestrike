@@ -1653,6 +1653,48 @@ fn an_arm_withheld_with_lines_beside_an_empty_owed_reads_judged_lines() {
     assert_eq!(read(empty(), capture(), 3), lines, "the arm none");
 }
 
+#[test]
+fn a_targets_sha256_that_is_neither_null_nor_a_text_is_refused_beside_either_class() {
+    let dir = holding();
+    let state = dir.path();
+    let digest = json!("5e".repeat(32));
+    let read = |exit: u64, class: &str, targets: &Value| {
+        changed(state, &|record| {
+            if exit != 0 {
+                record["exit"] = exit.into();
+                record["undelivered"] = "BrokenPipe".into();
+            }
+            record["class"] = class.into();
+            record["targets_sha256"] = targets.clone();
+            (record["first_recovered_hit"], record["refill_time"]) = (Value::Null, Value::Null);
+            record["seen"] = json!({"first_recovered_hit": null, "refill_time": null});
+        })
+    };
+    let whole = whole();
+    let stated = (&whole["targets_sha256"], &whole["class"]);
+    assert_eq!(stated, (&Value::Null, &json!("baseline")), "{whole}");
+    let others = [
+        json!(7),
+        json!(true),
+        json!([digest]),
+        json!({"sha256": digest}),
+    ];
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let cut = (0, Some((json!(false), json!("judged:cut"))));
+    for (exit, reads) in [(0, ok), (1, cut)] {
+        let null = read(exit, "baseline", &Value::Null);
+        assert_eq!(null, reads, "exit {exit}: null beside the kind's rows");
+        let text = read(exit, "candidate", &digest);
+        assert_eq!(text, reads, "exit {exit}: a digest beside a candidate");
+        for other in &others {
+            for class in ["baseline", "candidate"] {
+                let refused = read(exit, class, other);
+                assert_eq!(refused, (1, None), "exit {exit}: {other} beside {class}");
+            }
+        }
+    }
+}
+
 /// The share rule withholds the capture arm in [`SHARED`] because the `saturation` span's `in_flight_us` falls one microsecond below `ceil(0.95 × length_us)`.
 static SHARED: LazyLock<String> = LazyLock::new(|| {
     let mut run = Run::new(None);
