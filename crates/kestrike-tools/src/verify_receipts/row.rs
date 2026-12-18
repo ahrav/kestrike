@@ -29,7 +29,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::admit::{Checkout, INVENTORY, crashed};
+use super::admit::{CATALOG, Checkout, INVENTORY, WORKFLOW, crashed};
 use super::command::{Judged, admission_refusals, judged};
 use super::credit::Refused;
 use super::envelope::Executed;
@@ -45,6 +45,7 @@ use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated};
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_workspace::Workspace;
+use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
 use crate::args::Values;
 use crate::chaos_judges::core::receipt::stamp_now;
@@ -52,6 +53,7 @@ use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::process::{self, INTERRUPT};
 use crate::python::hexdigest;
+use crate::selector::REGISTRY;
 
 #[cfg(test)]
 #[path = "row_tests.rs"]
@@ -700,8 +702,10 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// directory that another user owns or can write; an `EVIDENCE`
 /// that is set and empty; a head that names no one commit; a ledger that is no
 /// verification ledger of the commit and the refusals of [`stated`]; a job no arm serves, or
-/// exact tests for an arm that judges records alone; a file of the row or a project file that
-/// the commit lacks; a catalog the admission refuses or that lacks an assumed record; exact
+/// exact tests for an arm that judges records alone; a file of the row, a project file or one
+/// of the five declared inputs (the inventory, the registry, the catalog, the hosted workflow
+/// and the lane's script) that
+/// the commit lacks as a regular file; a catalog the admission refuses or that lacks an assumed record; exact
 /// tests of a target that the judged commit does not hold, by the arm's plan, or that the
 /// lane's run reports under no one name, by [`reported`]; under
 /// `--mutant` a target no frozen path covers, an old text that does not stand once, and a
@@ -759,6 +763,13 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         (statement, hexdigest(&statement_bytes)),
         (mutant.path, hexdigest(&target)),
     ];
+    // The declared inputs are read by their paths in the checkout, which the run holds to the
+    // judged commit's entries and to nothing the commit does not name: each is a regular file
+    // of that commit, so none is a file that no commit holds or a link that a read or a child
+    // of the lane would follow.
+    for declared in [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT] {
+        filed(declared)?;
+    }
     let checkout = Checkout::read(top)?;
     if let Some(refused) = admission_refusals(&checkout)?.first() {
         let (code, reason) = (refused.code, said(&refused.reason));

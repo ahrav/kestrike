@@ -485,7 +485,8 @@ struct Case {
     /// directory `scripts` in the receipts' directory, a name the checkout holds a directory
     /// under, `replace` puts the
     /// ledger's blob in the statement's place by a
-    /// replace ref, and `assume-unchanged` marks the statement file in the index. Under
+    /// replace ref, and `assume-unchanged` marks the statement file in the index. Two change
+    /// the judged commit, by [`built`]: `untracked-catalog` and `linked-lane`. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
     standin: &'static str,
@@ -607,6 +608,28 @@ fn built(
     ]);
     run(&["add", "-A"]);
     run(&["commit", "-q", "-m", "the judged commit"]);
+    // Two values of the stand-in leave the judged commit without one of its declared inputs as
+    // a regular file: the catalog, which stays in the checkout as a file that no commit holds,
+    // and the lane's script, which the commit then holds as a link to the script's text.
+    if case.standin == "untracked-catalog" {
+        run(&["rm", "-q", "--cached", "verification/obligations.json"]);
+        run(&["commit", "-q", "-m", "a commit without the catalog"]);
+    }
+    if case.standin == "linked-lane" {
+        let (named, moved) = (
+            beneath(top, script, true),
+            beneath(top, "scripts/lane.sh", true),
+        );
+        fs::rename(&named, moved).expect("the lane's script is moved");
+        std::os::unix::fs::symlink("lane.sh", named).expect("the link is made");
+        run(&["add", "-A"]);
+        run(&[
+            "commit",
+            "-q",
+            "-m",
+            "a commit with the lane's script as a link",
+        ]);
+    }
     write(LATER, "unit one holds\n");
     run(&["rev-parse", "HEAD"])
 }
@@ -1314,6 +1337,10 @@ const CASES: &[Case] = &[
     Case { name: "a caller whose mask leaves the group's write bit",
         shows: "RW4: a receipt that another user can change: under a file mode creation mask of 002 the receipt holds no write bit for the group or for others; exit 0",
         standin: "group-mask", said: CREDITED, ..GOOD },
+    Case { name: "a catalog that the judged commit lacks and the checkout holds",
+        shows: "one full commit: the declared inputs are the judged commit's own regular files; a catalog that the checkout holds and no commit names judges nothing; exit 2",
+        standin: "untracked-catalog",
+        said: "verification/obligations.json is no regular file of the judged commit", ..REFUSED },
     Case { name: "an exact test that another target of the lane's run alone passes",
         shows: "RW1: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: OF_OTHER, exit: 1,
@@ -1533,6 +1560,10 @@ const SCRATCH: &[Case] = &[
         shows: "the selection: the judge's target is read of the judged commit ahead of the lane's run, which takes the lane's whole time from a clean tree and would leave its trace; exit 2 with no receipt",
         row: DASHED, stored: false, standin: "trace",
         said: "the package holds no such target at the judged commit", ..REFUSED },
+    Case { name: "a lane script that the judged commit holds as a link",
+        shows: "one full commit: the lane's script is a regular file of the judged commit, and a link there is followed by no run; exit 2 ahead of the lane's start",
+        stored: false, standin: "linked-lane",
+        said: "scripts/rust-lane.sh is no regular file of the judged commit", ..REFUSED },
     Case { name: "a receipt whose directory is moved aside during the lane's run",
         shows: "RW4: a receipt written where a changed path leads: the lane, which runs the judged commit's code, moves a directory above the receipt aside and leaves a link to the checkout in its place; the receipt's directory is held from the place's check to the write, so no file enters the checkout, the checked directory holds no receipt, and the run ends at exit 2 by the place that moved",
         stored: false, standin: "move-receipts", receipt: "{out}/scripts/r.json",
