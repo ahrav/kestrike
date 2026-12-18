@@ -29,11 +29,11 @@ detect, detect-witness, keyops, loss, route, standbys and tenure start the binar
 
 ## The launcher
 
-`scripts/tool.sh` finds the checkout's top level from its own file, with every link to the file or to a
-directory above it resolved, so it runs from any directory and leaves the caller's working directory as it
-is. The preparation below runs in a subshell, so its working variables, its working directory and the
-environment it gives rustup and Cargo stay out of the final step. The preparation reads its standard input
-from `/dev/null`, and the tool the launcher starts last reads the caller's standard input. It runs each rustup and Cargo call in the
+`scripts/tool.sh` runs in two shells. The caller's shell, the bash that runs the launcher, tests the host,
+starts the build's shell and starts the binary that shell names. The build's shell finds the checkout's top
+level from the launcher's file, with every link to the file or to a directory above it resolved, so the
+launcher runs from any directory and leaves the caller's working directory as it is. It reads its standard
+input from `/dev/null`, and the tool the launcher starts last reads the caller's standard input. It runs each rustup and Cargo call in the
 top level. Before the first, it makes a relative `RUSTUP_HOME` or `CARGO_HOME` absolute against the caller's
 physical directory, since rustup and Cargo read a relative value against their own working directory, and
 finds `rustup` on the caller's `PATH` from the caller's directory: it takes each entry as written, as
@@ -41,35 +41,101 @@ finds `rustup` on the caller's `PATH` from the caller's directory: it takes each
 first executable regular file named `rustup`, passing over a shell function of that name. An unexported
 `PATH` reads as `/bin:/usr/bin`, the C library's default. An empty `CARGO_HOME` stays empty, and an empty
 `RUSTUP_HOME` is unset for the launcher's own rustup and Cargo calls; rustup and Cargo read both forms as
-unset, and Cargo's rustc cache stays on. Before all of this, the launcher refuses where a variable it
-clears or sets below, or `RUSTUP_HOME` or `CARGO_HOME`, carries an attribute other than export in its own
-shell, as a `BASH_ENV` file can give it one: bash keeps a readonly variable's value when `unset`, `export`
-or an assignment of it fails, applies each of them to the target of a name reference, exports no array,
-and stores an assigned value changed under the integer and case attributes. It reads each variable's
-attributes in bash, set or unset, from the record that `declare -p` prints for the name. It reads each
-name it lists one by one whether or not the name holds a value, and of the `CARGO_PROFILE_*`,
-`CARGO_BUILD_*` and `CARGO_TARGET_*` names those that hold a value, the empty string included: a name of
-those classes that holds none is not exported, and the launcher leaves it as it is. `CARGO_BUILD_JOBS`
-may carry any attribute. One subshell assigns the empty string to each name and prints the records, so
-each record the check passes is one line whatever the caller's value held; the subshell is the one
-process the check starts, and it runs no program. A shell function under the name of a builtin the
-launcher uses, `export` say, runs in place of that builtin, whether a `BASH_ENV` file defines it or the
-caller's environment exports it, and the check sees no function. The launcher needs bash 4.4 or later,
-for `mapfile -d`, in posix mode too. The launcher's cases in `crates/kestrike-tools/tests/launcher.rs`
-start the first `bash` on `PATH`, and no lane runs them under bash 4.4: a change to the launcher runs
+unset, and Cargo's rustc cache stays on.
+
+The caller's shell first tests five things of the host, and the call ends with status 126 where one fails:
+its bash is release 4.4 or later, `/usr/bin/env` and `/bin/bash` are executable regular files, and
+`/proc/self/cmdline` and `/proc/self/environ` are readable. The release test is a command of its own ahead
+of the first command that holds `[[ -R ]]`, which bash parses from release 4.3 on, so bash 3.2, the bash
+that macOS ships, ends with the test's line and status 126. The launcher therefore builds on Linux alone. On
+a host without `/proc`, macOS among them, every call ends with status 126, no tool runs, and the hooks of
+`.githooks`, which start their tools through the launcher, refuse a commit or a push there. The caller's
+shell then starts the build's shell ahead of every other step: `/usr/bin/env -i`, which `exec -c` starts with
+an empty environment, starts
+`/bin/bash --noprofile --norc -- <the launcher's file> --build <descriptor>`, where `<descriptor>` is the
+number, 10 or more, of a descriptor that bash allocates among those the caller left free and that holds a
+copy of descriptor 2 of the caller's shell, or `-` where that shell holds no descriptor 2, with the directory
+of a [fresh build](#a-fresh-build) as one more word, and an environment of these names alone, each where the
+caller's shell exports it as a scalar, in this order: `PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_HOME`,
+`CARGO_BUILD_JOBS`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`,
+`LC_NUMERIC`, `LC_TIME` and `TERM`. Outside posix mode the start's subshell enters it by the assignment
+`POSIXLY_CORRECT=1`, a literal that an integer attribute reads as itself and that the subshell passes over
+where `POSIXLY_CORRECT` is a name reference or is set outside posix mode, and in posix mode the special
+builtins `exec` and `unset` come
+ahead of a function of their name. The subshell
+writes each builtin with a backslash, which alias expansion passes by, so the start takes no word from a
+function or an alias of the caller's, one named `builtin`, `exec`, `env` or `/usr/bin/env` included. The
+subshell collects the names in its own loop and calls no function, and a name that is a name reference stays
+out of the environment, read by `[[ -R ]]` alone, so a subscript of its target expands nowhere. The two
+functions of the caller's shell, `refuse` and `launch`, are defined in the form `function <name> {`, whose
+name no alias rewrites; where a caller's readonly function named `refuse` or `launch` keeps that definition from
+holding, the call ends with status 126. The
+build's shell reads no startup file and holds no function, alias, trap, shell option or variable attribute
+of the caller's: `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `POSIXLY_CORRECT`, `CDPATH`, each exported
+function and every other name of the caller's environment, a proxy variable, `CC` and `CARGO_TERM_COLOR`
+among them, stay out of its environment, so a Cargo home that needs a proxy variable to download a locked
+package fails the build. The build's shell enters posix mode by the assignment `POSIXLY_CORRECT=1` ahead of
+its first builtin and removes a function named `mapfile`, `printf` or `read`, so a function that a start's
+environment exports under one of those names, or under the name of a special builtin such as `exec`, `exit`
+or `unset`, stands in for none of those builtins in its steps. Ahead of the host tests it copies the descriptor that the word
+behind `--build` names onto its standard error, by a redirection that bash releases before 4.4 also run, so
+a refusal reaches the caller's standard error; a start whose word is no such number, a start by hand with no
+word among them, keeps its own standard error. It closes that descriptor ahead of its proof. The build's
+shell proves its start by the kernel's records of it: it reads `/proc/self/cmdline` and `/proc/self/environ`
+field by field with `read -d ''`, each field ended by a NUL byte, and then reads one more byte, so it takes a
+record as read only where that byte read meets the record's end: a record that does not open, a read that
+fails, after a matching prefix of fields included, and a last field with no NUL byte are refused. It sets
+`LC_ALL=C` for the two reads and then puts `LC_ALL` back as the start left it: under a UTF-8 locale bash 5.2
+takes a NUL byte behind a UTF-8 lead byte into that byte's character, so a value or a word that ends in such
+a byte, as a name in a one-byte encoding can, would join the field behind it. It compares
+the fields with the words above and with the listed names it exports, in the list's order. A start with
+another word, option, name or order of names is refused. The proof trusts the view of `/proc/self` that the
+build's shell has: a file that stands in for a record there, as in a mount namespace the caller made, can
+hold the expected bytes, and the proof reads such a file, a FIFO among them, with no bound of its own. Where the build's shell cannot be started or cannot prove its start, the call ends with status
+126 and one line of [Failures](#failures), and starts no rustc, no Cargo and no binary, the one an earlier
+call built included. A caller's startup file, function, alias, trap, disabled builtin or variable attribute
+runs in the caller's shell alone; where it stops that shell's start of the build's shell, as a readonly
+`POSIXLY_CORRECT`, `entry`, `fields` or `saved` does, or a name reference named `POSIXLY_CORRECT`, the call ends
+with status 126 as well: each start runs once `SHELLOPTS` names `posix`. Code of the caller's
+that rewrites the launcher's own commands in the caller's shell, a `DEBUG` trap that changes the start's
+words, an alias on a reserved word or on `{`, which bash expands outside posix mode, or a function or a
+program named `exec` beside a disabled `exec` builtin, does the launcher's work in a shell the caller
+controls, and so does a start of the launcher's file with `--build` behind a startup file of the caller's,
+which can replace the proof's `read`; the proof removes an exported function named `mapfile`, `printf` or
+`read` ahead of its reads, so such a start meets the list's refusal. A caller's function named `exit`
+beside a state that keeps posix mode off for the refusal, a readonly or name-reference
+`POSIXLY_CORRECT` or a readonly function named `launch`, can change the status the refusal ends
+with; the caller's shell then goes on in the launcher's file, whose build steps run under `--build` alone, in
+a build's shell that proved its start. The build's shell inherits the caller's open
+descriptors and ignored signals, as every program the caller starts does, and closes the one copy of the
+caller's standard error that it takes on the descriptor its word names. Under a caller's `execfail` a start
+that fails still ends the call: the start's subshell then ends with no word, and the binary's start is
+followed by `\exit`, which keeps bash's status for it. The caller's shell starts the binary in the same form, `\exec` under posix mode, so no function,
+alias or exported function of the caller's named `exec` stands in for that start either. Where the
+caller's shell stands outside posix mode with `POSIXLY_CORRECT` unset, it enters posix mode the same way and
+takes the export attribute off the variable, so the binary sees the caller's environment; a set
+`POSIXLY_CORRECT` stays as the caller left it. Where the caller exports `SHELLOPTS`,
+which bash keeps readonly and current, the binary sees `posix` among its options. The launcher's cases in
+`crates/kestrike-tools/tests/launcher.rs` start the first `bash` on `PATH` as the caller's shell, and no
+lane runs them under bash 4.4: a change to the launcher runs
 `cargo test -p kestrike-tools --test tools launcher::` with the directory of a bash 4.4 build first on
-`PATH` and states the release it ran. Two of bash's answers differ by release. On bash 4.4 `${name@a}`
-is empty for a declared name that holds no value, which the rows `an unset RUSTC` and
-`a RUSTC made readonly with no value` show. Up to bash 5.1 `declare -p` prints a line feed of a value
-as it stands, which the row `values that hold lines like records` shows. On every call the launcher:
+`PATH`, and with that release mounted at `/bin/bash` in a mount namespace for the build's shell, and states
+the releases it ran. On every call the launcher:
 
 1. Reads the stable toolchain that `.github/workflows/agent-checks.yml` pins as `STABLE`, and checks
    that `rustup toolchain list` names `<pin>-<host>` as the first word of a line. The launcher installs
    nothing. The workflow path must be a regular file once links are followed. A line ends at a line feed
    or a carriage return, so `\r\n` and a lone `\r` both end one. A line that holds, after spaces or tabs
    alone, `STABLE: "VALUE"` is a pin, where `VALUE` is one or more characters up to the first `"` on the
-   line; text after that quote is allowed. Exactly one such line must stand in the file, and its `VALUE`
-   must hold no whitespace. A NUL byte reads as the byte 0x02, an ordinary character. A read error after
+   line; text after that quote is allowed. Exactly one such line must stand in the file, and every byte
+   of its `VALUE` must be ASCII graphic, 0x21 to 0x7E, the bytes the chaos digests take in a pin. The
+   build's shell writes the `VALUE` to the standard input of `/usr/bin/grep`, which `/usr/bin/env -i LC_ALL=C`
+   starts with `LC_ALL=C` as its whole environment, so the test reads bytes under every locale of the
+   caller, a readonly `LC_ALL` and `nocasematch` among them, and rustup, Cargo and the tool get the
+   caller's `LC_ALL`. Where either program cannot start, or grep fails, the launcher refuses the pin with
+   the line of a workflow with no single pin, so a host with no executable `/usr/bin/env` or
+   `/usr/bin/grep` refuses every call. A NUL byte reads as the byte 0x02, which the launcher refuses in a
+   `VALUE`. A read error after
    the file opened is refused as a file that cannot be opened is: after `mapfile` returns, the launcher
    reads one more byte and takes only the end of the file as a complete read.
 2. Runs the pinned toolchain's own `cargo`, which `rustup which --toolchain <pin> cargo` names by an
@@ -78,10 +144,11 @@ as it stands, which the row `values that hold lines like records` shows. On ever
    the host (`--target <host>`, which also takes the place of a configured `build.target`) into
    `target/tools/<host>/debug`, with the top level as the build's working directory, `RUSTUP_TOOLCHAIN` set
    to the pinned toolchain's full name `<pin>-<host>`, as the list named it, and `RUSTUP_AUTO_INSTALL=0`.
-   For this build it clears `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTDOCFLAGS`,
-   `CARGO_ENCODED_RUSTDOCFLAGS`, every `CARGO_PROFILE_*`, every `CARGO_BUILD_*` except `CARGO_BUILD_JOBS`,
-   every `CARGO_TARGET_*` (`CARGO_TARGET_DIR` included), `RUSTDOC`, `RUSTC_WRAPPER` and
-   `RUSTC_WORKSPACE_WRAPPER`, and keeps the rest. It then sets `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER`
+   The build's environment holds the listed names alone, so `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`,
+   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`, every `CARGO_PROFILE_*`, every `CARGO_BUILD_*` but
+   `CARGO_BUILD_JOBS`, every `CARGO_TARGET_*`, `RUSTDOC`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` and
+   `KESTRIKE_MEASURE_INSTALL_RUN` of the caller stay out of it; a test build of `kestrike` reads the last
+   at compile time for the warm load's install tick. It then sets `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER`
    to `/usr/bin/env`, which outranks a wrapper a Cargo configuration file names and starts rustc with the
    same arguments and environment. Cargo keeps its cache of rustc's answers in
    `target/tools/.rustc_info.json` only when each wrapper is a file it can hash, and the empty value, which
@@ -102,10 +169,12 @@ as it stands, which the row `values that hold lines like records` shows. On ever
    `target/tools/.rustc_info.json` exists and is not a regular file. Cargo stores a probe that ran and
    failed in that file and replays it while rustc's file stands unchanged, so a failed call removes the
    file where it is a regular file, and the next call probes rustc again.
-3. Replaces itself with the binary, started as `kestrike-tools <top> <tool> <arguments>` in the caller's
+3. Replaces itself with the binary, which the build's shell names by its path, started as
+   `kestrike-tools <top> <tool> <arguments>` in the caller's
    directory, with `<top>` the top level's canonical path. The binary gets the caller's environment as
    bash passes it on: bash, which runs the launcher, may set `PWD`, `OLDPWD`, `SHLVL` and `_`, and leaves
-   every other variable as the caller set it, a relative `RUSTUP_HOME` and `CARGO_HOME` included.
+   every other variable as the caller set it, a relative `RUSTUP_HOME` and `CARGO_HOME` included, an
+   exported `SHELLOPTS` aside, which names `posix` among its options.
 
 The build prints nothing unless it fails. Cargo's fingerprint decides whether it compiles anything, and
 Cargo's lock on `target/tools` makes a second caller wait for the first; that wait has no limit of its
@@ -140,8 +209,8 @@ for that one call and starts the binary that build left. `<directory>` is an abs
 directory that holds no entry and is itself no link. The launcher trusts that directory as the caller's
 own and adds no ownership check. The directory is Cargo's build directory and its target directory for
 the call (`CARGO_BUILD_BUILD_DIR` and `--target-dir`), so Cargo finds no fingerprint and no binary of an
-earlier build and compiles the checkout's sources, with the same pinned toolchain and the same cleared
-variables as every call. The call reads and writes no entry of `target/tools` and waits for no other
+earlier build and compiles the checkout's sources, with the same pinned toolchain and the same build
+environment as every call. The call reads and writes no entry of `target/tools` and waits for no other
 call's build. The launcher then starts `<directory>/<host>/debug/kestrike-tools` as
 `kestrike-tools <top> <tool> <arguments>`. A failed build exits 127 with the build's output and starts no
 binary, the one under `target/tools` included. The build stays in the directory, which the caller
@@ -169,15 +238,19 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 
 | Exit | Cause | Output |
 | --- | --- | --- |
-| 127 | A variable the launcher clears or sets carries an attribute other than export in its shell | `tool.sh: the variable <name> is a name reference`, `... is readonly`, `... is an array`, `... is an integer`, `... carries a case attribute` or, for any other attribute, `... carries the attribute <letters>`, on standard error. Where a variable carries several, the line names the first in this order |
-| 127 | The read of those variables' attributes gives no record for a name: the `declare` builtin is disabled, say, or a shell function stands in the place of `builtin` | `tool.sh: cannot read the attributes of the build's variables` |
+| 126 | The caller's bash is older than release 4.4, `/usr/bin/env` or `/bin/bash` is no executable regular file, or `/proc/self/cmdline` or `/proc/self/environ` cannot be read, as on macOS, which has no `/proc`. The launcher tests the five ahead of every other step, so the call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: bash is older than bash 4.4`, `... /usr/bin/env is no executable file`, `... /bin/bash is no executable file`, `... /proc/self/cmdline is not readable` or `... /proc/self/environ is not readable`, for the first of the five that fails |
+| 126 | The build's shell gives no proof of its start: `/usr/bin/env` or `/bin/bash` does not start, or the start's subshell ends with no word, as under a readonly `POSIXLY_CORRECT`, `entry` or `fields` or a name reference named `POSIXLY_CORRECT`, and under a readonly `saved`, a disabled `exec` builtin of the caller's or a caller that holds no free descriptor of 10 or more, for which bash adds lines of its own. The call starts no binary | `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` |
+| 126 | A caller's readonly function named `refuse` or `launch` keeps the launcher's function of that name from being defined, and bash adds its own line for the definition; a caller's errexit ends the call at neither. For a readonly `refuse` the launcher enters posix mode first, where `POSIXLY_CORRECT` is neither readonly nor a name reference, and removes a caller's `printf` function that is not readonly, so a caller's `printf` or `exit` function changes neither that line nor the status; a caller's readonly `printf` function stays and runs in place of the builtin, as caller code that can change both. The call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: the caller's shell holds a readonly function named refuse` or `... named launch` |
+| 126 | The build's shell cannot prove its start: a record cannot be opened there or a read of it fails before the record's end, or a record differs from the launcher's start in a field, in the count of fields or in a last field that no NUL byte ends, as where the caller starts the launcher's file with `--build` or a start holds another option or name. The shell starts no rustup, no rustc and no Cargo, and the call starts no binary | `tool.sh: no build outside a clean shell: /proc/self/cmdline is not readable`, `... /proc/self/environ is not readable`, `... /proc/self/cmdline is not the launcher's start of the build's shell` or `... /proc/self/environ is not the launcher's list of names`; a start with `--build` also prints `no-clean-shell` on standard output |
+| 127 | The first word is `--build`, the word that starts the build's shell, and the words behind it are not a descriptor number of 10 or more or `-`, with at most one more word | `tool.sh: --build is the launcher's own word`. At this row and at every other row of status 127, which the build's shell ends, a start with `--build` also prints `failed` on standard output, where a build prints the binary's path; the caller's shell reads the word and exits 127 |
 | 127 | The top level cannot be found | `tool.sh: cannot find the top level` |
+| 127 | The top level's physical path holds a line feed, which the one line that names the binary to the caller's shell cannot carry; the build's shell refuses it ahead of rustup, rustc and Cargo, for a fresh build as well | `tool.sh: the top level's path holds a line feed` |
 | 127 | `--fresh-build` is the last word, or the word after it is empty or a relative path | `tool.sh: --fresh-build names no absolute path` |
 | 127 | The path after `--fresh-build` is absent, is no directory or is a link | `tool.sh: <path> is not a directory` |
 | 127 | The directory after `--fresh-build` holds an entry, a name that starts with a dot included, or the launcher cannot list it: it lacks read permission, or a glob setting of the listing cannot be made | `tool.sh: <path> is not an empty directory` |
 | 127 | The workflow path is absent, a directory, a FIFO, a device or another file that is not a regular file once links are followed | `tool.sh: <path> is not a regular file` |
 | 127 | The workflow is a regular file that cannot be opened, or a read of it fails | `tool.sh: cannot read <path>` |
-| 127 | The workflow holds no pin line, two or more, or a pin whose value holds whitespace | `tool.sh: <path> pins no single STABLE toolchain` |
+| 127 | The workflow holds no pin line, two or more, or a pin whose value holds a byte outside the ASCII graphic bytes, 0x21 to 0x7E; or the byte test of the pin cannot start `/usr/bin/env` or `/usr/bin/grep`, or grep fails | `tool.sh: <path> pins no single STABLE toolchain` |
 | 127 | No executable regular file named `rustup` stands on `PATH` | `tool.sh: no rustup on PATH` |
 | 127 | `rustup show` names no single `Default host` | `tool.sh: rustup names no single host` |
 | 127 | `rustup toolchain list` fails | `tool.sh: rustup lists no toolchains` |
@@ -187,11 +260,13 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | 127 | An entry of `src/tools/` or `tests/` is outside the rules of [Adding a tool](#adding-a-tool), an entry of a judge's directory or a list of the build script stops it as [What a port keeps](#what-a-port-keeps) states, a tool root lacks `NAME` or `run`, or two tools share a name | the build script's `kestrike-tools build script: <path>: <reason>` line or rustc's error, then the line above |
 | 2 | The tool name is missing or names no tool | the binary's `kestrike-tools:` line on standard error |
 
-Every other exit code is the tool's own. A tool returns 127 of its own on no path, but a 127 of a child can
+Every other exit code is the tool's own. A tool returns 127 of its own on no path, and `lane-supervise`
+returns 126 for a command it cannot start, as [The tool lane-supervise](#the-tool-lane-supervise) states. A
+126 or a 127 of a child can
 reach the caller through a tool that passes its child's status on, `peak-rss run` (as
 [The tool peak-rss](#the-tool-peak-rss) states) and `bounded-start` among them, and the exit code alone does
-not tell that 127 from the launcher's. The launcher exits 127 on its own
-failures even when standard error is closed or full.
+not tell that status from the launcher's. The launcher exits 126 where it refuses to build and 127 on its
+other failures, even when standard error is closed or full.
 
 ## Adding a tool
 
@@ -557,6 +632,24 @@ publication after all traces pass and their state sequences are distinct. In exi
 publication replaces files by rename. In empty-output modes it uses a hard link, which refuses a
 name created during generation and preserves the file already at that name.
 
+A pooled writer and a serial writer find a bare `--quint` name by one rule on Linux: each job starts
+Quint through the crate's shared search in its trace directory, under the `PATH` of the writer's
+environment with each entry of `PATH_MAX` bytes or more left out, and the kernel reads a relative entry
+against that directory. A pooled writer resolves a `--quint` value that holds a `/` once, against its own
+working directory. With a per-run limit (`--timeout` above 0, or the writer's default), each job of a
+pooled writer leads a process group of its own on Linux and starts on a thread of its own. The start has
+the limit to return: the writer ends the child of a start that is still out then with SIGKILL and reports
+`Quint did not start within N seconds`. The run has the limit from the start's return: at the limit the
+writer sends the job's group SIGTERM and then SIGKILL and reaps its leader within ten seconds. Such a
+writer records SIGINT, SIGTERM and SIGHUP. A recorded signal cuts each start that is out, stops each
+running job's group and starts no further job. The writer reads the record a last time behind its check
+that the traces differ and ahead of its first install: a signal recorded by then publishes no trace and
+the writer exits with 128 plus the signal's number, and a run past that read publishes every trace or
+exits 1 by its own error. A start whose child the kernel holds past the SIGKILL is reported ten seconds
+later as a start that stayed out. With `--timeout 0` each job stays in
+the writer's process group and the writer keeps the signals' dispositions, so the caller that owns the
+deadline stops the jobs with a signal to the writer's group.
+
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses
 to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serves thirteen words. `trees`,
@@ -613,7 +706,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | Rust module | File that stays: lane script, launcher or a Rust module of another crate | Rules held in both |
 | --- | --- | --- |
 | `crates/kestrike-tools/build.rs` | `scripts/tool.sh` | The files above the package that the launcher's build reads, which both chaos judges hash: `CHAOS_INPUTS` in the build script lists `.cargo/config.toml`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, the root `Cargo.lock`, the root `Cargo.toml` and `scripts/tool.sh`, and `CHAOS_ABSENT` lists `.cargo/config`, which Cargo reads in place of `.cargo/config.toml`. `INPUTS` of `crates/kestrike-tools/tests/judge_digests.rs` and `frozen_paths` of `chaos/project.yaml` name the same files, the last with the directory `.cargo/`. The cases of `judge_digests` hold the three lists to one another and the workflow to one `STABLE` line with a pin; no case reads the launcher for the files its build reads. |
-| `crates/kestrike-tools/src/chaos_contract/projection.rs` | `scripts/tool.sh` | Which line of `.github/workflows/agent-checks.yml` pins the toolchain: the text splits at each `"`, and a pin is a field that a `"` follows, of one byte or more with no line feed or carriage return, behind a field that ends in `STABLE: ` with spaces and tabs alone between that and its line's start, where a line starts at the text's start and behind each line feed and carriage return; both refuse a text with no pin or several. `prepare` of the launcher builds with the pin, and `pin` of the Rust module gives the pin's line to both chaos digests. The launcher then holds the one pin to `[[:space:]]` of its caller's locale: under every locale it refuses a pin with a space, a tab, a vertical tab or a form feed, and under a locale with multibyte characters it also refuses a pin with a space character outside ASCII, U+2003 among them, or with bytes that are no character of the locale. The Rust module holds the one pin to the ASCII graphic bytes, 0x21 to 0x7E, and refuses a pin with any other byte: a space, a control byte, a NUL byte, which the launcher reads as 0x02, and each byte above 0x7E. The launcher's test passes a pin of ASCII graphic bytes under every locale, so the launcher builds with each pin whose line the module hashes, and a pin that the launcher takes under one locale and refuses under another stops the digest under both. `the_pin_line_is_the_line_of_the_launcher_s_one_pin` of `crates/kestrike-tools/src/chaos_contract/projection_tests.rs` gives the Rust module the workflow texts of `the_pin_is_read_by_the_line_rule` of `crates/kestrike-tools/tests/launcher.rs`, which runs the launcher on them with an empty environment, so under the C locale; the two tables are kept alike by hand, and they differ in the rows whose pin holds a byte outside 0x21 to 0x7E and no `[[:space:]]` byte of the C locale, which the launcher reads and the module refuses. `a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale` of `launcher.rs` runs the launcher under `LC_ALL=C` and under `LC_ALL=C.UTF-8` on a plain pin and on a pin with U+2003, with a byte that is no UTF-8 and with a tab, and gives each workflow to the module. |
+| `crates/kestrike-tools/src/chaos_contract/projection.rs` | `scripts/tool.sh` | Which line of `.github/workflows/agent-checks.yml` pins the toolchain: the text splits at each `"`, and a pin is a field that a `"` follows, of one byte or more with no line feed or carriage return, behind a field that ends in `STABLE: ` with spaces and tabs alone between that and its line's start, where a line starts at the text's start and behind each line feed and carriage return; both refuse a text with no pin or several. `prepare` of the launcher builds with the pin, and `pin` of the Rust module gives the pin's line to both chaos digests. Both hold the one pin to the ASCII graphic bytes, 0x21 to 0x7E, and refuse a pin with any other byte: a space, a control byte, a NUL byte, which the launcher reads as 0x02, and each byte above 0x7E. The launcher tests the pin in `/usr/bin/grep`, which `/usr/bin/env -i LC_ALL=C` starts in the build's shell, so it reads bytes under every locale of its caller, and the Rust module reads the file's bytes: the launcher builds with each pin whose line the module hashes and refuses each pin the module refuses. `the_pin_line_is_the_line_of_the_launcher_s_one_pin` of `crates/kestrike-tools/src/chaos_contract/projection_tests.rs` gives the Rust module the workflow texts of `the_pin_is_read_by_the_line_rule` of `crates/kestrike-tools/tests/launcher.rs`, which runs the launcher on them with an empty environment, so under the C locale; the two tables are kept alike by hand: the launcher's holds each row of the module's, and two rows whose pin holds several bytes outside 0x21 to 0x7E. `a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale` of `launcher.rs` runs the launcher under `LC_ALL=C` and under `LC_ALL=C.UTF-8` on a plain pin and on a pin with U+2003, with a byte that is no UTF-8, with a tab, a DEL byte, a space, the byte 0x1f or the byte 0x80 and, where `nocasematch` is set, with U+212A, and compares each of its verdicts with the module's. |
 | `crates/kestrike-tools/src/chaos_judges/ordering/records.rs` | `crates/campaign-supervisor/src/campaign/seeds.rs` | The suspect classes of a missed control run, the totals keys that give a sweep its exit 1 and the `uncredited` key of a plant that took no effect: `MISSED`, `FLAGS` and `NO_EFFECT` in the Rust module; `MISSED` and the keys `carries_verdict` tests in the supervisor's file, which writes an `uncredited` key as `unsuccessful: ` and its rule, with `NO_EFFECT` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs` as that rule. `the_suspect_classes_the_no_effect_ending_and_the_flags_are_the_supervisor_s` in `crates/kestrike-tools/src/chaos_judges/ordering/records_tests.rs` compares the literals of the three sources; it runs no code of the supervisor. |
 | `crates/kestrike-tools/src/fis_controller/mappings.rs` | `crates/kestrike/src/bind/mappings.rs` | The byte bound on a mappings file, `MAPPINGS_BYTES` in both: the next hops of `MAX_PEERS` peers at `NEXT_HOP_BYTES`, 34 bytes each, plus 1 MiB, 3,276,766 bytes. The binder's constant is `pub(crate)` in a private module and is built from its own `NEXT_HOP_BYTES` and from `MAX_PEERS` of `crates/kestrike/src/net/datagram.rs`; the reader's is the number `65535 * 34 + (1 << 20)`. `the_reader_s_byte_bound_is_the_binder_s_declared_bound` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` reads the binder's declarations of `NEXT_HOP_BYTES` and `MAPPINGS_BYTES`, its `use` of `MAX_PEERS` and the declaration of `MAX_PEERS` as source text, each as a whole line that stands once outside comments and literals, requires the `pub use datagram::{...}` group of `crates/kestrike/src/net/mod.rs` to list `MAX_PEERS` under its own name, and compares the reader's constant with `usize::from(u16::MAX) * 34 + (1 << 20)`. |
 | `crates/kestrike-tools/src/genmc/identity.rs` | `crates/kestrike-tools/src/tools/genmc_record/record.rs` | The toolchain record that the recipe `verification/genmc/provision.sh` writes through the tool `genmc-record` and the judge's module checks: the digest of the `genmc-std` tree, which the tool takes from the judge's own `tree`; the libLLVM that `ldd` reports for the `genmc` binary, `loaded_llvm` in both, the first line whose name starts with `libLLVM`, resolved, where the judge's module passes over such a line with no target and the tool takes it; and the fields `release`, `commit-hash` and `LLVM version` of `rustc -vV`, which the tool records, refusing a `rustc` that lacks one, and `rustc_identity` reads as `null` where a line is absent. The record's member `recipe` is the SHA-256 of `provision.sh`, so a change of the recipe's text selects a fresh cache entry and a new record. The GenMC lane's cache key digests `record.rs` beside the recipe and its patches, so a change of the record's writer selects both as well. |
@@ -848,8 +941,8 @@ installed under that name; the installed files of that toolchain, under `RUSTUP_
 The closure binds the version and the archive's checksum of each registry package the tools package
 reaches; the unpacked sources Cargo compiles, under `CARGO_HOME`, stay outside, and so does each line
 of the lock file outside the closure and each line of the workflow other than the pin line. Cargo also reads a configuration file of
-`CARGO_HOME` and of each directory above the checkout, and the build's environment beyond the
-variables the launcher clears or sets; both stay outside. The linker and the C runtime that the
+`CARGO_HOME` and of each directory above the checkout, and the values of the names the build's
+environment holds; both stay outside. The linker and the C runtime that the
 toolchain takes from the host stay outside. The package's sources that no chaos tool reaches are
 compiled into the same image and stay outside, as the tool roots of the other tools do. The built
 image stays outside: a digest names the sources and inputs a
@@ -3162,7 +3255,7 @@ The ends:
   lane 128 plus that signal's number, which a control still reads as its own exit.
 
 A caller that names no end file cannot tell the tool's 124, 125, 126 and 127 from a command's own exit
-of the same number, and the launcher's own 127 reads as the command's. An end file holds
+of the same number, and the launcher's own 126 and 127 read as the command's. An end file holds
 `exit <that number>` for a command's own exit of it, and no line where the tool started no command.
 
 Each state reading is `waitid` with `WNOHANG | WNOWAIT` on the child's ID (`answered` of

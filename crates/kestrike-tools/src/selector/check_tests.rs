@@ -1169,8 +1169,18 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
         (format!("{cell}start-commit-recipe.md"), name.clone()),
         (
             "scripts/rust-lane.sh".to_owned(),
-            format!("export {name}=shipped\n"),
+            format!(
+                "{}\nexport {name}=shipped\n",
+                cleared("scripts/rust-lane.sh", &name).join("\n")
+            ),
         ),
+        (
+            "scripts/tool.sh".to_owned(),
+            format!(
+                "  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC {name}\n"
+            ),
+        ),
+        ("docs/agents/tools.md".to_owned(), name.clone()),
         (
             ".cargo/config.toml".to_owned(),
             format!("[env]\n{name} = \"shipped\"\n"),
@@ -1212,21 +1222,82 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     add.extend(tracked.iter().map(|(path, _)| path.as_str()));
     git(&add);
     let listed = super::tracked(&scratch.0).expect("the listing reads");
-    assert_eq!(listed.len(), 7, "{listed:?}");
+    assert_eq!(listed.len(), 9, "{listed:?}");
     assert!(!listed.iter().any(|path| path == "untracked.md"));
     let found = super::holders(&scratch.0, &name).expect("the holders read");
     assert!(!found.contains("untracked.md"), "{found:?}");
+    let setting = super::measure_setters(&scratch.0, &found, &name).expect("the clearers read");
+    assert_eq!(
+        setting,
+        ["scripts/rust-lane.sh".to_owned()].into(),
+        "{found:?}"
+    );
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
-    let found = super::measure_problems(&found, &[probe.to_owned(), probe.to_owned()]);
+    let found = super::measure_problems(&found, &setting, &[probe.to_owned(), probe.to_owned()]);
     assert_eq!(
         shown(&found),
         [
-            ".cargo/config.toml names the measure tick's variable outside the seam, the rig and the registry",
-            ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig and the registry",
-            "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig and the registry",
-            "scripts/rust-lane.sh names the measure tick's variable outside the seam, the rig and the registry",
+            ".cargo/config.toml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
+            ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
+            "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig, the registry and its clearing",
+            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds",
+            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the registry and its clearing",
         ]
     );
+}
+
+#[test]
+fn a_clearer_that_names_the_measure_tick_variable_off_its_clearing_lines_sets_it() {
+    let scratch = Scratch::new("selector-measure-setter");
+    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+    let path = "scripts/rust-lane.sh";
+    let file = scratch.0.join(path);
+    fs::create_dir_all(file.parent().expect("a parent")).expect("the directory is made");
+    let found: std::collections::BTreeSet<String> = [path.to_owned()].into();
+    let kept = cleared(path, &name);
+    let lines = kept.join("\n");
+    let rows = [
+        (format!("#!/bin/bash\n{lines}\n  exit 2\n}}\n"), false),
+        (format!("{}\n", kept[0]), false),
+        (format!("{lines}\nexport {name}=shipped\n"), true),
+        (format!("export \\\n{lines}\n"), true),
+        (format!("{lines} {name}=shipped\n"), true),
+        (format!("{lines}\n{name}[0]=shipped\n"), true),
+        (
+            format!("{lines}\ncat <<EOF\n# $({name}=shipped cargo test)\nEOF\n"),
+            true,
+        ),
+        (format!("{lines}\nunset {name}\n"), true),
+    ];
+    let mut read = Vec::new();
+    for (text, _) in &rows {
+        fs::write(&file, text).expect("the file is written");
+        let setting = super::measure_setters(&scratch.0, &found, &name).expect("the clearer reads");
+        read.push((text.clone(), setting.contains(path)));
+    }
+    assert_eq!(read, rows);
+    let elsewhere: std::collections::BTreeSet<String> = ["scripts/other.sh".to_owned()].into();
+    assert_eq!(
+        super::measure_setters(&scratch.0, &elsewhere, &name).expect("no clearer reads"),
+        std::collections::BTreeSet::new(),
+        "a path outside the clearers is read by measure_problems alone"
+    );
+    fs::remove_file(&file).expect("the file is removed");
+    assert_eq!(
+        super::measure_setters(&scratch.0, &found, &name).expect("the clearer reads"),
+        found,
+        "a clearer that reads as no regular file is taken as setting the variable"
+    );
+}
+
+fn cleared(path: &str, name: &str) -> Vec<String> {
+    let (_, kept) = super::MEASURE_CLEARING
+        .iter()
+        .find(|(clearer, _)| *clearer == path)
+        .expect("the path is a clearer");
+    kept.iter()
+        .map(|line| line.replace("{tick}", name))
+        .collect()
 }
 
 #[test]
@@ -1253,21 +1324,53 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md";
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
     let both: std::collections::BTreeSet<String> = [warm.clone(), recipe.to_owned()].into();
+    let none = std::collections::BTreeSet::new();
     let probes = [probe.to_owned(), probe.to_owned()];
     assert_eq!(
-        shown(&super::measure_problems(&both, &probes)),
+        shown(&super::measure_problems(&both, &none, &probes)),
         Vec::<String>::new()
+    );
+    let mut cleared = both.clone();
+    cleared.extend(
+        [
+            "scripts/rust-lane.sh",
+            "crates/kestrike-tools/tests/launcher.rs",
+            "crates/kestrike-tools/tests/rust_lane_miri.rs",
+            "docs/agents/tools.md",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(
+        shown(&super::measure_problems(&cleared, &none, &probes)),
+        Vec::<String>::new(),
+        "the clearer, its cases, the launcher's cases and the guide may name the variable"
+    );
+    let set: std::collections::BTreeSet<String> = ["scripts/rust-lane.sh".to_owned()].into();
+    assert_eq!(
+        shown(&super::measure_problems(&cleared, &set, &probes)),
+        [
+            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds"
+        ]
+    );
+    let mut launcher = both.clone();
+    launcher.insert("scripts/tool.sh".to_owned());
+    assert_eq!(
+        shown(&super::measure_problems(&launcher, &none, &probes)),
+        [
+            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the registry and its clearing"
+        ],
+        "the launcher names the variable on no line"
     );
     let alone: std::collections::BTreeSet<String> = [warm].into();
     assert_eq!(
-        shown(&super::measure_problems(&alone, &probes)),
+        shown(&super::measure_problems(&alone, &none, &probes)),
         [format!(
             "{recipe} no longer names the measure tick's variable"
         )]
     );
     let other = [probe.to_owned(), "a::stray".to_owned()];
     assert_eq!(
-        shown(&super::measure_problems(&both, &other)),
+        shown(&super::measure_problems(&both, &none, &other)),
         [format!(
             "the registry rows that name the measure tick's variable are ['{probe}', 'a::stray'], not the probe's two"
         )]

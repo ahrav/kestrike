@@ -18,7 +18,7 @@ use super::replay::{
     string, words,
 };
 use super::tree;
-use crate::restart::{bounded, executable};
+use crate::restart::{bounded, executable, shell_word};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const HOST: &str = "stand-in-host";
@@ -37,12 +37,17 @@ fn stand_ins(case: &Path, top: &Path) {
         top.join(".github/workflows/agent-checks.yml"),
     )
     .expect("the workflow is copied");
+    let at = shell_word(Path::new(
+        case.to_str().expect("the case path reads as UTF-8"),
+    ));
+    let pin = shell_word(Path::new(&pin()));
+    let binary = shell_word(Path::new(BINARY));
     executable(
         &case.join("bin/rustup"),
         &format!(
-            "#!/bin/sh\ncase \"$1 $2\" in\n'show ') printf 'Default host: {HOST}\\nrustup home:  %s\\n' \"$REPLAY_CASE\" ;;\n\
-             'toolchain list') printf '%s-{HOST} (default)\\n' \"$REPLAY_PIN\" ;;\n\
-             'which --toolchain') printf '%s/toolchain/bin/cargo\\n' \"$REPLAY_CASE\" ;;\n*) exit 3 ;;\nesac\n"
+            "#!/bin/sh\ncase \"$1 $2\" in\n'show ') printf 'Default host: {HOST}\\nrustup home:  %s\\n' {at} ;;\n\
+             'toolchain list') printf '%s-{HOST} (default)\\n' {pin} ;;\n\
+             'which --toolchain') printf '%s/toolchain/bin/cargo\\n' {at} ;;\n*) exit 3 ;;\nesac\n"
         ),
     );
     executable(
@@ -52,7 +57,7 @@ fn stand_ins(case: &Path, top: &Path) {
     executable(
         &case.join("toolchain/bin/cargo"),
         &format!(
-            "#!/bin/sh\nfor arg; do target=$arg; done\nmkdir -p \"$target/{HOST}/debug\" && cp \"$REPLAY_BINARY\" \"$target/{HOST}/debug/kestrike-tools\"\n"
+            "#!/bin/sh\nfor arg; do target=$arg; done\nmkdir -p \"$target/{HOST}/debug\" && cp {binary} \"$target/{HOST}/debug/kestrike-tools\"\n"
         ),
     );
 }
@@ -81,9 +86,6 @@ fn launched(row: &Object, top_files: &Object) -> (std::process::Output, Object) 
         .env_clear()
         .envs(shared(&laid.case))
         .env("PATH", path)
-        .env("REPLAY_CASE", &laid.case)
-        .env("REPLAY_PIN", pin())
-        .env("REPLAY_BINARY", BINARY)
         .envs(environment(row))
         .current_dir(&laid.work)
         .stdin(Stdio::null());

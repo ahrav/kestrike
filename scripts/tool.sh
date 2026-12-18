@@ -1,16 +1,125 @@
 #!/usr/bin/env bash
 # Usage: bash scripts/tool.sh <tool> [argument ...]
 #        bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
-set -euo pipefail
 
-# The preparation runs in a command substitution: its variables, its working directory and the environment
-# it gives rustup and Cargo stay in that subshell, and the shell that execs the binary keeps the caller's.
-# `prepare` prints the shared binary's path under `$top/target/tools`.
-# The preparation reads its standard input from /dev/null, so rustup, rustc and Cargo read no byte the
-# caller wrote for the binary, such as Git's ref lines on the pre-push hook's standard input.
+# The `--build` branch sets `POSIXLY_CORRECT`, so the special builtins `unset` and `exec` take precedence over
+# functions of the same name, and removing same-named functions gives the build's steps the regular builtins
+# `mapfile`, `printf` and `read`. The caller's shell passes `-` after `--build` when descriptor 2 of its command
+# substitution is absent or is an end of that substitution's pipe. Otherwise it passes a descriptor numbered 10
+# or higher, which `saved` holds and `2>&"$saved"` restores as the caller's standard error for build
+# diagnostics.
+if [[ ${1-} == --build ]]; then
+  POSIXLY_CORRECT=1
+  \unset -f mapfile printf read
+  saved=
+  [[ ${2-} != [123456789][0123456789]* || ${2-} == *[!0123456789]* ]] || { saved=$2 && \exec 2>&"$saved"; }
+fi
+
+# Bash parses each compound command before executing it. Keeping the release test in a separate command lets
+# bash 3.2 report the refusal and exit before parsing `[[ -R ]]`, which requires bash 4.3.
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf 'tool.sh: no build outside a clean shell: %s\n' 'bash is older than bash 4.4' >&2 || :
+  [[ ${1-} != --build ]] || printf no-clean-shell || :
+  \exit 126
+fi
+
+# A caller's readonly function named `refuse` blocks this definition, so the `||` branch reports that readonly
+# function and exits with status 126. Even with `errexit` set, bash runs the `||` branch when the definition
+# fails. Unless `POSIXLY_CORRECT` is a name reference, the branch attempts to enable posix mode by assigning
+# `POSIXLY_CORRECT=1`. In posix mode, bash resolves `unset` and `exit` as special builtins before it looks up a
+# function.
+function refuse {
+  printf 'tool.sh: no build outside a clean shell: %s\n' "$1" >&2 || :
+  [[ ${2-} != --build ]] || printf no-clean-shell || :
+  \exit 126
+} || {
+  [[ -R POSIXLY_CORRECT ]] || ! (POSIXLY_CORRECT=1) 2>/dev/null || POSIXLY_CORRECT=1
+  [[ :$SHELLOPTS: != *:posix:* ]] || { \unset -f printf; } 2>/dev/null || :
+  \printf 'tool.sh: no build outside a clean shell: %s\n' "the caller's shell holds a readonly function named refuse" \
+    >&2 || :
+  [[ ${1-} != --build ]] || \printf no-clean-shell || :
+  \exit 126
+}
+
+[[ -f /usr/bin/env && -x /usr/bin/env ]] || \refuse '/usr/bin/env is no executable file' "${1-}"
+[[ -f /bin/bash && -x /bin/bash ]] || \refuse '/bin/bash is no executable file' "${1-}"
+[[ -r /proc/self/cmdline ]] || \refuse '/proc/self/cmdline is not readable' "${1-}"
+[[ -r /proc/self/environ ]] || \refuse '/proc/self/environ is not readable' "${1-}"
+
+function launch {
+  if [[ :$SHELLOPTS: != *:posix:* && ! -R POSIXLY_CORRECT && -z ${POSIXLY_CORRECT+x} ]] &&
+    (POSIXLY_CORRECT=1) 2>/dev/null; then
+    POSIXLY_CORRECT=1
+    \export -n POSIXLY_CORRECT
+  fi
+  [[ $1 != no-clean-shell ]] || \exit 126
+  [[ $1 != failed ]] || \exit 127
+  if [[ $1 == /*/target/tools/*/debug/kestrike-tools && $1 != *$'\n'* && :$SHELLOPTS: == *:posix:* ]]; then
+    if [[ ${2-} == --fresh-build ]]; then
+      \exec "$3/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:4}"
+    else
+      \exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:2}"
+    fi
+    \exit
+  fi
+  \refuse "the build's shell gave no proof of its start"
+} || \refuse "the caller's shell holds a readonly function named launch"
+
+# The assignment to `POSIXLY_CORRECT` turns on posix mode, where the special builtins `exec` and `unset` run
+# ahead of a caller's function of the same name, and the backslash keeps each word out of alias expansion.
+# `unset -n` clears a caller's name reference itself before `unset -v` clears a variable with its attributes.
+# When the caller's shell has descriptor 2 closed, bash can leave an end of the command substitution's pipe on
+# descriptor 2 of the subshell. `-ef` is true for two paths to one file, and both ends of a pipe are one file,
+# so the test distinguishes the caller's standard error from either pipe end. `{saved}>&2` saves the caller's
+# standard error on the lowest free descriptor numbered 10 or higher before the subshell redirects standard
+# error to `/dev/null`.
+# Its standard input is /dev/null, so the caller's input stays whole for the binary.
+# `exec -c` gives `/usr/bin/env` and its loader an empty environment, and `env -i` gives the build's shell the
+# listed names alone.
+# `[[ -R $entry ]]` identifies a name reference before indirect expansion can read its target. Bash 5.2 under
+# nounset reports `${name@a}` of an unset name as an error, so the test reads the attributes of a set name.
+if [[ ${1-} != --build ]]; then
+  \launch "$(
+    [[ :$SHELLOPTS: == *:posix:* || -R POSIXLY_CORRECT || -n ${POSIXLY_CORRECT+x} ]] ||
+      { POSIXLY_CORRECT=1; } 2>/dev/null
+    if [[ :$SHELLOPTS: == *:posix:* ]]; then
+      { \unset -n entry fields saved; \unset -v entry fields saved; } 2>/dev/null
+      if [[ -e /proc/self/fd/2 && ! /proc/self/fd/2 -ef /proc/self/fd/1 ]]; then
+        \exec {saved}>&2 2>/dev/null
+      else
+        saved=-
+        \exec 2>/dev/null
+      fi
+      fields=()
+      for entry in PATH HOME CARGO_HOME RUSTUP_HOME CARGO_BUILD_JOBS TMPDIR LANG LC_ALL LC_COLLATE LC_CTYPE \
+        LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME TERM; do
+        [[ -R $entry || -z ${!entry+x} || ${!entry@a} != *x* || ${!entry@a} == *[aA]* ]] ||
+          fields+=("$entry=${!entry}")
+      done
+      if [[ ${1-} == --fresh-build ]]; then
+        \exec -c /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
+          "$saved" "${2-}" </dev/null
+      else
+        \exec -c /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" --build \
+          "$saved" </dev/null
+      fi
+    fi
+  )" "$@"
+  \exit 126
+fi
+
+function allowed {
+  fields=()
+  for entry in PATH HOME CARGO_HOME RUSTUP_HOME CARGO_BUILD_JOBS TMPDIR LANG LC_ALL LC_COLLATE LC_CTYPE \
+    LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME TERM; do
+    [[ -R $entry || -z ${!entry+x} || ${!entry@a} != *x* || ${!entry@a} == *[aA]* ]] ||
+      fields+=("$entry=${!entry}")
+  done
+}
 
 fail() {
   printf 'tool.sh: %s\n' "$1" >&2 || true
+  printf failed || true
   exit 127
 }
 
@@ -29,53 +138,6 @@ prepare() {
     [[ $source == /* ]] || source=$directory/$source
   done
   [[ $source == */* ]] || source=./$source
-
-  # Each variable the preparation clears or sets may carry the export attribute and no other. Bash
-  # preserves the caller's value when `unset`, `export` or a prefix assignment of a readonly variable
-  # fails, applies each of them to the target of a name reference, exports no array, and stores an
-  # assigned value changed under the integer and case attributes, so any of them changes what reaches the
-  # build. `declare -p` prints a name's own attributes for a name that holds a value, a declared name that
-  # holds none and a name reference alike. One subshell assigns the empty string to each name and prints
-  # its record, so the record of a name the check passes is the one line `declare -- <name>=""` or
-  # `declare -x <name>=""`, whatever the caller's value held, and the records stand in the order of the
-  # names. The subshell turns errexit off, which it inherits in posix mode and under `inherit_errexit`
-  # and which would end it at a failed assignment to a readonly variable. The check reads the first line
-  # of what is left for each name in turn and stops at the first name whose attributes it refuses, so a
-  # line it reads is never text of a value. A line that is no record of its name is a failed read. Both
-  # loops use positional parameters to preserve each variable name's spelling. Both loops exempt only
-  # `CARGO_BUILD_JOBS`, even when `nocasematch` is set: prefix removal matches case under that option.
-  set -- RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL RUSTFLAGS CARGO_ENCODED_RUSTFLAGS \
-    RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER \
-    CARGO_BUILD_BUILD_DIR "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}" ||
-    fail "cannot read the attributes of the build's variables"
-  value=$(
-    set +e
-    for ((at = 1; at <= $#; at++)); do
-      if [[ -n ${!at#CARGO_BUILD_JOBS} ]]; then
-        printf -v "${!at}" ''
-        builtin declare -p "${!at}"
-      fi
-    done 2>/dev/null
-  ) || true
-  for ((at = 1; at <= $#; at++)); do
-    if [[ -n ${!at#CARGO_BUILD_JOBS} ]]; then
-      line=${value%%[=$'\n']*}
-      value=${value#*$'\n'}
-      [[ $line == 'declare -'+([![:space:]])" ${!at}" ]] ||
-        fail "cannot read the attributes of the build's variables"
-      line=${line#declare -}
-      line=${line%" ${!at}"}
-      case $line in
-        - | x) ;;
-        *n*) fail "the variable ${!at} is a name reference" ;;
-        *r*) fail "the variable ${!at} is readonly" ;;
-        *[aA]*) fail "the variable ${!at} is an array" ;;
-        *i*) fail "the variable ${!at} is an integer" ;;
-        *[lcu]*) fail "the variable ${!at} carries a case attribute" ;;
-        *) fail "the variable ${!at} carries the attribute ${line//x/}" ;;
-      esac
-    fi
-  done
 
   # `--fresh-build` requires an empty directory, so Cargo starts with a clean build state. The launcher
   # rejects the directory if the subshell cannot verify that it is empty: a directory without read
@@ -108,6 +170,7 @@ prepare() {
   done
   CDPATH='' cd -P -- "${source%/*}/.." || fail "cannot find the top level"
   top=$PWD
+  [[ $top != *$'\n'* ]] || fail "the top level's path holds a line feed"
 
   # After optional leading spaces and tabs, `STABLE: "` introduces a pin: the nonempty text before the next
   # `"` on the same line. A line ends at a line feed or a carriage return. The text is split at each `"`, so
@@ -142,11 +205,11 @@ prepare() {
   done
   IFS=$' \t\n'
   set +f
-  ((pins == 1)) && [[ $pin =~ ^[^[:space:]]+$ ]] || fail "$workflow pins no single STABLE toolchain"
+  ((pins == 1)) && { printf '%s' "$pin" | /usr/bin/env -i LC_ALL=C /usr/bin/grep -qv '[^!-~]'; } 2>/dev/null ||
+    fail "$workflow pins no single STABLE toolchain"
 
   # The launcher validates the workflow pin before reporting a missing `rustup`.
   [[ -n $rustup ]] || fail "no rustup on PATH"
-  unset RUSTUP_TOOLCHAIN
   export RUSTUP_AUTO_INSTALL=0
 
   # Each answer of rustup is read line by line in the shell's memory: `rest` holds the answer and one
@@ -188,14 +251,6 @@ prepare() {
     wrapper=/usr/bin/env
   fi
 
-  # Direct positional lookup preserves the spelling of each name Bash listed. The loop exempts only
-  # `CARGO_BUILD_JOBS`, by the attribute check's test: prefix removal matches case even with
-  # `nocasematch` set, and Bash evaluates `[[` as shell syntax before function lookup.
-  set -- "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}"
-  for ((at = 1; at <= $#; at++)); do
-    [[ -z ${!at#CARGO_BUILD_JOBS} ]] || unset "${!at}"
-  done
-  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC
   # The full name `<pin>-<host>`, which the list showed, names the toolchain directory that Cargo reads
   # under a set RUSTUP_HOME to fingerprint rustc for that cache.
   export RUSTUP_TOOLCHAIN=$pin-$host RUSTC=$rustc RUSTC_WRAPPER=$wrapper RUSTC_WORKSPACE_WRAPPER=$wrapper \
@@ -228,13 +283,42 @@ prepare() {
   printf '%s' "$top/target/tools/$host/debug/kestrike-tools"
 }
 
-# `--fresh-build` isolates Cargo's intermediate artifacts and final binaries in the supplied directory.
-if [[ ${1-} == --fresh-build ]]; then
-  [[ ${2-} == /* ]] || fail "--fresh-build names no absolute path"
-  set -- "$(prepare "$2" < /dev/null)" "${@:2}"
-  [[ -n $1 ]] || exit 127
-  exec "$2/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:3}"
+# `/proc/self/cmdline` and `/proc/self/environ` hold this process's start arguments and environment entries as
+# NUL-terminated fields. `read -d ''` returns 0 when it consumes a NUL and nonzero at EOF or at a read error, and
+# it leaves any unterminated final field in `field`. Under a UTF-8 locale, bash 5.2 can consume a NUL after a
+# UTF-8 lead byte as part of the same character. The shell sets `LC_ALL=C` so `read` recognizes NUL delimiters
+# bytewise. The `read -N 1` probe clears `extra` at EOF. A read error or failed open leaves the `x` sentinel
+# intact.
+if [[ ${1-} == --build ]]; then
+  [[ -z $saved ]] || \exec {saved}>&-
+  set -uo pipefail
+  argv=() field='' extra=x locale=${LC_ALL-} locale_set=${LC_ALL+x}
+  LC_ALL=C
+  { while IFS= read -r -d '' field; do argv+=("$field"); done
+    read -r -N 1 extra || :; } 2>/dev/null </proc/self/cmdline || :
+  [[ -z $extra ]] || \refuse '/proc/self/cmdline is not readable' --build
+  [[ -z $field ]] || \refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
+  envp=() extra=x
+  { while IFS= read -r -d '' field; do envp+=("$field"); done
+    read -r -N 1 extra || :; } 2>/dev/null </proc/self/environ || :
+  [[ -z $extra ]] || \refuse '/proc/self/environ is not readable' --build
+  [[ -z $field ]] || \refuse "/proc/self/environ is not the launcher's list of names" --build
+  if [[ -n $locale_set ]]; then LC_ALL=$locale; else \unset -v LC_ALL; fi
+  set -- /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" "$@"
+  ((${#argv[@]} == $#)) || \refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
+  for ((at = 0; at < $#; at++)); do
+    [[ ${argv[at]} == "${@:at+1:1}" ]] ||
+      \refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
+  done
+  \allowed
+  ((${#envp[@]} == ${#fields[@]})) || \refuse "/proc/self/environ is not the launcher's list of names" --build
+  for ((at = 0; at < ${#fields[@]}; at++)); do
+    [[ ${envp[at]} == "${fields[at]}" ]] ||
+      \refuse "/proc/self/environ is not the launcher's list of names" --build
+  done
+  shift 5
+  \unset -v POSIXLY_CORRECT
+  (($# == 2 || $# == 3)) && [[ $2 == - || -n $saved ]] || fail "--build is the launcher's own word"
+  (($# == 2)) || [[ $3 == /* ]] || fail "--fresh-build names no absolute path"
+  prepare "${3-}"
 fi
-set -- "$(prepare < /dev/null)" "$@"
-[[ -n $1 ]] || exit 127
-exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:2}"
