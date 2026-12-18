@@ -33,6 +33,8 @@ pub(crate) enum Plant {
     UnboundStep2,
     /// The restart starts its device before step 1's record reads, and not again after them.
     StartBeforeRecords,
+    /// Step 1 accepts a shard record that names another owner or another active volume.
+    NoDeposition,
 }
 
 thread_local! {

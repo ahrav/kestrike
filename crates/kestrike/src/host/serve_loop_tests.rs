@@ -82,6 +82,13 @@ pub(crate) struct Rounds<'w> {
     pub(crate) skip: Cell<u64>,
 }
 
+/// The `u64` argument is the round number.
+pub(crate) type RoundObserver = Box<dyn FnMut(u64, &SimControl)>;
+
+thread_local! {
+    pub(crate) static ROUND_START: RefCell<Option<RoundObserver>> = const { RefCell::new(None) };
+}
+
 /// How the record sink answers a write.
 #[derive(Clone, Copy)]
 enum Answer {
@@ -132,6 +139,11 @@ impl Rounds<'_> {
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
         assert!(turn < 20_000, "the tenure never ended");
+        ROUND_START.with(|observer| {
+            if let Some(observer) = observer.borrow_mut().as_mut() {
+                observer(turn, &self.control);
+            }
+        });
         let now = turn * ROUND_US + self.skip.get();
         self.now.set(now);
         self.net.borrow_mut().advance(turn);
@@ -596,7 +608,7 @@ impl<'w> Stage<'w> {
 
 /// C's takeover of the volume on `media` through a fencer on the shared reservation table `registry`: it commits
 /// in `store` and preempts.
-fn take_over(registry: &Control, media: &Media, store: &Shared) {
+pub(crate) fn take_over(registry: &Control, media: &Media, store: &Shared) {
     let (disk, _control) = host_over(registry, media, c_pair());
     let arena = arena_with(16, 9);
     let clock = Ticking::default();

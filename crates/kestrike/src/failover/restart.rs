@@ -785,7 +785,10 @@ impl Restart<'_> {
         if record.reach != Reach::Shared {
             return Err(Check::Reach(record.reach));
         }
-        if record.active != self.holder.volume || record.owner != self.holder.host {
+        let deposed = record.active != self.holder.volume || record.owner != self.holder.host;
+        #[cfg(test)]
+        let deposed = deposed && !tests::planted(tests::Plant::NoDeposition);
+        if deposed {
             return Err(Check::Deposed);
         }
         if record.attempts == 0 {
