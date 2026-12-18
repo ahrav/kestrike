@@ -1674,7 +1674,14 @@ fn every_torn_landing_of_a_compact_unit_across_a_window_s_room_reads_old_new_or_
 /// The decoder classifies units in `2..named` as failed when `failed` is true and as unread otherwise.
 fn read_tail(slot: &Slot, named: usize, failed: bool, one: bool) -> SlotLoad {
     let mut fed = Fed::in_slot(slot.write, (named, named as u32), (READER, CAPTURE));
-    let unit = |at: usize| slot.units[at.min(1)].clone();
+    let unit = |at: usize| match at {
+        0 | 1 => slot.units[at].clone(),
+        _ => {
+            let mut torn = sealed(slot.write, slot.capture, at, &unit_0(0, 0, named));
+            torn[UNIT_LEN - 1] ^= 1;
+            torn
+        }
+    };
     match (failed, one) {
         (true, true) => fed.land_window(0, &(0..named).map(unit).collect::<Units>()),
         (false, true) => fed.land_short(0, named, &slot.units[..2]),
@@ -1730,6 +1737,9 @@ fn a_cut_entry_whose_rest_passes_one_entry_s_run_in_its_trailing_units_loads_col
                 &damage.unread
             };
             assert_eq!(lost, &tail, "{case}");
+            if failed {
+                assert_eq!(damage.first, UnitDamage::Chunk { unit: 2 }, "{case}");
+            }
             match warm {
                 true => assert_eq!(
                     load,
