@@ -987,14 +987,17 @@ fn create_replacement_judges_a_recorded_volume_by_its_listed_capacity_and_tag_wh
     let gate = StandbyGate::qualified();
     let mut reconciler = peer(&cell);
     let mut answers = Vec::new();
+    let mut reads = Vec::new();
     for spec in [Some(held.units + 1), None, Some(held.units + 1)] {
         let world = &mut cell.fixture.world;
         world.provider.volume_units = spec;
         assert_eq!(world.admits(&held).is_ok(), spec.is_none());
         let created = reconciler.create_replacement(&gate, shard(1), 0, world);
         answers.push(created.map(|record| record.value().volume));
+        reads.push(world.provider.volume_reads);
     }
     assert_eq!(answers, [Ok(made), Ok(made), Ok(made)]);
+    assert_eq!(reads, [1, 2, 3]);
     let short = held.units + 1;
     cell.fixture.world.shape(made, short, Some(held));
     cell.fixture.world.provider.volume_units = None;
@@ -1008,6 +1011,7 @@ fn create_replacement_judges_a_recorded_volume_by_its_listed_capacity_and_tag_wh
         created.map(|record| record.value().volume),
         Err(ReconcileError::Layout(clause))
     );
+    assert_eq!(cell.fixture.world.provider.volume_reads, 4);
     cell.fixture.world.shape(made, units, None);
     let world = &mut cell.fixture.world;
     let created = reconciler.create_replacement(&gate, shard(1), 0, world);
@@ -1016,6 +1020,7 @@ fn create_replacement_judges_a_recorded_volume_by_its_listed_capacity_and_tag_wh
         created.map(|record| record.value().volume),
         Err(ReconcileError::Layout(untagged))
     );
+    assert_eq!(cell.fixture.world.provider.volume_reads, 5);
     cell.fixture.world.shape(made, units, Some(held));
     cell.fixture.world.provider.unread_volumes = 1;
     let world = &mut cell.fixture.world;
@@ -1024,9 +1029,11 @@ fn create_replacement_judges_a_recorded_volume_by_its_listed_capacity_and_tag_wh
         created.map(|record| record.value().volume),
         Err(ReconcileError::Unlisted)
     );
+    assert_eq!(cell.fixture.world.provider.volume_reads, 6);
     let world = &mut cell.fixture.world;
     let created = reconciler.create_replacement(&gate, shard(1), 0, world);
     assert_eq!(created.map(|record| record.value().volume), Ok(made));
+    assert_eq!(cell.fixture.world.provider.volume_reads, 7);
     let recorded = Receipt {
         phase: Phase::Created(made),
         ..issued
@@ -1034,6 +1041,43 @@ fn create_replacement_judges_a_recorded_volume_by_its_listed_capacity_and_tag_wh
     assert_eq!(receipt(&cell, 1), Some(recorded));
     let provider = &cell.fixture.world.provider;
     assert_eq!((provider.calls, provider.reads), (0, 1));
+}
+
+/// All three later calls return before the layout check: shard 2's settling read returns `SettleError::Unread`, a
+/// hold latches over shard 1's created receipt, and the held receipt refuses the next call.
+#[test]
+fn create_replacement_reads_no_volume_listing_where_it_ends_ahead_of_its_layout_check() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_at(&mut cell, &lost, held, false);
+    let made = VolumeId::new("vol-0c9").unwrap();
+    (cell.fixture.world.provider.created).push((issued.token(), made));
+    (cell.fixture.world).volume(
+        made,
+        condition(ListedVolumeState::Available, VolumeStatus::Ok),
+    );
+    cell.fixture.world.shape(made, UNITS, Some(held));
+    let other = cell.shard(2);
+    issued_at(&mut cell, &other, held, false);
+    let gate = StandbyGate::qualified();
+    let mut reconciler = peer(&cell);
+    let world = &mut cell.fixture.world;
+    world.provider.volume_units = Some(held.units + 1);
+    let recorded = reconciler.create_replacement(&gate, shard(1), 0, world);
+    assert_eq!(recorded.map(|record| record.value().volume), Ok(made));
+    assert_eq!((world.provider.reads, world.provider.volume_reads), (1, 1));
+    world.provider.unread = 1;
+    let mut ends = Vec::new();
+    for (number, others) in [(2, 0), (1, 1), (1, 0)] {
+        let created = reconciler.create_replacement(&gate, shard(number), others, world);
+        ends.push(created.map(|record| record.value().volume));
+    }
+    let unread = Err(ReconcileError::Settle(SettleError::Unread));
+    assert_eq!(
+        ends,
+        [unread, Err(ReconcileError::Held), Err(ReconcileError::Held)]
+    );
+    assert_eq!((world.provider.reads, world.provider.volume_reads), (2, 1));
 }
 
 #[test]

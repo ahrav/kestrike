@@ -55,6 +55,11 @@ fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
 }
 
 /// The shard provisioner, over the store as its principal reaches it.
+fn provisioner(store: &Shared) -> Reconciler<AsProvisioner<Shared>, MemLog> {
+    Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
+}
+
+/// A provider whose `read_volume` lists `volume` at `UNITS` units under the layout tag [`layout`].
 fn listing(volume: VolumeId) -> Provisioner {
     let listed = crate::failover::loss::ListedLayout {
         units: crate::failover::zone_loop::tests::world::UNITS,
@@ -64,10 +69,6 @@ fn listing(volume: VolumeId) -> Provisioner {
         listed: vec![(volume, listed)],
         ..Provisioner::default()
     }
-}
-
-fn provisioner(store: &Shared) -> Reconciler<AsProvisioner<Shared>, MemLog> {
-    Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
 }
 
 /// [`record`] with no spare: the record a shard is created with.
@@ -6684,6 +6685,35 @@ fn an_open_receipt_is_issued_only_for_a_layout_the_provider_admits() {
         stored_receipt(&store).phase,
         Phase::Created(made.value().volume)
     );
+}
+
+/// After the provider makes the volume at `UNITS` units, its configured capacity changes to `layout().units + 1`,
+/// on which `Provider::admits` refuses the receipt's layout. `read_volume` returns the volume's capacity and tag
+/// as created, and `create_replacement` returns the volume's record.
+#[test]
+fn a_recorded_volume_listed_as_created_settles_under_a_provider_spec_that_refuses_its_layout() {
+    use crate::failover::loss::ListedLayout;
+    use crate::failover::zone_loop::tests::world::UNITS;
+    let store = world();
+    bump(&store);
+    let open = crate::failover::loss::tests::receipt();
+    client(&store)
+        .create(Key::Replacement(sid()), open)
+        .unwrap();
+    let mut provider = Provisioner::default();
+    let made = create(&store, &mut provider).unwrap().value().volume;
+    assert_eq!(stored_receipt(&store).phase, Phase::Created(made));
+    assert_eq!((provider.calls, provider.volume_reads), (1, 1));
+    provider.volume_units = Some(layout().units + 1);
+    assert!(provider.admits(&layout()).is_err());
+    let settled = create(&store, &mut provider);
+    assert_eq!(settled.map(|record| record.value().volume), Ok(made));
+    assert_eq!((provider.calls, provider.volume_reads), (1, 2));
+    let as_created = ListedLayout {
+        units: UNITS,
+        layout: Some(layout()),
+    };
+    assert_eq!(provider.read_volume(made), Ok(as_created));
 }
 
 /// An issued receipt keeps its token under the floor check. The provider refuses the layout, so the create step
