@@ -4044,6 +4044,11 @@ fn ignore_sigint() -> io::Result<()> {
     dispose(libc::SIGINT, libc::SIG_IGN)
 }
 
+/// Ignores SIGXFSZ in the process that calls it.
+fn ignore_sigxfsz() -> io::Result<()> {
+    dispose(libc::SIGXFSZ, libc::SIG_IGN)
+}
+
 /// Unblocks the signal `number` in the thread that calls it, which may have inherited it blocked.
 fn unblock(number: i32) -> io::Result<()> {
     let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
@@ -4710,7 +4715,10 @@ fn the_runner_s_entry_takes_no_file_under_a_spelling_that_names_a_directory() {
 /// knows the line feed alone appends one. Each
 /// program records the signals it ignores, and each record equals that of the program started
 /// with no entry: the entry, which writes its line feed with SIGXFSZ ignored, hands the program the
-/// disposition it was started with.
+/// disposition it was started with. The case holds that for two dispositions: the one the case's
+/// process hands on, and SIGXFSZ ignored, under which the record of the program started with no
+/// entry holds that signal, and under which a start through the entry writes the entry's line
+/// feed. An entry that sets the default behind its line feed hands on another record there.
 #[test]
 fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_start() {
     let case = Case::new();
@@ -4721,8 +4729,9 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
         &writer,
         "#!/bin/sh\ngrep '^SigIgn:' \"/proc/$$/status\" > \"$2\"\nprintf '%s' \"$1\" >&2\n",
     );
-    // The signals that the program ignores, started behind the words `ahead` with `text` to write.
-    let ignored = |ahead: Option<&Path>, text: &str| {
+    // The signals that the program ignores, started behind the words `ahead` with `text` to write,
+    // after `setup`, where one is given, has run in the started process.
+    let ignored = |ahead: Option<&Path>, text: &str, setup: Option<fn() -> io::Result<()>>| {
         let mut command = match ahead {
             Some(file) => {
                 let mut command = Command::new(BINARY);
@@ -4736,6 +4745,11 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
             None => Command::new(&writer),
         };
         command.arg(text).arg(&record);
+        if let Some(setup) = setup {
+            // SAFETY: `setup` is `ignore_sigxfsz` of this file, which makes one async-signal-safe
+            // system call and touches no memory the parent shares.
+            unsafe { command.pre_exec(setup) };
+        }
         let (status, printed, errors) = ran(command, "the program did not end");
         let through = ahead.is_some();
         assert_eq!(
@@ -4748,22 +4762,29 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
         ignored
     };
     let stands = || fs::read_to_string(&file).expect("the stream's file is read");
-    let direct = ignored(None, ".");
+    let direct = ignored(None, ".", None);
     assert!(direct.starts_with("SigIgn:"), "{direct:?}");
-    assert_eq!(ignored(Some(&file), "."), direct);
+    assert_eq!(ignored(Some(&file), ".", None), direct);
     assert_eq!(stands(), ".");
-    assert_eq!(ignored(Some(&file), "Terminated\n"), direct);
+    assert_eq!(ignored(Some(&file), "Terminated\n", None), direct);
     assert_eq!(stands(), ".\nTerminated\n");
-    assert_eq!(ignored(Some(&file), "a later line\n"), direct);
+    assert_eq!(ignored(Some(&file), "a later line\n", None), direct);
     assert_eq!(stands(), ".\nTerminated\na later line\n");
-    assert_eq!(ignored(Some(&file), ""), direct);
+    assert_eq!(ignored(Some(&file), "", None), direct);
     assert_eq!(stands(), ".\nTerminated\na later line\n");
-    assert_eq!(ignored(Some(&file), "a returned line\r"), direct);
-    assert_eq!(ignored(Some(&file), "Killed\n"), direct);
-    assert_eq!(
-        stands(),
-        ".\nTerminated\na later line\na returned line\rKilled\n"
-    );
+    assert_eq!(ignored(Some(&file), "a returned line\r", None), direct);
+    assert_eq!(ignored(Some(&file), "Killed\n", None), direct);
+    let held = ".\nTerminated\na later line\na returned line\rKilled\n";
+    assert_eq!(stands(), held);
+    // The same under a disposition that is not the default: each start has SIGXFSZ ignored, and
+    // the second start through the entry writes its line feed.
+    let kept = ignored(None, ".", Some(ignore_sigxfsz));
+    let mask = kept.trim_start_matches("SigIgn:").trim();
+    let mask = u64::from_str_radix(mask, 16).expect("the record is a mask of signals");
+    assert_ne!(mask & (1 << (libc::SIGXFSZ - 1)), 0, "{kept:?}");
+    assert_eq!(ignored(Some(&file), "open", Some(ignore_sigxfsz)), kept);
+    assert_eq!(ignored(Some(&file), "closed\n", Some(ignore_sigxfsz)), kept);
+    assert_eq!(stands(), format!("{held}open\nclosed\n"));
 }
 
 /// An entry that cannot end its file's open last line starts no program. The stream's file stands
