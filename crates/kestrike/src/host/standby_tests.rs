@@ -2237,11 +2237,7 @@ fn a_standby_entry_reads_unrecorded_for_an_attach_bound_to_another_instance() {
     attach.unwrap().instance = Some(instance_of(c_host()));
     let role = |instance| {
         let holder = holder_on(volume_id(), c_host(), instance);
-        let status = super::recover::standing(
-            (&holder, shard(), run(7)),
-            (&volume, &record),
-            Recovery::UNAVAILABLE,
-        );
+        let status = super::recover::standing((&holder, shard(), run(7)), (&volume, &record), None);
         status.entry.and_then(|entry| entry.role)
     };
     assert_eq!(role(instance_of(c_host())), Some(RecordedRole::Standby));
@@ -2262,11 +2258,7 @@ fn a_standby_entry_reads_standby_only_on_a_named_volume_neither_retired_nor_dele
         let volume = VolumeRecord { state, ..with_c() };
         assert_eq!(record.active, volume.volume, "the named volume");
         assert!(volume.enrolled(c_host()).is_some());
-        let status = super::recover::standing(
-            (&holder, shard(), run(7)),
-            (&volume, &record),
-            Recovery::UNAVAILABLE,
-        );
+        let status = super::recover::standing((&holder, shard(), run(7)), (&volume, &record), None);
         let entry = status.entry.unwrap();
         (entry.role, entry.volume_state)
     };
@@ -2549,10 +2541,12 @@ fn a_waiting_standby_publishes_its_refused_takeover_attempt_at_its_next_role_rea
         &no_persist,
     );
     assert_eq!(waited.exit, Some(Exit::Stopped));
-    let parts: Vec<Recovery> = (seen.into_inner().into_iter())
-        .map(|status| status.entry.unwrap().recovery)
+    let entries: Vec<_> = (seen.into_inner().into_iter())
+        .map(|status| status.entry.unwrap())
         .collect();
+    let parts: Vec<Recovery> = entries.iter().map(|entry| entry.recovery).collect();
     assert_eq!(parts.first(), Some(&Recovery::UNAVAILABLE), "{parts:?}");
+    assert_eq!(entries.first().unwrap().tenure, None, "{entries:?}");
     let last = parts.last().unwrap();
     assert_eq!(
         (last.kind, last.outcome, last.attempts),
@@ -2564,6 +2558,15 @@ fn a_waiting_standby_publishes_its_refused_takeover_attempt_at_its_next_role_rea
         "{parts:?}"
     );
     assert!(last.age_us.is_some(), "{parts:?}");
+    let aimed = crate::failover::report::held_tenure(stale.target);
+    let tenure = entries.last().unwrap().tenure;
+    assert!(aimed.is_some(), "{stale:?}");
+    assert_eq!(tenure, aimed, "{entries:?}");
+    assert_ne!(
+        tenure,
+        crate::failover::report::held_tenure(witness.target),
+        "{entries:?}"
+    );
 }
 
 #[test]
