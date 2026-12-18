@@ -5005,6 +5005,22 @@ fn the_runner_s_entry_takes_no_file_under_a_spelling_that_names_a_directory() {
     );
 }
 
+/// The text of a program that records lines of its own status and then writes a text to its
+/// standard error: it writes each line of `/proc/self/status` that matches `kept`, a pattern of
+/// its shell's `case`, to the file its second argument names, and then its first argument to
+/// standard error. It names its process by no number: a number is the process's own in its
+/// process namespace, and the process file system at `/proc` can be one of another namespace,
+/// where that number names another process. And it starts no other program: it reads its status
+/// through a redirect of its own shell and writes with that shell's builtins. A shell can change
+/// its signals where it starts a program: dash empties its mask of blocked signals there, and a
+/// signal that stood blocked and pending then ends that shell at its default action.
+fn status_recorder(kept: &str) -> String {
+    format!(
+        "#!/bin/sh\nwhile read -r line; do\n  case $line in {kept}) printf '%s\\n' \"$line\";; esac\n\
+         done < /proc/self/status > \"$2\"\nprintf '%s' \"$1\" >&2\n"
+    )
+}
+
 /// The runner's entry starts each program's standard error at a line's start: where the stream's
 /// file holds a byte and its last ends no line, the entry appends a line feed ahead of the start. The
 /// stream's file takes every test program of its stream, and a marker that a program writes first,
@@ -5015,7 +5031,8 @@ fn the_runner_s_entry_takes_no_file_under_a_spelling_that_names_a_directory() {
 /// fifth leaves a line that a carriage return ends, at which the judge's reader ends a line as at
 /// a line feed: the sixth's `Killed` stands behind it with no byte between, where an entry that
 /// knows the line feed alone appends one. Each
-/// program records the signals it ignores, and each record equals that of the program started
+/// program records the signals it ignores, from its own status and through no other program,
+/// and each record equals that of the program started
 /// with no entry: the entry, which writes its line feed with SIGXFSZ blocked in its thread and
 /// changes no disposition, hands the program the
 /// disposition it was started with. The case holds that for two dispositions, each set in the
@@ -5030,10 +5047,7 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
     let file = case.dir.join("stream.err");
     fs::write(&file, "").expect("the stream's file is made");
     let [writer, record] = ["writer", "record"].map(|name| case.dir.join(name));
-    crate::stand_in::executable(
-        &writer,
-        "#!/bin/sh\ngrep '^SigIgn:' \"/proc/$$/status\" > \"$2\"\nprintf '%s' \"$1\" >&2\n",
-    );
+    crate::stand_in::executable(&writer, &status_recorder("SigIgn:*"));
     // The signals that the program ignores, started behind the words `ahead` with `text` to write,
     // after `setup`, where one is given, has run in the started process.
     let ignored = |ahead: Option<&Path>, text: &str, setup: Option<fn() -> io::Result<()>>| {
@@ -5098,14 +5112,80 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
     assert_eq!(stands(), format!("{held}open\nclosed\n"));
 }
 
+/// What a program recorded in the file at `path`, as text. A case reads the record once the
+/// program has ended, through the cases' reader of a marker,
+/// [`marker`](crate::process_support::marker): one open that follows no link at the name and
+/// cannot wait, of a regular file alone, and a read of that reader's bound at most. An entry of
+/// another kind at the record's name, a FIFO among them, and a record of more bytes than the
+/// bound fail the case there and hold it for no longer than that read.
+fn record_at(path: &Path) -> String {
+    let bytes = crate::process_support::marker(path).expect("the program's record is read");
+    String::from_utf8(bytes).expect("the program's record is UTF-8 text")
+}
+
+/// The last bytes of the file at `path`, `most` at most, and every byte of a file that holds no
+/// more. The file is opened once, by an open that follows no link at the name and cannot wait,
+/// and is held to a regular file; the read starts `most` bytes ahead of the file's end as its
+/// status gives it and takes `most` bytes at most. A case that expects a file's bytes asks for
+/// one byte more than it expects: a file that holds a byte ahead of them then gives another
+/// answer, and the case has read no further byte of it.
+fn ending(path: &Path, most: u64) -> Vec<u8> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .expect("the file opens");
+    let found = file.metadata().expect("the file's status is read");
+    assert!(found.is_file(), "{} is no regular file", path.display());
+    file.seek(SeekFrom::Start(found.len().saturating_sub(most)))
+        .expect("the file's position is set");
+    let mut bytes = Vec::new();
+    file.take(most)
+        .read_to_end(&mut bytes)
+        .expect("the file's last bytes are read");
+    bytes
+}
+
+/// Sets the soft limit of the processes of the calling process's user to none and keeps the hard
+/// limit. The process, and each program it becomes, can then start no further process: the
+/// kernel refuses each `fork` of a user that is over its limit, but for a user it holds to no
+/// such limit, as root. A case sets it in a process whose program is to start no other program.
+fn no_further_process() -> io::Result<()> {
+    let mut limit = libc::rlimit64 {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit64` writes one `rlimit64` through the pointer, which names `limit`.
+    if unsafe { libc::getrlimit64(libc::RLIMIT_NPROC, &raw mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    limit.rlim_cur = 0;
+    // SAFETY: `setrlimit64` reads one initialized `rlimit64` through the pointer.
+    if unsafe { libc::setrlimit64(libc::RLIMIT_NPROC, &raw const limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// A program that the entry starts gets a blocked signal and a pending instance of it as the
 /// entry got them, also where the entry writes its line feed: the entry blocks SIGXFSZ in its
 /// thread for that write, sets its mask back and changes no disposition. The case starts the
 /// entry with SIGXFSZ blocked and one instance of it pending, both set in the started process,
 /// over a file whose last line stands open, so the entry appends its line feed. The program
-/// records the masks of its blocked and of its pending signals from its own status: SIGXFSZ is
+/// records the masks of its blocked and of its pending signals from its own status, which it
+/// reads by no process number and through no other program, as [`status_recorder`] states:
+/// SIGXFSZ is
 /// blocked there and pending there, and the stream's file holds the line feed and the program's
-/// line. An entry that sets the signal to ignore for its write discards the pending instance,
+/// line. The setup sends its instance to the process, so the case asks the process's pending
+/// set alone, `ShdPnd`: an instance that stands pending for the program's thread alone is
+/// another one, as an entry would leave that took the process's and raised one for its own
+/// thread, and a program whose other thread unblocks the signal gets the first and not the
+/// second. The started process is held to no further process, where its user is one that the
+/// kernel holds to that limit: a recorder that starts another program then leaves no record,
+/// on any shell. The case reads the record through an open that cannot wait, as a regular file and
+/// within a bound, and of the stream's file its last bytes alone, one more than it expects. An
+/// entry that sets the signal to ignore for its write discards the pending instance,
 /// and the program's record holds none; one that leaves the signal unblocked behind its write
 /// hands on another mask.
 #[test]
@@ -5114,26 +5194,29 @@ fn a_program_started_through_the_entry_gets_a_signal_that_stood_blocked_and_pend
     let file = case.dir.join("stream.err");
     fs::write(&file, "open").expect("the stream's file is made");
     let [recorder, record] = ["recorder", "record"].map(|name| case.dir.join(name));
-    crate::stand_in::executable(
-        &recorder,
-        "#!/bin/sh\ngrep -E '^(SigBlk|SigPnd|ShdPnd):' \"/proc/$$/status\" > \"$1\"\n\
-         printf 'a line\\n' >&2\n",
-    );
+    crate::stand_in::executable(&recorder, &status_recorder("SigBlk:*|SigPnd:*|ShdPnd:*"));
     let mut command = Command::new(BINARY);
     command
         .arg(tree())
         .args(["suite-with-selection", "--test-program-runner"])
-        .args([&file, &recorder, &record]);
-    // SAFETY: `pend_sigxfsz` makes async-signal-safe system calls alone, sets no handler and
-    // touches no memory the parent shares.
-    unsafe { command.pre_exec(pend_sigxfsz) };
+        .args([&file, &recorder])
+        .arg("a line\n")
+        .arg(&record);
+    // SAFETY: `pend_sigxfsz` and `no_further_process` make async-signal-safe system calls
+    // alone, set no handler and touch no memory the parent shares.
+    unsafe {
+        command.pre_exec(|| {
+            pend_sigxfsz()?;
+            no_further_process()
+        });
+    }
     let (status, printed, errors) = ran(command, "the program did not end");
     assert_eq!(
         (status.code(), printed.as_str(), errors.as_str()),
         (Some(0), "", ""),
         "{status:?}"
     );
-    let recorded = fs::read_to_string(&record).expect("the program's record is read");
+    let recorded = record_at(&record);
     let mask = |name: &str| {
         let line = recorded.lines().find_map(|line| line.strip_prefix(name));
         let mask = line.unwrap_or_else(|| panic!("the record holds no {name}: {recorded:?}"));
@@ -5146,12 +5229,11 @@ fn a_program_started_through_the_entry_gets_a_signal_that_stood_blocked_and_pend
         "SIGXFSZ is not blocked in the program: {recorded:?}"
     );
     assert_ne!(
-        (mask("SigPnd:") | mask("ShdPnd:")) & signal,
+        mask("ShdPnd:") & signal,
         0,
-        "no SIGXFSZ stands pending in the program: {recorded:?}"
+        "no SIGXFSZ stands pending for the program's process: {recorded:?}"
     );
-    let held = fs::read_to_string(&file).expect("the stream's file is read");
-    assert_eq!(held, "open\na line\n");
+    assert_eq!(ending(&file, 13), b"open\na line\n");
 }
 
 /// An entry that cannot end its file's open last line starts no program. The stream's file stands
