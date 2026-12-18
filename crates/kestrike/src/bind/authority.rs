@@ -129,6 +129,8 @@ fn hold_name(record: &LocalRecord) -> String {
 /// `assignment` and `authority` must carry.
 ///
 /// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
+/// [`backed_volatile`] checks the directory at the canonical path against the mount records of `/run` and
+/// `/var/run`.
 ///
 /// # Errors
 ///
@@ -139,6 +141,9 @@ fn hold_name(record: &LocalRecord) -> String {
 /// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
 /// prefix miss, `authority_directory` returns `StateDirectory` if either root lookup fails with an error other
 /// than `NotFound`.
+///
+/// `authority_directory` returns `StateDirectory` when [`backed_volatile`] returns `Ok(true)` or an error for
+/// the directory at the canonical path.
 pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionError> {
     let meta = fs::symlink_metadata(state_dir).map_err(|_| AdmissionError::StateDirectory)?;
     admitted_directory(state_dir, &meta)
@@ -165,6 +170,7 @@ pub(super) fn admitted_directory(
         .canonical(state_dir)
         .map_err(|_| AdmissionError::StateDirectory)?;
     durable(volatile(&path))?;
+    durable(HeldDirectory::open(&path).and_then(|held| backed_volatile(&held)))?;
     Ok(owner)
 }
 
@@ -261,6 +267,18 @@ pub(super) fn held_volatile(directory: &HeldDirectory) -> std::io::Result<bool> 
 
 pub(super) fn held_within(directory: &HeldDirectory, levels: usize) -> std::io::Result<bool> {
     held_by(directory, levels, HeldDirectory::parent)
+}
+
+/// `backed_volatile` returns whether `directory` stands on the file system of a volatile root, at or below
+/// that root's location within the file system. The mount table identifies the file-system locations of both
+/// `directory` and the volatile root, so a bind mount of a directory below a volatile root reads as volatile at
+/// every mount point.
+///
+/// # Errors
+///
+/// `backed_volatile` propagates the errors of [`backed`](super::backing::backed).
+pub(super) fn backed_volatile(directory: &HeldDirectory) -> std::io::Result<bool> {
+    over_roots(|roots| super::backing::backed(directory, roots))
 }
 
 pub(super) fn held_by(
@@ -492,6 +510,7 @@ impl OwnerLock {
         }
         durable(volatile(self.state_dir()))?;
         durable(held_volatile(self.directory()))?;
+        durable(backed_volatile(self.directory()))?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryWalk");
         let owner = admitted_directory(self.state_dir(), &held)?;

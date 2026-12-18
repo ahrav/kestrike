@@ -201,6 +201,9 @@
 mod authority;
 #[cfg(test)]
 pub(crate) mod authority_tests;
+mod backing;
+#[cfg(test)]
+mod backing_tests;
 mod behind_open;
 #[cfg(test)]
 mod behind_open_tests;

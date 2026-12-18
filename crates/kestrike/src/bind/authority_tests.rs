@@ -5194,13 +5194,13 @@ fn the_directory_check_admits_a_private_locked_directory_while_a_stand_in_of_ano
 
 /// `directoryWalk` sees `target` at the `parent` path; `directoryIdentity` sees the original directory at that
 /// path.
-struct Detour {
+pub(super) struct Detour {
     _walk: super::replay_control::Ahead,
     _back: std::rc::Rc<std::cell::RefCell<Option<super::replay_control::Ahead>>>,
-    swaps: std::rc::Rc<std::cell::Cell<usize>>,
+    pub(super) swaps: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
-fn detour(parent: &Path, aside: &Path, target: &Path) -> Detour {
+pub(super) fn detour(parent: &Path, aside: &Path, target: &Path) -> Detour {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     let (from, held, target) = (parent.to_owned(), aside.to_owned(), target.to_owned());
@@ -5267,12 +5267,12 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
 }
 
 /// `volatile` and `run` name the same stand-in volatile root.
-struct VolatileRoot {
-    base: PathBuf,
+pub(super) struct VolatileRoot {
+    pub(super) base: PathBuf,
 }
 
 impl VolatileRoot {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         use std::os::unix::fs::DirBuilderExt;
         let owner = fs::metadata("/proc/self").unwrap().uid();
         let base = crate::scratch::own_dir(&states(owner), "volatile", 0o700);
@@ -5288,7 +5288,7 @@ impl VolatileRoot {
     }
 
     /// `parent` must be relative to the scratch directory.
-    fn state(&self, parent: &str) -> PathBuf {
+    pub(super) fn state(&self, parent: &str) -> PathBuf {
         use std::os::unix::fs::DirBuilderExt;
         let state = self.base.join(parent).join("state");
         fs::DirBuilder::new()
@@ -5300,7 +5300,7 @@ impl VolatileRoot {
     }
 
     /// `named` registers `run` and `var/run` as volatile roots for the calling thread.
-    fn named(&self) -> Roots {
+    pub(super) fn named(&self) -> Roots {
         Roots::named(vec![self.base.join("run"), self.base.join("var/run")])
     }
 }
@@ -5316,7 +5316,7 @@ impl Drop for VolatileRoot {
 
 /// Dropping `Roots` clears the calling thread's stand-in volatile roots.
 #[must_use]
-struct Roots(std::marker::PhantomData<*const ()>);
+pub(super) struct Roots(std::marker::PhantomData<*const ()>);
 
 impl Roots {
     fn named(roots: Vec<PathBuf>) -> Self {
