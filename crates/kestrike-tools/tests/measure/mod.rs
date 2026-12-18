@@ -115,8 +115,9 @@ fn planted(path: &Path, bytes: impl AsRef<[u8]>) {
     std::io::Write::write_all(&mut file, bytes.as_ref()).expect("the file is written");
 }
 
-/// The scratch directory of one case of the judge, which the checked helper makes and whose path
-/// it gives up: the drop is its one removal.
+/// The scratch directory of one case of the measure suite, the judge's cases and the tape
+/// command's alike, which the checked helper makes and whose path it gives up: the drop is its
+/// one removal.
 struct Bench(PathBuf);
 
 impl Bench {

@@ -38,7 +38,9 @@ struct Tree(Scratch);
 
 impl Tree {
     /// The path stands in a shell script and in a pattern of `grep -E` as text, so the case asks that
-    /// it holds letters, digits, `/`, `.`, `_` and `-` alone.
+    /// it holds letters, digits, `/`, `.`, `_` and `-` alone. The path is the one the checked
+    /// helper made, below the scratch root's resolved path: where the root is reached through a
+    /// link, the assertion reads the path the link leads to and not the link's own spelling.
     fn new() -> Self {
         let made = Scratch::within(scratch_root(), "readiness-words-bind");
         let plain = made.0.to_str().is_some_and(|path| {

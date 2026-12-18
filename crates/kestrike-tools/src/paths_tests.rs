@@ -1671,9 +1671,13 @@ fn role_that_makes_a_scratch() {
 
 /// The checking entries check a lineage for one user, the real one, and refuse a process whose
 /// effective user id differs from it. With the two ids apart `one_user` refuses, by the sentence
-/// that names both; with the two equal it returns that id. Which two ids `real_uid` hands to
-/// `one_user` is held by no case: a test process cannot run with a real and an effective user id
-/// that differ, so no case can make that call refuse, and the helper has no seam for it.
+/// that names both; with the two equal it returns that id. Which two ids the helper's own
+/// `real_uid`, the private function of `tests/paths/scratch.rs`, hands to `one_user` is held by
+/// no case; the `real_uid` this file imports from the library's `ownership` module reads the
+/// real id alone and calls no `one_user`. An unprivileged test process cannot arrange a real and
+/// an effective user id that differ, and no case changes its process's credentials, so no case
+/// makes that call refuse: this case hands `one_user` its ids itself, and the helper has no seam
+/// for the reading.
 #[test]
 fn a_process_whose_real_and_effective_user_ids_differ_is_refused() {
     let said = refusal(Path::new("the ids 7 and 8"), || one_user(7, 8));
@@ -1727,7 +1731,9 @@ fn the_walk_names_a_member_that_another_account_owns() {
 /// file of mode 0600, in a scratch, stands in for the sysctl, with the scratch as the root: the
 /// root lies on no procfs, so no name is opened beneath it, the stand-in's owner is not read and
 /// the id is 0, which adds no id to the ones the rule trusts. With that id in the root's place, a
-/// simulated other user still finds this user's directory exposed. Where the test runs as the id
+/// simulated other user still finds this user's directory exposed where this user is not 0;
+/// where the test runs as the id 0 the scratch is the id 0's own, which the rule trusts for
+/// every user, and the case asserts that it is not exposed. Where the test runs as the id
 /// 0, the case tries to give the stand-in to that other user, so a reading that took the
 /// stand-in's owner would differ from 0 there as well. That change can be refused: a user
 /// namespace that maps no second id refuses it as an invalid argument, and a process with no

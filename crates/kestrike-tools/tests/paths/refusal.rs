@@ -1,9 +1,11 @@
 //! The `tools` test executable's build of the checked scratch helper refuses a parent below a
 //! directory that group or others can write with no sticky bit. The helper's text is one for both
 //! builds, and the library's unit tests hold its rules, among them the refusal of the temporary
-//! directory by `new`, which they read from a child process. This case holds what this build adds
-//! to the text: the `SHARED` that the includer supplies, by which the lineage check knows such a
-//! directory, for each of its two bits.
+//! directory by `new`, which they read from a child process. The first case holds what this build
+//! adds to the text: the `SHARED` that the includer supplies, by which the lineage check knows
+//! such a directory, for each of its two bits. The second holds the helper's placement in this
+//! build by the text of its files: the one module that includes the helper's text holds no case
+//! and no other module, so the entry that checks no lineage ends there.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
