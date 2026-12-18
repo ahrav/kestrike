@@ -3,13 +3,15 @@
 
 use std::cell::Cell;
 
+use serde_json::json;
+
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
 use super::super::reserve::STEP;
 use super::super::session::{hold, pair, take, write_until};
 use super::super::stamp::{BLOCK, Stamp, UNIT};
 use super::super::writer::{Class, Writer};
-use super::{MS, PLAN, Rig, drained, round, status};
+use super::{MS, PLAN, Rig, drained, kept, round, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 use crate::storage::device::sim::{Fault, Stage};
 
@@ -136,7 +138,8 @@ fn a_success_ahead_of_a_reservation_conflict_in_one_poll_leaves_no_write_in_flig
 
 /// A write set up behind the meeting that the device refuses is no landing, and a write in flight at the meeting
 /// that the device then serves stays a write in flight: of three units, one write is kept at the device, one ends
-/// with success ahead of a reservation conflict in one poll, and the trial reads `counted`.
+/// with success ahead of a reservation conflict in one poll. The served write is no witness, since the fence
+/// aborted none, and the trial reads `apart`.
 #[test]
 fn a_refused_write_behind_the_meeting_is_no_landing_and_a_write_in_flight_stays_one() {
     let (rig, [holder, _]) = Rig::new();
@@ -162,11 +165,134 @@ fn a_refused_write_behind_the_meeting_is_no_landing_and_a_write_in_flight_stays_
     device.release(tokens[2]);
     drained(&rig, &mut side, &mut table, &mut writer);
     assert_eq!(writer.served_behind(), None);
+    assert_eq!(
+        writer.endings().success,
+        1,
+        "the write in flight was served"
+    );
+    trial.writes = Some(writer);
+    assert_eq!(side.record.trial(&trial), Word::Apart);
+    let counts =
+        "TRIAL other-keys 0 apart writes=7 not-submitted=0 success=4 failed=2 in-flight=1\n";
+    assert_eq!(rig.said(), counts);
+}
+
+/// A write that ended with a reservation conflict is no witness of a counted trial: the device refused it, so it
+/// is not shown as accepted. Behind the side's `READY`, both writes in flight end with a reservation conflict in
+/// one poll: the first is where the fence meets the writer, the second was in flight then and is the meeting's
+/// whole census. With no witness among the writes in flight the trial reads `apart`.
+#[test]
+fn a_meeting_whose_writes_in_flight_all_end_with_a_reservation_conflict_reads_apart() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, device) = (rig.table(holder, 2), &rig.pace.devices[0]);
+    let (mut trial, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, 2));
+    for token in &tokens {
+        device.fault(*token, Fault::Status(status(RESERVATION_CONFLICT)));
+        device.release(*token);
+    }
+    round(&rig, &mut writer, &mut table);
+    assert_eq!(
+        writer.met.map(|met| (met.in_flight, met.ready)),
+        Some((1, true))
+    );
+    assert!(writer.tokens().is_empty(), "every terminal is collected");
+    let endings = writer.endings();
+    let others = endings.aborted + endings.success + endings.other + endings.none;
+    assert_eq!((endings.conflict, others), (1, 0));
+    trial.writes = Some(writer);
+    assert_eq!(side.record.trial(&trial), Word::Apart);
+    let said = rig.said();
+    assert!(
+        said.starts_with("READY other-keys 0\nTRIAL other-keys 0 apart writes="),
+        "{said}"
+    );
+}
+
+/// One witness among the writes in flight keeps the trial counted, and the meeting holds how each of them ended:
+/// of three writes behind the side's `READY`, the first ends with a reservation conflict, where the fence meets
+/// the writer, the second with the preempt's abort status and the third with a reservation conflict.
+#[test]
+fn a_meeting_with_one_aborted_write_among_conflicts_reads_counted_with_its_endings() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, device) = (rig.table(holder, 3), &rig.pace.devices[0]);
+    let (mut trial, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, 3));
+    let ends = [RESERVATION_CONFLICT, PREEMPT_ABORTED, RESERVATION_CONFLICT];
+    for (token, end) in tokens.iter().zip(ends) {
+        device.fault(*token, Fault::Status(status(end)));
+        device.release(*token);
+    }
+    round(&rig, &mut writer, &mut table);
+    assert!(writer.tokens().is_empty(), "every terminal is collected");
     trial.writes = Some(writer);
     assert_eq!(side.record.trial(&trial), Word::Counted);
-    let counts =
-        "TRIAL other-keys 0 counted writes=7 not-submitted=0 success=4 failed=2 in-flight=1\n";
-    assert_eq!(rig.said(), counts);
+    assert!(side.end(), "a counted trial ends the side at status 0");
+    let (_, lines) = rig.record("holder");
+    let met = &lines[1]["writes"]["fence_met"];
+    let endings = json!({"aborted": 1, "conflict": 1, "none": 0, "other": 0, "success": 0});
+    assert_eq!(
+        (&met["in_flight"], &met["endings"], &met["ready_ahead"]),
+        (&json!(2), &endings, &json!(true))
+    );
+    // The aborted write's row holds its status: the preempt's abort, generic code 0x1b, as the raw status word.
+    let rows = lines[1]["writes"]["rows"].as_array().expect("the rows");
+    let aborted = format!("{:?}", status(PREEMPT_ABORTED));
+    let held = rows.iter().filter(|row| row[5] == json!(aborted)).count();
+    assert_eq!((held, aborted.as_str()), (1, "Nvme(54)"));
+}
+
+/// A write in flight at the meeting that ended with success is no witness: its end on this clock may lie behind
+/// a completion that came ahead of the fence. Of three writes behind the side's `READY`, the first ends with a
+/// reservation conflict and the two others with success in one poll; the writes set up behind the meeting are
+/// refused in their turn. An abort under another status than the preempt's is no witness either: with the one
+/// write in flight ended by an abort request, generic code 0x07, the trial reads `apart` as well.
+#[test]
+fn a_meeting_whose_writes_in_flight_end_with_success_or_another_abort_reads_apart() {
+    // The statuses of the writes in flight behind the first, and how many of them end with another status.
+    for (ends, other) in [(vec![None, None], 0), (vec![Some(0x07)], 1)] {
+        let (rig, [holder, _]) = Rig::new();
+        let mut side = rig.side(1, 9, PLAN);
+        let depth = ends.len() + 1;
+        let (mut table, device) = (rig.table(holder, depth as u16), &rig.pace.devices[0]);
+        let (mut trial, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, depth));
+        device.fault(tokens[0], Fault::Status(status(RESERVATION_CONFLICT)));
+        for (token, end) in tokens[1..].iter().zip(&ends) {
+            if let Some(code) = end {
+                device.fault(*token, Fault::Status(status(*code)));
+            }
+        }
+        // The conflict stands first in the poll, so every other write is in flight at the meeting.
+        for token in &tokens {
+            device.release(*token);
+            device.post(*token);
+        }
+        let rounded = writer.round(&mut table, &rig.arenas[0], &rig.pace);
+        rounded.unwrap();
+        let met = writer.met.expect("the conflict deposes");
+        assert_eq!((met.in_flight, met.ready), (ends.len(), true));
+        // The meeting's round replaced each success it took: the device refuses those writes behind the fence.
+        for behind in device.ready(Stage::Execute) {
+            device.fault(behind, Fault::Status(status(RESERVATION_CONFLICT)));
+        }
+        drained(&rig, &mut side, &mut table, &mut writer);
+        assert_eq!(writer.served_behind(), None);
+        let endings = writer.endings();
+        assert_eq!(
+            (endings.success, endings.other),
+            (met.in_flight - other, other)
+        );
+        assert_eq!(endings.aborted + endings.conflict + endings.none, 0);
+        trial.writes = Some(writer);
+        assert_eq!(side.record.trial(&trial), Word::Apart, "{endings:?}");
+        assert!(side.end(), "an apart trial ends the side at status 0");
+        let (_, lines) = rig.record("holder");
+        let held = &lines[1]["writes"]["fence_met"]["endings"];
+        assert_eq!(
+            (&held["success"], &held["other"]),
+            (&json!(endings.success), &json!(other))
+        );
+    }
 }
 
 /// A unit whose write failed with a status that does not depose is set up again by the holder's own rounds, at

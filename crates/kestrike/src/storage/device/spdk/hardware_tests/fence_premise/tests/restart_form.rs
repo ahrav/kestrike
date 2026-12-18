@@ -1,7 +1,9 @@
 //! The restart's form without hardware: which of the earlier incarnation's writes count as in flight at its
-//! disable.
+//! disable. Each case's writer is of the restart's form, whose meeting is the disable: the writes the stop ended,
+//! which have no status, are what that meeting holds.
 
 use super::super::reading::{Trial, Word};
+use super::super::stamp::Form;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::RESERVATION_CONFLICT;
 use crate::storage::{Failure, Operation, PoolKind, Terminal};
@@ -13,6 +15,7 @@ use crate::storage::{Failure, Operation, PoolKind, Terminal};
 fn the_writes_a_proven_stop_ended_are_the_writes_in_flight_at_the_disable() {
     let (rig, [holder, _]) = Rig::new();
     let mut side = rig.side(1, 9, PLAN);
+    side.form = Form::Restart;
     let mut table = rig.table(holder, 2);
     let (mut trial, mut writer, _) = kept(&rig, &mut side, &mut table, (0, 2));
     let buffer = || rig.arenas[0].acquire(PoolKind::ReceiveWrite).unwrap();
@@ -60,6 +63,7 @@ fn the_writes_a_proven_stop_ended_are_the_writes_in_flight_at_the_disable() {
 fn a_refused_completion_ahead_of_the_disable_fails_the_restarts_trial() {
     let (rig, [holder, _]) = Rig::new();
     let mut side = rig.side(1, 9, PLAN);
+    side.form = Form::Restart;
     let mut table = rig.table(holder, 2);
     let (mut trial, mut writer, _) = kept(&rig, &mut side, &mut table, (0, 2));
     let buffer = || rig.arenas[0].acquire(PoolKind::ReceiveWrite).unwrap();
@@ -106,6 +110,7 @@ fn a_refused_completion_ahead_of_the_disable_fails_the_restarts_trial() {
 fn a_refused_completion_with_every_write_returned_fails_the_restarts_trial() {
     let (rig, [holder, _]) = Rig::new();
     let mut side = rig.side(1, 9, PLAN);
+    side.form = Form::Restart;
     let mut table = rig.table(holder, 2);
     let (mut trial, mut writer, _) = kept(&rig, &mut side, &mut table, (0, 2));
     let buffer = || rig.arenas[0].acquire(PoolKind::ReceiveWrite).unwrap();

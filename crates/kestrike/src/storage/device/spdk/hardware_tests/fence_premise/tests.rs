@@ -432,9 +432,10 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     assert!(taken, "{note}");
     let steps = [&line["reports"][0]["step"], &line["reports"][1]["step"]];
     assert_eq!(steps, [&json!("first"), &json!("held")]);
-    // The fence's meeting as the record holds it: both writes in flight, and no write set up behind it.
-    let met =
-        json!({"at": met.at, "in_flight": 2, "ready_ahead": true, "behind": writer.writes.len()});
+    // The fence's meeting as the record holds it: both writes in flight, each ended by the preempt's abort, and
+    // no write set up behind it.
+    let endings = json!({"aborted": 2, "conflict": 0, "none": 0, "other": 0, "success": 0});
+    let met = json!({"at": met.at, "in_flight": 2, "endings": endings, "ready_ahead": true, "behind": writer.writes.len()});
     assert_eq!(
         (&line["writes"]["fence_met"], &line["writes"]["depth"]),
         (&met, &json!(2))
@@ -562,7 +563,8 @@ fn a_trial_the_fence_met_ahead_of_its_first_completed_write_reads_apart() {
 /// refuses the third unit's write, and again in each round that took a terminal; the first write ends with
 /// success; its successor fails with a status that does not depose, which is no fence and whose unit is set up
 /// again; that write is refused with a reservation conflict, where the fence meets the writer; and the second
-/// write, kept at the device, is the one write in flight.
+/// write, kept at the device, is the one write in flight. It has no end, so the meeting holds no witness and the
+/// trial, read as it stands, is counted apart.
 #[test]
 fn writes_of_each_class_read_the_four_classes_and_one_in_flight() {
     let (rig, [holder, _]) = Rig::new();
@@ -600,10 +602,11 @@ fn writes_of_each_class_read_the_four_classes_and_one_in_flight() {
         writer.met.map(|met| (met.in_flight, met.ready)),
         Some((1, true))
     );
+    assert_eq!(writer.endings().none, 1, "the write in flight has no end");
     trial.writes = Some(writer);
-    assert_eq!(side.record.trial(&trial), Word::Counted);
+    assert_eq!(side.record.trial(&trial), Word::Apart);
     let counts =
-        "TRIAL other-keys 0 counted writes=7 not-submitted=3 success=1 failed=2 in-flight=1\n";
+        "TRIAL other-keys 0 apart writes=7 not-submitted=3 success=1 failed=2 in-flight=1\n";
     assert!(rig.said().ends_with(counts), "{}", rig.said());
 }
 
