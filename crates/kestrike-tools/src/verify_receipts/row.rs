@@ -38,7 +38,7 @@ use super::fault::Fault;
 use super::pointer_frozen::frozen_paths;
 use super::pointer_ledgers::{Kind, beside, entry, held};
 use super::pointer_links::{
-    JUDGE_FORM, Judge, Selection, assumed, judge, record, sampled, text, texts, valued,
+    JUDGE_FORM, Judge, Selection, VALUED, assumed, judge, record, sampled, text, texts, valued,
 };
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
@@ -550,8 +550,8 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
 /// character, no white space at its ends and no replacement character, so that a line of a
 /// test's output holds it as the detail publishes that line; the mutant's old or new text holds a
 /// line feed, where a mutant is one line; its assumptions are no list of texts; it assumes a
-/// record by an id that is no word of a judge's values, which a detail would hold as other
-/// than one entry; or it assumes
+/// record by an id that is none of the form of [`valued`], which a detail would hold as other
+/// than one entry or as an absolute path; or it assumes
 /// a record and is not of strength `sampled`.
 fn stated<'a>(
     doc: &'a Value,
@@ -616,7 +616,7 @@ fn stated<'a>(
     })?;
     if let Some(named) = assumed.iter().find(|named| !valued(named)) {
         return Err(refusal(format!(
-            "the row {id} assumes a record whose id is no word of [A-Za-z0-9_./:-], which a detail holds as one entry: {named:?}"
+            "the row {id} assumes a record whose id is no {VALUED}, which a detail holds as one entry: {named:?}"
         )));
     }
     if !assumed.is_empty() && !sampled(row) {

@@ -20,8 +20,8 @@ use super::pointer_frozen::{frozen, project_beside};
 use super::pointer_items::{Registered, differing, listed_case, property_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
-    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, Selection, UNCHECKED, assumed, check, judge, linked,
-    names_catalog, reference, sampled, text, texts, valued,
+    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, Selection, UNCHECKED, VALUED, assumed, check, judge,
+    linked, names_catalog, reference, sampled, text, texts, valued,
 };
 use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
@@ -129,8 +129,9 @@ fn withheld(tree: &Registered, linked: &str, record: &Object) -> Result<Option<S
 
 /// `assumed_gap` says why a record that the `assumptions` of `row` name does not resolve in
 /// the working tree's catalog, for a row whose judge's own link resolves: the member is no list
-/// of texts, so the rule reads no record of it; it names a record by an id that is no word of
-/// a judge's values, which the command's detail would hold as other than one entry; the
+/// of texts, so the rule reads no record of it; it names a record by an id that is none of
+/// the form of [`valued`], which the command's detail would hold as other than one entry or
+/// as an absolute path; the
 /// catalog lacks a record it names, the first such in the member's order; or the row names a
 /// record and is not of strength `sampled`, the one strength under which a row may assume
 /// one. The command `row` gives no verdict on such a row, by the same two readings
@@ -144,7 +145,7 @@ fn assumed_gap(tree: &Registered, row: &Object) -> Result<Option<Gap>, Fault> {
         if !valued(id) {
             let id = shown(id);
             let reason = format!(
-                "its assumptions name a record by the id {id}, which is no word of [A-Za-z0-9_./:-], so the rule reads no record of it"
+                "its assumptions name a record by the id {id}, which is no {VALUED}, so the rule reads no record of it"
             );
             return Ok(Some(Gap::Refused(NO_LINK, reason)));
         }
