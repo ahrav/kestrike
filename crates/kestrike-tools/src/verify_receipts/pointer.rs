@@ -129,20 +129,25 @@ fn withheld(tree: &Registered, linked: &str, record: &Object) -> Result<Option<S
 
 /// `assumed_gap` says why a record that the `assumptions` of `row` name does not resolve in
 /// the working tree's catalog, for a row whose judge's own link resolves: the member is no list
-/// of texts, so the rule reads no record of it, or the catalog lacks a record it names, the
-/// first such in the member's order. The command `row` gives no verdict on such a row, so no
-/// credit stands over one.
+/// of texts, so the rule reads no record of it, the catalog lacks a record it names, the
+/// first such in the member's order, or the row names a record and is not of strength
+/// `sampled`, the one strength under which a row may assume one. The command `row` gives no
+/// verdict on such a row, so no credit stands over one.
 fn assumed_gap(tree: &Registered, row: &Object) -> Result<Option<Gap>, Fault> {
     let Some(assumed) = assumed(row) else {
         let reason = "its assumptions are no list of texts, so the rule reads no record they name";
         return Ok(Some(Gap::Refused(NO_LINK, reason.into())));
     };
-    for id in assumed {
+    for id in &assumed {
         if tree.record(id)?.is_none() {
             let id = shown(id);
             let reason = format!("its assumptions name the record {id}, which {CATALOG} lacks");
             return Ok(Some(Gap::Refused(LINK, reason)));
         }
+    }
+    if !assumed.is_empty() && text(row, "strength") != Some("sampled") {
+        let reason = "its assumptions name a record, which a row of strength sampled alone may";
+        return Ok(Some(Gap::Refused(LINK, reason.into())));
     }
     Ok(None)
 }
