@@ -348,11 +348,16 @@ pub(super) fn run(words: &[OsString]) -> u8 {
 /// that is still the entry's own: for a refusal ahead of the try of the replacement, a start that
 /// [`exec_last`] refuses among them. Behind that try descriptor 2 may be FILE, and the line is
 /// dropped. Each refusal tries to set a handler of SIGXFSZ and to ignore SIGPIPE for the whole
-/// process, ahead of its line, reads the result of neither, and leaves both settings as it returns.
+/// process, ahead of its line, reads the result of neither, and sets back neither that took as it
+/// returns.
 pub(super) fn entered(words: &[OsString], inherited: io::Result<File>) -> u8 {
-    // The line is written with SIGXFSZ caught and SIGPIPE ignored: the standard library sets SIGPIPE
-    // to its default ahead of the replacement, and under either default a write that moves no byte
-    // ends the entry by the signal, with no status.
+    // Ahead of the line the entry tries to set a handler of SIGXFSZ and to ignore SIGPIPE, each by
+    // itself, and reads the result of neither: the standard library sets SIGPIPE to its default
+    // ahead of the replacement. Where a setting took, a write of the line that would raise its
+    // signal, to a pipe with no reader or past the file size limit, fails, and the entry returns
+    // its status. Where one did not take and its signal stands unblocked at its default action,
+    // such a write ends the entry by that signal, with no status. The entry sets back neither
+    // setting that took.
     let replaced = Cell::new(false);
     let say = |line: String| {
         let _ = catch_file_size_signal();

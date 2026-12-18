@@ -285,8 +285,8 @@ fn the_entry_takes_a_regular_file_of_its_own_user_with_one_name_and_no_other() {
 /// of any try of the replacement, and drops the line of a start that fails behind that try:
 /// descriptor 2 is the entry's own until the try and may be the stream's file behind it. The case
 /// runs in a process of its own, a second start of the test executable for this one case, since
-/// the entry sets a handler of SIGXFSZ and ignores SIGPIPE for its whole process on each refusal
-/// and leaves both: the process that runs the other cases keeps its settings. There the case runs
+/// on each refusal the entry tries to set a handler of SIGXFSZ and to ignore SIGPIPE for its whole
+/// process, and sets back neither that took: the process that runs the other cases keeps its settings. There the case runs
 /// the entry's steps twice, each on a thread with a descriptor table of its own, whose descriptor
 /// 2 it turns to a file of the case's, and gives them the error of a copy that could not be made
 /// and a stream's file that stands. The first start names a program of one name of more bytes
