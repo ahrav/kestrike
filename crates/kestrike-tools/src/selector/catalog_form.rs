@@ -37,7 +37,7 @@ use super::check::at;
 use super::input::read_raw_walked;
 use super::registry::{MAX_REGISTRY_DEPTH, depth};
 use super::{CATALOG, Error, READ_BYTES};
-use crate::json::{self, Value};
+use crate::json::{self, Object, Value};
 use crate::text::{Text, text, try_text};
 
 /// The line that prints the catalog in its form. A writer sends its output to a separate new
@@ -56,8 +56,7 @@ const SHOWN: usize = 48;
 const NUMBER: &str = "a number, which `jq` 1.8.1 keeps as the file spells it where the layout \
                       writes its shortest spelling: the form holds texts, lists, maps, true, \
                       false and null";
-const SURROGATE: &str =
-    "a lone surrogate in a text or in a member's name: `jq` 1.8.1 refuses the file for a lone high \
+const SURROGATE: &str = "a lone surrogate in a text or in a member's name: `jq` 1.8.1 refuses the file for a lone high \
      surrogate that ends a text, and writes U+FFFD in the place of a lone low one";
 
 /// The refusal of a text that is not the text the judged document was read from: the catalog
@@ -195,10 +194,12 @@ fn judged_within(
     tree: Option<&Path>,
     bound: u64,
 ) -> Result<Option<Text>, Error> {
-    let Some(Value::Array(records)) = at(document, &["records"]) else {
+    let (Value::Object(members), Some(Value::Array(records))) =
+        (document, at(document, &["records"]))
+    else {
         return Ok(Some(Text::from("the catalog holds no list of records")));
     };
-    if let Some(found) = unwritten(document, records) {
+    if let Some(found) = unwritten(members, records) {
         return Ok(Some(found));
     }
     let found = match unordered(records) {
@@ -340,22 +341,20 @@ fn no_room(bytes: usize) -> Error {
 
 /// `unwritten` names the first record with no text id, and then the first value the line of
 /// [`REWRITE`] does not write as the layout does: in a record, or in a member beside the records.
-fn unwritten(document: &Value, records: &[Value]) -> Option<Text> {
+/// `members` are the document's and `records` its list of records.
+fn unwritten(members: &Object, records: &[Value]) -> Option<Text> {
     for (index, record) in records.iter().enumerate() {
-        let Some(Value::String(_)) = at(record, &["id"]) else {
+        if text_id(record).is_none() {
             return Some(text!(
                 "the catalog's record ",
                 index,
                 " holds no text id to sort it by"
             ));
-        };
+        }
         if let Some(kind) = apart(record) {
             return Some(text!("the catalog's record ", index, " holds ", kind));
         }
     }
-    let Value::Object(members) = document else {
-        return None;
-    };
     members
         .iter()
         .filter(|(name, _)| *name != "records")
@@ -381,19 +380,21 @@ fn lone(text: &Text) -> Option<&'static str> {
     text.to_str().is_none().then_some(SURROGATE)
 }
 
+/// `text_id` is the id of `record` where the record holds a text as its id.
+fn text_id(record: &Value) -> Option<&Text> {
+    match at(record, &["id"]) {
+        Some(Value::String(id)) => Some(id),
+        _ => None,
+    }
+}
+
 /// `unordered` finds the first record that stands behind a record whose id sorts after its own,
 /// and returns its index, its id and the id before it. `records` hold text ids.
 fn unordered(records: &[Value]) -> Option<(usize, &Text, &Text)> {
-    let ids = records
-        .iter()
-        .filter_map(|record| match at(record, &["id"]) {
-            Some(Value::String(id)) => Some(id),
-            _ => None,
-        });
-    ids.clone()
-        .zip(ids.skip(1))
-        .enumerate()
-        .find_map(|(index, (before, id))| (before > id).then_some((index + 1, id, before)))
+    records.windows(2).enumerate().find_map(|(index, pair)| {
+        let (before, id) = (text_id(&pair[0])?, text_id(&pair[1])?);
+        (before > id).then_some((index + 1, id, before))
+    })
 }
 
 /// `differing_line` names the first line of `text` that is not the line of `layout` at its place,
