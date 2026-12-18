@@ -5,24 +5,37 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{Events, Listing, view_duties};
+use crate::failover::bounds::Bounds;
+use crate::failover::fresh::Refusals;
+use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::records::{
     AttachmentEvent, CreationSource, ERA, EventKind, Lineage, ShardRecord, VolumeId, VolumeRecord,
     VolumeState,
 };
-use crate::failover::restart::tests::{host, shard_now, volume_id};
+use crate::failover::report::RecoveryStatus;
+use crate::failover::restart::tests::{host, own, shard_now, volume_id};
 use crate::failover::serving::{Cause, State};
+use crate::failover::takeover::tests::{
+    c_host, c_pair, fence_owner, holder_of, stored_c, takeover_of,
+};
 use crate::failover::withhold::W_US;
-use crate::host::Exit;
 use crate::host::duties::Open;
 use crate::host::duties::tests::TEST_VIEW_US;
-use crate::host::serve::loop_tests::{ROUND_US, Rounds, staged};
+use crate::host::fencer_tests::fencer_of;
+use crate::host::recover::{Role, Sources, recover};
+use crate::host::recover_tests::{own_holds, reached_over, tenure};
+use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, staged, staged_by};
+use crate::host::serve::tests::{host_over, warm_volume};
+use crate::host::{Exit, HostGate, Inputs};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
-use crate::storage::DeviceStatus;
-use crate::storage::device::sim::Fault;
+use crate::storage::device::sim::{Fault, Media};
+use crate::storage::gate_fixture::{Control, Ticking, arena_with, limits};
+use crate::storage::page_coverage::{Interval, Progress};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client as store_client, shard};
-use crate::storage::warm_sim::layout;
+use crate::storage::warm_sim::{layout, object_key, storage};
+use crate::storage::{CacheVersion, DeviceStatus};
 
 const DETACHED: u16 = (0x3 << 9) | (0x70 << 1);
 
@@ -230,6 +243,66 @@ fn displaced_under(
     row.into_inner()
 }
 
+fn slow_reports<R>(period: u64, body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
+    let (store, media) = warm_volume();
+    let recovered = store.clone();
+    staged_by(
+        (own_holds(), own(), false),
+        (store, media),
+        (|| storage(1), 0),
+        move |disk, arena, fencing_clock, serving| {
+            let limits = limits();
+            let timeout = limits.report_timeout();
+            let bounds = Bounds::new(limits.registrants(), 1, 4 * period, timeout, period, 0);
+            let inputs = Inputs::new(shard(), holder_of(host()), bounds.unwrap(), limits, 4);
+            let log = fresh_tests::Log::default();
+            let mut local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
+            let fencer = fencer_of(disk, own(), arena, fencing_clock);
+            let mut attempts = RecoveryStatus::NO_ATTEMPT;
+            tenure(recover(
+                &HostGate::qualified(),
+                (Role::Restart, reached_over(&recovered)),
+                (&inputs.unwrap(), &[]),
+                Sources {
+                    client: &mut store_client(&recovered),
+                    local: &mut local,
+                    plane: &mut fresh_tests::plane(),
+                    refusals: &mut Refusals::default(),
+                },
+                fencer,
+                serving,
+                (&mut attempts, 0),
+            ))
+        },
+        body,
+    )
+}
+
+/// `succeed` returns only after `fence_owner` has marked A and C acknowledges the INVALIDATE for object 1 across the
+/// full cache-version range.
+fn succeed(store: &Shared, registry: &Control, media: &Media) {
+    fence_owner(store);
+    let (disk, _control) = host_over(registry, media, c_pair());
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+    let mut client = store_client(store);
+    let done = takeover_of(store, c_host()).run(&mut client, &stored_c(), &mut fencer);
+    let (_, _, _, mut fencing, _, _) = done.expect("C's takeover").into_parts();
+    let entry = (
+        object_key(1),
+        Interval::new(CacheVersion(0), CacheVersion(u64::MAX)).unwrap(),
+    );
+    let mut progress = Progress::Unresolved;
+    for _ in 0..4 {
+        progress = fencing.cover_page(&mut client, &[entry]).expect("C's page write");
+        if progress == Progress::Done {
+            break;
+        }
+    }
+    assert_eq!(progress, Progress::Done, "premise: C's INVALIDATE");
+}
+
 const JUMP: (u64, u64) = (30, 400_000);
 const VIEW_ROUNDS: u64 = TEST_VIEW_US / ROUND_US;
 
@@ -262,5 +335,110 @@ fn a_displaced_tenure_behind_a_settled_detach_returns_no_byte_behind_the_flip() 
             fenced.misses + fenced.others > 0,
             "{reads:?} phase {phase}: no GET behind the flip: {fenced:?}"
         );
+    }
+}
+
+fn released(phase: u64, detached: bool, period: u64) -> Row {
+    let row = RefCell::new(Row::default());
+    slow_reports(period, |mut stage| {
+        stage.rounds.frozen.set(true);
+        let listing = Listing::new(&Events::default());
+        let (mut duties, logged) = view_duties(&stage, Some(listing));
+        let (store, registry, media) = (
+            stage.store.clone(),
+            stage.registry.clone(),
+            stage.media.clone(),
+        );
+        let (fail, views) = (Rc::clone(&logged.fail), Rc::clone(&logged.shard_reads));
+        let taken = Cell::new(None::<u64>);
+        let pending: RefCell<Pending> = RefCell::new(None);
+        let expected = RefCell::new(None::<Vec<u8>>);
+        let (mut age, mut due, mut turns, mut viewed) = (None::<u64>, None, 0_u64, 0);
+        let last = Cell::new(0);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                let now = turn * ROUND_US + rounds.skip.get();
+                if taken.get().is_some_and(|at| now >= at + 4 * period) {
+                    stop.store(true, Ordering::Release);
+                }
+                if detached && taken.get().is_some() {
+                    for command in rounds.control.held() {
+                        if !command.moved && !command.posted {
+                            let status = DeviceStatus::Nvme(DETACHED);
+                            let _ = rounds
+                                .control
+                                .try_fault(command.token, Fault::Status(status));
+                        }
+                    }
+                }
+                rounds.control.tick(64);
+                pump(rounds, now, taken.get(), (&pending, &expected), &row);
+                send(rounds, now, &pending, stop.load(Ordering::Acquire));
+            },
+            |owner, now| {
+                turns += 1;
+                last.set(now);
+                if taken.get().is_none() && duties.open == Open::Opened {
+                    let current = owner.authority_report().report_age_us;
+                    let renewed = age.zip(current).is_some_and(|(before, now)| now < before);
+                    if due.is_none() && renewed && expected.borrow().is_some() {
+                        due = Some(turns + phase);
+                    }
+                    age = current;
+                    if due == Some(turns) {
+                        assert_eq!(owner.authority_report().state, State::Serving);
+                        succeed(&store, &registry, &media);
+                        taken.set(Some(now));
+                        registry.borrow_mut().entries.clear();
+                        fail.set(true);
+                        viewed = views.borrow().len();
+                    }
+                }
+                let exit = duties.turn(owner, now);
+                if let Some(at) = taken.get() {
+                    let mut row = row.borrow_mut();
+                    row.views = views.borrow().len() - viewed;
+                    row.cause = owner.authority_report().withdrawal.or(row.cause);
+                    if let Some(exit) = &exit {
+                        row.ended = Some((now - at, exit.clone()));
+                    }
+                }
+                exit
+            },
+        );
+        let at = taken.get().expect("the takeover ran");
+        let mut row = row.borrow_mut();
+        if row.ended.is_none() && served.exit != Exit::Stopped {
+            row.ended = Some((last.get() - at, served.exit));
+        }
+        assert_eq!(shard_now(&stage.store).owner, c_host());
+    });
+    row.into_inner()
+}
+
+/// A Report-basis tenure serves GETs while the takeover fence marks it and its standby C takes over; C's
+/// registration then leaves the emptied reservation table. In the `detached` case every device command of the
+/// predecessor fails from the takeover on, as on a device the control plane no longer lists. The attached case
+/// verifies that the predecessor serves a GET behind the takeover under the same conditions.
+#[test]
+fn a_predecessor_behind_the_takeover_fence_returns_no_byte_behind_the_successors_takeover() {
+    for period in [5_000, 20_000] {
+        let rounds = period / ROUND_US;
+        for phase in [2, rounds / 2] {
+            let attached = released(phase, false, period);
+            println!("ROW takeover attached phase={phase} period={period} {attached:?}");
+            assert!(attached.hits > 0, "phase {phase}: the plant reads no byte: {attached:?}");
+            let fenced = released(phase, true, period);
+            println!("ROW takeover detached phase={phase} period={period} {fenced:?}");
+            assert_eq!(
+                (fenced.hits, fenced.last_hit, fenced.exposed),
+                (0, None, 0),
+                "phase {phase}: {fenced:?}"
+            );
+            assert!(
+                fenced.misses + fenced.others > 0,
+                "phase {phase}: no GET behind the takeover: {fenced:?}"
+            );
+        }
     }
 }
