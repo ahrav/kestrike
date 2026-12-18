@@ -272,22 +272,25 @@ pub(crate) fn objects() -> u8 {
 
 /// The draw's model of each host's free tenure slots after boot, with [`RERUN_SLOTS`] per host held out of the draw
 /// for reruns: a restart or a zone's return charges each shard the host holds, a loss, pause or isolation charges
-/// each taking standby, and a brief stall charges the shard's modeled owner. A restart whose bump reply is unknown
-/// charges both of its outcomes: the host's restart, and a takeover of each shard the host holds by that shard's
-/// standby, since a held restart reads the whole host unhealthy to its standbys. The model names each such shard's
-/// standby its owner and keeps the restarted host as a possible one (`shadow`): a later restart of that host charges
-/// the shard too, and later restarts beside a store outage, losses, pauses, isolations and stalls go to other hosts
-/// and shards. `lose`, `restart` and the stall debit take a target that `targets` admitted. The ledger and the draw
-/// order are part of what `IDENTITY_TAG` stands for.
+/// each taking standby, and a window of device errors charges the shard's modeled owner. A round that ends in a hold
+/// charges both of its outcomes, since a held restart reads the whole host unhealthy to its standbys: a restart whose
+/// bump reply is unknown charges the host's restart, a brief stall charges the stalled shard's restart on its modeled
+/// owner, and each charges a takeover of each shard the host holds by that shard's standby. The model names each
+/// such shard's standby its owner and keeps the held host as a possible one (`shadow`): a later restart of that host
+/// charges the shard too, and later restarts beside a store outage, losses, pauses, isolations and stalls go to
+/// other hosts and shards. A timed impairment and a restart beside a store outage end in no hold and charge none of
+/// those takeovers, and a released volume loss holds inside the zone the ledger closes to every later host and
+/// volume round. `lose`, `restart` and the stall debit take a target that `targets` admitted. The ledger and the
+/// draw order are part of what `IDENTITY_TAG` stands for.
 struct Ledger {
     owner: Vec<usize>,
     standby: Vec<Option<usize>>,
     slots: Vec<usize>,
-    /// The shards of each host whose owner the model moved to their standby on an unknown restart reply, by host.
+    /// The shards of each host whose owner the model moved to their standby behind a hold of the host, by host.
     shadow: Vec<usize>,
-    /// The shards whose owner an unknown restart reply left uncertain.
+    /// The shards whose owner a hold of their host left uncertain.
     uncertain: Vec<bool>,
-    /// The hosts that took a shard over in the model of an unknown restart reply.
+    /// The hosts that took a shard over in the model of a hold.
     takers: BTreeSet<usize>,
     /// Whether the script holds a zone loss: a run draws at most one.
     zone_lost: bool,
@@ -296,7 +299,7 @@ struct Ledger {
     planes: BTreeSet<u64>,
     volume_lost: bool,
     /// The cells whose boot tenure a drawn round ended: a restart or a zone's loss of their host, a loss, pause or
-    /// isolation that a standby took over, a stall, or a window of device errors. A volume loss needs a cell whose boot tenure serves, since the
+    /// isolation that a standby took over, a stall of a volume of their host, or a window of device errors. A volume loss needs a cell whose boot tenure serves, since the
     /// history's judgment of a lost volume needs every tenure that read before the loss to have read every object.
     moved: BTreeSet<usize>,
     /// The zone of a drawn volume loss. No later round targets a host of the zone or a volume in it: the zone loop
@@ -351,7 +354,7 @@ impl Ledger {
         self.held(member) + self.shadow[member]
     }
 
-    /// Whether an unknown restart reply left `member`'s shards, or shards it took, of uncertain owner.
+    /// Whether a hold left `member`'s shards, or shards it took, of uncertain owner.
     fn uncertain_host(&self, member: usize) -> bool {
         self.shadow[member] > 0 || self.takers.contains(&member)
     }
@@ -397,8 +400,9 @@ impl Ledger {
         self.slots[member] -= self.restarted(member);
     }
 
-    /// The takeover of each shard `member` holds by its standby after `member`'s restart held on an unknown bump
-    /// reply: the standby takes a slot and the model's owner, and `member` keeps the shard as a shadow.
+    /// The takeover of each shard `member` holds by its standby after a restart on `member` ended in a hold, on an
+    /// unknown bump reply or over a stalled volume: the standby takes a slot and the model's owner, and `member` keeps
+    /// the shard as a shadow.
     fn hand_over_held(&mut self, member: usize) {
         for at in 0..self.owner.len() {
             if self.owner[at] != member {
@@ -486,7 +490,16 @@ fn open_targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kind
             .filter(|&m| ledger.held(m) > 0 && ledger.hands_over(m))
             .map(|m| m as u64)
             .collect(),
-        Kind::Stall | Kind::DeviceError => (0..ledger.owner.len())
+        // A stall ends its owner's restart in a hold, whose label reads the whole host unhealthy to its standbys, so
+        // the draw admits one only where each shard the host holds has a standby with a slot for it.
+        Kind::Stall => (0..ledger.owner.len())
+            .filter(|&at| {
+                let owner = ledger.owner[at];
+                !ledger.uncertain[at] && ledger.slots[owner] >= 1 && ledger.hands_over(owner)
+            })
+            .map(|at| at as u64)
+            .collect(),
+        Kind::DeviceError => (0..ledger.owner.len())
             .filter(|&at| !ledger.uncertain[at] && ledger.slots[ledger.owner[at]] >= 1)
             .map(|at| at as u64)
             .collect(),
@@ -721,8 +734,16 @@ pub(super) fn draw(
                 ledger.restart(target as usize);
                 ledger.hand_over_held(target as usize)
             }
+            // A stall's restart takes a slot of the shard's owner and ends in a hold, behind which each shard the
+            // host holds may go to its standby, as behind a restart held on an unknown bump reply.
+            Kind::Stall => {
+                let owner = ledger.owner[target as usize];
+                ledger.move_held(owner);
+                ledger.slots[owner] -= 1;
+                ledger.hand_over_held(owner);
+            }
             // An error window can end the tenure at an exit whose rerun takes a slot of the owner.
-            Kind::Stall | Kind::DeviceError => {
+            Kind::DeviceError => {
                 ledger.slots[ledger.owner[target as usize]] -= 1;
                 ledger.moved.insert(target as usize);
             }
