@@ -1566,15 +1566,18 @@ fn the_suite_s_watchdog_and_the_owner_binary_s_lab_build_hold_two_to_three_times
     }
 }
 
-/// The lines of the lane function's text `lane`, outside its comment lines, that hold `return` or `exit` as a
-/// command: as the line's first word, or behind `&&`, `||`, `;`, `!`, `{`, `(`, `then`, `do` or `else`.
+/// The lines of the lane function's text `lane`, outside its comment lines, that hold `return`, `exit` or `exec`
+/// as a command: as the line's first word, behind `&&`, `||`, `!`, `{`, `(`, `then`, `do` or `else`, or behind a
+/// word that ends with `;` or, as a pattern of `case` does, with `)`.
 fn leaving(lane: &str) -> Vec<&str> {
-    const AHEAD: [&str; 9] = ["&&", "||", ";", "!", "{", "(", "then", "do", "else"];
+    const AHEAD: [&str; 8] = ["&&", "||", "!", "{", "(", "then", "do", "else"];
     let leaves = |line: &&str| {
         let words: Vec<&str> = line.split_whitespace().collect();
         (0..words.len()).any(|at| {
-            ["return", "exit"].contains(&words[at].trim_end_matches(';'))
-                && (at == 0 || AHEAD.contains(&words[at - 1]) || words[at - 1].ends_with(';'))
+            ["return", "exit", "exec"].contains(&words[at].trim_end_matches(';'))
+                && (at == 0
+                    || AHEAD.contains(&words[at - 1])
+                    || words[at - 1].ends_with([';', ')']))
         })
     };
     lane.lines()
@@ -1595,8 +1598,9 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
 /// No command leaves the lane ahead of the two: comment lines alone stand between the protocol contract case's
-/// check and the step, and outside its comment lines the lane's function holds no `return` and no `exit`
-/// ([`leaving`]). A `return` and a conditional `exit` planted ahead of the step are each found.
+/// check and the step, and outside its comment lines the lane's function holds no `return`, `exit` or `exec`
+/// ([`leaving`]). A `return`, a conditional `exit`, a `return` behind a pattern of `case` and an `exec` planted
+/// ahead of the step are each found.
 #[test]
 fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case() {
     let script = read(LANE_SCRIPT);
@@ -1612,7 +1616,12 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
         "{between}"
     );
     assert_eq!(leaving(lane), Vec::<&str>::new());
-    for plant in ["  return 0\n", "  [ \"$(uname -m)\" = x86_64 ] || exit 0\n"] {
+    for plant in [
+        "  return 0\n",
+        "  [ \"$(uname -m)\" = x86_64 ] || exit 0\n",
+        "  case $(uname -m) in x86_64) ;; *) return ;; esac\n",
+        "  exec true\n",
+    ] {
         let planted = lane.replacen("  lab_flags=", &format!("{plant}  lab_flags="), 1);
         assert_eq!(leaving(&planted), [plant.trim_end()], "{plant}");
     }
