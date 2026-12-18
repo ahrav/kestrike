@@ -468,14 +468,39 @@ fn the_standby_opens_the_volume_at_each_step_of_a_looping_start_whose_store_lane
 }
 
 #[test]
-fn the_standby_opens_the_volume_at_each_step_of_a_start_that_ends_ahead_of_its_bump() {
+fn the_standby_opens_the_volume_at_each_step_of_a_looping_start_that_ends_ahead_of_its_bump() {
     opens_at_each_step(Fault::VetRefuses, 2, 1);
-    opens_at_each_step(Fault::DriverAttachRefuses, 4, 1);
 }
 
 #[test]
-fn the_standby_opens_the_volume_at_each_step_of_a_start_held_on_its_clock() {
+fn the_standby_opens_the_volume_at_each_step_of_a_start_that_ends_held() {
+    opens_at_each_step(Fault::DriverAttachRefuses, 4, 1);
     opens_at_each_step(Fault::ClockUntrusted, 11, 11);
+}
+
+#[test]
+fn the_comparison_reads_a_media_unit_a_table_row_a_command_the_record_and_a_commit() {
+    let world = World::warm(false);
+    let media = world.media.as_ref().expect("the warm volume's media");
+    let before = stood(&world.store, media, &world.registry);
+    assert_eq!(differences(&before, &before, own()), Differed::default());
+    let payload = usize::try_from(crate::storage::warm_sim::layout().units).expect("a unit count");
+    media.borrow_mut()[payload * IO_UNIT] ^= 1;
+    let mut registry = world.registry.borrow_mut();
+    registry.entries.push(registrant(c_pair(), 9, false));
+    registry.issuers.push(own());
+    drop(registry);
+    rewrite(&world.store, |record| ShardRecord {
+        standby: None,
+        ..record
+    });
+    let after = stood(&world.store, media, &world.registry);
+    let differed = differences(&before, &after, own());
+    assert_eq!(differed.units, ["payload:0"]);
+    assert!(differed.table.is_some(), "{differed:?}");
+    assert_eq!(differed.commands, (1, 1));
+    assert!(differed.shard.is_some(), "{differed:?}");
+    assert_eq!(differed.commits.len(), 1, "{differed:?}");
 }
 
 /// The fifth start of an owner whose fault clears behind four starts would serve. The standby takes the volume
