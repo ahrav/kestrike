@@ -81,7 +81,7 @@ fn the_plan_counts_the_sequence_arena_as_the_cell_counts_it() {
     assert_eq!(counted(&shape()).0, (0, 0));
 }
 
-/// At the cell's thirty-two delta units the storage that the plan initializes is the cell's cold storage of the shape. The two read alike in their root descriptors, which state the caps, the engine's limit, the lease limit, the object rights and the reader limit, in their command limits, their recovery limits, their record form and their fill records, in their validated index geometry, and in their root and pool images, in which the slots and the sequence arena each size a field and the allocator's search bound stands as a figure of the pool image. The case reads both under the cell's own values, under a record that states other values, and under a shape that states its CPU pair, whose recovery limits hold the pair's recovery CPUs in both.
+/// At the cell's thirty-two delta units the storage that the plan initializes is the cell's cold storage of the shape. The two read alike in their root descriptors, which state the caps, the engine's limit, the lease limit, the object rights and the reader limit, in their command limits, their recovery limits, their record form and their fill records, in their validated index geometry, and in their root and pool images, in which the slots and the sequence arena each size a field and the allocator's search bound stands as a figure of the pool image. The case reads both under the cell's own values, under a record that states other values, under a shape that states its CPU pair, whose recovery limits hold the pair's recovery CPUs in both, and under a shape of fourteen keys at a concurrency of eight. At that shape a changed load ratio, overflow ratio or object-rights term of the plan reads apart from the cell's, where the other shapes' twenty-five slots and concurrency of two round such a change away, and the case states its base buckets, overflow buckets and object rights.
 #[test]
 fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
     let stated = br#"{"read_ops":5,"read_commands":6,"read_ahead":2,"buffer_bytes":32768,"table_depth":12,"metadata_commands":2}"#;
@@ -94,6 +94,11 @@ fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
         cpus: Some(pair),
         ..shape()
     };
+    let apart = Shape {
+        keys: 14,
+        concurrency: 8,
+        ..shape()
+    };
     let read = |storage: Storage<TestPlatform>| {
         let root = storage.root_descriptor().expect("a live storage");
         let index = storage.index_geometry().cloned();
@@ -103,12 +108,29 @@ fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
         let limits = (storage.recovery, storage.record, storage.fill_records);
         (root, commands, metadata, limits, images, index)
     };
-    for shape in [shape(), recorded, paired] {
+    for shape in [shape(), recorded, paired, apart] {
         let plan = Planned::new(&shape, 32).unwrap();
         assert_eq!(plan.layout, shape.layout().unwrap());
         let own = read(plan.storage().unwrap());
         let cells = read(shape.storage(false).unwrap());
-        assert!(own == cells, "{own:?}\n{cells:?}");
+        let (keys, concurrency) = (shape.keys, shape.concurrency);
+        assert!(
+            own == cells,
+            "{keys} keys at concurrency {concurrency}:\n{own:?}\n{cells:?}"
+        );
+        if (keys, concurrency) == (14, 8) {
+            let index = own.5.as_ref().expect("an index");
+            let buckets = (index.shards()[0].base, index.shards()[0].overflow);
+            assert_eq!(
+                buckets,
+                (4, 2),
+                "premise: over 15 slots a load of 1/2 gives 4 base buckets, where 2/3 gives 2, and an overflow of 1/1 gives 2 overflow buckets, where 3/4 gives 1"
+            );
+            assert_eq!(
+                own.0.object_rights, 9,
+                "premise: a concurrency of 8 lies above the floor of 8 rights, which a concurrency of 2 reads"
+            );
+        }
         if shape.cpus.is_some() {
             assert_eq!(own.3.0.cpus, pair.recovery(), "the pair's recovery CPUs");
         }
