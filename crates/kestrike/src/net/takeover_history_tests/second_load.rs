@@ -22,7 +22,8 @@
 //! row on the other data unit, each on the payload unit its row names, and its loss record holds no other count and
 //! no cause. C's allocator then lists free the payload unit of each lost entry and of no other object of the cut,
 //! which the history requires from the allocator's free set and which leaves those units to C's fills. C opens its
-//! suffix and publishes a fill of [`FILLED`], the key of no object of the cut, and the history requires from C's
+//! suffix, for which the store's record reserves [`RESERVED`] blocks, one more than any arm writes, and publishes a
+//! fill of [`FILLED`], the key of no object of the cut, and the history requires from C's
 //! resident set that the fill's record took the payload unit of a lost entry. C is lost while its simulated medium
 //! holds no command that it accepted and has not yet posted. The reconciler designates a fresh host D, which takes
 //! the shard over and loads warm with every read honest, and a client asks D for the lost entry's key.
@@ -35,7 +36,7 @@
 //! - `Removed`: C runs a capture pass, whose start seals its suffix records, and serves 400 rounds, behind which its
 //!   simulated medium holds no command of its own and no completion that it has not delivered; it takes an
 //!   acknowledged INVALIDATE of the filled key and does the same again. The media then hold the insert whole and a
-//!   whole removal of the same entry behind it.
+//!   whole removal of the same entry behind it, in the first two blocks of C's suffix, and no whole third block.
 //! - `NoFill`, the control: C publishes no fill, so the unit of the entry D is asked for keeps that entry's record,
 //!   and the units of C's reserved blocks keep their bytes as in `Unwritten`.
 //!
@@ -54,18 +55,23 @@
 //! cases pin and no arm of this history runs.
 //!
 //! In both fill arms D's load reads the data unit whole, reports no failed and no unread unit and installs all 50
-//! entries, and beside the arm's unflushed tails its loss record holds no other count and no cause, so it counts no
+//! entries, and beside one unflushed tail of C's suffix its loss record holds no other count and no cause, so it
+//! counts no
 //! entry omitted and none withheld. D then holds resident the 50 objects of the cut and no other slot, each on the
 //! payload unit its checkpoint row names, so the lost entry is resident again on its unit, which holds the fill's
 //! record. The GET of its key ends with no byte handed out, and the entry keeps its extent: ahead of the GET and
 //! behind it the entry's slot names the unit with a length of one unit and D's allocator holds the unit, absent from
-//! the allocator's free set. The arms differ at D in what its load reports of C's suffix. In `Unwritten`, as in the
-//! control, the suffix's first block is a hole that ends its unflushed tail, which the report counts, and the load
-//! raises no certified end. In `Removed` the report counts no tail, D's device delivers a read of the unit of each
-//! of C's two whole blocks, and the load raises one certified end, C's suffix through the block of the removal. That
-//! end shows that D read C's two blocks whole and certified C's suffix through the removal. The final set does not
-//! show apart that the load applied both records: a load that applies the insert and its removal and a load that
-//! applies neither leave the same entries, the same allocator and the same GET.
+//! the allocator's free set. In every arm D's report counts one unflushed tail of C's suffix, since no arm writes
+//! the suffix's last reserved block, and the arms differ in where that hole lies and in the certified end. In
+//! `Unwritten`, as in the control, the hole is the suffix's first block, and the load raises no certified end. In
+//! `Removed` the hole is the third block, behind the removal's; D's device delivers a read of the unit of each of
+//! C's two whole blocks, and the load raises one certified end, C's suffix through the block of the removal, one
+//! block below the suffix's recorded end. A load reads a predecessor's suffix from the checkpoint's cut upward, and
+//! the blocks from there up to a certified end are those it read whole. A load whose replay does not walk C's suffix
+//! finds no hole, so it counts no tail and certifies the suffix through its recorded end: the tail and the end show
+//! that D's replay walked C's two blocks to the hole behind the removal. They do not show apart that the replay
+//! applied both records: a replay that applies the insert and its removal and a replay that walks the blocks and
+//! applies neither leave the same counts, the same end, the same entries, the same allocator and the same GET.
 //!
 //! In both fill arms the client's outcome is `Missing`, and over the GET the owner's count of lookup false positives
 //! rises by one. The owner answers a first header that names another key `Missing`, as a lookup's fingerprint false
@@ -89,7 +95,7 @@
 //! damage row for it: here a second successor follows the one whose read is faulted.
 
 use super::*;
-use crate::storage::checkpoint::UnitDamage;
+use crate::storage::checkpoint::{SuffixBounds, UnitDamage};
 use crate::storage::device::sim::Captured;
 use crate::storage::owner_fixture::units_free;
 use crate::storage::record::{
@@ -101,6 +107,10 @@ use crate::storage::warm_sim::{
 
 /// The object C fills: no object of tenure A's cut.
 const FILLED: u8 = 51;
+
+/// The blocks that the store's record reserves for C's suffix: one more than `Removed` writes, the insert's and the
+/// removal's, so every arm leaves a hole below the suffix's recorded end.
+const RESERVED: u64 = 3;
 
 /// The byte that a read under `Fault::CorruptSuccess` XORs into each byte it returns.
 const CHANGED: u8 = 0x5A;
@@ -308,8 +318,12 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
         "{arm:?}: C's allocator lists free the payload unit of each object its load lost and of no other object \
          of the cut"
     );
+    let bounds = SuffixBounds {
+        step: RESERVED,
+        ..suffix_bounds()
+    };
     assert!(
-        serving.open_suffix(&world.records),
+        serving.open_suffix_under(&world.records, bounds),
         "premise: C's suffix opens"
     );
     let asked = if let Arm::NoFill(asked) = arm {
@@ -360,7 +374,8 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 ///
 /// Beside the panics of [`first_successor`]:
 ///
-/// - when the store's record names other suffixes than C's one;
+/// - when the store's record names other suffixes than C's one, or reserves for it another count of blocks than
+///   [`RESERVED`];
 /// - when the asked object's payload unit holds another record than the arm leaves there, the fill's under C's
 ///   session or, in the control, the object's own under A's: when the unit's record header fails a check of its
 ///   own under the volume's record configuration or names another key or session, when the header fails a read's
@@ -375,10 +390,10 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 ///   unit names, in its key, its allocation word, its session or its cache version;
 /// - when D's load ends other than open with no failed and no unread unit, no damage named and 50 entries
 ///   installed;
-/// - when D's report of C's suffix holds other counts than the arm's, one unflushed tail in every arm but `Removed`
-///   and nothing else, or D's load raises other certified ends than the arm's, in `Removed` C's suffix through the
-///   block of the removal and in the other arms none;
-/// - when D's loss record holds a count or a cause beside the arm's unflushed tails and the 50 entries installed,
+/// - when D's report of C's suffix holds other counts than one unflushed tail and nothing else, or D's load raises
+///   other certified ends than the arm's, in `Removed` C's suffix through the block of the removal, one block below
+///   the suffix's recorded end, and in the other arms none;
+/// - when D's loss record holds a count or a cause beside the one unflushed tail and the 50 entries installed,
 ///   such as an entry omitted or withheld. The record's `cold_root` is not compared, as at C;
 /// - when D's device capture is cut short, or holds for a whole block of C's suffix on the media, which only
 ///   `Removed` leaves, no read delivered with success whose byte range covers the block's unit;
@@ -399,6 +414,11 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     let [suffix] = ancestry.as_slice() else {
         panic!("premise: the record names C's suffix alone: {ancestry:?}");
     };
+    assert_eq!(
+        suffix.end - suffix.start,
+        RESERVED,
+        "premise: the record reserves {RESERVED} blocks for C's suffix: {suffix:?}"
+    );
     let (written, session) = match arm {
         Arm::Unwritten | Arm::Removed => (FILLED, suffix.session),
         Arm::NoFill(_) => (asked, world.a.named.session),
@@ -496,9 +516,11 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
              whole: its key, its allocation word, its session and its cache version"
         );
     }
-    // In `Removed` the end the case expects is the LSN past the removal's block. A load that raises it, and whose
-    // device read both blocks' units, read C's two blocks whole and certified C's suffix through the removal. The
-    // final set does not show apart that the load applied both records.
+    // In `Removed` the end the case expects is the LSN past the removal's block, one block below the suffix's
+    // recorded end. A load reads a predecessor's suffix from the checkpoint's cut upward, and the blocks from there
+    // up to a certified end are those it read whole. A load whose replay does not walk C's suffix finds no hole
+    // and certifies the suffix through its recorded end. The end does not show apart that the replay applied both
+    // records.
     let certified: Vec<(u64, u64)> = match (arm, whole.last()) {
         (Arm::Removed, Some(&(removal, _))) => vec![(suffix.session, removal + 1)],
         _ => Vec::new(),
@@ -528,22 +550,21 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
             (report.suffix_missed, report.suffix_overlong),
             report.slot_superseded,
         );
-        let tails = u32::from(arm != Arm::Removed);
         assert_eq!(
             replay,
-            ((0, tails), (0, 0), (0, 0), 0),
-            "{arm:?}: D's report of C's suffix counts one unflushed tail in every arm but `Removed`, and no \
-             damage, no dropped insert, no unread or missed block, no overlong suffix and no superseded entry: \
-             {report:?}"
+            ((0, 1), (0, 0), (0, 0), 0),
+            "{arm:?}: D's report of C's suffix counts one unflushed tail, the hole below the suffix's recorded end \
+             that every arm leaves, and no damage, no dropped insert, no unread or missed block, no overlong suffix \
+             and no superseded entry: {report:?}"
         );
         // `cold_root` is the cold attach's decision on the volume's root pair, which states no loss, so it is
         // carried over.
         let mut unlost = crate::storage::RecoveryReport::default().warm;
-        (unlost.suffix_tails, unlost.installed) = (tails, 50);
+        (unlost.suffix_tails, unlost.installed) = (1, 50);
         unlost.cold_root = report.cold_root;
         assert_eq!(
             report, unlost,
-            "{arm:?}: beside the arm's unflushed tails and the 50 entries installed D's loss record holds no count \
+            "{arm:?}: beside the one unflushed tail and the 50 entries installed D's loss record holds no count \
              and no cause: no entry omitted, none withheld and no refusal's cause"
         );
         assert_eq!(

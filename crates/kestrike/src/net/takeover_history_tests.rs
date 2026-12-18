@@ -2038,6 +2038,16 @@ impl<'w> Serving<'w> {
     ///
     /// On any other refusal, and when the store recorded the suffix and the log stayed closed.
     fn open_suffix(&self, records: &Shared) -> bool {
+        self.open_suffix_under(records, suffix_bounds())
+    }
+
+    /// [`Serving::open_suffix`] under `bounds` in the place of the world's ([`suffix_bounds`]): the reservation spans
+    /// `bounds.step` blocks.
+    fn open_suffix_under(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+    ) -> bool {
         use crate::storage::checkpoint::{PossiblyNamed, WriteRefused, open_suffix};
         let mut host = store_client(records);
         let key = crate::storage::store::Key::Shard(self.shard);
@@ -2048,7 +2058,6 @@ impl<'w> Serving<'w> {
         let layout = crate::storage::warm_sim::layout();
         let mut possible = PossiblyNamed::new((self.shard, session), layout, record.checkpoint);
         let own = crate::failover::retire::Target::of(&record);
-        let bounds = suffix_bounds();
         let opened = open_suffix(
             &mut host,
             &mut possible,
