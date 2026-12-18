@@ -134,11 +134,24 @@ Pull requests and pushes to `main` run, in dependency order:
    modules whose tests the Miri lane, the Miri sweep, the ISA lanes, the
    ThreadSanitizer step, the litmus lane, the barrier scan, the Quint replay,
    the registry's `ordinary` rows and the inventory's `loom` entries name
-   in the library's target. `bash scripts/tool.sh select-tests check` holds
+   in the library's target. Below the first of those 34, one `unit_test!`
+   hands tests back to `storage_unit`: the measurement cell's `mod.rs`
+   declares its entry modules and nine of its test files above it, which
+   stay in the library's target, and thirteen test files below it, which
+   build in `storage_unit`. A test file of the cell stays where it starts
+   the test executable with the name of a case that stays there, calls
+   such a case as a function, builds a name from the crate's name, or
+   holds a case that the start commit's recipe reads in the library's
+   executable's listing. `bash scripts/tool.sh select-tests check` holds
    that list, `STORAGE_LIBRARY` of
    `crates/kestrike-tools/src/selector/check.rs`, to the sources and to
    those lanes and records, the `id` of each case of
-   `scripts/hardware-profiles.json` among them. It holds `host` to
+   `scripts/hardware-profiles.json` among them, and holds the returner and
+   the modules below it to `STORAGE_RETURNERS` beside that list, both ways:
+   a `unit_test!` below a keeper that the list lacks, a returned module the
+   list lacks and a listed module the source does not declare below the
+   returner are refused, and a name under a returned module counts as
+   `storage_unit`'s wherever the check asks which target builds a test. It holds `host` to
    `failover_unit` by the rule it holds `failover` to it, with no keeper:
    `crates/kestrike/src/host/mod.rs` hands its tests to that target by one
    `unit_test!` ahead of its module declarations, no file of `host` defines

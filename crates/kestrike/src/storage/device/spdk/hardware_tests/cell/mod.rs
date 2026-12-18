@@ -3,24 +3,18 @@
 pub(super) mod binding;
 mod binding_tests;
 pub(super) mod cap;
-mod cap_tests;
 pub(super) mod channel;
-mod channel_tests;
 pub(super) mod commands;
 mod commands_tests;
 pub(super) mod device;
 mod device_tests;
 pub(super) mod exercise;
-mod exercise_tests;
 pub(super) mod extend;
 mod extend_tests;
 pub(super) mod inputs;
-mod inputs_tests;
 pub(super) mod json;
 pub(super) mod ledger;
-mod ledger_tests;
 pub(super) mod measure;
-mod measure_steps_tests;
 mod measure_tests;
 pub(super) mod merge;
 mod merge_tests;
@@ -29,24 +23,44 @@ pub(super) mod owner;
 mod owner_tests;
 pub(super) mod pattern;
 pub(super) mod phases;
-mod phases_tests;
 pub(super) mod record;
 pub(super) mod rules;
-mod rules_tests;
 pub(super) mod said;
 pub(super) mod samples;
 pub(super) mod shape;
-mod shape_tests;
 pub(super) mod sim;
 pub(super) mod state;
-mod state_tests;
 pub(super) mod tape;
-mod tape_tests;
 pub(super) mod timed;
-mod timed_tests;
 pub(super) mod tools;
 mod tools_tests;
 pub(super) mod units;
 mod units_tests;
 pub(super) mod workload;
+
+// The modules declared above take the `unit_test!` of `hardware_tests.rs`,
+// so their tests build in the library's target: the entry modules, whose
+// cases the hardware lane, a gate sheet or an exercise starts by name in the
+// library's test executable, and the test files that start that executable
+// with the name of a case that stays in it, that call such a case as a
+// function, that build a name from the crate's name, or whose case the
+// start commit's recipe reads in that executable's listing. The test
+// modules declared below take this macro, so their tests build in
+// `storage_unit`, with the other tests of `storage`.
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::storage_unit_test! { $($test)* } };
+}
+
+mod cap_tests;
+mod channel_tests;
+mod exercise_tests;
+mod inputs_tests;
+mod ledger_tests;
+mod measure_steps_tests;
+mod phases_tests;
+mod rules_tests;
+mod shape_tests;
+mod state_tests;
+mod tape_tests;
+mod timed_tests;
 mod workload_tests;

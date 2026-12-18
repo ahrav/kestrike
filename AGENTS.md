@@ -48,7 +48,9 @@ block device.
   file between the `mod.rs` of one of those three and such a module, or to
   a `unit_test!` of `crates/kestrike/src/host/`. `check` holds each such case under `storage::` to the
   library's test target, holds the modules of `storage` and of `failover`
-  that define their own `unit_test!` to its lists of them, holds `host` to
+  that define their own `unit_test!` to its lists of them, the measurement
+  cell's `mod.rs` and the test modules it declares below its `unit_test!`
+  among them, holds `host` to
   `failover_unit` by the one `unit_test!` of its `mod.rs`, with no module
   that defines its own, and requires in
   the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`

@@ -42,7 +42,9 @@
 //! volume's second 64 KiB. Its schedule runs by default over the scripted
 //! driver, with its failed-stop and early-drain controls.
 
-// The modules declared below take this macro, so their tests build in the library's target.
+// The modules declared below take this macro, so their tests build in the library's target, but for
+// the test modules that `cell/mod.rs` declares below its own `unit_test!`, which hands their tests
+// back to `storage_unit`.
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }

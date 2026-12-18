@@ -6403,3 +6403,349 @@ fn a_catalog_that_cites_no_test_of_host_is_a_problem() {
         ["no test of host in failover_unit is cited by a record of the workspace job"]
     );
 }
+
+const CELL_ROOT: &str = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/mod.rs";
+const CELL_FILE: &str = "device/spdk/hardware_tests/cell/mod.rs";
+
+/// A name in a module that the cell's returner returns to `storage_unit`. No source defines a
+/// test of this name, no record cites it and no list of the committed inventory names it.
+const RETURNED: &str =
+    "storage::device::spdk::hardware_tests::cell::rules_tests::a_case_no_source_defines";
+
+/// A name in a test module of the cell that stands above the returner, so the keeper
+/// `device/spdk/hardware_tests.rs` keeps it in the library's target.
+const CELL_KEPT: &str =
+    "storage::device::spdk::hardware_tests::cell::commands_tests::a_case_no_source_defines";
+
+/// The routing case of the returner. On the checkout, [`super::Split::routing`] reads the one
+/// `unit_test!` of the cell's `mod.rs` as a returner of `storage`, finds no problem, and counts a
+/// test under a returned prefix as `storage_unit`'s while the cell's entry modules and the test
+/// modules above the returner stay the keeper's. On a tree whose cell declares its test modules
+/// with no `unit_test!`, where their tests build in the library's target, the routing holds the
+/// returner's problem and this case fails.
+#[test]
+fn the_checkout_returns_the_cell_s_moved_test_modules_to_storage_unit() {
+    let scratch = Top::new();
+    let loaded = scratch.loaded();
+    let (named, _) = super::library_placed(&loaded, &mut |_| Ok(None)).expect("the names read");
+    let routing = match super::STORAGE.routing(&loaded, &named, &super::loom_named(&loaded)) {
+        Ok(Ok(routing)) => routing,
+        Ok(Err(problem)) => panic!("{problem}"),
+        Err(error) => panic!("{}", super::problem_of(&error)),
+    };
+    assert_eq!(shown(&routing.problems), [""; 0]);
+    let cell = "storage::device::spdk::hardware_tests::cell";
+    let builds = |name: &str| routing.builds(&Text::from(name));
+    let lacks = |module: &str| routing.library_lacks(&Text::from(module));
+    assert!(builds(RETURNED));
+    assert!(!builds(CELL_KEPT));
+    assert!(!builds(&format!("{cell}::commands::stop")));
+    assert!(lacks(&format!("{cell}::rules_tests")));
+    assert!(!lacks(&format!("{cell}::commands_tests")));
+    assert!(!lacks(cell));
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    assert_eq!(rule(&scratch, super::plant_targets), [""; 0]);
+}
+
+#[test]
+fn a_returner_that_loses_its_unit_test_or_misplaces_it_is_a_problem() {
+    const GUARDED: &str = "\nmacro_rules! unit_test {";
+    let rows = [
+        (
+            UNIT_TEST,
+            "macro_rules! other_test {".to_owned(),
+            format!("{CELL_ROOT} defines no unit_test! of the modules declared below it"),
+        ),
+        (
+            "$crate::storage_unit_test! {",
+            "$crate::net_unit_test! {".to_owned(),
+            format!(
+                "the unit_test! of {CELL_ROOT} hands its tests to another macro than storage_unit_test!"
+            ),
+        ),
+        (
+            GUARDED,
+            format!("\n#[test]\nfn early() {{}}{GUARDED}"),
+            format!("the unit_test! of {CELL_ROOT} stands behind a test of its module"),
+        ),
+        (
+            GUARDED,
+            format!("\nmacro_rules! unit_test {{ () => {{}}; }}{GUARDED}"),
+            format!("the unit_test! of {CELL_ROOT} is one of several in its file"),
+        ),
+        (
+            "\nmod cap_tests;",
+            "\nemits_a_module!();\nmod cap_tests;".to_owned(),
+            format!(
+                "{CELL_ROOT} calls the macro emits_a_module below its unit_test!, which can declare a module this check does not read"
+            ),
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (text, by, problem) in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        replace_in(&storage.join(CELL_FILE), text, &by);
+        found.push((by.clone(), rule(&scratch, super::storage_unit_cited)));
+        expected.push((by, vec![problem]));
+    }
+    assert_eq!(found, expected);
+}
+
+/// A `unit_test!` below a keeper stands in the check's list of returners or is refused: a second one,
+/// in the `mod.rs` of the gated cases, is a file that defines its own `unit_test!` outside both
+/// lists.
+#[test]
+fn a_unit_test_below_a_keeper_that_the_list_of_returners_lacks_is_a_problem() {
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    let returner = "macro_rules! unit_test {\n    ($($test:tt)*) => { $crate::storage_unit_test! { $($test)* } };\n}\n";
+    append_to(
+        &storage.join("device/spdk/hardware_tests/gated/mod.rs"),
+        returner,
+    );
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let unlisted = "'device/spdk/hardware_tests/gated/mod.rs', ";
+    let (held, listed) = found[0]
+        .split_once(", not [")
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert!(
+        held.starts_with("the modules of storage that define their own unit_test! are [")
+            && held.contains(unlisted)
+            && !listed.contains(unlisted)
+            && !held.contains(CELL_FILE),
+        "{found:?}"
+    );
+}
+
+/// The returner's list and the `mod` items below its `unit_test!` name the same modules: the check
+/// refuses a module the source returns and the list lacks, a listed module the source does not
+/// declare there, and a `mod` item below the returner in a form it does not read.
+#[test]
+fn a_returner_s_list_is_held_to_the_modules_its_source_returns_both_ways() {
+    let tape = "storage::device::spdk::hardware_tests::cell::tape_tests::";
+    let unlisted = |module: &str| {
+        format!(
+            "the returner {CELL_ROOT} returns the module storage::device::spdk::hardware_tests::cell::{module}::, which the check's list of its modules lacks"
+        )
+    };
+    let undeclared = format!(
+        "the check's list of the returner {CELL_ROOT} names the module {tape}, which the source does not declare below its unit_test!"
+    );
+    let rows = [
+        (
+            "\nmod tape_tests;\n",
+            "\nmod tape_tests;\nmod further_tests {}\n",
+            vec![unlisted("further_tests")],
+        ),
+        ("\nmod tape_tests;\n", "\n", vec![undeclared.clone()]),
+        (
+            "\nmod units_tests;\n",
+            "\nmod units_tests;\nmod tape_tests {}\n",
+            vec![
+                format!(
+                    "{CELL_ROOT} declares the module tape_tests both above and below its unit_test!"
+                ),
+                undeclared.clone(),
+            ],
+        ),
+        (
+            "\nmod tape_tests;\n",
+            "\n#[cfg(any())]\nmod tape_tests;\n",
+            vec![
+                format!(
+                    "{CELL_ROOT} declares the module tape_tests below its unit_test! under attributes outside the forms this check reads"
+                ),
+                undeclared.clone(),
+            ],
+        ),
+        (
+            "\nmod tape_tests;\n",
+            "\n#[path = \"tape_tests.rs\"]\nmod other_tests;\n",
+            vec![
+                format!(
+                    "{CELL_ROOT} declares the module other_tests below its unit_test! under attributes outside the forms this check reads"
+                ),
+                undeclared,
+            ],
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (text, by, problems) in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        replace_in(&storage.join(CELL_FILE), text, by);
+        found.push((by, rule(&scratch, super::storage_unit_cited)));
+        expected.push((by, problems));
+    }
+    assert_eq!(found, expected);
+}
+
+/// A test under a returned prefix builds in `storage_unit`, so a lane's list, a registry row, a
+/// hardware profile, the barrier scan's record and the library's lists of the inventory each name
+/// a test the library's executable does not list, as they do for any other test of that target.
+#[test]
+fn a_name_that_places_a_returned_test_in_the_library_s_target_is_a_problem() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    const BARRIERS: &str = "verification/barriers/expected.json";
+    type Change = fn(&mut Value);
+    let named = format!(
+        "the test {RETURNED} of storage that a lane runs in the library's target by name builds in storage_unit"
+    );
+    let rows: [(&str, Change, Vec<String>); 8] = [
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &["miri_sweep", "tests"], RETURNED),
+            vec![named.clone()],
+        ),
+        (
+            "scripts/test-registry.json",
+            |registry| {
+                let mut row = first_row(registry, "ordinary", "kestrike").clone();
+                set(&mut row, "id", RETURNED);
+                rows(registry).push(row);
+            },
+            vec![named.clone()],
+        ),
+        (
+            "scripts/test-registry.json",
+            |registry| {
+                let mut row = first_row(registry, "miri", "kestrike").clone();
+                set(&mut row, "id", RETURNED);
+                rows(registry).push(row);
+            },
+            vec![format!(
+                "the registry's miri row of {RETURNED} binds a test of storage_unit to the library's target"
+            )],
+        ),
+        (
+            "scripts/hardware-profiles.json",
+            |profiles| {
+                let path = ["profiles", "clockbound-host", "roles", "host", "cases"];
+                let Value::Array(cases) = at_mut(profiles, &path) else {
+                    panic!("the role holds its cases");
+                };
+                let mut case = cases[0].clone();
+                set(&mut case, "id", RETURNED);
+                cases.push(case);
+            },
+            vec![named.clone()],
+        ),
+        (
+            BARRIERS,
+            |barriers| push_name(barriers, &["callers"], RETURNED),
+            vec![
+                named.clone(),
+                format!(
+                    "{BARRIERS} names the caller '{RETURNED}', which is no test of a module that keeps its tests in the library's target"
+                ),
+            ],
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "tests"];
+                push_name(inventory, &path, RETURNED);
+            },
+            vec![format!(
+                "the library's tests in scripts/test-inventory.json name {RETURNED}, which storage_unit builds"
+            )],
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
+                let module = "storage::device::spdk::hardware_tests::cell::rules_tests";
+                push_name(inventory, &path, module);
+            },
+            vec!["the library's modules in scripts/test-inventory.json name storage::device::spdk::hardware_tests::cell::rules_tests, which storage_unit builds".to_owned()],
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &["asan", "required", "kestrike", "tests"], RETURNED),
+            vec![format!(
+                "the library's asan tests in scripts/test-inventory.json name {RETURNED}, which storage_unit builds"
+            )],
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (at, (file, change, problems)) in rows.into_iter().enumerate() {
+        let scratch = Top::new();
+        own_copy(&scratch, "verification/barriers");
+        scratch.edit(file, change);
+        found.push((at, rule(&scratch, super::storage_unit_cited)));
+        expected.push((at, problems));
+    }
+    assert_eq!(found, expected);
+}
+
+/// `storage_unit`'s entry holds a name under a returned prefix as it holds any name the target
+/// builds, and refuses a name of a test module that stands above the returner.
+#[test]
+fn a_name_in_storage_unit_s_entry_is_held_to_the_returned_prefixes() {
+    let entry = |name: &str| {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            push_name(inventory, &STORAGE_UNIT_TESTS, name);
+        });
+        rule(&scratch, super::storage_unit_cited)
+    };
+    assert_eq!(entry(RETURNED), [""; 0]);
+    assert_eq!(
+        entry(CELL_KEPT),
+        [format!(
+            "storage_unit's tests in scripts/test-inventory.json name {CELL_KEPT}, which the target does not build"
+        )]
+    );
+}
+
+#[test]
+fn a_plant_whose_proof_is_a_returned_test_builds_in_storage_unit() {
+    let scratch = Top::new();
+    let other = "storage::device::spdk::hardware_tests::cell::tape_tests::a_case";
+    write_plants(
+        &scratch,
+        &[
+            ("a-net", "net::put_tests::a_case", Some("net_unit")),
+            ("b-returned", RETURNED, Some("storage_unit")),
+            ("c-returned-unnamed", other, None),
+            ("d-kept", CELL_KEPT, None),
+            ("e-kept-named", CELL_KEPT, Some("storage_unit")),
+        ],
+    );
+    assert_eq!(
+        rule(&scratch, super::plant_targets),
+        [
+            plant_problem("c-returned-unnamed", other),
+            plant_problem("e-kept-named", CELL_KEPT),
+        ]
+    );
+}
+
+/// The keeper's own rule stands above a returner: a name under a returned prefix is no name a lane
+/// runs in the library's target, so it does not answer for the keeper whose prefix it starts with.
+#[test]
+fn a_returned_name_is_no_name_a_lane_runs_under_the_keeper_above_its_returner() {
+    let scratch = Top::new();
+    let loaded = scratch.loaded();
+    let keeper = format!("the module storage::device::spdk::hardware_tests:: of storage{NO_LANE}");
+    let stray = format!(
+        "the test {RETURNED} of storage that a lane runs in the library's target by name builds in storage_unit"
+    );
+    let routed = |names: &[&str]| {
+        let named = names.iter().map(|name| Text::from(*name)).collect();
+        let routing = super::STORAGE
+            .routing(&loaded, &named, &super::loom_named(&loaded))
+            .expect("the tree reads")
+            .unwrap_or_else(|problem| panic!("{problem}"));
+        shown(&routing.problems)
+    };
+    let returned = routed(&[RETURNED]);
+    assert!(
+        returned.contains(&keeper) && returned.contains(&stray),
+        "{returned:?}"
+    );
+    let kept = routed(&[RETURNED, CELL_KEPT]);
+    assert!(!kept.contains(&keeper) && kept.contains(&stray), "{kept:?}");
+}

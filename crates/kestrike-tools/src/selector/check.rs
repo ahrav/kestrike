@@ -2271,14 +2271,50 @@ const STORAGE_LIBRARY: [(&str, &str); 34] = [
     ("writable_tests.rs", "storage::writable_tests::"),
 ];
 
+/// `Returner` is a file below a keeper of a split's module whose one `unit_test!` hands the tests of
+/// the modules its top level declares below that definition back to the split's own target.
+/// `file` is its path relative to the module's directory, and `modules` holds the name prefix of
+/// each module it returns.
+struct Returner {
+    file: &'static str,
+    modules: &'static [&'static str],
+}
+
+/// The returners of `storage`: below the keeper `device/spdk/hardware_tests.rs`, the measurement
+/// cell's `mod.rs` returns thirteen of the cell's test files. The nine it declares above its
+/// `unit_test!` stay the keeper's: each starts the library's test executable with the name of a
+/// case that stays there, is started so by such a file, calls such a case as a function, builds a
+/// name from the crate's name, or holds a case that the start commit's recipe reads in that
+/// executable's listing.
+const STORAGE_RETURNERS: [Returner; 1] = [Returner {
+    file: "device/spdk/hardware_tests/cell/mod.rs",
+    modules: &[
+        "storage::device::spdk::hardware_tests::cell::cap_tests::",
+        "storage::device::spdk::hardware_tests::cell::channel_tests::",
+        "storage::device::spdk::hardware_tests::cell::exercise_tests::",
+        "storage::device::spdk::hardware_tests::cell::inputs_tests::",
+        "storage::device::spdk::hardware_tests::cell::ledger_tests::",
+        "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
+        "storage::device::spdk::hardware_tests::cell::phases_tests::",
+        "storage::device::spdk::hardware_tests::cell::rules_tests::",
+        "storage::device::spdk::hardware_tests::cell::shape_tests::",
+        "storage::device::spdk::hardware_tests::cell::state_tests::",
+        "storage::device::spdk::hardware_tests::cell::tape_tests::",
+        "storage::device::spdk::hardware_tests::cell::timed_tests::",
+        "storage::device::spdk::hardware_tests::cell::workload_tests::",
+    ],
+}];
+
 /// `Split` partitions a kernel crate module's unit tests between the library and dedicated test
 /// targets. In [`own_unit_tests`] order, `library` pairs each module file that defines its own
-/// `unit_test!` with the test-name prefix the library target keeps.
+/// `unit_test!` with the test-name prefix the library target keeps. `returners` lists the files
+/// below those keepers that hand tests back to the dedicated target.
 struct Split {
     module: &'static str,
     target: &'static str,
     library: &'static [(&'static str, &'static str)],
     loom: &'static [&'static str],
+    returners: &'static [Returner],
 }
 
 const FAILOVER: Split = Split {
@@ -2286,6 +2322,7 @@ const FAILOVER: Split = Split {
     target: "failover_unit",
     library: &FAILOVER_LIBRARY,
     loom: &[],
+    returners: &[],
 };
 
 /// `HOST` is the second tree of `failover_unit`: `crates/kestrike/src/host/mod.rs` hands the tests of
@@ -2295,6 +2332,7 @@ const HOST: Split = Split {
     target: "failover_unit",
     library: &[],
     loom: &[],
+    returners: &[],
 };
 
 const STORAGE_LOOM: [&str; 14] = [
@@ -2319,6 +2357,7 @@ const STORAGE: Split = Split {
     target: "storage_unit",
     library: &STORAGE_LIBRARY,
     loom: &STORAGE_LOOM,
+    returners: &STORAGE_RETURNERS,
 };
 
 fn stem(file: &str) -> &str {
@@ -2342,6 +2381,8 @@ struct Routing {
     module: Text,
     /// The name prefixes of the tests the library target keeps.
     library: Vec<Text>,
+    /// The name prefixes, below those, of the tests a returner hands back to the dedicated target.
+    returned: Vec<Text>,
     /// The tests the workspace job's records cite.
     cited: BTreeSet<Text>,
     /// The dedicated target's `tests` list in the committed inventory.
@@ -2349,19 +2390,23 @@ struct Routing {
 }
 
 impl Routing {
-    /// Within `module`, the library target builds tests whose names match a `library` prefix.
-    /// `builds` returns true for the remaining tests, which the dedicated target builds.
+    /// Within `module`, the library target builds tests whose names match a `library` prefix and
+    /// no `returned` prefix. `builds` returns true for the remaining tests, which the dedicated
+    /// target builds.
     fn builds(&self, name: &Text) -> bool {
-        name.starts_with(&self.module) && !self.library.iter().any(|kept| name.starts_with(kept))
+        name.starts_with(&self.module)
+            && (!self.library.iter().any(|kept| name.starts_with(kept))
+                || self.returned.iter().any(|prefix| name.starts_with(prefix)))
     }
 
     fn library_lacks(&self, module: &Text) -> bool {
         let below = text!(module, "::");
         below.starts_with(&self.module)
-            && !self
-                .library
-                .iter()
-                .any(|kept| kept.starts_with(&below) || below.starts_with(kept))
+            && (self.returned.iter().any(|prefix| below.starts_with(prefix))
+                || !self
+                    .library
+                    .iter()
+                    .any(|kept| kept.starts_with(&below) || below.starts_with(kept)))
     }
 }
 
@@ -2886,6 +2931,20 @@ impl Split {
         prefix: &str,
         parents: &mut Parents,
     ) -> Result<Option<Text>, Error> {
+        self.mounted(directory, file, prefix, false, parents)
+    }
+
+    /// `mounted` is [`Split::chained`] for a keeper's file and, with `returner` set, for a
+    /// returner's: a returner stands in a file below a keeper, whose own `mod` item may carry no
+    /// attribute, and the diagnostic names the file as the returner.
+    fn mounted(
+        &self,
+        directory: &Path,
+        file: &str,
+        prefix: &str,
+        returner: bool,
+        parents: &mut Parents,
+    ) -> Result<Option<Text>, Error> {
         let shown = format!("crates/kestrike/src/{}/", self.module);
         let counted = self.counted(file);
         let whole = format!("{}::{}::", self.module, listed_path(file));
@@ -2896,7 +2955,7 @@ impl Split {
             Build::Loom => (&LOOM_LINES, &ORDINARY_LINES),
         };
         let own = |attributes: &[String]| match attributes {
-            [] if inside => None,
+            [] if inside || returner => None,
             [one] if reads.contains(&one.as_str()) => None,
             [one] if other.contains(&one.as_str()) => Some(other_build(counted)),
             _ => Some(UNREAD_LINE),
@@ -2930,9 +2989,14 @@ impl Split {
             Mount::Absent(problem) => Some(problem),
             Mount::Declared(problem) => problem,
         };
+        let role = if returner {
+            "the returner "
+        } else {
+            "the keeper "
+        };
         Ok(problem.map(|problem| {
             text!(
-                "the keeper ",
+                role,
                 shown,
                 file,
                 " has no mount this check reads: ",
@@ -2941,12 +3005,96 @@ impl Split {
         }))
     }
 
+    /// `returns` reads one returner of the split, whose `unit_test!` definitions in its file are
+    /// `items`, as the check reads the root of `net`: the file holds one `unit_test!` at its top
+    /// level in the ordinary build, which hands its tests to the split's target and stands behind
+    /// no test, and the modules it returns are the ones its top level declares below that
+    /// definition. `returns` gives a problem for a returner that stands below no keeper, for each
+    /// of those refusals, for a mount this check does not read, for a returned module the
+    /// returner's list lacks and for a listed module the source does not declare there. `unread`
+    /// holds the keepers whose own mount the check refused: a returner below one of them is
+    /// mounted through the same links, so the keeper's problem stands for both.
+    fn returns(
+        &self,
+        directory: &Path,
+        returner: &Returner,
+        items: &[UnitTest],
+        unread: &[&str],
+        parents: &mut Parents,
+    ) -> Result<Vec<Text>, Error> {
+        let shown = format!("crates/kestrike/src/{}/{}", self.module, returner.file);
+        let own = format!("{}::{}::", self.module, listed_path(returner.file));
+        let mut problems = Vec::new();
+        let keeper = self.library.iter().find(|(_, kept)| own.starts_with(kept));
+        if keeper.is_none() {
+            problems.push(text!(
+                "the returner ",
+                shown,
+                " stands below no keeper of ",
+                self.module
+            ));
+        }
+        let definition = match root_marker(&shown, items) {
+            Ok(definition) => definition,
+            Err(problem) => {
+                problems.push(problem);
+                return Ok(problems);
+            }
+        };
+        let target = format!("{}_test", self.target);
+        problems.extend(root_refusals(&shown, definition, &target, true));
+        let path = directory.join(returner.file);
+        let text = rust_source(&path)?;
+        let tokens = tokens_of(&path, &text)?;
+        problems.extend(calls_below(&shown, &text, &tokens, definition));
+        if !keeper.is_some_and(|(file, _)| unread.contains(file)) {
+            problems.extend(self.mounted(directory, returner.file, &own, true, parents)?);
+        }
+        let (above, below) = sides(&path, &text, &tokens, definition)?;
+        let beside = path.parent().unwrap_or(directory);
+        let mut found = BTreeSet::new();
+        for line in &below {
+            let module = text!(shown, " declares the module ", line.name);
+            if line.moved || !read_line(beside, line)? {
+                problems.push(text!(module, " below its unit_test!", UNREAD_LINE));
+            } else if above.iter().any(|other| other.name == line.name) {
+                problems.push(text!(module, " both above and below its unit_test!"));
+            } else {
+                found.insert(format!("{own}{}::", line.name));
+            }
+        }
+        for prefix in &found {
+            if !returner.modules.contains(&prefix.as_str()) {
+                problems.push(text!(
+                    "the returner ",
+                    shown,
+                    " returns the module ",
+                    prefix,
+                    ", which the check's list of its modules lacks"
+                ));
+            }
+        }
+        for prefix in returner.modules {
+            if !found.contains(*prefix) {
+                problems.push(text!(
+                    "the check's list of the returner ",
+                    shown,
+                    " names the module ",
+                    *prefix,
+                    ", which the source does not declare below its unit_test!"
+                ));
+            }
+        }
+        Ok(problems)
+    }
+
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
     ///   before all module declarations.
-    /// - The files that define their own `unit_test!` are the files in `library`.
+    /// - The files that define their own `unit_test!` are the files in `library` and the
+    ///   `returners`, and each returner passes [`Split::returns`].
     /// - Each module test in `named`, the names a lane selects in the library target, starts with a
-    ///   `library` prefix.
-    /// - Each `library` prefix starts a test in `named`.
+    ///   `library` prefix and with no prefix a returner returns.
+    /// - Each `library` prefix starts a test in `named` that the library target builds.
     /// - The workspace job's records cite a test the dedicated target builds, and the target's
     ///   `tests` in the committed inventory list every such cited test.
     fn routing(
@@ -2966,13 +3114,17 @@ impl Split {
             Err(problem) => return Ok(Err(problem)),
         };
         let mut problems = root_refusals(&shown_root, marker, &format!("{target}_test"), false);
-        let own = own_unit_tests(&directory, |_| Ok(true))?;
+        let (returning, own): (Vec<_>, Vec<_>) = own_unit_tests(&directory, |_| Ok(true))?
+            .into_iter()
+            .partition(|(file, _)| self.returners.iter().any(|listed| listed.file == file));
         let mut parents = Parents::new();
+        let mut unread = Vec::new();
         for (file, prefix) in self.library {
             if own.iter().any(|(held, _)| held == file)
                 && let Some(problem) = self.chained(&directory, file, prefix, &mut parents)?
             {
                 problems.push(problem);
+                unread.push(*file);
             }
         }
         let files: Vec<&str> = own.iter().map(|(file, _)| file.as_str()).collect();
@@ -3028,6 +3180,13 @@ impl Split {
                 }
             }
         }
+        for returner in self.returners {
+            let items = returning
+                .iter()
+                .find(|(file, _)| file == returner.file)
+                .map_or(&[][..], |(_, items)| &items[..]);
+            problems.extend(self.returns(&directory, returner, items, &unread, &mut parents)?);
+        }
         let mut routing = Routing {
             problems,
             module: text!(module, "::"),
@@ -3035,6 +3194,12 @@ impl Split {
                 .library
                 .iter()
                 .map(|(_, prefix)| Text::from(*prefix))
+                .collect(),
+            returned: self
+                .returners
+                .iter()
+                .flat_map(|returner| returner.modules)
+                .map(|prefix| Text::from(*prefix))
                 .collect(),
             cited: cited(loaded),
             declared: text_list(at(
@@ -3058,7 +3223,10 @@ impl Split {
             ));
         }
         for prefix in &routing.library {
-            if !named.iter().any(|test| test.starts_with(prefix)) {
+            if !named
+                .iter()
+                .any(|test| test.starts_with(prefix) && !routing.builds(test))
+            {
                 problems.push(text!(
                     "the module ",
                     *prefix,
@@ -3903,7 +4071,15 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             .iter()
             .map(|(_, prefix)| (*prefix).to_owned()),
     );
+    let returned: Vec<&str> = STORAGE_RETURNERS
+        .iter()
+        .flat_map(|returner| returner.modules)
+        .copied()
+        .collect();
     let builds_in = |proof: &str| -> Option<&'static str> {
+        if returned.iter().any(|prefix| proof.starts_with(prefix)) {
+            return Some(STORAGE.target);
+        }
         if stays.iter().any(|prefix| proof.starts_with(prefix)) {
             return None;
         }

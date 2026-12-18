@@ -613,6 +613,8 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
 the 34 modules a lane names in the library's target, which define their own,
+less the test files that the measurement cell's `mod.rs` hands back to
+`storage_unit`,
 and those of `net` in `net_unit`, but for the modules
 `net/mod.rs` keeps in the library's target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
@@ -1129,7 +1131,11 @@ The unit tests of `storage` build in a fourth unit-test target,
 `unit_test!`: the SPDK hardware tests with the measurement cell and
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
-`STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists. After a change
+`STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists.
+Thirteen test files of the measurement cell build in `storage_unit` as
+well: the cell's `mod.rs` declares them below a `unit_test!` of its own,
+which hands their tests back to that target, and `STORAGE_RETURNERS` of
+the same file lists them. After a change
 under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
