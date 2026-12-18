@@ -3458,22 +3458,24 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
 /// What the seeded action's failed-terminal step leaves at the volume and
 /// in the witnesses, read from outside the action. The action runs on a
 /// fresh churn of each seed for a fill of the churn's largest body, whose
-/// three writes it holds, once in an action of even number and once in one
-/// of odd number, both numbers that a seeded run's actions take. The case
-/// reads the step's draw from a copy of the churn's generator ahead of the
-/// action, whose first draw on this fixture it is, and holds the terminals
-/// and the witnesses to that draw. Where the draw takes the step, the
-/// volume counts one
-/// written and two failed write terminals across the even action, the
-/// first failure and the failed last terminal, and two written and one
-/// failed across the odd one, and the witness of the write custody across
+/// three writes it holds, once in each of the actions 1, 2, 3 and 4,
+/// numbers that a seeded run's actions take. Two are of even number and
+/// two of odd number, and the two of each parity differ in the number's
+/// second bit, so a last terminal scripted by that bit and not by the
+/// number's parity fails the case. The case reads the step's draw from a
+/// copy of the churn's generator ahead of the action, whose first draw on
+/// this fixture it is, and holds the terminals and the witnesses to that
+/// draw. Where the draw takes the step, the volume counts one written and
+/// two failed write terminals across an action of even number, the first
+/// failure and the failed last terminal, and two written and one failed
+/// across one of odd number, and the witness of the write custody across
 /// a failed terminal fired once. Where the draw leaves the step out, the
 /// three writes ended written and that witness did not fire. The witness
 /// of the write custody after cancellation fired once either way, and the
-/// seeds reach both draws in both actions.
+/// seeds reach both draws in each action.
 #[test]
 fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind_a_failure_alone() {
-    for action in [2, 1] {
+    for action in [1, 2, 3, 4] {
         // The number of seeds whose draw left the step out, and of those
         // whose draw took it.
         let mut seeds = [0; 2];
