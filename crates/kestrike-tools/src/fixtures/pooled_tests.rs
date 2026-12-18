@@ -1383,6 +1383,14 @@ fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
 /// says the start stayed out. Released, the start resumes with its worker gone: its child ends
 /// at the report it writes to the closed pipe, ahead of its search, and the start's thread
 /// reaps it. Five seconds behind the release the stand-in's first line has left no file.
+///
+/// The body runs in a process with one thread, where no other thread forks. A child that
+/// another thread forks while `launched` holds the pipe's read end keeps a copy of that end
+/// until its own `execve`, and while such a copy stands the released child's report succeeds
+/// and the child goes on to its search. A child that another thread forks while the start
+/// holds the write end of the pipe through which the standard library learns of the `execve`
+/// keeps a copy of that end as long, so the start's thread stops the released child only once
+/// that copy closes, behind the stand-in's first line.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
@@ -1390,13 +1398,19 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
 
-    let scratch = Scratch::new("pool-late-start");
-    let quint = scratch.0.join("quint");
+    let Some(directory) = signalled_role(
+        "a_start_that_stays_out_is_reported_and_starts_no_job_once_released",
+        "KESTRIKE_POOL_LATE_START",
+    ) else {
+        return;
+    };
+    let quint = directory.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
+    let ran = directory.join("ran");
     let (release, held) = mpsc::channel::<()>();
     let held = Mutex::new(held);
     let resumed = Arc::new(AtomicBool::new(false));
-    let (directory, settled) = (scratch.0.clone(), Arc::clone(&resumed));
+    let settled = Arc::clone(&resumed);
     let set = move |command: &mut std::process::Command| {
         let _ = held.lock().expect("the start's thread alone locks").recv();
         command.current_dir(&directory).stdout(Stdio::null());
@@ -1437,7 +1451,7 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
         "the released start stayed out"
     );
     assert!(
-        !scratch.0.join("ran").exists(),
+        !ran.exists(),
         "the start ran its program behind its worker's return"
     );
 }
