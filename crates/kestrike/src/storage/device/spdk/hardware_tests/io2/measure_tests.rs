@@ -4060,6 +4060,105 @@ fn a_claim_keeps_the_entries_it_read_open_while_it_lives() {
     assert_eq!(open_on(first), [0, 0], "none behind the claim's drop");
 }
 
+/// A run whose pin of its three output names was not read is cut ahead of the bind. Every seal of a run is held to that pin, so a run with none could publish nothing behind its arms. A pin that was not read, as below a level that is no directory, cuts the run by the state's variable with the standing that its step leaves ahead of the bind, for each step a mappings file asks of the bind. The run's end over that cut prints the `RECORD` alone, with exit 1 and the cut's words, and for a run with no bind on record the hand-back asks no release. No device-free case can run the driver, so its order is held by its source: the retirement, the pin, this hold, then the limit's check and the bind in one chain, whose refusal goes to the hand-back, so no bind is made and no arm runs.
+#[test]
+fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
+    use super::super::cell::record::RECORD;
+    use super::measure::{OUTPUTS_UNREAD, Outputs, pin_read, unwound};
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    std::fs::write(state.path().join(RECORD), "an earlier run's\n").unwrap();
+    let unread = Outputs::read(&state.path().join(RECORD).join("below-a-file"));
+    assert!(unread.is_none(), "premise: a pin that is not read");
+    let steps = [
+        Binding::Bind,
+        Binding::Reuse,
+        Binding::RemoveThenBind,
+        Binding::Refuse,
+    ];
+    for step in steps {
+        let cut = (OUTPUTS_UNREAD.to_owned(), standing_of(step));
+        assert_eq!(pin_read(unread.as_ref(), step), Err(cut), "{step:?}");
+    }
+    assert!(OUTPUTS_UNREAD.starts_with("KESTRIKE_CELL_STATE: "));
+
+    let device = probed(&inputs);
+    let cut = pin_read(unread.as_ref(), device.step).expect_err("the cut");
+    let (why, standing) = cut;
+    let guard = AdmittedDir::at(state.path()).unwrap();
+    let binder = Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+    };
+    let held = (&binder as &dyn Steps, &guard);
+    let released = unwound(&device, standing, held, u64::MAX);
+    assert_eq!(binder.asked.get(), 0, "no release is asked");
+    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
+    let end = End {
+        inputs: &inputs,
+        kind: "made",
+        tools: &tools,
+        sealing: None,
+        samples: None,
+        limit_us: clock_us().unwrap() + 600_000_000,
+        rate: 3,
+        restart_span_s: 120,
+        saturation: None,
+        spans: &[],
+        seal: &Pinned::of,
+    };
+    let ended = end.judged(Err(why.clone()), None, released, provenance());
+    let mut out = Vec::new();
+    let exit = finished_sealed(&inputs, ended, false, &mut out, || ());
+    let printed = String::from_utf8(out).unwrap();
+    let record = printed.strip_prefix("\nRECORD ").expect("the record alone");
+    let record: Value = serde_json::from_str(record).unwrap();
+    assert_eq!(exit, 1);
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(1), &json!(why)));
+    assert_eq!(record["measures"], json!(0), "no line of either arm");
+
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let order = [
+        "= retired_earlier(&held, &device.boot, left, standing_of(device.step));",
+        "let outputs = Outputs::under(&lock);",
+        "} = match earlier\n        .and_then(|()| pin_read(outputs.as_ref(), device.step))\n        .and_then(|()| timely(&mut now, limit_us, &device, lock))\n        .and_then(|lock| {",
+        "let binding = bind(&device, manifest, &binder, lock, clock, &inputs.base())?;",
+        "Err((why, standing)) => unbound(why, standing),",
+    ];
+    for step in order {
+        assert_eq!(driver.matches(step).count(), 1, "{step}");
+    }
+    let places = order.map(|step| driver.find(step).expect(step));
+    assert!(places.is_sorted(), "{places:?}");
+}
+
+/// A pin of the three output names that was read lets the run go on to its bind. A directory with no entry at any of the three names reads as a pin of three absent names, and so does one with an earlier run's file at each: the hold returns no cut for either, for each step a mappings file asks of the bind. A missing entry is no unread pin.
+#[test]
+fn a_pin_of_the_output_names_that_was_read_lets_the_run_go_on_to_its_bind() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::{Outputs, pin_read};
+    let state = Dir::new();
+    let steps = [
+        Binding::Bind,
+        Binding::Reuse,
+        Binding::RemoveThenBind,
+        Binding::Refuse,
+    ];
+    let absent = Outputs::read(state.path());
+    assert!(absent.is_some(), "no entry at any name");
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
+    }
+    let standing = Outputs::read(state.path());
+    assert!(standing.is_some(), "a file at each name");
+    for step in steps {
+        assert_eq!(pin_read(absent.as_ref(), step), Ok(()), "{step:?}");
+        assert_eq!(pin_read(standing.as_ref(), step), Ok(()), "{step:?}");
+    }
+}
+
 /// A claim that cannot be read refuses the run by the state's variable, ahead of the retirement of an earlier run's files and of the bind. The read of the claim's two entries returns every error of an open but a missing entry: a level that is no directory is such an error, and a directory with no entry at either name reads as a claim of nothing at both. The run's step turns an error of that read into the refusal by the state's variable, with the error's kind, for an admission that left nothing unsynced as for one that left its own record unsynced, and with the entries read it goes on. An admission that left the identity unsynced in a directory that states no record of the run reads nothing. An earlier run's record, samples and capture samples stand as they stood behind the refusal. No device-free case can run the driver, so its order is held by its source: the input checks behind the admission, the claim's read with its refusal through `usage`, whose status is 2 as for every refused input, then the retirement, then the bind.
 #[test]
 fn a_claim_that_cannot_be_read_refuses_the_run_ahead_of_the_retirement_and_the_bind() {

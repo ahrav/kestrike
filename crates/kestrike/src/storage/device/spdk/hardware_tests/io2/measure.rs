@@ -54,7 +54,10 @@ the state directory: an input at or below that name there is refused as one at a
 and an admitted run removes that file of an earlier run ahead of the bind and is refused where an entry that is
 no regular file stands at the name. An admitted run whose identity claim cannot be read, the entry at
 cell-identity or at cell-identity.tmp in the state directory, is refused by KESTRIKE_CELL_STATE ahead of that
-removal and of the bind, with exit 2. A run cut as identity-unsynced where the state directory's identity record
+removal and of the bind, with exit 2. An admitted run that cannot read the entries at its three output names
+behind that removal, cell-record, cell-samples and cell-samples-capture, is cut ahead of the bind: it binds
+nothing, runs no arm, hands back what stands and ends with exit 1 and a RECORD whose cut names
+KESTRIKE_CELL_STATE. A run cut as identity-unsynced where the state directory's identity record
 is not read as the run's own removes no file of an earlier run, binds nothing, releases no binding that stands,
 publishes nothing in that directory and ends with exit 1. An earlier record of the same run and cycle then
 stays at its name, and the case judged reads the record that stands, whichever measure published it: a caller
@@ -1057,10 +1060,12 @@ pub(crate) struct Outputs([Option<std::fs::File>; 3]);
 impl Outputs {
     const NAMES: [&'static str; 3] = [record::RECORD, SAMPLES, CAPTURE_SAMPLES];
 
+    /// The pin of the three names in the directory `lock` holds, read through the lock's descriptor ([`read`](Self::read)).
     pub(super) fn under(lock: &OwnerLock) -> Option<Self> {
         Self::read(&binding::held_state(lock))
     }
 
+    /// The pin of the three names in `held`: a name with no entry is pinned as absent, and `None` where an open of a name fails otherwise. A run whose pin was not read is cut ahead of its bind ([`pin_read`]).
     pub(super) fn read(held: &Path) -> Option<Self> {
         let [record, samples, capture] = Self::NAMES.map(|name| entry_at(held, name).ok());
         Some(Self([record?, samples?, capture?]))
@@ -1069,6 +1074,18 @@ impl Outputs {
     pub(super) fn stands(&self, lock: &OwnerLock) -> bool {
         let same = |now: Self| (self.0.iter().zip(&now.0)).all(|(then, now)| same_entry(then, now));
         Self::under(lock).is_some_and(same)
+    }
+}
+
+/// The cut of a run whose pin of its three output names was not read under its admission's lock.
+pub(crate) const OUTPUTS_UNREAD: &str =
+    "KESTRIKE_CELL_STATE: the entries at the run's output names were not read";
+
+/// Holds a run to a pin of its three output names that was read. `outputs` is the pin the run took under its admission's lock behind the retirement attempt ([`Outputs::under`]): a pin that was read, with an entry or with nothing at each name, lets the run go on, and one that was not read cuts the run with [`OUTPUTS_UNREAD`] and the standing that `step` leaves ahead of the bind. Every seal of a run is held to its pin ([`resealed`], [`untouched`]), so a run with none would bind, run both arms and publish nothing: it is cut ahead of the limit's check and the bind, hands back what stands and states the cut in its `RECORD`, with exit 1. The retirement has run by then, so the run is cut and not refused with the usage text.
+pub(super) fn pin_read(outputs: Option<&Outputs>, step: Binding) -> Result<(), (String, Standing)> {
+    match outputs {
+        Some(_) => Ok(()),
+        None => Err((OUTPUTS_UNREAD.to_owned(), standing_of(step))),
     }
 }
 
@@ -1634,7 +1651,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     let held = binding::held_state(&lock);
     let (retired, earlier) = retired_earlier(&held, &device.boot, left, standing_of(device.step));
     let outputs = Outputs::under(&lock);
-    // Behind a sweep that ran whole the run publishes under none of the retired names ahead of its seal, also where the unsynced identity refuses the run behind that sweep.
+    // Behind a sweep that ran whole the run publishes under none of the retired names ahead of its seal, also where the unsynced identity refuses the run behind that sweep. A run whose pin of the three names was not read is cut here, ahead of the limit's check and the bind: every seal is held to the pin, so it could publish nothing behind its arms.
     let Concluded {
         ran,
         released,
@@ -1642,6 +1659,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         unstopped,
         unproven,
     } = match earlier
+        .and_then(|()| pin_read(outputs.as_ref(), device.step))
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
             let tools = runnable(&tools, device.step)?;
