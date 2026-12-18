@@ -519,11 +519,11 @@ impl Corpus {
             match event {
                 Event::Const {
                     name,
+                    value,
                     local: false,
-                    string_type: true,
+                    string_type,
                     conditional: true,
-                    ..
-                } => {
+                } if value.is_some() || *string_type => {
                     return Err(self.diagnostic(
                         file,
                         site,

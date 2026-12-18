@@ -171,7 +171,9 @@ impl<'ast> Visit<'ast> for Spellings {
     }
 
     fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
-        self.shadowed.insert(name(&param.ident));
+        if param.ident.unraw() == "Option" {
+            self.shadowed.insert(name(&param.ident));
+        }
         visit::visit_type_param(self, param);
     }
 
@@ -2200,16 +2202,15 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        let first = self.file.found.len();
-        self.inspect_meta(&attr.meta, attr.span());
+        let saved = self.owner;
         if let Some(owner) = self
             .attribute_owners
             .remove(&attr.span().byte_range().start)
         {
-            for (site, _) in &mut self.file.found[first..] {
-                site.owner = owner;
-            }
+            self.owner = owner;
         }
+        self.inspect_meta(&attr.meta, attr.span());
+        self.owner = saved;
     }
 
     fn visit_pat(&mut self, pat: &'ast Pat) {
@@ -2230,22 +2231,6 @@ impl<'ast> Visit<'ast> for Index {
             visit::visit_field_pat(self, field);
         } else {
             self.disabled_input(|declared| declared.visit_field_pat(field));
-        }
-    }
-
-    fn visit_field(&mut self, field: &'ast syn::Field) {
-        if self.active(&field.attrs) {
-            visit::visit_field(self, field);
-        } else {
-            self.disabled_input(|declared| declared.visit_field(field));
-        }
-    }
-
-    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
-        if self.active(&variant.attrs) {
-            visit::visit_variant(self, variant);
-        } else {
-            self.disabled_input(|declared| declared.visit_variant(variant));
         }
     }
 

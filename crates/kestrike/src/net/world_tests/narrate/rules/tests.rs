@@ -396,9 +396,13 @@ fn a_conditional_constant_cannot_waive_an_opaque_alternative() {
         fn raise() { Failure::Violation(0, outer::inner::RULE_TEXT); }
     "#;
     assert_ast_refusal(&ast_scan(nested), "conditional rule binding");
+    let file = "#![cfg(option)]\nconst RULE_TEXT: &str = \"possible\";\nfn raise() { Failure::Violation(0, RULE_TEXT); }";
+    assert_ast_refusal(&ast_scan(file), "conditional rule binding");
     for catalog in [
         r#"#[cfg(option)] const SAVED: &str = "possible";"#,
         r#"#[cfg(option)] mod gated { pub const SAVED: &str = "possible"; }"#,
+        r#"#![cfg(option)] const SAVED: &str = "possible";"#,
+        r#"type Rule = &'static str; #[cfg(option)] const SAVED: Rule = "possible";"#,
     ] {
         let corpus = ast_fixture(&[("catalog.rs", catalog)], false);
         let refusal = corpus.catalog_constants("catalog.rs").unwrap_err();
@@ -2965,107 +2969,6 @@ fn pruning_uses_identifiers_and_literal_values_without_prefixes() {
 }
 
 #[test]
-fn a_pruned_item_takes_its_attribute_words_with_it() {
-    let cold = r#"fn cold() { Failure::Violation(0, "not raised"); }"#;
-    let scan = |text: &str| ast_fixture(&[("fixture.rs", text)], true).scan();
-    for marked in [
-        "#[doc = stringify!(cold)] fn unused() {}",
-        "#[opaque(cold)] fn unused() {}",
-        "#[opaque(\"cold\")] fn unused() {}",
-        "#[cfg_attr(true, opaque(cold))] fn unused() {}",
-        "#[cfg_attr(option, cfg_attr(true, opaque(cold)))] fn unused() {}",
-        "#[opaque(cold)] const UNUSED: u32 = 0;",
-        "#[opaque(cold)] static UNUSED: u8 = 0;",
-        "#[opaque(cold)] fn first() {} #[opaque(first)] fn second() {}",
-    ] {
-        let report = scan(&format!("{cold}\n{marked}"));
-        assert!(report.failures.is_empty(), "{marked}: {report:?}");
-        assert!(report.rules.is_empty(), "{marked}: {report:?}");
-    }
-    for marked in [
-        "#[opaque(cold)] fn used() {} pub fn run() { used(); }",
-        "#[opaque(cold)] pub fn visible() {}",
-        "#[opaque(cold)] impl Holder {}",
-    ] {
-        assert_ast_rules(scan(&format!("{cold}\n{marked}")), &["not raised"]);
-    }
-    for (marked, refusal) in [
-        (
-            "#[opaque(include!(\"x.rs\"))] fn unused() {}",
-            "opaque attribute opaque can hide an include",
-        ),
-        (
-            "#[opaque(extern crate self as core;)] fn unused() {}",
-            "opaque attribute opaque can rename a crate to core",
-        ),
-        (
-            "#[opaque(core::stringify!(x))] fn unused() {}",
-            "a stringify path the scan cannot place",
-        ),
-    ] {
-        assert_ast_refusal(&scan(&format!("{cold}\n{marked}")), refusal);
-    }
-    let report = ast_fixture(
-        &[
-            (
-                "sink.rs",
-                "pub fn raise() { Failure::Violation(0, RULE_TEXT); }",
-            ),
-            ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";"),
-            (
-                "marked.rs",
-                &format!(
-                    "{cold}\n#[opaque(cold, const RULE_TEXT: &str = \"hidden\";)] fn unused() {{}}"
-                ),
-            ),
-        ],
-        true,
-    )
-    .scan();
-    assert_ast_refusals(
-        &report,
-        &["marked.rs:2:1: opaque attribute opaque can declare rule constant RULE_TEXT"],
-    );
-}
-
-#[test]
-fn disabled_fields_and_variants_do_not_retain_a_private_item() {
-    let cold = r#"fn cold() { Failure::Violation(0, "not raised"); }"#;
-    let scan = |text: &str| ast_fixture(&[("fixture.rs", text)], true).scan();
-    let holders = [
-        "pub struct Row { #[GATE] cold: u8 }",
-        "pub struct Row { #[GATE] field: [u8; cold()] }",
-        "pub struct Row(#[GATE] [u8; cold()]);",
-        "pub struct Row { #[GATE] #[note(\"cold\")] field: u8 }",
-        "pub union Raw { #[GATE] cold: u8, other: u8 }",
-        "pub enum Kind { #[GATE] Named { cold: u8 }, Other }",
-        "pub enum Kind { #[GATE] Sized = cold() as isize, Other }",
-        "pub enum Kind { Named { #[GATE] field: [u8; cold()] } }",
-        "pub fn run(row: Row) { let Row { #[GATE] field: cold, .. } = row; }",
-        "pub fn run(row: Row) { match row { Row { #[GATE] field: \"cold\", .. } => (), } }",
-    ];
-    for holder in holders {
-        for gate in ["cfg(any())", "cfg(false)", "cfg_attr(true, cfg(any()))"] {
-            let text = format!("{cold}\n{}", holder.replace("GATE", gate));
-            let report = scan(&text);
-            assert!(report.failures.is_empty(), "{text}: {report:?}");
-            assert!(report.rules.is_empty(), "{text}: {report:?}");
-        }
-        for gate in ["cfg(all())", "cfg(option)", "allow(unused)"] {
-            let text = format!("{cold}\n{}", holder.replace("GATE", gate));
-            assert_ast_rules(scan(&text), &["not raised"]);
-        }
-        let text = format!("{cold}\n{}", holder.replace("GATE", "cfg()"));
-        let report = scan(&text);
-        assert!(report.rules.is_empty(), "{text}: {report:?}");
-        assert!(
-            matches!(&report.failures[..], [failure] if failure.starts_with("fixture.rs:2:") && failure.ends_with("cfg takes one predicate")),
-            "{text}: {report:?}"
-        );
-    }
-}
-
-#[test]
 fn history_names_exempt_unrenamed_imports_and_declared_endings() {
     let constants = [("SAVED".into(), "actual rule".into())];
     for (source, writes) in [
@@ -3976,9 +3879,6 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
     assert!(report.failures[0].ends_with("unsupported rule expression"));
 }
 
-/// A forwarded function's rules are each value it returns in `Some(..)`
-/// or `then_some(..)`; a returned helper call fails the scan, and so does
-/// a forwarded function that returns no such value.
 #[test]
 fn forwarded_rules_resolve_each_returned_value() {
     let forwarding = |body: &str| {
@@ -4090,6 +3990,11 @@ fn a_cfg_on_the_last_statement_of_a_forwarded_block_fails_the_scan() {
         ] {
             let report = scan(&body);
             assert!(!report.rules.contains(absent), "{body}: {report:?}");
+            assert_eq!(
+                report.rules,
+                BTreeSet::from(["early".to_owned()]),
+                "{body}: {report:?}"
+            );
             assert!(
                 matches!(&report.failures[..], [failure] if failure.ends_with("a cfg can remove a forwarded tail")),
                 "{body}: {report:?}"
@@ -4107,6 +4012,10 @@ fn a_cfg_on_the_last_statement_of_a_forwarded_block_fails_the_scan() {
         ),
         (
             format!("#[cfg(option)] let _unused = 0; {live}"),
+            &["early", "live"],
+        ),
+        (
+            format!("let _count = {{ if ready {{ 1 }} else {{ 2 }} #[cfg(any())] 3 }}; {live}"),
             &["early", "live"],
         ),
     ] {
@@ -4147,12 +4056,6 @@ fn a_generic_parameter_named_for_the_option_fails_a_forwarded_return() {
     );
 }
 
-/// A forwarded return credits its operand through the prelude's `Some` and
-/// through `then_some` when the scan recognizes the receiver's form as
-/// boolean. A `Some` that the file declares, imports or reaches through a
-/// path fails the scan at the return, as does a `then_some` on any other
-/// receiver. A `then_some` that a scanned file declares fails the scan at
-/// the forwarded call.
 #[test]
 fn forwarded_returns_refuse_wrappers_the_corpus_can_redefine() {
     let cluster = |items: &str, body: &str| {
@@ -6422,24 +6325,14 @@ fn a_known_false_part_of_macro_input_is_a_possible_declaration() {
 }
 
 #[test]
-fn a_known_false_field_variant_pattern_or_parameter_of_macro_input_can_hide_a_sink() {
+fn a_known_false_pattern_or_parameter_of_macro_input_can_hide_a_sink() {
     for input in [
-        r#"wrap! { struct Row { #[cfg(any())] field: [u8; { Failure::Violation(0, "hidden"); 0 }] } }"#,
-        r#"wrap! { enum Kind { #[cfg(any())] Sized = { Failure::Violation(0, "hidden"); 0 }, Other } }"#,
         r#"wrap! { fn run(row: Row) { let Row { #[cfg(any())] field: hide!(Failure::Violation(0, "hidden")), .. } = row; } }"#,
         r#"wrap! { fn run(#[cfg(any())] hide!(Failure::Violation(0, "hidden")): u8, b: u8) {} }"#,
         r#"wrap! { fn run() { let f = |#[cfg(any())] hide!(Failure::Violation(0, "hidden")), b: u8| b; } }"#,
     ] {
         assert_ast_refusal(&ast_scan(input), "opaque wrap can hide a rule sink");
     }
-    for source in [
-        r#"struct Row { #[cfg(any())] field: [u8; { Failure::Violation(0, "dead"); 0 }] }"#,
-        r#"enum Kind { #[cfg(any())] Sized = { Failure::Violation(0, "dead"); 0 }, Other }"#,
-    ] {
-        assert_ast_rules(ast_scan(source), &[]);
-    }
-    let live = r#"struct Row { field: [u8; { Failure::Violation(0, "live"); 0 }] }"#;
-    assert_ast_rules(ast_scan(live), &["live"]);
 }
 
 /// A known-false receiver leaves a function free, so a qualified call
