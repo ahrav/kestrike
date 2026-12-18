@@ -141,7 +141,9 @@ use crate::clients_closed_tests::{
 use crate::failover::assignment::Assignment;
 use crate::failover::assignment_tests::{HOST_KEY, sample};
 use crate::oracle::guard_tests::{is_identifier, sources, tokens};
-use crate::sim::chaos_guard_tests::{closing, enclosing, functions, implemented, item_end};
+use crate::sim::chaos_guard_tests::{
+    closing, enclosing, excludes_non_test, functions, implemented, item_end,
+};
 
 /// The lab cfg's name.
 const LAB: &str = "kestrike_lab";
@@ -1564,7 +1566,10 @@ fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
 /// another set of names than the listed items without [`PROVIDER`], or one under another name; a door or a
 /// fixture module that its file declares otherwise than once, out of line, under the one attribute the rule
 /// lists, read by tokens, so a declaration inside a comment is none; a name of [`FIXTURE`] in what a build
-/// without `test` compiles of the fixture's file, the first such name; a module or an `include!` there, whose
+/// without `test` compiles of the fixture's file, the first such name, where that build leaves out each range
+/// under a `cfg` that holds in no build without `test`, as the chaos guard reads one
+/// ([`excludes_non_test`]), `all(test, unix)` among them and `any(test, kestrike_lab)` not; a module or an
+/// `include!` there, whose
 /// source the clause would not read; an implementation of the clock trait there, by any path or bound, for
 /// another type than the lab clock's provider; and another function there than [`PROVIDED`] lists, a second
 /// public item or a second place that names the provider behind its declaration, its two implementations and
@@ -1631,7 +1636,7 @@ fn item_findings(files: &Files) -> Vec<String> {
             "clause 6: {PORTABLE} declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
         ));
     }
-    let untested = without(&files[SCRIPTED], |predicate| predicate == ["test"]);
+    let untested = without(&files[SCRIPTED], excludes_non_test);
     if let Some(name) = FIXTURE.iter().find(|name| untested.contains(*name)) {
         found.push(format!(
             "clause 6: {SCRIPTED}: a build without test compiles the fixture's {name}"
@@ -1846,7 +1851,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
     const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 112] = [
+    let plants: [(&str, &str, &str, &str); 113] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
@@ -1990,6 +1995,12 @@ fn each_planted_opening_fails_its_own_clause() {
             SCRIPTED,
             PROVIDER_DECLARED,
             "#[cfg(kestrike_lab)]\nmod second;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(any(test, kestrike_lab))]\nmod second;\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
             "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file",
         ),
         (
@@ -2528,7 +2539,8 @@ fn each_planted_opening_fails_its_own_clause() {
 /// lab-only function whose body holds a closure is left out whole, since the `|` of its closure stands inside
 /// the body's braces; and a lab-only function, a lab-only `impl` and a test-only type, each with a `where`
 /// clause of one bound as rustfmt writes it, are left out through the close of their bodies, which name a lab
-/// item or the fixture.
+/// item or the fixture; and in the fixture's file a child module and a helper function under `all(test, ..)`,
+/// and a child module under an `any` of two such predicates, stand in no build without `test`.
 #[test]
 fn each_admitted_form_leaves_the_rule_without_a_finding() {
     const CLIENT: &str = "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(";
@@ -2553,6 +2565,21 @@ fn each_admitted_form_leaves_the_rule_without_a_finding() {
             SCRIPTED,
             FIXTURE_CLOCK,
             "#[cfg(test)]\nstruct Held<T>\nwhere\n    T: Send,\n{\n    clock: ScriptedClock,\n    held: T,\n}\n\n#[cfg(test)]\npub(crate) struct ScriptedClock(",
+        ),
+        (
+            SCRIPTED,
+            FIXTURE_CLOCK,
+            "#[cfg(all(test, target_os = \"linux\"))]\nmod platform_tests {}\n\n#[cfg(test)]\npub(crate) struct ScriptedClock(",
+        ),
+        (
+            SCRIPTED,
+            FIXTURE_CLOCK,
+            "#[cfg(all(test, unix))]\nfn helper() {}\n\n#[cfg(test)]\npub(crate) struct ScriptedClock(",
+        ),
+        (
+            SCRIPTED,
+            FIXTURE_CLOCK,
+            "#[cfg(any(all(test, unix), all(test, windows)))]\nmod either {}\n\n#[cfg(test)]\npub(crate) struct ScriptedClock(",
         ),
     ];
     let mut files = tree().clone();
