@@ -6110,7 +6110,9 @@ const HOSTED: &str = "host::serve_tests::a_case_no_source_defines";
 fn the_checkout_hands_the_tests_of_host_to_failover_unit() {
     let scratch = Top::new();
     let loaded = scratch.loaded();
-    let (named, _) = super::library_placed(&loaded, &|_| Ok(None)).expect("the names read");
+    let named = super::library_placed(&loaded)
+        .expect("the names read")
+        .named;
     let routing = match super::HOST.routing(&loaded, &named, &super::loom_named(&loaded)) {
         Ok(Ok(routing)) => routing,
         Ok(Err(problem)) => panic!("{problem}"),
@@ -6448,7 +6450,9 @@ const CELL_KEPT: &str =
 fn the_checkout_returns_the_cell_s_moved_test_modules_to_storage_unit() {
     let scratch = Top::new();
     let loaded = scratch.loaded();
-    let (named, _) = super::library_placed(&loaded, &|_| Ok(None)).expect("the names read");
+    let named = super::library_placed(&loaded)
+        .expect("the names read")
+        .named;
     let routing = match super::STORAGE.routing(&loaded, &named, &super::loom_named(&loaded)) {
         Ok(Ok(routing)) => routing,
         Ok(Err(problem)) => panic!("{problem}"),
@@ -6750,6 +6754,14 @@ fn a_returner_whose_mount_the_check_does_not_read_is_a_problem() {
             returner("holds no mod line of the returner cell"),
         ),
         (
+            KEEPER_FILE,
+            "\nmod cell;\n",
+            "\nmod cell;\n#[path = concat!(\"cell.rs\")]\nmod other_cell;\n",
+            returner(
+                "holds a #[path] attribute this check cannot resolve, so it reads no mount of the returner cell",
+            ),
+        ),
+        (
             "device/spdk/mod.rs",
             "#[cfg(test)]\nmod hardware_tests;\n",
             "#[cfg(any())]\nmod hardware_tests;\n",
@@ -6786,14 +6798,37 @@ fn a_returner_below_no_keeper_is_a_problem() {
         shown(&problems.expect("the sources read"))
     };
     assert_eq!(found(&super::STORAGE), [""; 0]);
+    let below_none = [format!(
+        "the returner {CELL_ROOT} stands below no keeper of storage"
+    )];
     let unkept = super::Split {
         library: &[],
         ..super::STORAGE
     };
-    assert_eq!(
-        found(&unkept),
-        [format!(
-            "the returner {CELL_ROOT} stands below no keeper of storage"
-        )]
-    );
+    assert_eq!(found(&unkept), below_none);
+    let kept_elsewhere = super::Split {
+        library: &[("gate.rs", "storage::gate::tests::")],
+        ..super::STORAGE
+    };
+    assert_eq!(found(&kept_elsewhere), below_none);
+}
+
+/// A returner may be a module's own file, `<module>.rs`, with the modules it returns in that
+/// module's directory: the check reads their files there, not beside the returner's file.
+#[test]
+fn a_returner_in_a_module_s_own_file_reads_the_modules_it_returns_in_that_module_s_directory() {
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    let spdk = storage.join("device/spdk/hardware_tests");
+    fs::rename(spdk.join("cell/mod.rs"), spdk.join("cell.rs")).expect("the file is moved");
+    let returner = super::Returner {
+        file: "device/spdk/hardware_tests/cell.rs",
+        modules: super::STORAGE_RETURNERS[0].modules,
+    };
+    let path = storage.join(returner.file);
+    let text = fs::read_to_string(&path).expect("the returner reads");
+    let items = super::unit_tests(&path, &text).expect("the returner tokenizes");
+    let mut parents = super::Parents::new();
+    let problems = super::STORAGE.returns(&storage, &returner, &items, &[], &mut parents);
+    assert_eq!(shown(&problems.expect("the sources read")), [""; 0]);
 }

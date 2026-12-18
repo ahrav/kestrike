@@ -2372,23 +2372,19 @@ fn listed_path(file: &str) -> String {
     names.join("::")
 }
 
-/// `Routing` groups problems found by [`Split::routing`] with the test names and prefixes used to
-/// validate the dedicated target's inventory entry.
-struct Routing {
-    problems: Vec<Text>,
+/// `TestPrefixes` answers which target builds a test of a split's module, from the split's lists alone:
+/// the one statement of that rule, which [`Split::routing`], [`failover_unit_cited`] and
+/// [`plant_targets`] ask.
+struct TestPrefixes {
     /// The module's name followed by `::`.
     module: Text,
     /// The name prefixes of the tests the library target keeps.
     library: Vec<Text>,
     /// The name prefixes, below those, of the tests a returner hands back to the dedicated target.
     returned: Vec<Text>,
-    /// The tests the workspace job's records cite.
-    cited: BTreeSet<Text>,
-    /// The dedicated target's `tests` list in the committed inventory.
-    declared: Vec<Text>,
 }
 
-impl Routing {
+impl TestPrefixes {
     /// Within `module`, the library target builds tests whose names match a `library` prefix and
     /// no `returned` prefix. `builds` returns true for the remaining tests, which the dedicated
     /// target builds. A name that is the path of a returned module, with no `::` behind it, is
@@ -2414,6 +2410,27 @@ impl Routing {
     }
 }
 
+/// `Routing` groups problems found by [`Split::routing`] with the test names and prefixes used to
+/// validate the dedicated target's inventory entry.
+struct Routing {
+    problems: Vec<Text>,
+    prefixes: TestPrefixes,
+    /// The tests the workspace job's records cite.
+    cited: BTreeSet<Text>,
+    /// The dedicated target's `tests` list in the committed inventory.
+    declared: Vec<Text>,
+}
+
+impl Routing {
+    fn builds(&self, name: &Text) -> bool {
+        self.prefixes.builds(name)
+    }
+
+    fn library_lacks(&self, module: &Text) -> bool {
+        self.prefixes.library_lacks(module)
+    }
+}
+
 fn other_build(counted: Build) -> &'static str {
     match counted {
         Build::Ordinary => " for the Loom build alone, and the ordinary build compiles its tests",
@@ -2425,14 +2442,14 @@ fn other_build(counted: Build) -> &'static str {
 /// every other form.
 type LineRule<'a> = &'a dyn Fn(&[String]) -> Option<&'static str>;
 
-/// `Tree` is a module of the kernel crate whose keepers [`chain`] reads. `directory` holds the
-/// module's `mod.rs`, and `shown` is that directory below the checkout's top with a closing `/`.
-/// `role` is the word a diagnostic gives each link of a chain: the role of the file the chain
-/// leads to, [`KEEPER`] or `returner`.
-/// `own` judges the outer attributes of a keeper's own `mod` item where the item mounts the file
-/// of its module by name. `above` judges the outer attributes of each `mod` item above a keeper's
-/// own. `beside` judges the outer attributes a keeper's own item carries beside the `#[path]`
-/// that mounts the keeper's file.
+/// `Tree` is a module of the kernel crate in which [`chain`] reads the mount of a file, a keeper's
+/// or a returner's. `directory` holds the module's `mod.rs`, and `shown` is that directory below
+/// the checkout's top with a closing `/`. `role` is the word a diagnostic gives each link of a
+/// chain: the role of the file the chain leads to, [`KEEPER`] or `returner`. `own` judges the
+/// outer attributes of that file's own `mod` item where the item mounts the file of its module
+/// by name. `above` judges the outer attributes of each `mod` item above that one. `beside`
+/// judges the outer attributes the file's own item carries beside the `#[path]` that mounts the
+/// file.
 struct Tree<'a> {
     directory: &'a Path,
     shown: &'a str,
@@ -2442,7 +2459,8 @@ struct Tree<'a> {
     beside: LineRule<'a>,
 }
 
-/// `Mount` classifies a keeper's file by the chain of `mod` items from its tree's `mod.rs` to it.
+/// `Mount` classifies a keeper's or a returner's file by the chain of `mod` items from its tree's
+/// `mod.rs` to it.
 enum Mount {
     /// `Absent` means the chain ends above the file: a link holds zero declarations of the next
     /// segment, declares the file's own module inline, carries a `path` above the last link, or
@@ -2914,6 +2932,25 @@ fn path_mounted(
 }
 
 impl Split {
+    /// `prefixes` gives the split's module and its kept and returned name prefixes as the rule
+    /// of [`TestPrefixes`] reads them.
+    fn prefixes(&self) -> TestPrefixes {
+        TestPrefixes {
+            module: text!(self.module, "::"),
+            library: self
+                .library
+                .iter()
+                .map(|(_, prefix)| Text::from(*prefix))
+                .collect(),
+            returned: self
+                .returners
+                .iter()
+                .flat_map(|returner| returner.modules)
+                .map(|prefix| Text::from(*prefix))
+                .collect(),
+        }
+    }
+
     /// `held` names the tests of the split's module in its target: the target alone where the
     /// module gives the target its name, as `failover` gives `failover_unit` its name, and the
     /// module with the target for a further tree of that target.
@@ -3209,18 +3246,7 @@ impl Split {
         }
         let mut routing = Routing {
             problems,
-            module: text!(module, "::"),
-            library: self
-                .library
-                .iter()
-                .map(|(_, prefix)| Text::from(*prefix))
-                .collect(),
-            returned: self
-                .returners
-                .iter()
-                .flat_map(|returner| returner.modules)
-                .map(|prefix| Text::from(*prefix))
-                .collect(),
+            prefixes: self.prefixes(),
             cited: cited(loaded),
             declared: text_list(at(
                 &loaded.committed,
@@ -3229,7 +3255,7 @@ impl Split {
         };
         let named: Vec<&Text> = named
             .iter()
-            .filter(|test| test.starts_with(&routing.module))
+            .filter(|test| test.starts_with(&routing.prefixes.module))
             .collect();
         let mut problems = Vec::new();
         for test in named.iter().filter(|test| routing.builds(test)) {
@@ -3242,7 +3268,7 @@ impl Split {
                 target
             ));
         }
-        for prefix in &routing.library {
+        for prefix in &routing.prefixes.library {
             if !named
                 .iter()
                 .any(|test| test.starts_with(prefix) && !routing.builds(test))
@@ -3577,10 +3603,10 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
-    let host = text!(HOST.module, "::");
+    let host = HOST.prefixes();
     let mut problems = Vec::new();
     for test in &routing.declared {
-        if !routing.builds(test) && !test.starts_with(&host) {
+        if !routing.builds(test) && !host.builds(test) {
             problems.push(text!(
                 "failover_unit's tests in scripts/test-inventory.json name ",
                 test,
@@ -3605,9 +3631,9 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 /// [`library_placed`], in a registry row that binds it to the library's target and in the
 /// library's lists of the inventory. [`failover_unit_cited`] holds the entry's names to the two
 /// trees, and [`storage_unit_cited`] reports the records whose shape [`library_placed`] does not
-/// read, so this rule takes the names alone.
+/// read and judges the barrier scan's callers, so this rule takes the names alone.
 fn host_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let (named, _) = library_placed(loaded, &|_| Ok(None))?;
+    let named = library_placed(loaded)?.named;
     let routing = match HOST.routing(loaded, &named, &loom_named(loaded))? {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
@@ -3914,20 +3940,26 @@ fn ordering_tests(record: &Value) -> Option<Vec<Text>> {
 
 const STORAGE_WITNESSES: [&str; 2] = ["storage", "storage::oracle_custody_tests"];
 
+/// `Placed` is what [`library_placed`] reads.
+struct Placed {
+    /// The names a lane, a record or a hardware profile places in the library's test target.
+    named: BTreeSet<Text>,
+    /// The problem of each record whose shape the reading does not take.
+    shapes: Vec<Text>,
+    /// The callers of the barrier scan's record, for the rule that judges them.
+    callers: Vec<Text>,
+}
+
 /// `library_placed` returns the names a lane, a record or a hardware profile places in the kernel
 /// library's test target: the names of [`library_named`], the tests of the inventory's `loom`
 /// entries, of `miri` with its controls and of `miri_sweep`, the cases of the hardware profiles,
 /// the callers of the barrier scan's record, the tests of the orderings record and the names of
-/// the lane script and the keyops driver. Beside them it returns the problem of each record whose
-/// shape it does not read and, for each caller of the barrier scan's record, the problem `caller`
-/// returns for it, in the order the records are read.
-fn library_placed(
-    loaded: &Loaded,
-    caller: &dyn Fn(&Text) -> Result<Option<Text>, Error>,
-) -> Result<(BTreeSet<Text>, Vec<Text>), Error> {
+/// the lane script and the keyops driver, which name tests of `storage` alone.
+fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
     let inventory = &loaded.committed;
     let mut named = library_named(loaded);
     let mut shapes = Vec::new();
+    let mut callers = Vec::new();
     for (_, entry) in entries(inventory, &["loom"]) {
         named.extend(text_list(at(entry, &["tests"])));
     }
@@ -3964,11 +3996,9 @@ fn library_placed(
     named.extend(cases);
     shapes.extend(misshaped);
     match texts(at(&document(&loaded.top.join(BARRIERS))?, &["callers"])) {
-        Some(callers) => {
-            for name in &callers {
-                shapes.extend(caller(name)?);
-            }
-            named.extend(callers);
+        Some(listed) => {
+            named.extend(listed.iter().cloned());
+            callers = listed;
         }
         None => shapes.push(text!(BARRIERS, " holds no list of callers that are text")),
     }
@@ -3980,7 +4010,11 @@ fn library_placed(
         )),
     }
     named.extend(script_names(loaded.top)?);
-    Ok((named, shapes))
+    Ok(Placed {
+        named,
+        shapes,
+        callers,
+    })
 }
 
 /// `bound_rows` returns a problem for each registry row outside `ordinary` that binds to the
@@ -4055,17 +4089,21 @@ fn library_lists(loaded: &Loaded, routing: &Routing, target: &str) -> Vec<Text> 
 /// `storage_unit`'s entry to hold a test beyond the cited ones.
 fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let inventory = &loaded.committed;
-    let keeper = |caller: &Text| -> Result<Option<Text>, Error> {
-        Ok((!keeper_test(loaded.top, caller)?).then(|| {
-            text!(
+    let Placed {
+        named,
+        mut shapes,
+        callers,
+    } = library_placed(loaded)?;
+    for caller in &callers {
+        if !keeper_test(loaded.top, caller)? {
+            shapes.push(text!(
                 BARRIERS,
                 " names the caller ",
                 caller.repr(),
                 ", which is no test of a module that keeps its tests in the library's target"
-            )
-        }))
-    };
-    let (named, shapes) = library_placed(loaded, &keeper)?;
+            ));
+        }
+    }
     let routing = match STORAGE.routing(loaded, &named, &loom_named(loaded))? {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
@@ -4108,29 +4146,19 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 }
 
 fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let mut stays = match net_library(loaded.top)? {
+    let kept = match net_library(loaded.top)? {
         Ok(library) => library.kept,
         Err(problem) => return Ok(vec![problem]),
     };
-    let splits = [&FAILOVER, &HOST, &STORAGE];
-    let mut returned: Vec<&str> = Vec::new();
-    for split in splits {
-        stays.extend(split.library.iter().map(|(_, prefix)| (*prefix).to_owned()));
-        returned.extend(split.returners.iter().flat_map(|returner| returner.modules));
-    }
+    let splits = [&FAILOVER, &HOST, &STORAGE].map(|split| (split.target, split.prefixes()));
     let builds_in = |proof: &str| -> Option<&'static str> {
-        let tree = proof.split("::").next();
-        let split = splits.iter().find(|split| Some(split.module) == tree);
-        if returned.iter().any(|prefix| proof.starts_with(prefix)) {
-            return split.map(|split| split.target);
+        let name = Text::from(proof);
+        if let Some((target, _)) = splits.iter().find(|(_, prefixes)| prefixes.builds(&name)) {
+            return Some(target);
         }
-        if stays.iter().any(|prefix| proof.starts_with(prefix)) {
-            return None;
-        }
-        match tree {
-            Some("net") => Some("net_unit"),
-            _ => split.map(|split| split.target),
-        }
+        let moved =
+            proof.starts_with("net::") && !kept.iter().any(|prefix| proof.starts_with(prefix));
+        moved.then_some("net_unit")
     };
     let store = loaded.top.join("verification/plants");
     let mut records = Vec::new();
