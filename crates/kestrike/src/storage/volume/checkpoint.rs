@@ -3,7 +3,7 @@
 //! checkpoint-unit kind, which it does in Serving alone, and a write only of a staged checkpoint's retained unit
 //! bytes to the slot the tenure's possibly-named set reserved for that stage, before its Publish
 //! (`ReservedBeforeWrite`, `SlotNotOverwrittenWhileNamed`). A unit command runs once: a device failure, a refusal or
-//! the volume's end yields `UnitDone::Failed`, and a retry stages the same unit's bytes again.
+//! the volume's end yields `UnitDone::Failed`, and a retry stages the same retained bytes again.
 //!
 //! [`Volume::stage_unit_run`] writes consecutive units in the stage's reserved slot with one command.
 //!

@@ -25,8 +25,8 @@ over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 
 of 0 and buffers of 16384 bytes, whatever rates.concurrency reads, and read operations of the larger of
 rates.concurrency and 2. RECORD states under io the bounds the run's last volume attach was tried with, also
 where that attach was refused, and null where the run tried no volume attach; under shape it states the record
-that was read: null for the default, else an object of the file's sha256 and its six members. Two runs compare by
-the six members; the digest names the file.
+that was read: null for the default, else an object of the file's sha256 and its members, write_join among them
+where it is nonzero. Two runs compare by those members; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
 shipped build's receive returns at once: the warm load of restart reaps the device's completions once in each
@@ -116,7 +116,8 @@ The input check runs the build's attach checks on the selected shape, the defaul
 harness's reservation limits, a heap arena and no device.
 Exit 2 with the reason `shape-record: ` and the attach's variant, or the text of the plan's or the pools' check:
 a shape those checks refuse (a table_depth below 8, or above the 192 commands that the pinned driver's default
-I/O queue of 256 entries holds (Table), or a zero in a member other than read_ahead), read_ops below
+I/O queue of 256 entries holds (Table), a write_join that is no multiple of 4096 or above the bytes one write
+command carries (WriteJoin), or a zero in a member other than read_ahead and write_join), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
 charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
 warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64

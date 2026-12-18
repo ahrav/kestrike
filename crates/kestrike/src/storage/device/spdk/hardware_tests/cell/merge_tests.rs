@@ -3196,7 +3196,7 @@ fn a_shape_the_input_check_refuses_by_its_members_alone_is_refused_and_one_it_ad
             "BurstAboveDepth",
         ),
         (&[("write_join", unit + unit / 2)], "WriteJoin"),
-        (&[("write_join", 8 * unit)], "WriteJoin"),
+        (&[("write_join", 5 * unit)], "WriteJoin"),
         (&[("table_depth", 193)], "Table"),
         (&[("buffer_bytes", 1)], length),
         (&[("buffer_bytes", unit / 2)], length),
