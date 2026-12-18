@@ -196,7 +196,8 @@ LIBRARY_TEST_UNITS=16
 # schedule uses, whose service gives a job a four-CPU quota and a 12 GiB memory maximum: the lane's seconds from
 # its start to the end of its judgment, which a job's record holds as the seconds of the lane's step. A run that
 # its limit stopped counts at that limit. The lane's allowance, which it counts from its start, holds twice the
-# measure, as the `build` step's deadline holds twice its build. A tenth above the measure is no margin for this lane:
+# measure, as the `build` step's deadline held twice its build of 2026-12-11 and holds 1.78 times its build of
+# 2026-12-18. A tenth above the measure is no margin for this lane:
 # one set of cases takes a tenth longer on one night than on another, and each case the profile gains adds its
 # seconds. The lane's `tlc-lane took` line states each run's figure, the lane's seconds from its start to the end of
 # its judgment, beside the allowance; the line `tlc took` above it states the model check's part alone, beside the
