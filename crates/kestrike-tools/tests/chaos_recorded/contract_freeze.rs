@@ -135,7 +135,8 @@ impl Tree {
             .all(|part| matches!(part, std::path::Component::Normal(_)));
         assert!(
             plain || below == ".",
-            "{below:?} leaves the tree, and a working directory lies below it"
+            "{below:?} is no name of ordinary components alone, by which a working directory is \
+             named below the tree"
         );
         let mut at = self.path().to_path_buf();
         for part in Path::new(&below).components().filter(|_| plain) {
@@ -682,7 +683,7 @@ fn a_working_directory_outside_the_tree_is_refused() {
         "../{}",
         outside.path().file_name().unwrap().to_str().unwrap()
     );
-    let outer = "leaves the tree, and a working directory lies below it";
+    let outer = "is no name of ordinary components alone";
     let absent = "is no directory that stands in the tree";
     let linked = "passes through a link below the tree";
     for (cwd, refusal) in [
