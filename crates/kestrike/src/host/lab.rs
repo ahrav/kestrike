@@ -13,9 +13,13 @@
 //!   last release has ended, since the drop puts back the action the install replaced.
 //! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.
 //!
-//! The door is the one path to the client, the stop guard and the lab clock, whose modules are private to the
-//! crate. The listing's type also stands in the public module `host::config`, and its constructor is a method
-//! of the configuration, so a lab build can name both beside the door; each stands under the lab cfg there.
+//! In the tree as it stands the door is the one path to the client, the stop guard and the lab clock, whose
+//! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
+//! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
+//! modules or of this one, and a wider visibility of `soak::store` or of `net::serving`, would give an item a
+//! second public path and pass the rule. The listing's type also stands in the public module `host::config`,
+//! and its constructor is a method of the configuration, so a lab build can name both beside the door; each
+//! stands under the lab cfg there.
 //!
 //! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable
 //! deadlines do not advance across a restart; the listing is configured; a warm restart counts only with the

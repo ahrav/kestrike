@@ -56,8 +56,12 @@
 //!    the lab door (`host/lab.rs`), in this file and in sources of the owner binary alone. The door holds
 //!    `pub use` items alone and re-exports each listed name but the lab clock's private provider
 //!    ([`PROVIDER`]) and no other, each under its own name, so an item that reaches the binary through it is
-//!    one the clause reads. The door is the one path to an item of a crate-private module: the client, the
-//!    stop guard and the lab clock. The listing stands in the public module `host::config`, where a lab build
+//!    one the clause reads. In the tree as it stands the door is the one path to an item of a crate-private
+//!    module: the client, the stop guard and the lab clock. The clause reads spelled names and the door's
+//!    contents, and it does not hold that: a public glob re-export of `soak::store`, of `net::serving`, of
+//!    the fixture's module or of the door itself, which spells no item's name, and a wider visibility of
+//!    `soak::store` or of `net::serving`, each give an item a second public path and pass.
+//!    The listing stands in the public module `host::config`, where a lab build
 //!    can name it beside the door, and its constructor is a method of the configuration, which no door
 //!    re-exports; the clause holds the listing's cfg wherever it is named from. Each declaration
 //!    [`LAB_DECLARED`] lists, the items and the `impl` blocks and the method a lab build takes with them, stands
