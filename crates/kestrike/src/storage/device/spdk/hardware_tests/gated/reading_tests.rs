@@ -8310,12 +8310,11 @@ fn checked_at(state: &Path, instant: Instant, cell: &Value) -> (Value, Vec<Strin
     lines_of(out)
 }
 
-/// The first fact that fails `report` for the start 2 over the writes record and the trip record of `dir`,
-/// in the order the gated check takes them behind its own tie: the reading's facts, then the held unit's.
+/// The first fact that fails `report` for the start 2 over the writes record and the trip record of `dir`:
+/// the verdict the gated check prints behind its own tie, by the one function that composes it.
 fn fact_of(dir: &Path, report: &Report) -> Option<&'static str> {
     let replay = reading::record(dir, &start(2), u64::MAX).unwrap();
-    let read = report.judged(&start(2), &replay);
-    read.or(report.unit(dir, &replay).0)
+    report.verdict(&start(2), dir, &replay)
 }
 
 /// The hold and the held unit's verdict over the simulated disk, a row for each of the nine states. The
@@ -9400,4 +9399,80 @@ fn a_kept_read_that_no_read_of_its_piece_leaves_is_none_of_a_report_s() {
         "a held read past one read"
     );
     assert_eq!(judged(&long), unread, "a held read past one read");
+}
+
+/// A failure of the completed writes reads `check:held-unit` only where it is the held unit's alone: the
+/// unit does not read as its hold requires, and the comparison passes once each piece of the unit is
+/// taken as that hold requires. A kept unit over a settled piece that reads as neither image is such a
+/// failure. Three are not, and keep `check:completed-write`. A hold of one sector over a settled piece of
+/// a whole unit: the trip record says nothing of the piece's bytes behind the sector. A completed write
+/// that was lost under the unit ahead of the hold: the piece reads as the hold recorded it, which is not
+/// what the write settled, while another piece of the unit is torn. And a qualified write with no
+/// terminal that lies across the unit's end and reads as a mix of its two images, beside a piece of the
+/// unit that reads as neither.
+#[test]
+fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_required_passes() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let first = [write(0, 0, &piece(3)), completed(0, true)];
+    let settled = [write(1, 2 * UNIT, &piece(5)), completed(1, true)];
+    let lines = [&first[..], &settled].concat();
+    let read = |medium: &[u8]| {
+        let (report, (ok, code)) = read_back(dir, (0, medium), None);
+        let unit = report.held.expect("the held unit");
+        (unit.pieces, (ok, code))
+    };
+    let (held, stored) = ((false, UNHELD.to_owned()), (false, UNSTORED.to_owned()));
+    let neither = [piece(3), piece(0xee), piece(0x11)].concat();
+    held_under(dir, HELD, &lines, (2 * UNIT, &piece(5), &piece(7)));
+    assert_eq!(read(&neither), (vec!["torn"], held), "a unit that is torn");
+    // One sector of the settled piece is held, and the piece reads as other bytes throughout.
+    held_under(
+        dir,
+        HELD,
+        &lines,
+        (2 * UNIT, &piece(5)[..512], &piece(7)[..512]),
+    );
+    assert_eq!(read(&neither), (vec!["torn"], stored.clone()), "a sector");
+    // The first piece of the unit reads as the hold recorded it, which the completed write did not
+    // settle, and the second is torn.
+    let recorded = [piece(6), piece(8)].concat();
+    held_under(
+        dir,
+        HELD,
+        &lines,
+        (2 * UNIT, &recorded, &pieces_of(0x40, 2)),
+    );
+    let lost = [piece(3), piece(0xee), piece(6), piece(0x11)].concat();
+    let classes = vec!["old", "torn"];
+    assert_eq!(read(&lost), (classes, stored.clone()), "a lost write");
+    // The unit covers the pieces at one and two units. A qualified write over the pieces at two and three
+    // units has no terminal: the piece inside the unit reads as it stood and the one outside as the
+    // write's, and the unit's first piece reads as neither image.
+    let (stood, flying) = (pieces_of(0x50, 2), pieces_of(0x60, 2));
+    let across = [
+        write(1, UNIT, &piece(4)),
+        completed(1, true),
+        write(2, 2 * UNIT, &stood),
+        completed(2, true),
+        write(3, 2 * UNIT, &flying),
+    ];
+    assert_eq!(
+        across[4]["qualified"],
+        json!(true),
+        "one unit of the profile"
+    );
+    let lines = [&first[..], &across].concat();
+    let unit = [&piece(4)[..], &stood[..PIECE]].concat();
+    held_under(dir, HELD, &lines, (UNIT, &unit, &pieces_of(0x70, 2)));
+    let mixed = [
+        &piece(3)[..],
+        &piece(0x11),
+        &stood[..PIECE],
+        &flying[PIECE..],
+    ]
+    .concat();
+    assert_eq!(read(&mixed), (vec!["torn", "old"], stored), "a mix across");
 }

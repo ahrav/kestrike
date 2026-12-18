@@ -114,7 +114,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem::ManuallyDrop;
-use std::ops::Range;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -1630,6 +1629,18 @@ impl Comparison {
 /// read that does not hold the digests a read of that piece leaves ([`Seen::reads`]), and a read past
 /// the plan's last piece, are none of this plan's and end the comparison with the reason.
 pub(crate) fn compared_with(plan: &[Judged], seen: &[Seen]) -> Observed {
+    compared_as(plan, seen, |_, _| None)
+}
+
+/// `compared_as` is [`compared_with`] where `taken_as` may give, for a read of the plan's piece at its
+/// place, another observation that the comparison takes in that read's place: what the verdict asks of a
+/// piece of the held unit taken as its hold requires ([`Report::verdict`]). The kept read is still held
+/// to its place and its form.
+fn compared_as(
+    plan: &[Judged],
+    seen: &[Seen],
+    taken_as: impl Fn(&Judged, &Seen) -> Option<Seen>,
+) -> Observed {
     let mut comparison = Comparison::default();
     for (at, seen) in seen.iter().enumerate() {
         let foreign = match plan.get(at) {
@@ -1653,7 +1664,8 @@ pub(crate) fn compared_with(plan: &[Judged], seen: &[Seen]) -> Observed {
             comparison.observed.unread = Some(why);
             break;
         }
-        if !comparison.take(&plan[at], seen) {
+        let other = taken_as(&plan[at], seen);
+        if !comparison.take(&plan[at], other.as_ref().unwrap_or(seen)) {
             break;
         }
     }
@@ -1990,10 +2002,21 @@ impl Report {
     /// left something unread ([`Report::fact`]): kept reads that are fewer than the plan's pieces among
     /// them, since the line's counts are then short of the record's.
     pub(crate) fn judged(&self, checked: &Start, replay: &Replay) -> Option<&'static str> {
+        let shown = compared_with(&replay.plan, &self.observed.seen);
+        self.judged_by(checked, replay, &shown)
+    }
+
+    /// [`Report::judged`] by `shown`, the comparison of the replay's plan with the reads the report
+    /// keeps, which the caller ran.
+    fn judged_by(
+        &self,
+        checked: &Start,
+        replay: &Replay,
+        shown: &Observed,
+    ) -> Option<&'static str> {
         if self.by != *checked {
             return Some(UNREAD);
         }
-        let shown = compared_with(&replay.plan, &self.observed.seen);
         if shown.failed.is_some() {
             return Some(UNSTORED);
         }
@@ -2030,12 +2053,77 @@ impl Report {
         self.unread().then_some(UNREAD)
     }
 
-    /// `unit` is the fact of the held unit that fails this report, beside `replay`, the check's own replay
-    /// of the writes record, and the trip record of `dir`, with the unit's bytes on the device where a trip
-    /// record stands. The check asks it of a report that [`Report::judged`] passes, and to tell whether a
-    /// piece that failed there is the held unit's. [`UNHELD`] where no trip record stands, the writes
+    /// `verdict` is the first fact that fails this report for the gated check of the start `checked`,
+    /// over `replay`, the check's own replay of the writes record the report states, and the trip record
+    /// of `dir`, or `None` where the reading stands whole and the held unit read as its hold requires.
+    /// It is the one composition of the check's codes for a report whose record replays: the check
+    /// prints what it gives. It runs the comparison of the plan with the kept reads once, and reads the
+    /// trip record once, and only where the reading's own facts leave the verdict to the unit.
+    ///
+    /// The reading's facts come first ([`Report::judged`]), and where they pass, the held unit's fact
+    /// stands ([`Report::unit`]). One failure of the completed writes is the held unit's: where the
+    /// reading's fact is [`UNSTORED`] and the unit's is [`UNHELD`], the verdict is [`UNHELD`] where the
+    /// comparison fails by the unit alone ([`Report::fails_by`]). A unit over a settled piece that reads
+    /// as neither image is such a failure. A completed write that was lost under the unit ahead of the
+    /// hold, a failed piece that the unit covers in part, and a failure that a piece outside the unit
+    /// has a part in each keep [`UNSTORED`].
+    pub(crate) fn verdict(
+        &self,
+        checked: &Start,
+        dir: &Path,
+        replay: &Replay,
+    ) -> Option<&'static str> {
+        let shown = compared_with(&replay.plan, &self.observed.seen);
+        let read = self.judged_by(checked, replay, &shown);
+        if !matches!(read, None | Some(UNSTORED)) {
+            return read;
+        }
+        let trip = tripped(dir, replay);
+        let unit = self.unit(&trip);
+        match (read, unit, trip) {
+            (None, unit, _) => unit,
+            (Some(_), Some(UNHELD), Ok(Some(trip))) if self.fails_by(&trip, replay, &shown) => unit,
+            (read, ..) => read,
+        }
+    }
+
+    /// Whether the comparison of the completed writes, which `shown` is over the reads the report
+    /// keeps, fails by the held unit of `trip` alone: the same comparison fails no piece, and ends where
+    /// `shown` ended, once each piece of the unit is taken as its hold requires in the place of what the
+    /// read of it gave. The trip record holds the required image of each piece of the unit by one digest,
+    /// at the piece's length, so a piece of the plan is so taken only where every image the record
+    /// admits for it has that length; any other piece keeps its own read. A settled piece that the unit
+    /// covers in part, whose bytes behind the unit the trip record says nothing of, is such a piece, and
+    /// a failure of it stands. So does a failure where the image the hold requires is itself none the
+    /// record admits, as where a completed write was lost under the unit ahead of the hold, and a
+    /// failure of a qualified write's unit that a piece outside the held unit has a part in: the
+    /// comparison keeps its state across the whole plan.
+    fn fails_by(&self, trip: &Trip, replay: &Replay, shown: &Observed) -> bool {
+        let required = if trip.kept { &trip.old } else { &trip.new };
+        let pieces = unit(trip);
+        let as_required = |piece: &Judged, seen: &Seen| {
+            let at = pieces.binary_search_by_key(&piece.start, |held| held.start);
+            let (at, len) = at.ok().map(|at| (at, pieces[at].named))?;
+            let mut images = piece.settled.iter().chain(&piece.later).peekable();
+            let imaged = images.peek().is_some() && images.all(|image| image.len == len);
+            imaged.then(|| Seen {
+                start: piece.start,
+                given: seen.given.max(len),
+                images: vec![(len, required[at].clone())],
+            })
+        };
+        let taken = compared_as(&replay.plan, &self.observed.seen, as_required);
+        let ended =
+            |observed: &Observed| (observed.read, observed.touched, observed.unread.clone());
+        taken.failed.is_none() && ended(&taken) == ended(shown)
+    }
+
+    /// `unit` is the fact of the held unit that fails this report, beside `trip`, the trip record as the
+    /// check takes it beside its replay of the writes record ([`tripped`]), or `None` where the unit read
+    /// as its hold requires. [`Report::verdict`] asks it of a report that [`Report::judged`] passes, and
+    /// of one whose completed writes fail. [`UNHELD`] where no trip record stands, the writes
     /// record states no hold and the report states no unit: the cycle held none. [`UNREAD`] where the
-    /// trip record is none the check takes ([`tripped`]), a hold's line beside no trip record among it,
+    /// trip record is none the check takes, a hold's line beside no trip record among it,
     /// where the report states a unit and no trip record stands or the reverse, and where
     /// the report's unit is not of that trip record, by its line's digest and its hold, or states other
     /// classes than its kept reads give against the record's digests ([`Unit::read`]): the line's word is
@@ -2045,23 +2133,20 @@ impl Report {
     /// for a kept unit that did not read whole as it stood, for a
     /// landed one that did not read whole as its write's, a torn unit being neither, and for a unit whose
     /// two images are one in every piece, which can show neither a kept write nor a landed one.
-    pub(crate) fn unit(&self, dir: &Path, replay: &Replay) -> (Option<&'static str>, Range<u64>) {
-        let (trip, unit) = match (tripped(dir, replay), &self.held) {
-            (Ok(None), None) => return (Some(UNHELD), 0..0),
+    fn unit(&self, trip: &Result<Option<Trip>, String>) -> Option<&'static str> {
+        let (trip, unit) = match (trip, &self.held) {
+            (Ok(None), None) => return Some(UNHELD),
             (Ok(Some(trip)), Some(unit)) => (trip, unit),
-            _ => return (Some(UNREAD), 0..0),
+            _ => return Some(UNREAD),
         };
-        let held = trip.start..trip.start + u64::from(trip.len);
-        let stated = Unit::read(&trip, unit.seen.clone()).as_ref() == Some(unit);
+        let stated = Unit::read(trip, unit.seen.clone()).as_ref() == Some(unit);
         let stated = stated && self.shares(unit);
         let [old, new, _] = CLASSES;
         let read = unit.whole == if trip.kept { old } else { new };
-        let fact = match stated && unit.entire() {
+        match stated && unit.entire() {
             true => (!read || trip.old == trip.new).then_some(UNHELD),
             false => Some(UNREAD),
-        };
-        // A unit that read as its hold requires claims no failed piece of the completed writes as its own.
-        (fact, if read { 0..0 } else { held })
+        }
     }
 
     /// Whether the reads this report keeps of the plan's pieces and those it keeps of `unit` are one read
