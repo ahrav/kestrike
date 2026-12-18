@@ -18,8 +18,8 @@ use super::config::config_of;
 use super::directory::instance;
 use super::observe::{error, in_use};
 use super::replace::{
-    FLIP_TICKS, attach_requests, attached, fail_next_write_to, lost_zone, named, open_with, peer,
-    receipt, record_of, recorded, warning,
+    FENCE_TICKS, FLIP_TICKS, attach_requests, attached, fail_next_write_to, lost_zone, named,
+    open_with, peer, receipt, record_of, recorded, warning,
 };
 use super::spend::foreign_instance;
 use super::turns::{replace_marked, replace_of};
@@ -262,7 +262,7 @@ fn a_failing_owed_write_yields_its_write_while_its_volume_s_row_alternates() {
         cell.fixture.world.volume(before[1].active, error());
         let mut advanced = 0;
         let flipped = before[1].generation.get() + 1;
-        for tick in 0..FLIP_TICKS {
+        for tick in 0..12 + FENCE_TICKS {
             if cell.shard(2).generation.get() == flipped {
                 break;
             }
@@ -694,7 +694,7 @@ fn a_retirement_that_commits_nothing_keeps_yielding_to_another_shard_s_ready_wri
     let own = instance(record_of(&cell, replacement).events[0].host.get());
     let mut turns = Vec::new();
     let flipped = before[1].generation.get() + 1;
-    for tick in 0..FLIP_TICKS {
+    for tick in 0..16 + FENCE_TICKS {
         if cell.shard(2).generation.get() == flipped {
             break;
         }
@@ -790,7 +790,7 @@ fn a_failing_retirement_of_a_retired_spare_keeps_yielding_while_the_spare_s_row_
     let own = instance(record_of(&cell, replacement).events[0].host.get());
     let mut turns = Vec::new();
     let flipped = before[1].generation.get() + 1;
-    for tick in 0..FLIP_TICKS {
+    for tick in 0..16 + FENCE_TICKS {
         if cell.shard(2).generation.get() == flipped {
             break;
         }
@@ -847,7 +847,7 @@ fn a_failing_latch_keeps_yielding_while_its_created_volume_s_row_alternates() {
         let own = instance(record_of(&cell, replacement).events[0].host.get());
         let flipped = before[1].generation.get() + 1;
         let mut turns = Vec::new();
-        for tick in 0..FLIP_TICKS {
+        for tick in 0..16 + FENCE_TICKS {
             if cell.shard(2).generation.get() == flipped {
                 break;
             }

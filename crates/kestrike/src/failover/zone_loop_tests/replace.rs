@@ -86,6 +86,8 @@ pub(super) fn flipped(cell: &Cell, lost: &ShardRecord) -> bool {
 
 pub(super) const FLIP_TICKS: usize = 200;
 
+pub(super) const FENCE_TICKS: usize = 62;
+
 /// The provider calls of the loop's world.
 fn calls(cell: &Cell) -> usize {
     cell.fixture.world.provider.calls
@@ -2388,7 +2390,7 @@ fn a_failing_rejection_yields_its_write_while_its_listing_verdict_alternates() {
     open_with(&mut cell, &before[1], held, true);
     cell.fixture.world.volume(before[1].active, error());
     let mut advanced = 0;
-    for tick in 0..FLIP_TICKS {
+    for tick in 0..12 + FENCE_TICKS {
         if cell.shard(2).generation > before[1].generation {
             break;
         }
