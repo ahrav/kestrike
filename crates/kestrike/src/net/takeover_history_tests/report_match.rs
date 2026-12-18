@@ -1004,8 +1004,11 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
 /// A noted repair shows the unit whole where the history's next row at the repair stands behind the unit's last
 /// damage row, with or without an entry on the unit. A repair ahead of the damage row, one ahead of the unit's
 /// second damage row and one of another unit show nothing, and a unit the load was lied to about counts behind
-/// a repair, behind the load's own restore as well. A repair shows nothing to a load of another cut than the
-/// seeded one.
+/// a repair. A repair shows nothing to a load of another cut than the seeded one.
+///
+/// A unit the load was lied to about counts ahead of the restore test as well. Where the load's own restore,
+/// behind the lie row, names an entry that its cut captured on the lied unit, alone or on a second row unit as
+/// well, the true report of one failed unit passes and a report of none fails by the leg.
 #[test]
 fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
     let [earlier, tenure, later] = [10, 12, 14].map(|a| Tenure { g: 3, a });
@@ -1148,12 +1151,38 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
         Ok(Some(1)),
         "a repair under a load of another cut than the seeded one"
     );
-    let lied_and_restored = vec![damaged(unit), restore(1, first(1), tenure, CUT)];
-    assert_eq!(
-        counted([vec![], vec![], lied_and_restored], &[unit]),
-        Some(1),
-        "the load's own restore behind its lie row"
-    );
+    // A unit the load was lied to about counts ahead of the restore test: the load's own restore, behind the lie
+    // row, names an entry its cut captured on the lied unit, alone or on another unit as well.
+    let lied_rows = |twice: bool| {
+        let mut events = vec![captured(first(1), unit, CUT)];
+        events.extend(twice.then(|| captured(first(1), elsewhere, CUT)));
+        events.push(Event::Cut { cut: CUT });
+        events.push(Event::Activate {
+            tenure,
+            cut: Some(CUT),
+        });
+        events.extend([damaged(unit), restore(1, first(1), tenure, CUT)]);
+        events
+    };
+    let restored_entry = [
+        ("an entry on the lied unit, restored", false),
+        ("an entry on the lied unit and on another, restored", true),
+    ];
+    for (name, twice) in restored_entry {
+        let events = lied_rows(twice);
+        let mut load = Load {
+            lies: vec![unit],
+            ..note(tenure, events.len() - 3)
+        };
+        let legs = |load: &Load| {
+            let judged = load.broken(&events).expect("a judged load");
+            (judged.1, judged.2)
+        };
+        (load.report.warm.installed, load.report.warm.failed_units) = (1, 1);
+        assert_eq!(legs(&load), (false, Ok(false)), "{name}: the true report");
+        load.report.warm.failed_units = 0;
+        assert_eq!(legs(&load), (false, Ok(true)), "{name}: one unit fewer");
+    }
     let whole = || restore(1, first(1), earlier, CUT);
     let own = |label, cut| vec![restore(1, label, tenure, cut)];
     let table = [
@@ -1511,7 +1540,8 @@ fn a_later_load_of_a_history_is_noted_and_fails_at_its_own_row() {
 /// The failed-units leg holds a report to the count of the rows exactly and counts no unit the load never read,
 /// over rows built by hand. With one damaged unit of the slot, with or without an entry of the cut on it, the
 /// report must count one failed unit; where the tenure's device delivered no read of that unit with success, the
-/// report must count none, whatever unread units it counts itself. The units a device delivered no
+/// report must count none, whatever unread units it counts itself; a unit beside the damaged one of which the
+/// device delivered no read leaves the damaged unit counted. The units a device delivered no
 /// read of are those no successful read covers whole: a read that ended in an error, a write, a write delivered
 /// under the token of that failed read, and a read of a neighbouring unit deliver none.
 #[test]
@@ -1541,7 +1571,7 @@ fn a_report_is_held_within_the_bounds_the_rows_leave_open() {
         let (_, installed, failed_units) = load.broken(&rows(unit)).expect("a judged load");
         [installed, failed_units.expect("the leg's rows")]
     };
-    let (read, unread): (&[u32], &[u32]) = (&[], &[10]);
+    let (read, unread, beside): (&[u32], &[u32], &[u32]) = (&[], &[10], &[11]);
     let table = [
         (10, read, (1, 0), false),
         (10, read, (0, 0), true),
@@ -1550,6 +1580,8 @@ fn a_report_is_held_within_the_bounds_the_rows_leave_open() {
         (10, unread, (0, 1), false),
         (10, unread, (0, 0), false),
         (10, unread, (1, 0), true),
+        (10, beside, (1, 1), false),
+        (10, beside, (0, 1), true),
         (9, read, (0, 0), true),
         (9, read, (1, 0), false),
         (9, read, (2, 0), true),
