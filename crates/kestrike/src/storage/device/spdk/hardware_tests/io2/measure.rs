@@ -1443,11 +1443,11 @@ fn row_of(line: &str) -> Option<(Op, Outcome)> {
     Some((op, outcome))
 }
 
-/// The count of the rows each closed span of `samples` sampled, with the span's phase as the samples spell it, in the samples' order: the rows between a span's opening line and its closing one. A line there that names no operation and outcome of the cell's is a row of `completed` alone. A span with no closing line gives no count.
-fn counted(samples: &Samples) -> Vec<(&str, Counted)> {
+/// The count of the rows each closed span of the samples text `text` sampled, with the span's phase as the text spells it, in the text's order: the rows between a span's opening line and its closing one. A line there that names no operation and outcome of the cell's is a row of `completed` alone, a row whose outcome is a word that [`row_of`] does not know among them. A span with no closing line gives no count.
+pub(super) fn counted(text: &str) -> Vec<(&str, Counted)> {
     let mut closed = Vec::new();
     let mut open: Option<(&str, Counted)> = None;
-    for line in samples.text().lines() {
+    for line in text.lines() {
         let phased = (line.strip_prefix("{\"phase\":\"")).and_then(|rest| rest.split_once('"'));
         match open.as_mut() {
             None => {
@@ -1490,7 +1490,7 @@ pub(super) fn saturated(
 
 /// For the arm "none", `phased` returns one entry of `RECORD`'s `spans` per closed phase span, in the phases' order. Each entry's `length_us` is the microseconds between the span's opening and closing readings. In one pass over the samples' text, [`counted`] counts the rows within each span, the refused and the failed fills beside the gets. The saturation entry supplies `rows` and `length_us` to [`saturated`]. The list is empty where the samples closed no span.
 pub(super) fn phased(samples: &Samples) -> Vec<Phased> {
-    let closed = counted(samples);
+    let closed = counted(samples.text());
     let phased = |phase: &&'static str| {
         let span = samples.spanned(phase)?;
         let (_, rows) = closed.iter().find(|(named, _)| named == phase)?;

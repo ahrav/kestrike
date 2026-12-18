@@ -151,7 +151,7 @@ pub(super) fn membership(
     storage.pool().capture_membership_lock()
 }
 
-/// The outcomes of a get that the module counts with a span's failed gets. The start commit's cell ends a get whose read handed off other bytes than the pattern's as an error and holds no outcome of its own for it, so this form lists the error alone.
+/// The outcomes of a get that the module counts with a span's failed gets. The start commit's cell ends a get whose read handed off other bytes than the pattern's as an error and holds no outcome of its own for it, so this form lists the error alone, where the form for the head's cell lists that cell's outcome for such a read beside the error.
 pub(super) fn failed_gets() -> &'static [Outcome] {
     &[Outcome::Error]
 }

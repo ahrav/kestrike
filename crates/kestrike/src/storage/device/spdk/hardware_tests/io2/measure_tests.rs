@@ -26,10 +26,10 @@ use super::admission::Io2;
 use super::measure::{
     Admission, AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN,
     IDENTITY_ELSEWHERE, Judging, Metered, TARGETS_BYTES, Unsynced, admitted_held, class_admitted,
-    colliding_input, entered, finished_sealed, gate, identified, phased, probing, published_as,
-    published_capture, published_sealed, relayed, reread, resealed, resealed_by, reserved,
-    reserved_input, retired_earlier, saturated, sealed, shed_capture, stale, standing_of, stepped,
-    targets_read,
+    colliding_input, counted, entered, finished_sealed, gate, identified, phased, probing,
+    published_as, published_capture, published_sealed, relayed, reread, resealed, resealed_by,
+    reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture, stale, standing_of,
+    stepped, targets_read,
 };
 use super::relay::{CAPTURED, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
@@ -5524,6 +5524,29 @@ fn each_get_the_cell_s_form_lists_as_failed_is_counted_failed_from_the_samples_t
     }
 }
 
+/// A get row whose outcome is a word that the reader of a samples row does not name and the cell's form does not list counts under `completed` alone, as it did before the list: the list makes a get failed by the outcomes it holds and by no other word, so a later word of the cell is not counted as failed by the list's reach. The text here is a span's own text with the word of its failed get replaced.
+#[test]
+fn a_get_row_of_a_word_outside_the_reader_s_outcomes_and_the_list_counts_under_completed_alone() {
+    let rows = [(Op::Get, Outcome::Hit), (Op::Get, Outcome::Error)];
+    let samples = Samples::bounded(FILE_LIMIT);
+    let samples = span_behind(samples, "steady", (1_000, 4_000), &rows);
+    let listed = Counted {
+        completed: 2,
+        hits: 1,
+        failed: 1,
+        ..Counted::default()
+    };
+    assert_eq!(counted(samples.text()), [("steady", listed)]);
+    let novel = samples.text().replace("\"error\"", "\"novel\"");
+    assert_eq!(novel.matches("\"novel\"").count(), 1, "premise: {novel}");
+    let unlisted = Counted {
+        completed: 2,
+        hits: 1,
+        ..Counted::default()
+    };
+    assert_eq!(counted(&novel), [("steady", unlisted)]);
+}
+
 /// The entry of `spans` for the saturation phase states the four counts and the length that `saturation` states: both are read from the same rows of the five phases' samples. The spans of a whole run stand in the phases' order, each with the length of its two readings, and the load and the refill count no get, since the samples hold none of theirs.
 #[test]
 fn the_saturation_span_s_entry_of_spans_states_the_counts_that_saturation_states() {
@@ -5775,12 +5798,12 @@ fn the_driver_lists_the_spans_once_and_hands_the_list_to_the_saturation_span() {
         .map(str::trim)
         .filter(|line| !line.starts_with("//"));
     let calls: Vec<&str> = code
-        .filter(|line| line.contains("counted(") && !line.starts_with("fn counted("))
+        .filter(|line| line.contains("counted(") && !line.starts_with("pub(super) fn counted("))
         .collect();
-    assert_eq!(calls, ["let closed = counted(samples);"]);
+    assert_eq!(calls, ["let closed = counted(samples.text());"]);
     let lister = source.split("\npub(super) fn phased(").nth(1);
     let lister = lister.expect("the lister").split("\n}\n").next().unwrap();
-    assert_eq!(lister.matches("= counted(samples);").count(), 1);
+    assert_eq!(lister.matches("= counted(samples.text());").count(), 1);
 }
 
 /// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.
