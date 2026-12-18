@@ -42,6 +42,7 @@ use super::super::clock_tests::pair_of;
 use super::super::gate_fixture::{self, Reserving, ZeroClock};
 pub(crate) use super::super::helpers::OVER_RESERVE;
 use super::super::helpers::PARK;
+pub(in crate::storage::volume) use super::suffix_sim_tests::first_write;
 pub(in crate::storage::volume) use super::tests::tick;
 use super::tests::{live, units};
 pub(crate) use super::{HOLD_SKIPS_RESTORE, REFUSE_ABSENT, RETAIN_ABSENT};
@@ -1831,7 +1832,10 @@ pub(crate) fn wall(truth: u64, (below, above): (u64, u64)) -> Box<dyn PhysicalCl
     clock
 }
 
-/// The checkpoint the bootstrap leaves at slot 0, which the stored record names.
+/// The checkpoint the stored record names: one unit at slot 0. No run wrote that unit: the bootstrap writes no
+/// checkpoint unit, and the unit is the simulated device's, where a unit never written reads as zero bytes. A warm
+/// load from the record therefore reports one failed unit, which fails its header's magic, and restores from the
+/// suffix alone.
 fn named() -> NamedCheckpoint {
     NamedCheckpoint {
         slot: 0,
