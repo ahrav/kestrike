@@ -3755,6 +3755,58 @@ fn a_word_of_which_no_row_runs_is_refused() {
     assert_eq!(refusal, "no row of shard ran");
 }
 
+/// The standard output of the built tool's `shard --shard <shard>` at the checkout's top.
+///
+/// # Panics
+///
+/// `shard_listing` panics unless the tool exits 0 with an empty standard error and writes UTF-8.
+fn shard_listing(shard: usize) -> String {
+    let mut command = tool_command("judge-quint", None);
+    command.args(["shard", "--shard", &shard.to_string()]);
+    let ended = bounded(command, WITHIN);
+    assert!(
+        ended.status.success() && ended.stderr.is_empty(),
+        "shard {shard}: {ended:?}"
+    );
+    String::from_utf8(ended.stdout).expect("the tool lists its cases in UTF-8")
+}
+
+/// `recorded_listing` returns the length and the SHA-256 of `raw`, a listing of the shard `shard`, without
+/// the lines of the cases the recording lacks: the checkout's listed cases of that shard and the made
+/// cases that join it. Every other byte stays in place, so the pair is the recording's where the tool
+/// lists the recorded names in the recorded order and form.
+///
+/// # Errors
+///
+/// `recorded_listing` refuses a listing that ends in no line feed, one whose names do not stand in name
+/// order over the whole listing, with the first name out of order, and one that holds a line it
+/// removes twice or lacks one ([`without`]).
+fn recorded_listing(raw: &str, shard: usize) -> Result<Held, String> {
+    let lines = raw.strip_suffix('\n');
+    let lines = lines.ok_or("the listing ends in no line feed")?;
+    if let Some((ahead, name)) = unordered(lines.split('\n')) {
+        return Err(format!(
+            "the listing holds {name} behind {ahead}, out of name order"
+        ));
+    }
+    let listed = born().cases.iter().filter(|case| case.shard == shard);
+    let listed = listed.map(|case| case.name.clone());
+    let made = made_cases().iter().filter(|name| shard_of(name) == shard);
+    let gone: Vec<String> = listed.chain(made.cloned()).collect();
+    let recorded = without(raw, "\n", &gone)?;
+    Ok(Held::Digest {
+        bytes: recorded.len(),
+        sha256: hexdigest(recorded.as_bytes()),
+    })
+}
+
+/// The fixture's cases are the declared cases of the recorded families, and each shard's listing of them
+/// is the recorded one: the row the document holds for shard 0, and for shard 1 the pair of the row
+/// that left with the made case. The pair is held twice, to the listing the fixture gives and to the
+/// standard output of the built tool's `shard` ([`recorded_listing`]), so the tool's own order and line
+/// form are compared for shard 1 as the replay compares them for shard 0. On the tool's output for
+/// shard 1, a made case that stands last, two neighbors that change places, a carriage return ahead of
+/// each line feed and a missing final line feed are each refused.
 #[test]
 fn the_fixture_holds_the_declared_cases_of_the_recorded_families() {
     let document = recorded();
@@ -3781,7 +3833,47 @@ fn the_fixture_holds_the_declared_cases_of_the_recorded_families() {
         let held = document.rows.iter().find(|held| held.name == row);
         let held = held.map_or(&recorded_shard_1, |held| &held.stdout);
         assert_eq!(held, &digest, "{row}");
+        let live = recorded_listing(&shard_listing(shard), shard);
+        assert_eq!(live.as_ref(), Ok(held), "{row}");
     }
+    let live = shard_listing(1);
+    let lines: Vec<&str> = live.lines().collect();
+    let made: Vec<&str> = (made_cases().iter().map(String::as_str))
+        .filter(|name| shard_of(name) == 1)
+        .collect();
+    let [made] = made[..] else {
+        panic!("one made case joins shard 1: {made:?}");
+    };
+    let listing = |lines: &[&str]| format!("{}\n", lines.join("\n"));
+    assert_eq!(listing(&lines), live);
+    let (last, at) = (lines[lines.len() - 1], lines.len() / 2);
+    let mut moved: Vec<&str> = lines.iter().copied().filter(|name| *name != made).collect();
+    moved.push(made);
+    assert_eq!(
+        recorded_listing(&listing(&moved), 1),
+        Err(format!(
+            "the listing holds {made} behind {last}, out of name order"
+        ))
+    );
+    let mut swapped = lines.clone();
+    swapped.swap(at, at + 1);
+    let (ahead, name) = (lines[at + 1], lines[at]);
+    assert_eq!(
+        recorded_listing(&listing(&swapped), 1),
+        Err(format!(
+            "the listing holds {name} behind {ahead}, out of name order"
+        ))
+    );
+    let returns = recorded_listing(&live.replace('\n', "\r\n"), 1);
+    let lacked = returns.expect_err("a listing of other line ends is refused");
+    assert!(
+        lacked.starts_with("the listing lacks the listed line "),
+        "{lacked}"
+    );
+    assert_eq!(
+        recorded_listing(live.trim_end_matches('\n'), 1),
+        Err("the listing ends in no line feed".into())
+    );
     let join = "a_join_under_a_github_run_credits_every_case";
     let joined = document
         .rows
