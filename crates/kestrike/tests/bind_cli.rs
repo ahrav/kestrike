@@ -73,9 +73,11 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "identity: unverifiable what=canary",
     ];
     let rules = [
-        "`patch` with nothing on the host: a bind records it in the mappings file,",
-        "`vfio_iommu_type1` for one, needs no line, and a module the manifest",
-        "mappings file holds the mappings that line prints: the bind writes it",
+        "The tool compares `patch` with nothing on the host: a bind records it in the mappings file as `wc.patch`, the dataplane's startup report carries it on its `wc` line, and the deployment that approves the modules names it.",
+        "The tool judges presence without a line for `vfio`, `vfio_pci_core` and `vfio_pci` alone: another loaded module, `vfio_iommu_type1` for one, needs no line, and a module the manifest lists is held, as the three are, to its line's `srcversion` and, at a bind, to its file's digest.",
+        "a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read, does not hash to its line's digest, or does not declare its line's `srcversion`.",
+        "Where standard output loses the `bound` line, the state directory's mappings file holds the mappings that line prints: the bind writes it before its first driver write and keeps it once the bind completes.",
+        "ends by that signal at its `mappings` step, before any driver write, and can leave a partial `mappings.tmp` in the state directory, which the next bind removes ahead of its own write.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
@@ -102,8 +104,12 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
             );
             assert!(output.stderr.is_empty(), "{args:?}: {stderr}");
             let stdout = String::from_utf8_lossy(&output.stdout);
-            for fragment in forms.iter().chain(&synopsis).chain(&rules) {
+            for fragment in forms.iter().chain(&synopsis) {
                 assert!(stdout.contains(fragment), "{args:?}: {fragment}");
+            }
+            let prose = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+            for rule in rules {
+                assert!(prose.contains(rule), "{args:?}: {rule}");
             }
             assert!(!stdout.contains("Identity(Unverifiable"), "{args:?}");
             assert_eq!(
