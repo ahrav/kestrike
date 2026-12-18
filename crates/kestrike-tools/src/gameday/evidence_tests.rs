@@ -955,6 +955,9 @@ fn each_file_is_read_through_the_directory_that_listed_it() {
     deep.push("e".repeat(last));
     let held = copy();
     fs::rename(&held.0, &deep).expect("the copy moves");
+    // The copy has left the name it was made at, so the value gives that name up: the drop of
+    // `place`, the scratch the copy moved into, removes the copy's tree.
+    held.released();
     assert_eq!(deep.as_os_str().len(), 4080);
     let evidence = read_evidence(&deep, FILE_LIMIT, &bounds());
     let evidence = evidence.expect("the deep copy loads");
