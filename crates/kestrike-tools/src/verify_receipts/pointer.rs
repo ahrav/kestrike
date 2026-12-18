@@ -27,6 +27,7 @@ use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
 use super::quint_cases::Runner;
 use super::report::{Refusal, TOOL};
+use super::row::reported;
 use super::shared::nonblank;
 use crate::environ::Environ;
 use crate::json::{Object, Text, Value};
@@ -44,6 +45,9 @@ const LEFT: &str = "ledger-left";
 const PROJECT_FILE: &str = "ledger-project";
 /// The job whose records a row links beside [`QUINT`], and whose tests a row selects by id.
 pub(super) const WORKSPACE: &str = "workspace";
+/// The target by which a judge names a package's library. The library's own name is Cargo's
+/// to give, which the rule does not ask, so it holds no row of that target to the inventory.
+const LIBRARY: &str = "lib";
 /// The directory of the Quint case runner, a file of which a Quint target's paths hold.
 const QUINT_RUNNER: &str = "crates/kestrike-tools/src/quint_check/";
 /// The family of the Quint cases that check a projection's module of the one model [`JOINS`].
@@ -67,12 +71,13 @@ pub(super) struct Pointed {
 }
 
 /// What the judgment of a ledger at the head reads beside the ledger: the working tree with its
-/// registries, the Quint runner's listing of its cases, and the side of each commit a `check`
+/// registries, the declared test inventory as the admission read it, the Quint runner's listing of its cases, and the side of each commit a `check`
 /// names, made once, so that a commit's catalog and expected-outcome file are read once for
 /// every property that names it.
 struct Head<'a> {
     tree: Tree<'a>,
     registered: &'a Registered<'a>,
+    inventory: &'a Value,
     quint: &'a Runner,
     sides: Vec<(&'a str, Option<Registered<'a>>)>,
 }
@@ -165,7 +170,10 @@ fn assumed_gap(tree: &Registered, row: &Object) -> Result<Option<Gap>, Fault> {
 /// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog:
 /// its judge names another ledger or row than its own or a project file that is no file of the
 /// tree, its record is none of the catalog under the named job, or its exact tests are selected
-/// for another lane than `workspace`. It also says why a row that reads `credited` stands over
+/// for another lane than `workspace` or of a target that the command `row` cannot map: the
+/// lane's run reports a target by its executable's name, the judge's word with `_` for each
+/// `-`, which the inventory lists for the judge's package and for no other, by the reading
+/// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is not so held. It also says why a row that reads `credited` stands over
 /// a Quint record with a case the lane withholds from credit, whether or not that case's block
 /// changed against a base, or with a case the Quint runner lists not once or whose expected
 /// outcome is not the entry the lane pins for it. A row that it refuses for none of these is
@@ -221,7 +229,16 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
             Selection::Exact { .. } if job != WORKSPACE => format!(
                 "its judge selects exact tests, which the rule reads for the job {WORKSPACE} alone"
             ),
-            Selection::Exact { .. } => return assumed_gap(tree, row),
+            Selection::Exact {
+                package, target, ..
+            } => {
+                let own = target.replace('-', "_");
+                let mapped = reported(head.inventory, package, target, &own);
+                match mapped.err().filter(|_| target != LIBRARY) {
+                    Some(unmapped) => unmapped.reason().to_string(),
+                    None => return assumed_gap(tree, row),
+                }
+            }
         }
     };
     Ok(Some(Gap::Refused(LINK, reason)))
@@ -589,7 +606,8 @@ fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> R
 }
 
 /// `judgment` reads the ledgers `named` gives or the list file holds and judges each at the
-/// head, with `catalog` as the working tree's catalog and `quint` as the Quint runner's listing,
+/// head, with `catalog` as the working tree's catalog, `inventory` as its declared test
+/// inventory and `quint` as the Quint runner's listing,
 /// and against `base`, the merge base of a comparison. `base` also tells a deleted ledger from a
 /// path that names none and holds the list to the base's.
 ///
@@ -603,6 +621,7 @@ pub(super) fn judgment(
     top: &Path,
     environ: &Environ,
     catalog: &Value,
+    inventory: &Value,
     quint: &Runner,
     named: &[OsString],
     base: Option<&str>,
@@ -618,6 +637,7 @@ pub(super) fn judgment(
     let mut judged = Head {
         tree,
         registered: &registered,
+        inventory,
         quint,
         sides: Vec::new(),
     };

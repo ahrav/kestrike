@@ -334,7 +334,12 @@ fn unmoved(top: &Path, environ: &Environ, judged: &str) -> Result<(), Fault> {
 /// The inventory lists no target of that name for the package, or lists one for another
 /// package as well. A run names a target by
 /// its executable alone, so the outcomes of two targets of one name are not told apart.
-fn reported(inventory: &Value, package: &str, target: &str, own: &str) -> Result<(), Fault> {
+pub(super) fn reported(
+    inventory: &Value,
+    package: &str,
+    target: &str,
+    own: &str,
+) -> Result<(), Fault> {
     let unmapped = |why: String| {
         refusal(format!(
             "the lane's run names no one target for the judge's {package} {target}: {why}"

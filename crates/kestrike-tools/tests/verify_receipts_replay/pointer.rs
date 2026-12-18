@@ -748,6 +748,7 @@ const J_OWN: &str = r#""scripts/tool.sh verify-receipts row --ledger verificatio
 /// judge with the fixture's project file named behind the ledger; and the same with a file the
 /// fixture lacks.
 const J_TESTS: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one --test unit::two""#;
+const J_TESTS_OTHER: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target shared_it --test unit::one""#;
 const J_TESTS_JOB: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job quint --package replay --target lib --test unit::one""#;
 const J_TESTS_TWICE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one --test unit::one""#;
 const J_PROJECT: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/project.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
@@ -847,6 +848,10 @@ const CASES: &[Case] = &[
     Case { name: "a row selects exact tests of one cargo target for the workspace lane",
         falsifier: "PT1: a judge of the second selection form is refused",
         head: &[&[Set(E, JUDGE, J_TESTS)]], ..ON_E },
+    Case { name: "a credited row selects exact tests of a target that the inventory lists for another package alone",
+        falsifier: "PT1: a row passes as credited whose exact tests the command row always refuses: the lane's run reports a target by its executable's name, which the inventory lists for the judge's package and for no other",
+        head: &[&[Set("scripts/test-inventory.json", "ordinary/other", r#"{"targets": ["shared_it"]}"#), Set(E, JUDGE, J_TESTS_OTHER)], ROW_CREDITED],
+        refused: &[("ledger-link", ROW, "the lane's run names no one target for the judge's replay shared_it: scripts/test-inventory.json lists no target shared_it for the package replay$")], ..ON_E },
     Case { name: "a row selects exact tests for another lane",
         falsifier: "PT1: a selection of exact tests passes for a lane whose judge reads none",
         head: &[&[Set(E, JUDGE, J_TESTS_JOB)]],

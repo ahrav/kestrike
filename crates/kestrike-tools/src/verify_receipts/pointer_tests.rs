@@ -761,7 +761,15 @@ const LINE: &str = "verification/e/ledger.json";
 fn said(top: &Path, environ: &Environ, named: &[&str], base: &str) -> Result<Vec<String>, Fault> {
     let quint = Runner::new(Starts::own(top));
     let named: Vec<OsString> = named.iter().map(OsString::from).collect();
-    let pointed = judgment(top, environ, &Value::Null, &quint, &named, Some(base))?;
+    let pointed = judgment(
+        top,
+        environ,
+        &Value::Null,
+        &Value::Null,
+        &quint,
+        &named,
+        Some(base),
+    )?;
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
     Ok(pointed.refusals.iter().map(said).collect())
 }
@@ -941,7 +949,16 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
             fs::write(listed.0.join("supervisor.case.2"), second).unwrap();
         }
         let named = [OsString::from("formal/ledger.json")];
-        let pointed = judgment(top, &Environ::new(), &catalog, &quint, &named, None).unwrap();
+        let pointed = judgment(
+            top,
+            &Environ::new(),
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            None,
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         pointed.refusals.iter().map(said).collect::<Vec<_>>()
     };
@@ -1016,7 +1033,7 @@ fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -
     let listed = Scratch::new("pointer-held-runner");
     let quint = super::quint_cases_tests::listing(&listed, &format!("[{}]", cases.join(", ")));
     let named = [OsString::from("formal/ledger.json")];
-    let pointed = judgment(top, environ, catalog, &quint, &named, None).unwrap();
+    let pointed = judgment(top, environ, catalog, &Value::Null, &quint, &named, None).unwrap();
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
     pointed.refusals.iter().map(said).collect()
 }
@@ -1110,7 +1127,16 @@ fn the_frozen_paths_are_compared_with_a_base_alike_under_each_pathspec_mode() {
         given.extend(mode.map(|mode| (mode.into(), "1".into())));
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &given, &catalog, &quint, &named, Some(&base)).unwrap();
+        let pointed = judgment(
+            top,
+            &given,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         pointed.refusals.iter().map(said).collect::<Vec<_>>()
     };
@@ -1162,7 +1188,16 @@ fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
         let _ = fs::remove_file(&log);
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &given, &catalog, &quint, &named, Some(&base)).unwrap();
+        let pointed = judgment(
+            top,
+            &given,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         let said: Vec<String> = pointed.refusals.iter().map(said).collect();
         let at_base = |line: &String, path: &String| line.ends_with(&format!("{base}:{path}"));
@@ -1252,7 +1287,15 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
     let said = || {
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &environ, &catalog, &quint, &named, Some(&base))?;
+        let pointed = judgment(
+            top,
+            &environ,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )?;
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         Ok::<_, Fault>(pointed.refusals.iter().map(said).collect::<Vec<_>>())
     };
