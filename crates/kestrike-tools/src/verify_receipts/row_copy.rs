@@ -44,10 +44,17 @@ use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
 
 /// `git` is the standard output of `git -C <top> <words>` in `environ` as text, less the white
-/// space at its end, and a refusal that names the words where Git exits other than 0.
+/// space at its end, and a refusal that names the words where Git exits other than 0. Git is
+/// asked to quote each path it prints, whatever the configuration says of that: a status or
+/// an index probe then prints a name of any bytes, a tab or a byte that is no UTF-8 among
+/// them, as text.
 pub(super) fn git(top: &Path, environ: &Environ, words: &[&str]) -> Result<String, Fault> {
     let failed = || refusal(format!("git {} failed", words.join(" ")));
-    let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let quoted = ["-c", "core.quotePath=true"].into_iter();
+    let words: Vec<&OsStr> = quoted
+        .chain(words.iter().copied())
+        .map(OsStr::new)
+        .collect();
     let printed = git_read(top, environ, &words)?.ok_or_else(failed)?;
     let printed = String::from_utf8(printed).map_err(|_| failed())?;
     Ok(printed.trim_end().to_owned())

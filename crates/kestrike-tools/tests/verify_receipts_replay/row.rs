@@ -22,8 +22,9 @@
 //! the Git directory's own. A stand-in Git first on the search path passes each call on to
 //! Git, and can send the command a signal while it adds a scratch copy.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -139,6 +140,25 @@ const OF_OTHER: &str = "e-selects-a-test-that-another-target-passes";
 const DASHED: &str = "e-names-a-target-with-a-dash";
 /// A statement file that the checkout holds behind its commit, in no commit.
 const LATER: &str = "verification/e/later.md";
+/// The values of the stand-in under which the judged commit holds three entries by names that
+/// are no plain text of a path, in a directory of their own, [`ODD_DIRECTORY`]: a file whose
+/// name holds a tab, a file whose name holds a byte that is no UTF-8 and a link under a name
+/// with a tab. `odd-names` leaves the checkout as the commit has it, and `raw-names` has the
+/// repository's Git print a name as its bytes, with no quoting. Three change one entry behind
+/// the commit: `odd-bytes` rewrites the first file behind a clean filter that gives Git the
+/// commit's bytes for it, `odd-mode` sets the execute bit of the second in a repository that
+/// reads no such bit, and `odd-link` leads the link elsewhere.
+const ODD: [&str; 5] = [
+    "odd-names",
+    "raw-names",
+    "odd-bytes",
+    "odd-mode",
+    "odd-link",
+];
+const ODD_DIRECTORY: &str = "verification/e/odd";
+const TABBED: &[u8] = b"a\tb.md";
+const NO_TEXT: &[u8] = b"a\xffb.md";
+const LINKED: &[u8] = b"l\tk";
 const ASSUMED: &str = r#"["one caller", "verification/obligations.json, record ledger-one"]"#;
 /// An assumption whose id holds a `/` behind a `:`, which the reading of a detail's words
 /// takes as the start of an absolute path, and the catalog with the record of another job
@@ -609,7 +629,7 @@ struct Case {
     /// replace ref, and `assume-unchanged` marks the statement file in the index. Two write a
     /// Cargo configuration file that names a lock file: `home-lock` the one of the caller's
     /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Three change
-    /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`. Under
+    /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`; `submodule` adds a submodule's entry to it. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
     standin: &'static str,
@@ -720,6 +740,16 @@ fn built(
     for (path, text) in PROJECTS {
         write(path, text);
     }
+    if ODD.contains(&case.standin) {
+        let odd = beneath(top, ODD_DIRECTORY, true);
+        fs::create_dir(&odd).expect("the directory of the odd names is made");
+        for name in [TABBED, NO_TEXT] {
+            let file = odd.join(OsStr::from_bytes(name));
+            fs::write(file, "the statement\n").expect("a file of an odd name is written");
+        }
+        let link = odd.join(OsStr::from_bytes(LINKED));
+        std::os::unix::fs::symlink("elsewhere.md", link).expect("the link is made");
+    }
     edited(top, case.committed);
     let run = |words: &[&str]| {
         let printed = git(top, words).unwrap_or_else(|failure| panic!("{}: {failure}", case.name));
@@ -747,6 +777,14 @@ fn built(
     if case.standin == "untracked-catalog" {
         run(&["rm", "-q", "--cached", "verification/obligations.json"]);
         run(&["commit", "-q", "-m", "a commit without the catalog"]);
+    }
+    // A commit that lists a submodule's entry, over a directory that holds nothing: Git's
+    // status of the checkout shows no change there.
+    if case.standin == "submodule" {
+        fs::create_dir(top.join("sub")).expect("the submodule's directory is made");
+        let entry = format!("160000,{},sub", run(&["rev-parse", "HEAD"]));
+        run(&["update-index", "--add", "--cacheinfo", &entry]);
+        run(&["commit", "-q", "-m", "a commit with a submodule's entry"]);
     }
     for (standin, path, aside) in [
         ("linked-lane", script, "scripts/lane.sh"),
@@ -938,6 +976,34 @@ fn ran(case: &Case) -> Ran {
         git(&top, &["config", "core.fileMode", "false"]).expect("the mode setting");
         let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         fs::set_permissions(top.join(STATEMENT), runs).expect("the execute bit is set");
+    }
+    // The entries under the odd names, behind the commit: Git prints their names unquoted, or
+    // one of them departs from the commit in a way that the status does not show (a clean
+    // filter that gives the commit's bytes, a repository that reads no execute bit), or the
+    // link leads elsewhere.
+    let odd = |name: &[u8]| top.join(ODD_DIRECTORY).join(OsStr::from_bytes(name));
+    match case.standin {
+        "raw-names" => {
+            git(&top, &["config", "core.quotePath", "false"]).expect("the quoting is set off");
+        }
+        "odd-bytes" => {
+            let attributes = git_directory.join("info/attributes");
+            fs::create_dir_all(git_directory.join("info")).expect("the attributes' directory");
+            fs::write(attributes, format!("{ODD_DIRECTORY}/* filter=held\n")).expect("attributes");
+            let clean = ["config", "filter.held.clean", "printf 'the statement\\n'"];
+            git(&top, &clean).expect("the filter is set");
+            fs::write(odd(TABBED), "the statemenT\n").expect("the file is rewritten");
+        }
+        "odd-mode" => {
+            git(&top, &["config", "core.fileMode", "false"]).expect("the mode setting");
+            let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            fs::set_permissions(odd(NO_TEXT), runs).expect("the execute bit is set");
+        }
+        "odd-link" => {
+            fs::remove_file(odd(LINKED)).expect("the link is taken away");
+            std::os::unix::fs::symlink("other.md", odd(LINKED)).expect("the link is made anew");
+        }
+        _ => {}
     }
     for (name, text) in [
         ("bin/git", GIT),
@@ -1351,6 +1417,25 @@ const CASES: &[Case] = &[
         shows: "one full commit: each entry of the commit is held to the checkout's file by its execute bit, whatever the repository reads of a mode; exit 2",
         standin: "mode-change",
         said: "the checkout holds \"verification/e/statements.md\" otherwise than the commit lists it", ..REFUSED },
+    Case { name: "entries of the judged commit under names that are no plain text of a path",
+        shows: "one full commit: a file whose name holds a tab, a file whose name is no UTF-8 and a link under a name with a tab are entries as every other: with a clean status and ordinary marks the stored judgment credits the row",
+        standin: "odd-names", said: CREDITED, ..GOOD },
+    Case { name: "entries under such names in a repository whose Git prints a name unquoted",
+        shows: "one full commit: the command's probes of the status and of the index's marks need no name of UTF-8, whatever quoting the repository's configuration asks of Git",
+        standin: "raw-names", said: CREDITED, ..GOOD },
+    Case { name: "a change of bytes under a name with a tab, which a clean filter hides from Git's status",
+        shows: "one full commit: an entry under such a name is held to the commit by its bytes as every other; exit 2 and no receipt",
+        standin: "odd-bytes", said: "otherwise than the commit lists it", ..REFUSED },
+    Case { name: "an execute bit under a name that is no UTF-8, which Git's status does not read",
+        shows: "one full commit: an entry under such a name is held to the commit by its execute bit as every other; exit 2 and no receipt",
+        standin: "odd-mode", said: "otherwise than the commit lists it", ..REFUSED },
+    Case { name: "a link under a name with a tab that leads elsewhere than the commit's",
+        shows: "one full commit: a link under such a name is held to the commit by its target; exit 2 and no receipt",
+        standin: "odd-link", said: "the checkout holds a tracked change", ..REFUSED },
+    Case { name: "a judged commit that lists a submodule's entry",
+        shows: "one full commit: an entry that the comparison does not read: a submodule's files stand in a repository of their own and Git's status shows no change of them, so the command has compared nothing at that name and credits no row of the commit; exit 2 and no receipt",
+        standin: "submodule",
+        said: "the commit lists \"sub\", which is a submodule's entry, whose files no comparison reads: the command has not compared the entry with the checkout", ..REFUSED },
     Case { name: "a receipt behind a directory that does not stand",
         shows: "RW4: a place that the system does not reach by the path as given resolves to no other place; exit 2 with nothing written",
         receipt: "{out}/none/../r.json", said: "names no file in a directory", ..REFUSED },
@@ -1562,6 +1647,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "the lane's recipe in a clean scratch copy",
         shows: "live from a clean tree: a stand-in of the lane's recipe, judged through the credit path; the judged commit holds a second lock file, a nested workspace's own, which is no ground of a refusal",
         stored: false, said: CREDITED, ..GOOD },
+    Case { name: "entries under names that are no plain text of a path, judged from a clean tree",
+        shows: "one full commit: the scratch copy holds the commit's entries under such names, and the copy's comparison with the commit behind the lane's steps reads each by its name's own bytes",
+        stored: false, standin: "odd-names", said: CREDITED, ..GOOD },
     Case { name: "a configuration file of the caller's Cargo home that names a lock file",
         shows: "one full commit: a lane whose Cargo resolves from a lock file outside its copy: the recipe reads the configuration in effect for the copy ahead of its first step and refuses one that names a lock file; exit 2 and no receipt, and no lane ran, which would leave its trace",
         stored: false, standin: "home-lock", said: "names a lock file", ..REFUSED },
