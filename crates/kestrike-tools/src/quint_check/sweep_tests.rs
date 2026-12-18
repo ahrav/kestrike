@@ -348,6 +348,34 @@ fn released(path: &Path, worker: &std::thread::JoinHandle<()>) -> bool {
     worker.is_finished()
 }
 
+/// `restaged_within` restages `model.qnt` on a worker thread, and [`FIFO_READS`] bounds the wait
+/// for the worker's result. On timeout, `restaged_within` attempts to unblock a FIFO open of
+/// `source` with [`released`] and fails the case, naming `state`.
+fn restaged_within(from: &Path, into: &Path, source: &Path, state: &str) -> Result<(), String> {
+    let (sent, received) = mpsc::channel();
+    let (from, into) = (from.to_owned(), into.to_owned());
+    let worker = std::thread::spawn(move || {
+        let _ = sent.send(restaged(&from, "model.qnt", &into));
+    });
+    match received.recv_timeout(FIFO_READS) {
+        Ok(result) => {
+            worker.join().unwrap();
+            result
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
+            Err(payload) => std::panic::resume_unwind(payload),
+            Ok(()) => panic!("{state}: the restage gave no result"),
+        },
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let released = released(source, &worker);
+            panic!(
+                "{state}: the restage gave no result within {FIFO_READS:?}; the worker ended \
+                 within {FIFO_RELEASE:?} of the release: {released}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_recorded_blob_stands_for_a_script_the_tree_does_not_hold_alone() {
     let scratch = Scratch::new("source-blob-fallback");
@@ -542,7 +570,7 @@ fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
     ];
     for (state, plant) in refusals {
         plant();
-        let refusal = restaged(&from, "model.qnt", &into).expect_err(state);
+        let refusal = restaged_within(&from, &into, &source, state).expect_err(state);
         assert!(refusal.starts_with("model.qnt"), "{state}: {refusal}");
         assert_eq!(fs::read(&copy).unwrap(), earlier, "{state}");
         assert_eq!(names(&into), ["model.qnt"], "{state}");
