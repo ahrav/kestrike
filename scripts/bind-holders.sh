@@ -24,16 +24,18 @@
 # A holder's line starts with a mark, by the scan that printed it. `device confirmed: ` starts a line of the scan
 # by device number: the descriptor or the mapping is open on one of the device numbers of the second heading.
 # `name match only: ` starts a line of the scan of a task's `maps` and a line of the scan of a ring's registered
-# files: the line ends in one of the looked-for names behind a `/` or a blank, with or without the kernel's mark
-# of an unlinked file behind the name, and the scan compared no device number, so a
-# file of that name on another device prints the same line. A file's name is text that a process chose, so in a
-# line of those two scans each byte outside printable ASCII prints as `?`, each run of blanks prints as one
-# blank, and the words of a mark print with `?` in the place of each blank between them, as
-# `device?confirmed:` and `name?match?only:`: no carriage return or escape sequence of a name redraws the mark
-# on a terminal, and no name puts a mark at the start of a terminal's row or pads a row with blanks, whatever
-# the row's width. An error's line carries no mark. The script makes no
-# read of its own to confirm a name match, so that a read it missed never passes for no holder: step 2 of the
-# runbook states the read the operator makes of the mapping such a line names, which alone confirms it.
+# files. A line of `maps` ends in one of the looked-for names behind a `/` or a blank, and in a ring's slot the
+# path is that name alone or ends in `/` and that name, each with or without the kernel's mark of an unlinked
+# file behind the name. Both scans compare text and no device number, so a file of that name on another device
+# can print with the same mark. A process can choose a file's name, so behind the mark of a line of those two
+# scans each byte outside printable ASCII prints as `?`, each run of blanks prints as one blank, and then the
+# texts `device confirmed:` and `name match only:` print as `device?confirmed:` and `name?match?only:`: no
+# carriage return or escape sequence of a name redraws the mark on a terminal, and no name puts one of those
+# two texts at the start of a terminal's row. A name that holds them in another spelling, as with a capital
+# letter or with no colon, prints as it is. An error's line carries no mark. The script makes no read of its
+# own to confirm a name match, so that a read it missed never passes for no holder: step 2 of the runbook
+# states the read the operator makes of the mapping that a line of `maps` names, which alone confirms such a
+# line. A ring's line names no mapping and has no such read.
 #
 # Exit 0: no line behind the two headings: the four passes, each over one listing of the process table, matched
 # no descriptor, mapping or registered file, and no scan printed an error that the filter keeps. The script reads
