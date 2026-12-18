@@ -2001,10 +2001,9 @@ impl Host {
     /// attached to the whole `proc` mount on top at `proc` and on that
     /// mount's device. Parent links alone place that mount on top: a mount
     /// at `proc` that the links leave unordered against it refuses the
-    /// layout. Where the table lists such a mount behind the bind, that
-    /// mount is the candidate on top by list order, and the rule for a
-    /// mount at `proc` judges the entry. A container runtime keeps
-    /// `/proc/sys` read-only by
+    /// layout. Where [`Mounts::on_top`] selects a mount at `proc` and not
+    /// the bind, the rule for a mount at `proc` judges the entry. A
+    /// container runtime keeps `/proc/sys` read-only by
     /// binding the directory on itself and remounting the bind read-only,
     /// and that bind has this record. It shows the `sys` directory of the
     /// `proc` instance at `proc`, the directory path lookup reaches without
@@ -2203,8 +2202,8 @@ impl Host {
     /// [on top](Mounts::on_top) decides: a mount at `base` covers the entry
     /// unless it is a mount of `own`, the type of the file system the kernel
     /// mounts there, with root `/`, and a mount strictly below `base` covers
-    /// it unless `base` is [`proc`](Self::proc), the mount is the only
-    /// candidate below `base`, it is the
+    /// it unless `base` is [`proc`](Self::proc), `own` is `proc`, the mount
+    /// is the only candidate below `base`, it is the
     /// [bind of that base's `sys` directory on itself](Mounts::own_sys_bind)
     /// and `entry` names no `..`, the exception
     /// [`procfs_covered`](Self::procfs_covered) states. An
@@ -3379,11 +3378,11 @@ impl<'a> Mounts<'a> {
     /// Whether the one mount an entry's lookup reaches below a base is the
     /// bind of the base's `sys` directory on itself, the layout
     /// [`Host::procfs_covered`] admits. [`Host::covered`], its one caller,
-    /// asks it for the `proc` base alone, where `sys` is one entry of the
-    /// file system's root. `candidates` holds each mount that path lookup
-    /// reaches at or below the base on the way to the entry, marked where
-    /// its mount point is the base; `top`, the one on top among them,
-    /// stands below the base.
+    /// asks it for the `proc` base alone, with `own` the `proc` kind, where
+    /// `sys` is one entry of the file system's root. `candidates` holds
+    /// each mount that path lookup reaches at or below the base on the way
+    /// to the entry, marked where its mount point is the base; `top`, the
+    /// one on top among them, stands below the base.
     ///
     /// The mount at the base is the candidate there that `top` names as its
     /// parent. Parent links alone place it on top there: each other
