@@ -6,8 +6,9 @@
 //!    holds the nomination's `(g, owner, E)` with `E > 0` and this active volume, admits one more session, names a
 //!    checkpoint whenever it names suffixes, and the volume is active under it, unmodified, with a layout
 //!    `Layout::check_floor` admits, events that pass the poll's OWNER-EVENTS rule for this host over `peers`, a live
-//!    own entry (an ended or gone one refuses `Local(Ended)`), and a pair recorded for the predecessor on a live
-//!    attach or an ended entry.
+//!    own entry (an ended or gone one refuses `Local(Ended)`), a pair recorded for the predecessor, and the zone
+//!    loop's fence mark behind that pair's entry (`VolumeRecord::deposed`): the predecessor host's latest event is a
+//!    detach with no instance, behind its ended entry, which binds an instance and keeps the pair (TAKEOVER-FENCE).
 //! 2. Read the host-local record, and require it present, readable, valid, bound to this instance and this volume,
 //!    and carrying the pair the volume record enrolls for this host's live attach, whose entry binds this instance or
 //!    none (INSTANCE-BOUND in `failover::restart`); the volume rereads after Reports #1 and #2 repeat the check.
@@ -44,6 +45,12 @@
 //!
 //! Invariants:
 //!
+//! - TAKEOVER-FENCE: step 1 refuses `Check::Unfenced`, with no write and no device command, unless the
+//!   predecessor's mark stands, and the volume rereads after Reports #1 and #2 refuse it unless they show the mark
+//!   of the entry step 1 read. The zone loop writes the mark only after it ended the predecessor's attach, detached
+//!   its instance and read two listings `detach_settle_us` apart that omit it (`Reconciler::mark_deposed`), so no
+//!   CAS or preempt of this takeover precedes the control-plane detach of the predecessor. A same-host restart
+//!   detaches nothing of its own, and a predecessor and a successor on one instance stay unparted.
 //! - NAMED-STANDBY: only the host the shard record names as standby passes step 1 or the CAS, and the CAS clears the
 //!   name, so one nomination of `(g, owner, E)` yields at most one takeover. An attached host the record does not
 //!   name, a replacement standby included, refuses `Stale` with no write and no device command.

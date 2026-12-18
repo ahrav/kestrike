@@ -4,7 +4,10 @@
 //!
 //! - END-NAMED: when the reread of `Reconciler::end_attach_bound` names the host owner or standby, `end` returns
 //!   `Wait(Moved)` with `EndedNamed`. The tick's loss evidence takes only the ends that advance, and the shard's later
-//!   steps wait for the next survey.
+//!   steps wait for the next survey. The end of the record's owner under the takeover fence is its one exception:
+//!   `end` takes `Reconciler::end_deposed`, whose reread must name the witness's `(g, owner, E)` and standby. The
+//!   owner's `Detach` and `ReleaseAttach` steps then send its detach and write the mark (`ZoneLoop::mark`), and
+//!   alarm `Fence` from `FENCE_PERIODS` settle times past the fence's first detach request.
 //! - DETACH-LISTED: `detach` requests a detach only with a fresh witness for the surveyed entry, a `Detachable` from
 //!   `Reconciler::detachable` for an ended entry or a `Relisted` from `Reconciler::relisted` for a gone one
 //!   (DETACH-RELISTED), and a listing, read in the same step, that shows the witness's instance. The witness is

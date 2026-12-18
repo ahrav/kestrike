@@ -31,6 +31,9 @@
 //! - END-RECORDED-FIRST: the end write precedes every other effect on the attach it ends. [`Reconciler::end_attach`]
 //!   ends only an attach of a host the shard record names neither owner nor standby at `E > 0`, keeps its pair
 //!   recorded, and rereads the shard record, reporting a designation that committed after a read made before the end.
+//!   [`Reconciler::end_deposed`] is the one end of an owner: it ends the attach of the owner its [`Deposition`]
+//!   names while both shard reads name the witness's `(g, owner, E)`, standby and active volume, ahead of the
+//!   takeover fence's detach and mark (TAKEOVER-FENCE).
 //!   The owner drops the pair only after a Report shows its key absent ([`VolumeRecord::dropped`]), under the fence
 //!   the record holds; the record's successor rule admits that drop because the prior record holds the entry ended.
 //! - END-BINDS: every entry an end leaves ended names an instance, the one its detach witness and its gone mark are
@@ -47,6 +50,13 @@
 //!   which a read showing the host's latest entry gone and no attach or ended entry bound to its instance makes
 //!   (DETACH-RELISTED). [`Reconciler::displacement`] supplies the [`Displacement`] witness for FLIP-FENCE, which
 //!   ties attachment evidence from a loss flip's displaced active volume to the receipt's request and attempt.
+//!   [`Deposition::ended`] supplies the takeover fence's detach witness for the owner's ended entry, whose pair stays
+//!   recorded until the new owner drops it.
+//! - TAKEOVER-FENCE: [`Reconciler::mark_deposed`] appends the mark, a detach of the owner's host with no instance
+//!   behind its ended entry, only for two listings at least the settle time apart, both at least the settle time
+//!   after the caller's last request for the instance, both omitting it, while the shard record names the
+//!   witness's `(g, owner, E)`, standby and active volume. The mark leaves the entry ended with its pair, and
+//!   reclaim reads the entry behind the mark (`VolumeRecord::latest_entry`) once the new owner drops the pair.
 //! - GONE-AFTER-CLEAN-LISTINGS: [`Reconciler::release_attach`] records an ended entry gone only for two listings at
 //!   least the settle time apart, both at least the settle time after the caller's last attach or detach request for
 //!   the instance, both omitting it; a gone entry's host may attach again (ATTACH-AFTER-GONE). The caller meets the

@@ -120,8 +120,8 @@ pub trait Attacher {
 }
 
 /// The witness a detach request takes: an ended entry the record leaves unpaired ([`Detachable`]), a gone entry whose
-/// instance falls outside the volume record's attach and ended bindings ([`Relisted`]), or a displaced instance
-/// ([`DisplacedInstance`]).
+/// instance falls outside the volume record's attach and ended bindings ([`Relisted`]), a displaced instance
+/// ([`DisplacedInstance`]), or the owner's ended entry under the takeover fence ([`DeposedInstance`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Witness<'a> {
     Ended(&'a Detachable),
