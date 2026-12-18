@@ -3208,14 +3208,17 @@ fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
 }
 
 /// The ID of the mount whose root the file of `found` is: the record's
-/// mount ID where the kernel reports the mount-root attribute and sets it.
-/// `None` for a file that is no mount's root, and for a record whose
-/// attribute mask lacks the bit: an attribute the kernel does not report
-/// is read neither as a root nor as no root.
+/// mount ID where the kernel reports that ID, reports the mount-root
+/// attribute and sets it. `None` for a file that is no mount's root, for a
+/// record whose attribute mask lacks the bit, and for a record whose mask
+/// lacks the mount ID: an attribute the kernel does not report is read
+/// neither as a root nor as no root, and an ID it does not report is no
+/// mount's.
 pub(super) fn mount_root(found: &libc::statx) -> Option<u64> {
     let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).ok()?;
+    let identified = found.stx_mask & libc::STATX_MNT_ID != 0;
     let reported = found.stx_attributes_mask & root != 0;
-    (reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
+    (identified && reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
 }
 
 /// Whether `opened` is a block device whose device number is `number`.

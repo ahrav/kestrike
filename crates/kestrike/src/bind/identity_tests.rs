@@ -9522,32 +9522,45 @@ fn a_base_outside_a_fixture_with_no_record_at_its_name_shows_an_entry_only_as_a_
 /// The mount-root attribute counts only where the kernel reports it. A `statx` record whose attribute mask lacks
 /// the bit gives no mount, whether the bit itself reads set or clear: an unreported attribute is read neither as a
 /// root nor as no root, and the rule that asks refuses. A reported bit that is clear gives no mount either, and a
-/// reported bit that is set gives the record's mount ID.
+/// reported bit that is set gives the record's mount ID. The mount ID counts only where the kernel reports it as
+/// well: a record whose mask lacks the mount ID gives no mount under a reported and set attribute, since the field
+/// then holds no ID of the kernel's.
 #[test]
 fn a_mount_root_attribute_the_kernel_does_not_report_names_no_mount() {
     let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).unwrap();
-    let mount_root = |mask: u64, attributes: u64| {
+    let mount_root = |identified: bool, mask: u64, attributes: u64| {
         // SAFETY: `statx` holds integers alone, so the zeroed record is initialized.
         let mut found = unsafe { std::mem::MaybeUninit::<libc::statx>::zeroed().assume_init() };
+        if identified {
+            found.stx_mask = libc::STATX_MNT_ID;
+        }
         found.stx_mnt_id = 41;
         found.stx_attributes_mask = mask;
         found.stx_attributes = attributes;
         super::identity::mount_root(&found)
     };
-    for (mask, attributes, mount, layout) in [
-        (root, root, Some(41), "reported and set"),
-        (root, 0, None, "reported and clear"),
-        (0, root, None, "not reported, the bit set"),
-        (0, 0, None, "not reported, the bit clear"),
+    for (identified, mask, attributes, mount, layout) in [
+        (true, root, root, Some(41), "reported and set"),
+        (true, root, 0, None, "reported and clear"),
+        (true, 0, root, None, "not reported, the bit set"),
+        (true, 0, 0, None, "not reported, the bit clear"),
         (
+            true,
             !root,
             u64::MAX,
             None,
             "every other attribute reported, every bit set",
         ),
+        (
+            false,
+            root,
+            root,
+            None,
+            "reported and set, the mount ID not reported",
+        ),
     ] {
         assert_eq!(
-            mount_root(mask, attributes),
+            mount_root(identified, mask, attributes),
             mount,
             "the mount-root attribute {layout}"
         );
