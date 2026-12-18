@@ -800,9 +800,11 @@ mod linux {
         }
 
         /// Takes the next piece of a standard-error file, and returns the fault of a line in it that
-        /// passes the bound or that the selector's reader refuses. A line ends at each byte that
-        /// the crate's [`is_line_break`](crate::text::is_line_break) names: a byte below 0x80 is a
-        /// character of its own in UTF-8 text and in bytes that are none.
+        /// passes the bound or that the selector's reader refuses. A line ends at each byte below
+        /// 0x80 that the crate's [`is_line_break`](crate::text::is_line_break) names: such a byte is
+        /// a character of its own in UTF-8 text and in bytes that are none. The byte 0x85, which
+        /// that rule names as U+0085, is a part of a longer character in UTF-8 text and ends no
+        /// line here.
         pub(super) fn take(&mut self, piece: &[u8]) -> Result<(), End> {
             let ends = |&byte: &u8| byte.is_ascii() && crate::text::is_line_break(u32::from(byte));
             let mut rest = piece;
