@@ -548,7 +548,8 @@ impl Side<'_> {
     /// the directory at the side's top does not hold as the entry lists it, with how: a
     /// regular file by the digest of its bytes and its owner's execute bit, both of one
     /// descriptor opened through no link, against the entry's id and mode; a link by its
-    /// target against the blob's bytes; a name the rule reads as no path as one it cannot
+    /// target, read in the link's own directory, which [`folder`] opens through no link,
+    /// against the blob's bytes; a name the rule reads as no path as one it cannot
     /// compare; and a submodule's entry that `module_covered` takes as one. It reads no index
     /// and applies no filter and no conversion of the checkout, and a file that the commit
     /// does not name is none it reads. `own` is the environment of its Git children.
@@ -601,13 +602,19 @@ impl Side<'_> {
             };
             if link {
                 // The base's blob of a link is its target's text, read once and against the
-                // target of the link the working tree holds at the name.
+                // target of the link the working tree holds at the name. That link is read in
+                // its own directory, opened by `folder` through no link, so a link that stands
+                // for a directory above the name lends it no target.
                 let id = entry.id.as_deref().ok_or_else(unlisted)?;
                 let printing = ["cat-file", "blob"].map(OsStr::new);
                 let printing = [&printing[..], &[OsStr::from_bytes(id)]].concat();
                 let stored = git_read(self.top, own, &printing)?.ok_or_else(unlisted)?;
-                let held = std::fs::read_link(self.top.join(name)).ok();
-                if !held.is_some_and(|target| target.as_os_str().as_bytes() == stored) {
+                let held = match name.rsplit_once('/') {
+                    Some((above, last)) => folder(self.top, above.as_bytes())
+                        .and_then(|above| std::fs::read_link(through(&above, OsStr::new(last)))),
+                    None => std::fs::read_link(self.top.join(name)),
+                };
+                if !held.is_ok_and(|target| target.as_os_str().as_bytes() == stored) {
                     let how = "is not the link the base holds: the working tree lacks it, holds no link there, or holds a link to another target";
                     return Ok(Some((shown(name), how)));
                 }
