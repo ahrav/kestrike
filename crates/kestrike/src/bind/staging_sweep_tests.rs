@@ -132,7 +132,7 @@ const ROWS: [(&str, Plant, Swept); 27] = [
     (
         REFUSED,
         |at| private(at, &authority_bytes()),
-        Swept::Removed,
+        Swept::Kept(PROOF),
     ),
     (HELD, |at| private(at, b""), Swept::Removed),
     (
@@ -229,6 +229,41 @@ fn listed_with(name: &str) -> Vec<String> {
     let mut names = vec!["mappings".to_owned(), name.to_owned()];
     names.sort();
     names
+}
+
+#[test]
+fn the_sweep_removes_a_digest_named_stage_only_under_the_name_its_record_derives() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let (binding, incarnation) = (
+        record().binding().clone(),
+        record().pair().key.incarnation(),
+    );
+    let refusal = format!(
+        "{}.tmp",
+        super::authority::refusal_name(&binding, incarnation)
+    );
+    let hold = format!(
+        "{}.tmp",
+        super::authority::unconfirmed_name(&binding, incarnation)
+    );
+    let dir = scratch("digest-named");
+    for name in [&refusal, &hold, &REFUSED.to_owned(), &HELD.to_owned()] {
+        private(&dir.join(name), &authority_bytes());
+    }
+    let kept = swept(&HeldDirectory::open(&dir).unwrap(), owner, &OWNER_RECORDS);
+    let names = listed(&dir);
+    let left = [REFUSED, HELD].map(|name| fs::read(dir.join(name)).unwrap());
+    fs::remove_dir_all(&dir).unwrap();
+    let mut reported = reports(&kept);
+    reported.sort();
+    let mut expected =
+        [REFUSED, HELD].map(|name| format!("kept the staging entry {name:?}: {PROOF}"));
+    expected.sort();
+    assert_eq!(reported, expected);
+    let mut stood = vec![REFUSED.to_owned(), HELD.to_owned()];
+    stood.sort();
+    assert_eq!(names, stood);
+    assert_eq!(left, [authority_bytes(), authority_bytes()]);
 }
 
 #[test]
@@ -494,7 +529,7 @@ thread_local! {
 const TAKEN_BEHIND_THE_OPEN: super::mappings::Family<'static> = super::mappings::Family {
     names: &|name| name == b"record",
     bound: 64,
-    whole: &|_| {
+    whole: &|_, _| {
         TAKEN.with_borrow(|dir| {
             let dir = dir.as_ref().expect("the case's directory");
             private(&dir.join("other"), b"another file");
@@ -506,7 +541,7 @@ const TAKEN_BEHIND_THE_OPEN: super::mappings::Family<'static> = super::mappings:
 const UNREAD: super::mappings::Family<'static> = super::mappings::Family {
     names: &|name| name == b"record",
     bound: 64,
-    whole: &|_| Err(std::io::Error::from_raw_os_error(libc::EIO)),
+    whole: &|_, _| Err(std::io::Error::from_raw_os_error(libc::EIO)),
 };
 
 #[test]

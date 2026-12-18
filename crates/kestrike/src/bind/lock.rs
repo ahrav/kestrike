@@ -128,10 +128,18 @@ fn authority_record(name: &[u8]) -> bool {
         })
 }
 
-fn whole_authority(file: &File) -> io::Result<bool> {
+/// For a digest-named stage, removal requires the stage's record name to match `refusal_name` or
+/// `unconfirmed_name` computed from the decoded record's binding and incarnation.
+fn whole_authority(stem: &[u8], file: &File) -> io::Result<bool> {
     let bound = crate::failover::record::RECORD_BYTES as u64;
     let bytes = Mappings::read_opened(file, bound, |_| true)?;
-    Ok(crate::failover::record::LocalRecord::decode(&bytes).is_ok())
+    let Ok(record) = crate::failover::record::LocalRecord::decode(&bytes) else {
+        return Ok(false);
+    };
+    let (binding, incarnation) = (record.binding(), record.pair().key.incarnation());
+    Ok(stem == super::AUTHORITY_NAME.as_bytes()
+        || stem == super::authority::refusal_name(binding, incarnation).as_bytes()
+        || stem == super::authority::unconfirmed_name(binding, incarnation).as_bytes())
 }
 
 pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";

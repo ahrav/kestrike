@@ -79,12 +79,13 @@ pub(crate) fn canonical_number<T: std::str::FromStr + ToString>(digits: &[u8]) -
     (spelled && number.to_string().as_bytes() == digits).then_some(number)
 }
 
-/// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents.
+/// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents: `whole`
+/// takes the record name (the staging name stripped of [`STAGING_SUFFIX`]) and the opened staging file.
 pub(crate) struct Family<'a> {
     pub(crate) names: &'a dyn Fn(&[u8]) -> bool,
     /// The longest whole record, in bytes.
     pub(crate) bound: u64,
-    pub(crate) whole: &'a dyn Fn(&File) -> io::Result<bool>,
+    pub(crate) whole: &'a dyn Fn(&[u8], &File) -> io::Result<bool>,
 }
 
 #[cfg(test)]
@@ -165,7 +166,7 @@ pub(crate) fn swept(
         let exact =
             spelled && name.as_bytes().strip_suffix(STAGING_SUFFIX.as_bytes()) == Some(record);
         let judged = match exact {
-            true => removed_staging(directory, &name, (owner, overflow), family),
+            true => removed_staging(directory, (&name, record), (owner, overflow), family),
             false => Err(Keeping::Spelling),
         };
         match judged {
@@ -203,7 +204,7 @@ fn matched<'n, 'f>(
 /// single link, and size in `1..=family.bound`. It retains a file whose UID equals `overflow`.
 fn removed_staging(
     directory: &HeldDirectory,
-    name: &OsStr,
+    (name, record): (&OsStr, &[u8]),
     (owner, overflow): (u32, u32),
     family: &Family<'_>,
 ) -> Result<(), Keeping> {
@@ -244,7 +245,7 @@ fn removed_staging(
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
             .map_err(Keeping::Unopened)?;
-        if !(family.whole)(&file).map_err(Keeping::Unexamined)? {
+        if !(family.whole)(record, &file).map_err(Keeping::Unexamined)? {
             return Err(Keeping::Unproved);
         }
     }
@@ -667,7 +668,7 @@ impl Mappings {
         whole: &Self::staged_whole,
     };
 
-    fn staged_whole(file: &File) -> io::Result<bool> {
+    fn staged_whole(_: &[u8], file: &File) -> io::Result<bool> {
         let bytes = Self::read_opened(file, MAPPINGS_BYTES, |_| true)?;
         let Some(end) = bytes.iter().position(|&byte| byte == b'\n') else {
             return Ok(false);

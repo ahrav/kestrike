@@ -558,7 +558,7 @@ impl FileLog {
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
-        let whole = |file: &File| -> io::Result<bool> {
+        let whole = |_: &[u8], file: &File| -> io::Result<bool> {
             let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
             match Watermark::decode(&bytes) {
                 Ok(staged) if staged == Watermark::default() => Ok(true),

@@ -222,14 +222,14 @@ const RECORDS: [crate::bind::Family<'static>; 2] = [
     crate::bind::Family {
         names: &|name| name == READY.as_bytes(),
         bound: RECORD_BYTES,
-        whole: &|file| {
+        whole: &|_, file| {
             Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| served(&pairs, &last).is_some()))
         },
     },
     crate::bind::Family {
         names: &|name| name == END.as_bytes(),
         bound: RECORD_BYTES,
-        whole: &|file| {
+        whole: &|_, file| {
             Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| End::of(&pairs, &last).is_some()))
         },
     },

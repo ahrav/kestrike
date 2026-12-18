@@ -86,17 +86,39 @@ const SECOND: u64 = (SLOT_HEAD + ITEM_LIMIT).next_multiple_of(64 << 10) as u64;
 const RECORD_LIMIT: u64 = SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64;
 
 /// A staged record is a create: one slot at offset 0 holding [`Version::FIRST`], the file ending where that slot
-/// ends. The sweep keeps a file with a second slot or a later version, since either falls outside that format.
+/// ends. The sweep keeps a file with a second slot or a later version, since either falls outside that format. The
+/// staged file's name supplies the key for [`names_key`].
 const STORE_RECORDS: [Family<'static>; 1] = [Family {
     names: &|name| key_of(name).is_some(),
     bound: (SLOT_HEAD + ITEM_LIMIT) as u64,
-    whole: &|file| {
+    whole: &|stem, file| {
+        let Some(key) = key_of(stem) else {
+            return Ok(false);
+        };
         let length = file.metadata()?.len();
         Ok(read_slot(file, 0)?.is_some_and(|item| {
-            item.version == Version::FIRST && length == (SLOT_HEAD + item.value.len()) as u64
+            item.version == Version::FIRST
+                && length == (SLOT_HEAD + item.value.len()) as u64
+                && names_key(&key, &item.value)
         }))
     },
 }];
+
+/// For `Key::Page(..)`, `names_key` validates only that `value` decodes as a `CoveragePage`.
+fn names_key(key: &Key, value: &[u8]) -> bool {
+    use crate::failover::records::{CoveragePage, VolumeRecord};
+    use crate::storage::store::Tracked;
+    fn named<R: Tracked>(key: &Key, value: &[u8]) -> bool {
+        R::decode(value).is_ok_and(|record| record.names(key))
+    }
+    match key {
+        Key::Shard(_) => named::<ShardRecord>(key, value),
+        Key::Page(..) => named::<CoveragePage>(key, value),
+        Key::Volume(_) => named::<VolumeRecord>(key, value),
+        Key::Standbys(_) => named::<crate::failover::standbys::Census>(key, value),
+        Key::Replacement(_) => named::<crate::failover::loss::Receipt>(key, value),
+    }
+}
 
 fn name_of(key: &Key) -> String {
     match key {

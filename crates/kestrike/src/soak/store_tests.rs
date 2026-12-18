@@ -2417,7 +2417,11 @@ fn the_store_s_open_removes_a_whole_and_an_empty_staging_record_and_the_next_cre
         version: Version::FIRST,
         value: b"the record".to_vec(),
     };
-    staged(&state.join("soak-store/shard-1.tmp"), &slot(0, &item));
+    let created = Item {
+        version: Version::FIRST,
+        value: crate::failover::standbys::tests::shard_record(SHARD, 11, None).encode(),
+    };
+    staged(&state.join("soak-store/shard-1.tmp"), &slot(0, &created));
     staged(&state.join("soak-store/volume-vol-0a.tmp"), b"");
     let (dir, owner, kept) = store_dir(&lock).unwrap();
     let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
@@ -2497,6 +2501,59 @@ fn the_store_s_open_keeps_a_staging_record_that_holds_more_than_one_first_versio
     assert_eq!(kept, expected);
     let planted: Vec<Vec<u8>> = rows.into_iter().map(|(_, bytes, _)| bytes).collect();
     assert_eq!(left, planted, "the staged bytes");
+}
+
+/// Even with a valid first-version slot checksum, removing a staged create requires the record to match the key in
+/// the staging name.
+#[test]
+fn the_store_s_open_keeps_a_staged_first_slot_whose_record_names_another_key() {
+    let state = state("staged-other-key");
+    let lock = lock(&state);
+    drop(store_dir(&lock).unwrap());
+    let first = |value: Vec<u8>| {
+        slot(
+            0,
+            &Item {
+                version: Version::FIRST,
+                value,
+            },
+        )
+    };
+    let shard = |number| crate::failover::standbys::tests::shard_record(number, 11, None).encode();
+    let rows = [
+        ("shard-1.tmp", first(shard(2)), true),
+        ("volume-vol-0a.tmp", first(shard(1)), true),
+        ("shard-3.tmp", first(shard(3)), false),
+    ];
+    for (name, bytes, _) in &rows {
+        staged(&state.join("soak-store").join(name), bytes);
+    }
+    let (_, _, kept) = store_dir(&lock).unwrap();
+    let mut kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    kept.sort();
+    let left: Vec<Option<Vec<u8>>> = rows
+        .iter()
+        .map(|(name, ..)| fs::read(state.join("soak-store").join(name)).ok())
+        .collect();
+    drop(lock);
+    remove(&state);
+    let mut expected: Vec<String> = rows
+        .iter()
+        .filter(|(.., held)| *held)
+        .map(|(name, ..)| {
+            format!("kept the staging entry {name:?}: bytes its record's proof refuses")
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(kept, expected);
+    let planted: Vec<Option<Vec<u8>>> = rows
+        .into_iter()
+        .map(|(_, bytes, held)| held.then_some(bytes))
+        .collect();
+    assert_eq!(
+        left, planted,
+        "the staged bytes, and no file where the create was removed"
+    );
 }
 
 #[test]
