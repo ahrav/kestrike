@@ -421,8 +421,8 @@ pub(super) struct Converted {
     late: Vec<Placed>,
     extents: Vec<Vec<u64>>,
     omitted: u64,
-    /// The units of the omitted entries, the sum over each entry's whole extent slice: what the slot reader's final
-    /// rule counted for them, and what a later load of the stored record counts again.
+    /// The sum of the extent lengths, in units, of the entries this conversion omitted after the slot reader's
+    /// final check; install includes it in the charge for entries a later replay may keep.
     omitted_units: u64,
     units: usize,
     payload: usize,

@@ -327,16 +327,11 @@ so an append or a publication that the suffix refuses was never acknowledged and
 
 A tenure that inherits, one whose stored record names a checkpoint or a suffix of another tenure, refuses one
 fill more under that rule: a fill that would take a later load of its record past the unit capacity, a pool's
-payload units less its reserve, by the entries its own warm load omitted. The same place states the bound
-("A tenure that inherits also keeps a unit bound for a recorded fill publication": the fill is refused where the
-units of the membership it leaves and the units of the omitted entries "together pass"
-"the unit capacity, a pool's payload units less its reserve, or overflow."), its ground
-("The load's conversion freed the omitted"
-"entries' units while the stored record still names the entries, and a later load of that record counts their"
-"units again ahead of its own conversion and refuses `Units` past the capacity.") and its reach
-("The unit bound reaches a recorded fill publication alone: no"
-"removal and no invalidation is refused under it, a tenure whose load omitted nothing is refused nothing, and a"
-"tenure that inherits can refuse a fill that its allocator could place."). The refused fill is no loss: it was
+payload units less its reserve, by the entries its own warm load omitted. This is the risk the unit check addresses, not a measurement of the next load. When a recorded fill reaches
+the check with an open log and a positive charge for this tenure's conversion omissions, REFUSE-BEFORE-ACK adds
+the charge to the projected membership unit count (an upper bound for sequences) and refuses on overflow or a
+sum above capacity. A later replay may keep the omitted entries, so this check can refuse a fill the allocator
+could place; it does not refuse removals or invalidations. The refused fill is no loss: it was
 never acknowledged, nothing of it is recorded or published, and its claims return. The omitted units stay charged
 until a store step of the tenure reads a record that names a checkpoint and suffixes of that tenure alone, so a
 tenure that publishes no checkpoint of its own keeps the bound until it ends. The bound rests on

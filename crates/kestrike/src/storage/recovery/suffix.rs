@@ -36,9 +36,9 @@
 //!   A tenure that inherits also keeps a unit bound for a recorded fill publication
 //!   ([`past_unit_capacity`](SuffixLog::past_unit_capacity)): the fill is refused where the units of the membership it
 //!   leaves and the units of the entries the tenure's warm load omitted ([`omits`](SuffixLog::omits)) together pass
-//!   the unit capacity, a pool's payload units less its reserve, or overflow. The load's conversion freed the omitted
-//!   entries' units while the stored record still names the entries, and a later load of that record counts their
-//!   units again ahead of its own conversion and refuses `Units` past the capacity. A sum equal to the capacity is
+//!   the unit capacity, a pool's payload units less its reserve, or overflow. Conversion leaves the omitted
+//!   entries' units free. The log charges them because a later replay may keep them. Before conversion the reader's
+//!   final unit rule, when reached, refuses `Units` on a surviving unit total above capacity. A sum equal to the capacity is
 //!   admitted, as that load admits it. The omitted units return to zero only where a store step reads a record that
 //!   names a checkpoint and suffixes of this tenure alone, whose replay rebuilds none of the omitted entries; a tenure
 //!   that reads no such record keeps them until it ends. The unit bound reaches a recorded fill publication alone: no
@@ -333,10 +333,8 @@ impl SuffixLog {
     }
 
     /// Records the units of the entries this tenure's warm load omitted, `units`, the sum over each omitted entry's
-    /// extents. The load freed those units for the tenure's fills while the stored record still names the entries,
-    /// and a later load of that record counts them again ahead of its own conversion, so
-    /// [`past_unit_capacity`](Self::past_unit_capacity) charges them until [`inherits`](Self::inherits) returns them
-    /// to zero.
+    /// extents. The load left those units free, but the log keeps their charge for [`past_unit_capacity`](Self::past_unit_capacity)
+    /// until [`inherits`](Self::inherits) clears it, whether or not a later replay keeps the entries.
     pub fn omits(&mut self, units: u64) {
         self.omitted_units = units;
     }

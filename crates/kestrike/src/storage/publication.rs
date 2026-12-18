@@ -544,8 +544,8 @@ fn install<'s, P: Platform>(
         if recording && capture.suffix.past_entry_cap(rows(), slots) {
             return Err(FillPublishError::History);
         }
-        // A tenure whose warm load omitted entries also bounds the units: the stored record still names those
-        // entries, and a later load counts their units beside the membership's. The membership the publication
+        // The unit bound charges the units this tenure's conversion omitted even when a later insert
+        // supersedes one of those entries in replay. The membership the publication
         // leaves adds the candidate's units and loses its incumbent's when the incumbent is a member; the log asks
         // for it only while it charges omitted units. The capacity is the one that load holds its set to: the
         // pool's payload units less its reserve.
