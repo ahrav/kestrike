@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check and its count both miss it: what that process loses does not return; and where a process that holds the namespace open stores to it through a mapping while the tool's count sets the block size: the kernel can drop that store with no error, whatever the tool then answers); step 3 is otherwise REVERSIBLE by a release; steps 1 and 2 READ-ONLY |
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
-| Verification | Step 2's last read, made right before the bind, printed no line behind its two headings and exited 0; the tool printed `bound` and exited 0; the controller's `driver` link names `vfio-pci`. |
+| Verification | Step 2's last read, made right before the bind, printed no line behind its two headings, which hold step 1's device lines, and exited 0; the tool printed `bound` and exited 0; the controller's `driver` link names `vfio-pci`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: a bind of a volume. |
 | Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, each read of step 2 with its time, output and exit status, the tool's output and exit status, in `{evidence_store}`. |
@@ -237,15 +237,18 @@ statements, and what does not:
   directory of a checkout under that user's home. Step 2's command with `{bind_checkout}` at a path that
   holds no checkout printed `sh: <path>: No such file or directory` and exited 127 under bash. The timeout's
   reads printed, for an absent record, the line of `ls` that ends `No such file or directory`, and for a
-  record of the user's own, a FIFO, a link and a directory at the record's path, the entry's own line, with
-  no open of the FIFO; with the owner test set to the user's own ID, for a record that names the host's own
-  controller, its lines and that controller's `driver` link and `(null)` override, for a record that also
-  names an ENI address of no device, that address's two `No such file or directory` lines, and for a key of
-  two lines and for values outside the address form, a `not one PCI address` line and no read. The blocks ran
-  0 times as root, 0 times with a guest IOMMU, a VFIO module loaded or an unreadable mount table, and 0 times
-  ahead of a bind; the timeout's reads ran 0 times beside a running bind, so no run shows an override read
-  held by a driver write. The timeout's reads ran 0 times as root, on a record root owns, and for a device on
-  no driver, on `vfio-pci` or with an override written.
+  record of the user's own, a FIFO, a link and a directory at the record's path, the directory's and the
+  entry's own lines, with no open of the FIFO; with the owner tests set to the user's own ID and, under dash
+  in a user namespace, the overflow ID as well, for a record of the running boot that names the host's own
+  controller, its lines and that controller's `driver` link and `(null)` override; for a record that also
+  names an ENI address of no device, that address's two `No such file or directory` lines; for a key of two
+  lines, one of them empty, and for values outside the address form, a `not one PCI address` line and no read;
+  for a record of another boot or of none, its `record:` line and no read; and for a record one byte over the
+  bound and for one in a directory its group can write, the two `ls` lines. The blocks ran 0 times as root, 0
+  times with a guest IOMMU, a VFIO module loaded or an unreadable mount table, and 0 times ahead of a bind;
+  the timeout's reads ran 0 times beside a running bind, so no run shows an override read held by a driver
+  write. The timeout's reads ran 0 times as root, on a record root owns, and for a device on no driver, on
+  `vfio-pci` or with an override written.
 - The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
   unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
   by a descriptor it printed that descriptor's line and no other, alone and at the head of a pipeline; with
@@ -520,8 +523,8 @@ done
   `{escalation_owner}` with the line and the mount table. For a device number that could not be read, run
   this step again from its start; where the line stays, escalate to `{escalation_owner}` with the line. Do
   not bind on an exit 2.
-- **Retry or reconcile:** repeat until a read prints no line behind its two headings and exits 0. Each read
-  stands for its own moment only.
+- **Retry or reconcile:** repeat until a read prints no line behind two headings that hold step 1's device
+  lines and exits 0. Each read stands for its own moment only.
 - **Rollback or roll-forward:** none; the step changes nothing.
 - **Evidence:** the output of `namei`, the checkout's revision, `git -C {bind_checkout} rev-parse HEAD`, and each
   read's output, exit status and time.
@@ -588,27 +591,34 @@ What the read does not see:
   beside another open file is read through by each later open and left (What has been run); with no other
   open file, the next open sets the size again, so no read shows what the tool left. From a second root shell
   on `{bind_host}`, over a connection of its own or in another window of that session, with no key sent to
-  the tool's window, read the record the tool writes ahead of its count and of its first driver write, in
-  the `--state-dir` of the command as run (`{bind_state_dir}` as the Action writes it, `/run/kestrike` where
-  the command names none; name another directory than `{bind_state_dir}` in the escalation). Open it once,
-  where `find` names it a regular file root owns and alone can write, and list the entry's own line otherwise:
-  `rec={bind_state_dir}/mappings; if [ -n "$(find "$rec" -maxdepth 0 -type f -user 0 ! -perm /022 2>/dev/null)" ]; then r=$(LC_ALL=C cat "$rec" 2>&1); printf '%s\n' "$r"; else r=; LC_ALL=C ls -lnd "$rec" 2>&1; fi`.
-  Where `ls` prints `No such file or directory`, the path held no record at that read, and the read shows no
-  device's state: a bind refused behind its count removes its record, and a block size it set can stand
-  behind such a refusal (What the code does). Where `ls` prints the entry's line, the entry is no record the
-  tool wrote, the read opened it not, and it shows no device's state. Then read the driver link and the
-  override at each address the captured record names once, in the form the tool's record holds an address
-  in (`canonical_bdf`), `nvme.bdf=` for the controller and, where the bind takes the ENI, `eni.bdf=`
-  for the ENI; a key that stands twice or holds another value prints its `not one PCI address` line and no
-  read:
-  `h='[0123456789abcdef]'; for key in nvme eni; do dev=$(printf '%s\n' "$r" | LC_ALL=C sed -n "s/^$key\.bdf=//p"); case $dev in '') continue ;; $h$h$h$h:$h$h:[01]$h.[01234567]) ;; *) echo "$key.bdf: not one PCI address"; continue ;; esac; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
-  Each override is read in a job of its own, since the kernel takes the device's lock to print it: an
-  override line that has not printed a few seconds behind the prompt's return shows the lock held, as a
-  driver write in progress holds it, and no key ends its read. Each line is a read of its own moment, and
-  the tool can write between two of them: a driver line that ends in `No such file or directory` shows the
-  device on no driver at its read, unless its override line ends in `No such file or directory` as well, which
-  shows no device at that address; one that ends in `/vfio-pci` or in the original driver shows it there, and
-  an override of `(null)` shows none written at its read.
+  the tool's window, read the record the tool writes ahead of its count and of its first driver write, with
+  `dir` set to the `--state-dir` of the command as run (`{bind_state_dir}` as the Action writes it,
+  `/run/kestrike` where the command names none; name another directory than `{bind_state_dir}` in the
+  escalation). The read opens the record once, where `find` names it a regular file root owns and alone can
+  write, of no more bytes than the tool's bound for it (`MAPPINGS_BYTES`, 3276766), in a directory that, with
+  each directory above it, root owns and alone can write, so that only root can replace the entry between the
+  check and the read; it lists the directory's and the entry's own lines otherwise, and a failed read of the
+  file keeps no text:
+  `dir={bind_state_dir}; rec=$dir/mappings; r=; ok=y; d=$dir; while [ -n "$d" ]; do [ -n "$(find "$d" -maxdepth 0 -type d -user 0 ! -perm /022 2>/dev/null)" ] || ok=; [ "$d" = / ] && d= || { d=${d%/*}; d=${d:-/}; }; done; if [ -n "$ok" ] && [ -n "$(find "$rec" -maxdepth 0 -type f -user 0 ! -perm /022 -size -3276767c 2>/dev/null)" ] && r=$(LC_ALL=C head -c 3276766 "$rec" 2>&1); then printf '%s\n' "$r"; else r=; LC_ALL=C ls -lnd "$dir" "$rec" 2>&1; fi`.
+  Where `ls` prints `No such file or directory` for the record, the path held no record at that read, and the
+  read shows no device's state: a bind refused behind its count removes its record, and a block size it set
+  can stand behind such a refusal (What the code does). Where `ls` prints the entry's line, the entry, its
+  directory or one above it is not as the read requires: the read opened it not and shows no device's state.
+  Then read the driver link and the override at each address the captured record names once, in the form the
+  tool's record holds an address in (`canonical_bdf`), `nvme.bdf=` for the controller and, where the bind
+  takes the ENI, `eni.bdf=` for the ENI, and only where the record's `boot=` line equals the running boot's
+  ID; a key that stands twice, an empty one included, or holds another value prints its `not one PCI address`
+  line and no read, and a record of another boot prints its `record:` line and no read:
+  `h='[0123456789abcdef]'; b=$(cat /proc/sys/kernel/random/boot_id); echo "boot now: $b"; [ "$(printf '%s\n' "$r" | LC_ALL=C grep -c -x "boot=$b")" = 1 ] || { [ -n "$r" ] && echo "record: of no boot or of another"; r=; }; for key in nvme eni; do case $(printf '%s\n' "$r" | LC_ALL=C grep -c "^$key\.bdf=") in 0) continue ;; 1) ;; *) echo "$key.bdf: not one PCI address"; continue ;; esac; dev=$(printf '%s\n' "$r" | LC_ALL=C sed -n "s/^$key\.bdf=//p"); case $dev in $h$h$h$h:$h$h:[01]$h.[01234567]) ;; *) echo "$key.bdf: not one PCI address"; continue ;; esac; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
+  Each override is read in a job of its own, since the kernel takes the device's lock to print it: an override
+  line that has not printed a few seconds behind the prompt's return shows the lock held, as a driver write in
+  progress holds it, and no key ends its read. Each line is a read of its own moment, and the tool can write
+  between two of them: a driver line that ends in `No such file or directory` shows no driver link at its
+  read, the device on no driver or no device at that address; one that ends in `/vfio-pci` or in the original
+  driver shows the device there at its read, and an override of `(null)` shows none written at its read. Where
+  the record's `nvme.volume=` names another volume than `{volume_id}`, its `nvme.bdf=` another address than
+  step 1's address line, or it names `eni.bdf=` for a bind that takes no ENI, the reads show another bind's
+  devices: say so in the escalation.
   Escalate to `{escalation_owner}` with those reads and the tool's output. Where the tool returns behind the
   escalation, give its output and exit status to `{escalation_owner}`, who rules on the branch that follows.
   Each confirmation the Deviation and the Rollback wait for within `{bind_wait}`, another owner's operator's
@@ -623,10 +633,10 @@ What the read does not see:
   not show. The controller is still on `nvme`, no driver attribute was written, the tool's record is removed
   and the device has the block size the tool found. The refusal is not without effect on that holder: the
   tool set the block size twice, and a store the holder made through a mapping meanwhile can be lost with no
-  error (What the count costs a holder). Run step 2 again and stop what it prints, and have the data of each
-  holder it names checked by the procedure of the service that holder belongs to before the service uses the
-  volume again; for a holder whose service has no such procedure, escalate to `{escalation_owner}` with the
-  output. Where it prints no
+  error (What the count costs a holder). Run step 2 again and, behind headings that hold step 1's device
+  lines, stop what it prints, and have the data of each holder it names checked by the procedure of the
+  service that holder belongs to before the service uses the volume again; for a holder whose service has no
+  such procedure, escalate to `{escalation_owner}` with the output. Where it prints no
   line behind its headings, the open file is one the read does not see, a program that opened the device
   for that moment, as a probe of the device manager does, or a file the kernel has yet to release behind a
   process that ended a moment ago, as it releases a ring's registered files: run step 2 and this step again,
