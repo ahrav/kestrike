@@ -483,6 +483,32 @@ mod sealed {
 ///     Tracked::lend(census, key, Default::default()).unwrap()
 /// }
 /// ```
+///
+/// ```compile_fail,E0277
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::Tracked;
+/// fn put(census: &mut Census) {
+///     Tracked::restore(census, Vec::new(), Default::default())
+/// }
+/// ```
+///
+/// Both methods require the loan as their last argument:
+///
+/// ```compile_fail,E0061
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::{Key, Tracked};
+/// fn take(census: &mut Census, key: &Key) -> Vec<u8> {
+///     Tracked::lend(census, key).unwrap()
+/// }
+/// ```
+///
+/// ```compile_fail,E0061
+/// # use kestrike::failover::standbys::Census;
+/// # use kestrike::storage::store::Tracked;
+/// fn put(census: &mut Census) {
+///     Tracked::restore(census, Vec::new())
+/// }
+/// ```
 pub trait Tracked: Record + sealed::Sealed {
     fn names(&self, key: &Key) -> bool;
 

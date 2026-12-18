@@ -793,7 +793,7 @@ fn run_example(dir: &Path, prefix: &str, pk: &str, reply: &str) -> Output {
         "aws() {{ printf 'arg %s\\n' \"$@\" >&2; \
          [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99; {reply}; }}"
     );
-    let decoder = "kestrike-record() { \"$DECODER\" \"$@\"; }";
+    let decoder = "kestrike-record() { echo decode >&2; \"$DECODER\" \"$@\"; }";
     let script = format!("set -C\n{prefix}\n{stand_in}\n{decoder}\n{}", example(pk));
     Command::new("bash")
         .arg("-c")
@@ -832,6 +832,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     let nineteen = "1000000000000000000";
     let mut cases = vec![
         ("", "shard#7", VALID.to_owned(), 0, decoded("5")),
+        ("set -e", "shard#7", VALID.to_owned(), 0, decoded("5")),
         ("", "shard#7", row(top), 0, decoded(top)),
         ("", "shard#7", row(nineteen), 0, decoded(nineteen)),
         (
@@ -870,6 +871,13 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "key refused\n".to_owned(),
         ),
         (
+            "DECODER=/nonexistent",
+            "shard#7",
+            VALID.to_owned(),
+            2,
+            "no decoder\n".to_owned(),
+        ),
+        (
             "",
             "shard#7",
             "echo denied >&2; exit 254".to_owned(),
@@ -905,6 +913,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         "printf '\\t5\\t'; base64 -w0 < \"$RECORD\"; echo".to_owned(),
         "printf '5\\t'; base64 -w0 < \"$RECORD\"".to_owned(),
         "printf '5\\t'; base64 -w0 < \"$RECORD\"; printf '!!'; echo".to_owned(),
+        "printf '5\\tA'; base64 -w0 < \"$RECORD\"; echo".to_owned(),
         "printf '5\\t\\n'".to_owned(),
         "printf '5\\tNone\\n'".to_owned(),
         "printf '0\\tAAAA\\n'".to_owned(),
@@ -930,10 +939,12 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             .map(|line| format!("{line}\n"))
             .collect();
         let read = match printed.as_str() {
-            "key refused\n" => String::new(),
+            "key refused\n" | "no decoder\n" => String::new(),
             _ => request(pk),
         };
         assert_eq!(asked, read, "{case}");
+        let decodes = stderr.lines().filter(|line| *line == "decode").count();
+        assert_eq!(decodes, usize::from(status < 2), "{case}");
         let left = fs::read_dir(dir.join("tmp")).unwrap().count();
         assert_eq!(left, 0, "{case}");
     }

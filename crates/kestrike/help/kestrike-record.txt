@@ -19,8 +19,10 @@ item's ver and val from one reply, as in
 
   pk='shard#7'
   (
-    printf x | kestrike-record "$pk" > /dev/null 2>&1
-    [ $? = 1 ] || { echo 'key refused'; exit 2; }
+    probe=0; printf x | kestrike-record "$pk" > /dev/null 2>&1 || probe=$?
+    case $probe in
+      1) ;; 2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+    esac
     reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true aws dynamodb get-item \
         --profile <profile> --region <region> --table-name <table> \
         --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
@@ -42,7 +44,8 @@ item's ver and val from one reply, as in
   )
 
 `key refused` leaves the record unread: the command takes no such key, and
-no read is made. `read failed` leaves the record unread. `no item` is a
+no read is made. `no decoder` leaves it unread too: the command did not run,
+and no read is made. `read failed` leaves the record unread. `no item` is a
 reading of the key as written: the strongly consistent read shows that no
 item stands under that key. `item unreadable` leaves the record unread as
 well: the reply is not the one line of a version and a value that the store
