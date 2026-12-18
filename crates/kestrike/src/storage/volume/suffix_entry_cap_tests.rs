@@ -64,10 +64,15 @@
 //! with every judged key.
 //!
 //! Those histories read a tenure's stored record from the media as a replay reads it: the rows of the checkpoint
-//! the record names, and the records of the landed blocks of the tenure's suffix from the record's cut. One more
-//! history holds that reading on a tenure whose second checkpoint took in a key the tenure had filled through its
-//! suffix, so that the key stands in a row of the checkpoint and in a block below the cut: the stored record names
-//! the key once.
+//! the record names, and the records of the tenure's suffix over the range a replay reads, from the record's cut
+//! to the suffix's recorded end. The reading takes the records of the blocks that landed, below the tenure's
+//! durable prefix, and holds that no block of the suffix stands from there to the range's end. Three negative
+//! controls of a history that ends at the capacity plant one write behind its second tenure that the tenure never
+//! made, a second record in the landed block, a block past the durable prefix or a changed row of the named
+//! checkpoint, and each expects the judgment or the premise that reads the write. One more history holds that
+//! reading on a tenure whose second checkpoint took in a key the tenure had filled through its suffix, so that the
+//! key stands in a row of the checkpoint and in a block below the cut: the stored record names the key once, in
+//! the version a read sampled ahead of the second publication as in the current one.
 //!
 //! The histories of the entry-cap list have siblings that run the same steps and end within the entry cap: 41
 //! fills and none after the checkpoint; 40 fills and one through the suffix; a successor that omits an entry and
@@ -219,9 +224,10 @@ fn located(storage: &Storage<TestPlatform>, n: u8) -> Option<Located> {
 }
 
 /// Where the stored record `record` of the tenure that ran over `storage` places `key(n)`, decoded from the media:
-/// the entry of that full key among the rows of the checkpoint `record` names and the inserts of the tenure's
-/// suffix that a replay reads ([`landed_suffix`]). `None` when neither holds the key. The record names a key of a
-/// history at most once, in an entry of one extent.
+/// the entry of that full key among the rows of the checkpoint `record` names and the entries that the records of
+/// the tenure's suffix insert over the range a replay reads. [`landed_suffix`] gives those records: the ones of
+/// the landed blocks of that range, under its assertion that the range holds no block past them. `None` when
+/// neither holds the key. The record names a key of a history at most once, in an entry of one extent.
 ///
 /// `record` is one version of the store's record, which the caller read once: its cut, its suffix and its
 /// checkpoint are read from that value alone, as a replay takes all three from the one record it mints its warm
@@ -232,6 +238,11 @@ fn located(storage: &Storage<TestPlatform>, n: u8) -> Option<Located> {
 /// a removal and the old identity of a replacement, so the place it returns says nothing of an entry that a
 /// record of the suffix removes. A history whose judgment rests on the suffix removing none holds the suffix's
 /// records themselves, by [`landed_suffix`].
+///
+/// The reading is of the histories [`landed_suffix`] reads, by its two premises: `record` names a suffix, and the
+/// recorded start of its last suffix is the start of the tenure's log. A record behind a checkpoint whose cut
+/// reached the suffix's reserved end, and one that names the continuation the tenure records behind it, are
+/// outside them.
 fn stored(
     storage: &Storage<TestPlatform>,
     (record, medium): (&ShardRecord, &Media),
@@ -254,18 +265,25 @@ fn stored(
     Some(place_of(storage, &entry))
 }
 
-/// The records of the suffix of the tenure that ran over `storage` that a replay of `record`, one version of the
-/// store's record, reads, decoded from the media. A replay reads the record's last suffix, the tenure's own, over
+/// The records that a replay of `record`, one version of the store's record, reads from the suffix of the tenure
+/// that ran over `storage`, decoded from the media. A replay reads the record's last suffix, the tenure's own, over
 /// the range of [`lsns`](crate::storage::recovery::delta_replay::lsns): from the record's cut, where it lies past
 /// the suffix's start, to the suffix's recorded end, bounded by the delta region. It reads no block below the
 /// cut, whose changes the named checkpoint holds, so a key that the checkpoint took in from such a block stands
 /// in its row alone. No row of the checkpoint is among the records.
 ///
-/// The records are those of the landed blocks from the range's start to the tenure's durable prefix, which the
-/// helper holds at or below the range's end. The durable prefix is the tenure's observation of its own writes,
+/// The helper returns the records of the landed blocks from the range's start to the tenure's durable prefix,
+/// which it holds at or below the range's end. The durable prefix is the tenure's observation of its own writes,
 /// and a replay does not stop at it, so the helper asserts that the rest of the range holds no block: no unit from
 /// the durable prefix to the range's end decodes as the block of the suffix's session at its LSN. Each unit is
-/// decoded on its own, so a block that continues no record below it, or ends inside one, is found as well.
+/// decoded on its own, so a block that continues no record below it, or ends inside one, is found as well. Under
+/// that assertion the returned records are every record a replay reads from the suffix.
+///
+/// The helper reads the histories that hold its two premises: `record` names a suffix, and the recorded start of
+/// its last suffix is the start of the tenure's log. A checkpoint of the tenure whose cut reached the suffix's
+/// reserved end drops the suffix from the record, and the continuation the tenure then records starts at that
+/// cut, past the log's start. A replay reads both records. They are outside the histories this helper reads, and
+/// it panics at a premise on each.
 fn landed_suffix(
     storage: &Storage<TestPlatform>,
     (record, medium): (&ShardRecord, &Media),
@@ -648,9 +666,10 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
 /// A tenure with a step opens its own suffix first.
 #[derive(Clone, Copy, Default)]
 struct Warm {
-    /// The storage [`warm_tenure`] builds: a pool of this slot count whose two index shards hold these keys, or
-    /// the fixture's 64 slots of two 32-key shards when `None`. The field chooses the storage in `warm_tenure`
-    /// alone: [`warm_tenure_on`] runs its caller's storage, whatever its pool, under a plan that names none.
+    /// The storage [`warm_tenure`] builds: a pool of the slot count the field names, whose two index shards hold
+    /// at most the two key counts beside it, one count for each shard, or the fixture's 64 slots of two 32-key
+    /// shards when `None`. The field chooses the storage in `warm_tenure` alone: [`warm_tenure_on`] runs its
+    /// caller's storage, whatever its pool, under a plan that names none.
     slots: Option<(usize, [usize; 2])>,
     /// The warm load misreads this many blocks from the first block of the first tenure's suffix: the first read
     /// command that covers the device unit of each gets the simulator's `Fault::CorruptSuccess`, so the command
@@ -675,9 +694,10 @@ struct Warm {
     arena: bool,
 }
 
-/// How a warm tenure ended: the outcome of its load and the loss record of its report, which counts the entries the
-/// load installed, the keys it does not serve, those of them its lookup did not find, and whether its invalidation
-/// removed an entry and its fill was acknowledged.
+/// How a warm tenure ended: the outcome of its load; the loss record of its report, whose counts include the
+/// entries the load installed; the keys of the caller's list that the tenure does not serve with the bytes their
+/// fills published; those of them that no lookup found; and whether its invalidation removed an entry and its
+/// fill was acknowledged. The two lists of keys are the tenure's own lookups, and the report counts neither.
 #[derive(Debug)]
 struct Tenure {
     outcome: MetadataOutcome,
@@ -2497,9 +2517,13 @@ fn capacity_history(
 /// appended one record to its suffix, and the landed blocks of that suffix, decoded from the media apart from
 /// every checkpoint row, hold one record, the insert of the fill's full key, one the first tenure never filled, in
 /// the slot and the units the tenure's pool holds it in. That slot and those units are none that the stored
-/// record names for the absent entry, so a replay of the record keeps both. A replay applies every landed record,
-/// so landed blocks that hold no record, another record than that insert or a record beside it fail the judgment:
-/// a second record could supply or return the unit the history counts for the absent entry.
+/// record names for the absent entry, so a replay of the record keeps both. Of the records in the range it reads,
+/// a replay applies the removal of each that decodes whole, a replacement's removal of its old identity among
+/// them, and the insert of each whose entry passes the replay's check ahead of its suffix's first hole (FRONTIER
+/// and NO-SKIP of `delta_replay`). So landed blocks that hold no record, another record than that insert or a
+/// record beside it fail the judgment: a second record could supply or return the unit the history counts for the
+/// absent entry. The history's reading of the landed blocks ([`landed_suffix`]) has held that no block of the
+/// suffix stands past them in that range.
 fn judge_acknowledged(seen: &Capacity) {
     assert_eq!(
         (seen.second.published, seen.recorded),
@@ -2528,12 +2552,15 @@ fn judge_acknowledged(seen: &Capacity) {
 /// Judges a history of the unit capacity that registers the defect, in the order of its steps. The second tenure
 /// acknowledged the wide fill, its one record ([`judge_acknowledged`]). The third tenure's load refused the record
 /// `Units` for a limit. A host that then restarts over the same record fences the store's coverage pages, refuses
-/// its load the same way, its fallback drops the checkpoint, and the record names no checkpoint, cut 0 and no
-/// suffix. Behind the restart every coverage page stands under the restarted host's fence, and the pages hold
-/// version 0 of each key the coverage of the two loads held and no other entry, so the host fenced the coverage
-/// those loads ran under. Ahead of the restart the record named a checkpoint and a suffix at cut 0, so the drop is
-/// judged by the checkpoint and the suffixes it clears, and the cut reads 0 on both sides of it. The load of the
-/// third tenure is judged before the host restarts, so its end is reported whatever the restart does.
+/// its load the same way, and its fallback drops the checkpoint. The record behind the drop is compared whole with
+/// the record ahead of the restart: it names no checkpoint, cut 0 and no suffix, counts one attempt more, the
+/// restart's, and holds every other field as it stood. Behind the restart every coverage page stands under the
+/// restarted host's fence, and the pages hold version 0 of each key of the history's list and no other entry. The
+/// coverage of each of the two loads is held to that list where the load is built ([`warm_tenure_on`]), so the
+/// host fenced the coverage those loads ran under. Ahead of the restart the record named a checkpoint and a suffix
+/// at cut 0, so the drop is judged by the checkpoint and the suffixes it clears, and the cut reads 0 on both sides
+/// of it. The load of the third tenure is judged before the host restarts, so its end is reported whatever the
+/// restart does.
 fn judge_registered(seen: &Capacity) {
     use crate::failover::records::CoveragePage;
     use crate::host::fallback::{Fallback, reach_tests::Host};

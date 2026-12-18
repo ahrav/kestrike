@@ -148,13 +148,15 @@ impl<'w> Host<'w> {
 
     /// One restart of this host over `store` and `media` with its pair holding the shared reservation, its bring-up
     /// over `storage`, and the fallback under a qualified gate over the bring-up's result. Returns the session of the
-    /// restarted host's tenure, which is the fence its bring-up wrote on each coverage page of `store`, how the load
-    /// ended, the cause its report names and how the fallback ended. `storage` is fresh: no volume was attached over
-    /// it.
+    /// restarted host's tenure, which is the fence its restart wrote on each coverage page of `store` ahead of the
+    /// bring-up, which installs that fencing in its owner, how the load ended, the cause its report names and how
+    /// the fallback ended. `storage` is fresh: no volume was attached over it.
     ///
     /// The reservation is `own_holds`: the restart fixture's pair holds it and C's recorded pair is registered. So
-    /// `store` is a restart fixture's whose volume record records C's pair, as `with_c` builds it, and `media` is a
-    /// fixture volume of `MEDIA` bytes.
+    /// `store` is a restart fixture's whose volume record records C's pair, as
+    /// `crate::failover::takeover::tests::with_c` builds it. The requirement on `media` is the driver's and not the
+    /// reservation's: the host attaches the volume fixture's simulated device over `media` (`host_over`), so `media`
+    /// holds at least that device's capacity in bytes.
     ///
     /// # Panics
     ///
