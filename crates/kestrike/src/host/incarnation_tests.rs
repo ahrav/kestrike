@@ -5013,6 +5013,22 @@ enum Refused {
     UnknownBump,
 }
 
+/// Sets [`super::PARKS_UNHELD`] until it drops.
+struct ParksUnheld;
+
+impl ParksUnheld {
+    fn set() -> Self {
+        super::PARKS_UNHELD.with(|parks| parks.set(true));
+        Self
+    }
+}
+
+impl Drop for ParksUnheld {
+    fn drop(&mut self) {
+        super::PARKS_UNHELD.with(|parks| parks.set(false));
+    }
+}
+
 /// One incarnation whose restart `refused` ends, on a record that names a standby on another host when `standby`,
 /// with the host's agent turned in each call of the park and then to [`TURNS`] turns: the incarnation's result and
 /// what the agent's reports show.
@@ -5117,4 +5133,63 @@ fn control_a_restart_held_behind_an_unknown_bump_pages_from_its_held_entry() {
     );
     assert_eq!((paged.checked, paged.unhealthy), (TURNS, Some(1)));
     assert_eq!(paged.fired["unknown-recovery-write"], ("page", 1));
+}
+
+/// NO-HOLDER-PARK: a restart that found nobody holding parks on a status that carries its refusal. Each of the
+/// host's 90 reports carries the entry, `hold-no-holder` is the one row that fires, at the first report, and the
+/// host reads healthy throughout, with a standby named and with none.
+#[test]
+fn a_restart_parked_on_an_unheld_reservation_pages_from_its_parked_status() {
+    let _parks = ParksUnheld::set();
+    for standby in [true, false] {
+        let (ran, paged) = refused_restart(Refused::Unheld, standby);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let check = restart::Check::Unheld;
+        assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
+        assert!(
+            ending.unpublished.is_none(),
+            "the cell took the parked status"
+        );
+        let paging = Paged {
+            checked: TURNS,
+            unhealthy: None,
+            fired: BTreeMap::from([("hold-no-holder".to_owned(), ("page", 1))]),
+        };
+        assert_eq!(paged, paging, "standby {standby}");
+    }
+}
+
+/// The parked status of NO-HOLDER-PARK: phase `Parked`, the exit's label, and an entry of role `Owner` with no
+/// tenure whose recovery part reads the refused restart, its check `unheld` and its next step `hold`.
+#[test]
+fn the_parked_status_of_an_unheld_reservation_carries_the_refused_restart_and_no_tenure() {
+    use crate::failover::report::{RecordedRole, RecoveryCheck, RecoveryNext, RecoveryOutcome};
+    let _parks = ParksUnheld::set();
+    let (mut world, link) = (World::warm(false), Link::default());
+    let unheld = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
+    world.registry = shared_table(unheld);
+    let ran = incarnation(&world, &link, Drive::plain());
+    assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
+    assert_eq!(&ran.events[..], &["told", "stop", "park", "park"][..]);
+    let last = link.status.take().expect("the parked status");
+    assert_eq!(
+        (last.phase, last.ended),
+        (Phase::Parked, Some(Label::Refused))
+    );
+    assert_eq!((last.tenure, last.target), (None, None));
+    let entry = last.entry.expect("the parked restart's entry");
+    assert_eq!(
+        (entry.role, entry.tenure),
+        (Some(RecordedRole::Owner), None)
+    );
+    let part = entry.recovery;
+    assert_eq!(
+        (part.kind, part.outcome, part.check, part.next),
+        (
+            Some(RecoveryKind::Restart),
+            Some(RecoveryOutcome::Refused),
+            Some(RecoveryCheck::Unheld),
+            Some(RecoveryNext::Hold)
+        )
+    );
 }

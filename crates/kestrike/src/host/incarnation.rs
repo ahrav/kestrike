@@ -15,14 +15,20 @@
 //!   parked status; duties that hold no status link have no ending status, and a park behind them publishes the
 //!   `Starting` status as parked, with the exit's label and no entry. With no served tenure it publishes
 //!   nothing behind its `Starting` status, so the agent's
-//!   silence rule reads the host as it reads a process that holds no tenure; the one exception is a request to
+//!   silence rule reads the host as it reads a process that holds no tenure; the two exceptions are a request to
 //!   retire that a fresh acquisition or a bring-up short of `Live` ended with, which publishes a parked status
-//!   with the exit's label and no entry. A park reads the role through the store client: an exit that parks
+//!   with the exit's label and no entry, and a restart that found nobody holding the reservation
+//!   (NO-HOLDER-PARK). A park reads the role through the store client: an exit that parks
 //!   behind a lane whose end unwound has no client left and runs no park, which the result shows as an exit
 //!   that parks beside no park's end and no client. An unwind of the caller's `stop` or `park`, or of
 //!   [`bring_up`]'s setup ahead of its first turn, is no exit: it leaves through [`incarnate`]. A vetting step
 //!   that [`begin`] did not call is dropped inside an unwind boundary of [`incarnate`]: a drop that unwinds
 //!   does not leave, and the incarnation ends [`Rerun::Unwound`] with its open reported.
+//! - NO-HOLDER-PARK: a restart that parks because nobody holds the reservation (`restart::Check::Unheld`) parks on
+//!   a status of its own: the `Starting` status with an entry of role `Owner` that holds no tenure and the
+//!   recovery part of the refused attempt. The host's reports read `recovery.check` `unheld` for as long as the
+//!   park lasts. The parked status exempts the process from the agent's silence rule, so the host's health bit
+//!   stays true and no standby is nominated for the volume: a takeover's Report #1 reads the same reservation.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
 //!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release. A bring-up whose
 //!   setup unwinds ahead of its first turn ends with nothing returned and reaches no fallback (ONE-EXIT).
@@ -84,7 +90,10 @@ use crate::failover::fresh::Refusals;
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeRecord};
-use crate::failover::report::{Ended as Label, Phase, RecoveryRefusal, RecoveryStatus};
+use crate::failover::report::{
+    Ended as Label, Phase, RecordedRole, RecoveryRefusal, RecoveryStatus, VolumeEntry,
+};
+use crate::failover::restart;
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 use crate::net::{Blockers, Datagrams, Owner, Shutdown};
@@ -1089,8 +1098,18 @@ where
                     Release::Unconnected => Err(transport),
                 };
                 // With no served tenure a park publishes nothing, but for a fresh acquisition's request to
-                // retire.
+                // retire, and for a restart that found nobody holding the reservation (NO-HOLDER-PARK).
                 let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
+                let unheld = parks_unheld()
+                    && matches!(
+                        &exit,
+                        Exit::Refused(Refusal::Restart(restart::Check::Unheld))
+                    );
+                let parks_on = match (retiring, unheld) {
+                    (true, _) => Some(starting),
+                    (false, true) => Some(unheld_status(starting, recovery)),
+                    (false, false) => None,
+                };
                 break 'ended Unstopped {
                     exit,
                     open: Opening::Refused(cause),
@@ -1098,7 +1117,7 @@ where
                     unpublished,
                     held,
                     store: Kept::Client(client),
-                    parks_on: retiring.then_some(starting),
+                    parks_on,
                     parking,
                 };
             }
@@ -1415,12 +1434,44 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// The status a park behind this end publishes as its parked status: the status of the turn that ended a
     /// served tenure, or the `Starting` status for a request to retire of a fresh acquisition or of a bring-up
     /// short of `Live`, and for a served tenure whose duties hold no status link. A linked tenure that ended
-    /// ahead of its first recorded view has an ending status with no entry. `None` for every other end with no
+    /// ahead of its first recorded view has an ending status with no entry. A restart that found nobody holding
+    /// parks on the status of NO-HOLDER-PARK. `None` for every other end with no
     /// served tenure, whose park publishes nothing.
     parks_on: Option<Status>,
     /// The role a park behind this end waits in. `None` for an end ahead of [`begin`] and for an end of [`begin`]
     /// that carries none ([`Unbegun::parking`]), whose exits do not park.
     parking: Option<Parking>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests set `PARKS_UNHELD` to run an incarnation whose restart that found nobody holding parks on a status
+    /// with its refusal (NO-HOLDER-PARK).
+    pub(crate) static PARKS_UNHELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a restart that found nobody holding parks on the status of NO-HOLDER-PARK. A test build reads
+/// [`PARKS_UNHELD`].
+fn parks_unheld() -> bool {
+    #[cfg(test)]
+    return PARKS_UNHELD.with(Cell::get);
+    #[cfg(not(test))]
+    true
+}
+
+/// The status a restart that found nobody holding parks on (NO-HOLDER-PARK): `starting` with an entry of role
+/// `Owner` that holds no tenure and the recovery part of `recovery`, the refused attempt, with no age. The entry
+/// carries no tenure, so the agent seals it as the parked process's own and no shard's row joins it.
+fn unheld_status(starting: Status, recovery: &RecoveryStatus) -> Status {
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        recovery: recovery.recovery(0),
+        ..VolumeEntry::unobserved(starting.volume, starting.shard)
+    };
+    Status {
+        entry: Some(entry),
+        ..starting
+    }
 }
 
 /// Holds a process whose incarnation ended through an exit that parks: publishes `status`, its parked status

@@ -1007,3 +1007,403 @@ fn a_host_whose_shards_were_all_handed_off_boots_with_no_shard_losing_its_endpoi
         }
     }
 }
+
+/// What a run's sealed records show for `cells`: each fired row with its severity and the round of its first firing
+/// from the case's event, and of the reports `host` sealed from the event on, their count, the count that carry a
+/// recovery check on an entry of the cells' shards, and each such entry's `phase/withdrawal/flip/check`.
+struct Pages {
+    fired: std::collections::BTreeMap<String, (&'static str, i64)>,
+    reports: usize,
+    checked: usize,
+    entries: BTreeSet<String>,
+}
+
+fn pages(row: &Row, cells: &[usize], host: u64) -> Pages {
+    use crate::failover::report::alarm_tests::Input;
+    let catalog = crate::failover::report::alarm_tests::catalog();
+    let (inputs, refused) = alarms::inputs(&row.report.alarm_log);
+    assert_eq!(refused, 0, "a sealed record the production readers refuse");
+    let event = row.case.event.expect("the case's event") as i64;
+    let from_event = |at_us: u64| (at_us / ROUND_US) as i64 - event;
+    let mut fired = std::collections::BTreeMap::new();
+    for alarm in alarms::fired(&catalog, &inputs) {
+        let first = fired
+            .entry(alarm.row.clone())
+            .or_insert((alarm.severity, i64::MAX));
+        first.1 = first.1.min(from_event(alarm.at_us));
+    }
+    let shards: Vec<u64> = cells.iter().map(|&cell| cell as u64 + 1).collect();
+    let label = |value: &serde_json::Value| value.as_str().unwrap_or("-").to_owned();
+    let (mut reports, mut checked, mut entries) = (0, 0, BTreeSet::new());
+    for input in &inputs {
+        let Input::Record {
+            at_us,
+            source: "report",
+            view,
+        } = input
+        else {
+            continue;
+        };
+        if from_event(*at_us) < 0 || view["writer"]["host"].as_u64() != Some(host) {
+            continue;
+        }
+        reports += 1;
+        let listed = view["entries"].as_array().expect("the report's entries");
+        let own: Vec<_> = (listed.iter())
+            .filter(|entry| entry["shard"].as_u64().is_some_and(|s| shards.contains(&s)))
+            .collect();
+        checked += usize::from(
+            own.iter()
+                .any(|entry| !entry["recovery"]["check"].is_null()),
+        );
+        for entry in own {
+            entries.insert(format!(
+                "{}/{}/{}/{}",
+                label(&entry["phase"]),
+                label(&entry["withdrawal"]),
+                entry["flip"],
+                label(&entry["recovery"]["check"])
+            ));
+        }
+    }
+    Pages {
+        fired,
+        reports,
+        checked,
+        entries,
+    }
+}
+
+/// The rows of `pages` with their severities, and the rounds of the first firing of each row of `timed`.
+fn fired_as(pages: &Pages, rows: &[(&str, &'static str)], timed: &[(&str, &[i64])], name: &str) {
+    let found: Vec<(&str, &str)> = (pages.fired.iter())
+        .map(|(row, (severity, _))| (row.as_str(), *severity))
+        .collect();
+    assert_eq!(found, rows, "{name}");
+    for (row, rounds) in timed {
+        let first = pages.fired[*row].1;
+        assert!(
+            rounds.contains(&first),
+            "{name}: {row} first fired at {first}"
+        );
+    }
+}
+
+const TICKET: &str = "ticket";
+const PAGE: &str = "page";
+/// A parked restart's entry under the parked status: `phase/withdrawal/flip/check`.
+const PARKED_UNHELD: &str = "parked/-/false/unheld";
+
+/// The restart scenario of [`rebooted`] with the registrations ended at the crash, under a restart grace of `grace`
+/// rounds where one is named, read for `observe` rounds, with the parked status where `publishes`.
+fn parked(
+    root: u64,
+    member: Option<usize>,
+    (grace, observe): (Option<u64>, u64),
+    publishes: bool,
+) -> Row {
+    let case = Case {
+        boot: Some(Boot::Crash),
+        down: Some(2),
+        plain: true,
+        member,
+        grace,
+        publishes,
+        observe,
+        ..Case::default()
+    };
+    armed(&Config::restart(root, restarting::Cell::Latency), case)
+}
+
+/// H3's restart behind its boot refuses `Unheld` and parks. Its host seals 40 reports in the 400 rounds read, none
+/// with an entry of the shard, and the catalog's one row over the run is the ticket `producer-missing`, 22 rounds
+/// behind the crash: `hold-no-holder` reads an entry's recovery check, and no entry carries one. Where the parked
+/// restart publishes a parked status with its refusal, each of the 40 reports carries the entry, the page
+/// `hold-no-holder` fires at the first report, 2 rounds behind the crash, and `producer-missing` fires in no row.
+/// The shard has no live endpoint in either form.
+#[test]
+fn a_restart_parked_on_an_unheld_reservation_raises_a_ticket_and_the_parked_status_raises_its_page()
+{
+    for root in ROOTS {
+        let silent = parked(root, None, (None, OBSERVE), false);
+        let read = pages(&silent, &[3], 1004);
+        fired_as(
+            &read,
+            &[("producer-missing", TICKET)],
+            &[("producer-missing", &[22])],
+            "silent",
+        );
+        assert_eq!((read.reports, read.checked), (40, 0));
+        assert!(read.entries.is_empty(), "{:?}", read.entries);
+        settled(&silent, &[], &[0, 0, 0, 400, 0, 0], PARKED);
+
+        let published = parked(root, None, (None, OBSERVE), true);
+        let read = pages(&published, &[3], 1004);
+        fired_as(
+            &read,
+            &[("hold-no-holder", PAGE)],
+            &[("hold-no-holder", &[2])],
+            "published",
+        );
+        assert_eq!((read.reports, read.checked), (40, 40));
+        assert_eq!(read.entries, rows_of(&[PARKED_UNHELD]));
+        assert_eq!(published.case.not_live, [0, 0, 0, 400, 0, 0]);
+        assert_eq!(takeovers(&published.report), []);
+        // The fleet's host oracle holds a parked restart to publishing no status, and the run reads that rule.
+        assert_eq!(published.report.credit().rule(), Some(hosts::PARKED_STATUS));
+    }
+}
+
+/// Under a restart grace of 100 rounds, read for 600. The parked restart's silence drops its host's health bit once
+/// the grace passed, and the named standby's takeover writes the record and refuses `Holder` at its Report #1: the
+/// record names a new owner, both hosts park, and the one row over the run is `producer-missing`. H0's reboot
+/// moves its three shards the same way. Under the parked status the health bit stays true, no takeover starts and
+/// no record moves.
+#[test]
+fn past_the_restart_grace_a_silent_park_moves_the_record_to_a_standby_that_serves_nothing() {
+    let (grace, one, three): (_, &[usize], &[usize]) = ((Some(100), 600), &[3], &[0, 1, 2]);
+    let refused = |shard, host| (shard, host, Some("Holder"), ONE_REPORT);
+    for root in ROOTS {
+        let silent = parked(root, None, grace, false);
+        assert_eq!(takeovers(&silent.report), [refused(4, 1001)]);
+        assert_eq!(moves(&silent.case), [0, 0, 0, 1, 0, 0]);
+        assert_eq!(silent.case.not_live, [0, 0, 0, 600, 0, 0]);
+        let read = pages(&silent, one, 1004);
+        fired_as(&read, &[("producer-missing", TICKET)], &[], "silent");
+        assert_eq!(read.checked, 0);
+
+        let silent = parked(root, Some(0), grace, false);
+        let taken = [refused(1, 1004), refused(2, 1004), refused(3, 1006)];
+        assert_eq!(takeovers(&silent.report), taken);
+        assert_eq!(moves(&silent.case), [1, 1, 1, 0, 0, 0]);
+        let read = pages(&silent, three, 1001);
+        fired_as(
+            &read,
+            &[("producer-missing", TICKET)],
+            &[],
+            "silent, three shards",
+        );
+        assert_eq!(read.checked, 0);
+
+        for (member, cells, host, dark) in [
+            (None, one, 1004, [0, 0, 0, 600, 0, 0]),
+            (Some(0), three, 1001, [600, 600, 600, 0, 0, 0]),
+        ] {
+            let published = parked(root, member, grace, true);
+            assert_eq!(takeovers(&published.report), []);
+            assert_eq!(moves(&published.case), [0; 6]);
+            assert_eq!(published.case.not_live, dark);
+            let read = pages(&published, cells, host);
+            fired_as(
+                &read,
+                &[("hold-no-holder", PAGE)],
+                &[("hold-no-holder", &[2])],
+                "published",
+            );
+            assert_eq!((read.reports, read.checked), (60, 60));
+            assert_eq!(read.entries, rows_of(&[PARKED_UNHELD]));
+        }
+    }
+}
+
+/// The planned handoff with the outgoing host's registration ended at the commit: `handed` with the parked status
+/// where `publishes`, under a restart grace of `grace` rounds where one is named.
+fn handed_parked((grace, observe): (Option<u64>, u64), root: u64, publishes: bool) -> Row {
+    let case = Case {
+        handed: Some(Some(0)),
+        grace,
+        publishes,
+        observe,
+        ..Case::default()
+    };
+    armed(&Config::planned_handoff(root), case)
+}
+
+/// A boot of the outgoing host at the transfer's commit parks the target on `Unheld`. The run's one page is the
+/// gate's halt, `wave-halted`, which waits for the gate's progress bound and first fires 574 or 575 rounds behind
+/// the commit, beside the tickets `producer-missing` and `shard-silent`. Under the parked status `hold-no-holder`
+/// fires 10 or 11 rounds behind the commit, and the gate reads the target's refused restart and halts 12 or 13
+/// rounds behind it.
+#[test]
+fn a_target_parked_on_an_unheld_reservation_pages_at_the_gate_s_progress_bound_alone() {
+    use crate::failover::rollout::State;
+    let silent_rows = [
+        ("producer-missing", TICKET),
+        ("shard-silent", TICKET),
+        ("wave-halted", PAGE),
+    ];
+    let published_rows = [
+        ("hold-no-holder", PAGE),
+        ("shard-silent", TICKET),
+        ("wave-halted", PAGE),
+    ];
+    for root in ROOTS {
+        let silent = handed_parked((None, 600), root, false);
+        let read = pages(&silent, &[HANDED_AT], 1006);
+        fired_as(
+            &read,
+            &silent_rows,
+            &[("wave-halted", &[574, 575])],
+            "silent",
+        );
+        assert_eq!(read.checked, 0);
+        assert_eq!(
+            gate_end(&silent.report),
+            (State::Halted, Some("ProgressUnverified"))
+        );
+
+        let published = handed_parked((None, 600), root, true);
+        let read = pages(&published, &[HANDED_AT], 1006);
+        let timed: [(&str, &[i64]); 2] =
+            [("hold-no-holder", &[10, 11]), ("wave-halted", &[12, 13])];
+        fired_as(&read, &published_rows, &timed, "published");
+        assert!(read.entries.contains(PARKED_UNHELD), "{:?}", read.entries);
+        assert_eq!(
+            gate_end(&published.report),
+            (State::Halted, Some("RestartRefused"))
+        );
+        for row in [&silent, &published] {
+            assert_eq!(row.case.not_live[HANDED_AT], 600);
+            assert_eq!(takeovers(&row.report), []);
+        }
+    }
+}
+
+/// The same boot under a restart grace of 100 rounds. The loop names the outgoing host H0 standby of the handed
+/// shard again, so the parked target's silence drops its host's health bit past the grace: H0 and the target take
+/// the shard over in turn, five takeovers that each write the record and refuse `Holder`, and H0's own health bit
+/// drops while its refused restart is silent, so H3 takes over H0's two serving shards. Under the parked status no
+/// takeover starts and no record moves.
+#[test]
+fn past_the_restart_grace_a_silent_target_costs_the_outgoing_host_its_two_serving_shards() {
+    let refused = |host| (S3, host, Some("Holder"), ONE_REPORT);
+    for root in ROOTS {
+        let silent = handed_parked((Some(100), 600), root, false);
+        let taken = takeovers(&silent.report);
+        let of_handed: Vec<_> = taken
+            .iter()
+            .filter(|taken| taken.0 == S3)
+            .copied()
+            .collect();
+        let turns = [
+            refused(1001),
+            refused(1006),
+            refused(1001),
+            refused(1006),
+            refused(1001),
+        ];
+        assert_eq!(of_handed, turns);
+        let others: Vec<_> = taken
+            .iter()
+            .filter(|taken| taken.0 != S3)
+            .copied()
+            .collect();
+        assert_eq!(others, [(1, 1004, None, DONE), (2, 1004, None, DONE)]);
+        assert_eq!(moves(&silent.case), [1, 1, 5, 0, 0, 0]);
+        assert_eq!(silent.case.not_live[HANDED_AT], 600);
+        assert_eq!(pages(&silent, &[HANDED_AT], 1006).checked, 0);
+
+        let published = handed_parked((Some(100), 600), root, true);
+        assert_eq!(takeovers(&published.report), []);
+        assert_eq!(moves(&published.case), [0; 6]);
+        assert_eq!(published.case.not_live, [0, 0, 600, 0, 0, 0]);
+        let read = pages(&published, &[HANDED_AT], 1006);
+        assert_eq!(read.fired["hold-no-holder"].0, PAGE);
+    }
+}
+
+/// Every host of zone 1 stops and returns with its registrations ended, and its six restarts park on `Unheld`. The
+/// run's five rows are tickets. Under the parked status the page `hold-no-holder` fires on each of the six volumes,
+/// first 60 rounds behind the stop, and `producer-missing` fires in no row.
+#[test]
+fn a_returned_zone_s_parked_restarts_raise_tickets_and_the_parked_status_raises_six_pages() {
+    let tickets = [
+        ("fresh-held-zone-host", TICKET),
+        ("host-silent", TICKET),
+        ("need-fresh", TICKET),
+        ("producer-missing", TICKET),
+        ("shard-silent", TICKET),
+    ];
+    let paged = [
+        ("fresh-held-zone-host", TICKET),
+        ("hold-no-holder", PAGE),
+        ("host-silent", TICKET),
+        ("need-fresh", TICKET),
+        ("shard-silent", TICKET),
+    ];
+    for root in ROOTS {
+        for (publishes, rows) in [(false, tickets), (true, paged)] {
+            let case = Case {
+                boot: Some(Boot::Crash),
+                publishes,
+                observe: OBSERVE,
+                ..Case::default()
+            };
+            let row = armed(&Config::zone_loss(root), case);
+            let read = pages(&row, &[0, 1, 2], 1001);
+            fired_as(&read, &rows, &[], "zone return");
+            assert_eq!(row.case.not_live, [400, 400, 400, 400, 400, 400, 0, 0]);
+            let checked = if publishes { read.reports } else { 0 };
+            assert_eq!(read.checked, checked);
+            if publishes {
+                assert_eq!(read.fired["hold-no-holder"].1, 60);
+                let volumes: BTreeSet<String> = alarm_series(&row, "hold-no-holder");
+                assert_eq!(volumes.len(), 6, "{volumes:?}");
+            }
+        }
+    }
+}
+
+/// The series `row` fired on over the run's sealed records.
+fn alarm_series(row: &Row, id: &str) -> BTreeSet<String> {
+    let catalog = crate::failover::report::alarm_tests::catalog();
+    let (inputs, _) = alarms::inputs(&row.report.alarm_log);
+    (alarms::fired(&catalog, &inputs).into_iter())
+        .filter(|fired| fired.row == id)
+        .map(|fired| fired.series)
+        .collect()
+}
+
+/// A serving owner's registration ends while its process, its attachment and its device stand, as a reset of the
+/// controller ends a registrant. The tenure withdraws at its next poll with no flip request and stays withdrawn:
+/// the shard has no live endpoint for 399 of the 400 rounds read and no takeover starts. Its entry stands in each
+/// report, so the zone's status counts the shard blocked and the one row is the ticket `shard-blocked`, 14 rounds
+/// behind the event. The entry carries no recovery check, so `hold-no-holder` reads nothing, and the parked status
+/// changes no row here.
+#[test]
+fn a_serving_owner_whose_registration_ends_withdraws_and_raises_the_ticket_of_a_blocked_shard() {
+    for root in ROOTS {
+        for form in FORMS {
+            for publishes in [false, true] {
+                let case = Case {
+                    live: true,
+                    publishes,
+                    ..case_of(Some(form), Some((3, 20)))
+                };
+                let row = armed(&Config::settle(root), case);
+                let name = format!("{form:?}, published {publishes}");
+                assert_eq!(row.case.removed, [(3, true)], "{name}");
+                assert_eq!(row.case.not_live, [0, 0, 0, 399, 0, 0], "{name}");
+                assert_eq!(takeovers(&row.report), [], "{name}");
+                assert!(row.case.flips.iter().all(|&flips| flips == 0), "{name}");
+                let read = pages(&row, &[3], 1004);
+                fired_as(
+                    &read,
+                    &[("shard-blocked", TICKET)],
+                    &[("shard-blocked", &[14])],
+                    &name,
+                );
+                assert_eq!(read.checked, 0, "{name}");
+                let withdrawn = read
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.starts_with("withdrawn/"));
+                assert_eq!(
+                    withdrawn.collect::<Vec<_>>(),
+                    ["withdrawn/unheld/false/-"],
+                    "{name}"
+                );
+            }
+        }
+    }
+}

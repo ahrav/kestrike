@@ -75,6 +75,13 @@ pub(crate) struct Case {
     /// The cells the planned handoff's controller hands off after the scenario's own, in this order, each once the
     /// gate admitted the one before it.
     pub(crate) drain: Vec<usize>,
+    /// When `live` is `true`, the event of `detach` ends the owner's registration and leaves its attachment, its
+    /// device and its process as they are, as a reset of the controller does to a registrant it ends.
+    pub(crate) live: bool,
+    /// When `publishes` is `true`, a restart parked on `Check::Unheld` publishes a parked status with its refusal.
+    pub(crate) publishes: bool,
+    /// `Some(rounds)` gives every host agent this restart grace, in rounds, in place of the production value.
+    pub(crate) grace: Option<u64>,
     /// The rounds the restart scenario's host stays down, in place of `restarting::DOWN_ROUNDS`.
     pub(crate) down: Option<u64>,
     /// The member the restart scenario crashes, in place of H3.
@@ -132,6 +139,18 @@ pub(super) fn down() -> Option<u64> {
 /// The member the restart scenario crashes, where the armed case names one.
 pub(super) fn member() -> Option<usize> {
     with(|case| case.member).flatten()
+}
+
+/// Whether the armed case has a restart parked on `Check::Unheld` publish a parked status with its refusal.
+pub(super) fn publishes() -> bool {
+    with(|case| case.publishes).unwrap_or(false)
+}
+
+/// The restart grace of every host agent, in microseconds, where the armed case names one.
+pub(super) fn grace() -> Option<u64> {
+    with(|case| case.grace)
+        .flatten()
+        .map(|rounds| rounds * super::ROUND_US)
 }
 
 /// Whether the armed case runs the restart scenario with no store fault.
@@ -316,6 +335,19 @@ impl Fleet<'_> {
                 }
                 let member = self.cells[at].placement.owner;
                 let (volume, pair) = (self.cells[at].placement.volume, self.cells[at].pair);
+                if with(|case| case.live) == Some(true) {
+                    let held = ended.and_then(|form| release(&self.cells[at], &[pair], form));
+                    let table = table_of(&self.cells[at], members);
+                    with(|case| {
+                        case.trace.push(format!(
+                            "round {round}: the registration of member {member} ended, removed {held:?}, table {table}"
+                        ));
+                        case.removed = held.map(|held| (at, held)).into_iter().collect();
+                        case.event = Some(round);
+                        case.done = Some(round + case.observe);
+                    });
+                    return;
+                }
                 let of = self.topology.members[member];
                 let zone = self.zone_of(at);
                 let double = self.double(zone).expect("the case's zone double");

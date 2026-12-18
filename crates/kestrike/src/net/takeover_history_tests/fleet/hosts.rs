@@ -3806,7 +3806,7 @@ impl<'c> Fleet<'c> {
             (writer, build),
         );
         let mut agent = agent.expect("the fleet's agent bounds");
-        if let Some(grace) = self.grace_us {
+        if let Some(grace) = self.grace_us.or_else(super::ended::grace) {
             agent.set_restart_grace(grace);
         }
         let host = &mut self.hosts[member];
@@ -4351,6 +4351,8 @@ impl<'c> Fleet<'c> {
     ///   witness-bearing period of [`Fleet::take_over`] that ended `Exit::Stopped` and whose role read named the host
     ///   standby published that read's status, which [`Fleet::publish_read`] checks for those two callers
     ///   (`HostLog::unpublished_waits`). A view period of [`Fleet::unnamed_waits`] does not pass through that check;
+    /// - under an armed case that says so (`ended::publishes`), a restart parked on `Check::Unheld`, with `Parked`,
+    ///   the exit's label and an entry of role `Owner` that carries the recovery part of the refused restart;
     /// - under the enroll-back plant, an entryless `Withdrawn` status for the hidden hold;
     /// - and an entryless `Withdrawn` status, once, for a process that published last turn and runs no more.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
@@ -4421,6 +4423,24 @@ impl<'c> Fleet<'c> {
         for parked in self.parks.iter().filter(restarts) {
             let cell = &self.cells[parked.at];
             let (shard, volume) = (cell.placement.shard, cell.placement.volume);
+            let exit = &self.log.parks[parked.entry].exit;
+            let unheld = crate::host::Exit::Refused(crate::host::Refusal::Restart(
+                crate::failover::restart::Check::Unheld,
+            ));
+            if super::ended::publishes() && *exit == unheld {
+                let host = self.topology.members[member].host;
+                let entry = report::VolumeEntry {
+                    role: Some(report::RecordedRole::Owner),
+                    recovery: cell.marked(host).recovery(0),
+                    ..report::VolumeEntry::unobserved(volume, shard)
+                };
+                statuses.push(LinkStatus {
+                    entry: Some(entry),
+                    ended: Some(report::Ended::from(exit)),
+                    ..LinkStatus::idle(shard, volume, pid(parked.at), OwnerPhase::Parked)
+                });
+                continue;
+            }
             if self.config.planted_at(Plant::ParkedWithdraws, parked.at) {
                 let pid = pid(parked.at);
                 statuses.push(LinkStatus::idle(shard, volume, pid, OwnerPhase::Withdrawn));
