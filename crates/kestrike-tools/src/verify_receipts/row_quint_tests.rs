@@ -7,9 +7,9 @@
 //! The listing holds a model `m` with a type check, a sampled run, a passing property, a check
 //! of what the model reaches, which declares no replacement, and the model's controls: one
 //! that drops what the model keeps, a second case of the same replacement, one that makes a
-//! further replacement beside it, one whose declared outcome is a check that passes, and one
-//! that the listing holds twice. A model `n` and the joined model hold a control of the first
-//! replacement each.
+//! further replacement beside it, one whose declared outcome is a check that passes, a sampled
+//! one whose name holds its outcome's word, and one that the listing holds twice. A model `n`
+//! and the joined model hold a control of the first replacement each.
 
 use std::fs;
 use std::path::Path;
@@ -30,6 +30,7 @@ use crate::json::{self, Value};
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
+use crate::quint_check::listing::listed_fields;
 use crate::temp_dir::make_temp_dir;
 
 /// The commit the cases' runs name as the judged one.
@@ -74,6 +75,11 @@ fn cases() -> String {
             r#""invariant": "Safe", "mutations": [["hold(x)", "held(x)"]]"#,
         ),
         case("join-mutant-drop", "join", &drop),
+        case(
+            "m-token-kept",
+            "m",
+            r#""command": "simulate", "mutations": [["tick(x)", "tock(x)"]]"#,
+        ),
         case("m-mutant-twice", "m", &mutant("once(x)", "twice(x)")),
         case("m-mutant-twice", "m", &mutant("once(x)", "twice(x)")),
     ];
@@ -104,6 +110,7 @@ fn catalog() -> Value {
         record("m-two", &["m-mutant-two"]),
         record("n-model", &["n-mutant-drop"]),
         record("m-kept", &["m-mutant-kept"]),
+        record("m-token", &["m-token-kept"]),
         record("m-reached", &["m-reach"]),
         record(
             "m-later",
@@ -249,6 +256,8 @@ const CONTROLS: &[Row] = &[
         "join-model", ["quint/joins.qnt", DROP[0], DROP[1], "violation Safe"], Ok("control join-mutant-drop: violation Safe")),
     ("a control whose declared outcome is a check that passes: that outcome is the rejection",
         "m-kept", [MODEL, "hold(x)", "held(x)", "ok Safe"], Ok("control m-mutant-kept: ok Safe")),
+    ("a sampled control, whose declared outcome is its one word",
+        "m-token", [MODEL, "tick(x)", "tock(x)", "ok"], Ok("control m-token-kept: ok")),
     ("the control missing: no control declares the mutant's old text",
         "m-model", [MODEL, "keep(y)", DROP[1], "violation Safe"], Err("no control of the record m-model declares the replacement")),
     ("the control missing: the control declares another new text",
@@ -288,6 +297,8 @@ const CONTROLS: &[Row] = &[
         "m-model", [MODEL, DROP[0], DROP[1], "Safe"], Err("does not hold the declared outcome of the mutant's control whole")),
     ("an expected text that ends inside the property",
         "m-model", [MODEL, DROP[0], DROP[1], "drop: violation Saf"], Err("does not hold the declared outcome of the mutant's control whole")),
+    ("an expected text that the control's name holds, with the outcome's word inside it",
+        "m-token", [MODEL, "tick(x)", "tock(x)", "token"], Err("does not hold the declared outcome of the mutant's control whole, so it does not state the outcome by which the lane's run rejects the mutant: control m-token-kept: ok")),
     ("a record the catalog lacks",
         "m-gone", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("holds no record m-gone")),
 ];
@@ -514,5 +525,73 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
     assert!(
         reason.ends_with("\"m-mutant-gone\", which the Quint runner does not list"),
         "{reason}"
+    );
+}
+
+/// The checkout that holds the lane's own models, its expected outcomes and the catalog.
+const REAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// Over the tree's own declarations, with the runner's listing as the command's image prints
+/// it: the entry of each case is that case with the outcome that the lane's expected outcomes
+/// pin for it, the text the lane's judge holds the case's result to, so a credited detail
+/// states what the lane's run was held to. A type check, a replay and the sampled run read
+/// `ok` and no more. The handshake record's one control, whose declared outcome is the check
+/// that passes, is the mutant of a row that names its replacement and expects that outcome:
+/// the plan stands and the arm's verdict is the mismatch with the control's line.
+#[test]
+fn the_tree_s_cases_read_as_the_lane_pins_them_and_its_reach_control_rejects() {
+    let real = Path::new(REAL);
+    let read = |path: &str| {
+        let text = fs::read_to_string(real.join(path)).expect("the tree holds the file");
+        json::parse(&text).expect("the file is JSON")
+    };
+    let listed = listed_fields(real).expect("the tree's cases list");
+    let scratch = Scratch::new("row-quint-tree");
+    let runner = listing(&scratch, &json::dump(&Value::Array(listed)));
+    let mut checkout = checkout(&scratch.0, runner);
+    checkout.catalog = read("verification/obligations.json");
+    let Value::Object(registry) = read("verification/quint/expected.json") else {
+        panic!("the lane's expected outcomes are an object");
+    };
+    let Some(Value::Object(pins)) = registry.get("cases") else {
+        panic!("the lane's expected outcomes hold their cases");
+    };
+    let (mut differing, mut bare) = (Vec::new(), 0);
+    for (name, pin) in pins.iter() {
+        let name = name.to_string();
+        let outcome = match pin {
+            Value::Object(pin) => match pin.get("outcome") {
+                Some(Value::String(outcome)) => outcome.to_string(),
+                _ => panic!("{name}: the pin holds no outcome"),
+            },
+            _ => panic!("{name}: the pin is no object"),
+        };
+        bare += usize::from(outcome == "ok");
+        let entry = Quint.entry(&checkout, &name);
+        let entry = entry.map_err(|refused| refused.reason().to_string());
+        if entry != Ok(format!("{name}: {outcome}")) {
+            differing.push(format!("{name}: {entry:?} beside the pinned {outcome}"));
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+    assert!(bare > 0, "the lane pins a case that TLC does not check");
+    let judge = judge(Selection::Record(
+        "q1-handshake-reachable-actions-and-outcomes",
+    ));
+    let environ = Environ::new();
+    let mutant = [
+        "quint/session.qnt",
+        "          reboot(peer), reopen(peer) },",
+        "          reopen(peer) },",
+        "ok unreached",
+    ];
+    let run = run(&checkout, &environ, &judge, mutant);
+    let said = |fault: super::Fault| fault.reason().to_string();
+    assert_eq!(Quint.planned(&run).map_err(said), Ok(None));
+    let ended = Quint.mutant(&run).map_err(said).expect("the control");
+    let line = "control mutant-step-drops-reboot: ok unreached";
+    assert_eq!(
+        (ended.outcome, ended.detail.as_str()),
+        (Outcome::Mismatch, line)
     );
 }

@@ -8,7 +8,9 @@
 //! holds a control's violation to. The arm reads a case from the listing of the runner's cases
 //! that the command's own image prints over the checkout's models, as the admission and
 //! `credit` read it. The arm runs no recipe of its lane, so a row of the lane names its lane
-//! run's evidence with `EVIDENCE`.
+//! run's evidence with `EVIDENCE`. The read-only path of `credit` starts the lane's judge in
+//! the caller's environment, so a lane run that is a join of shards is judged as the run that
+//! environment names, which is the join's own run where the caller states it as the join did.
 //!
 //! The lane's own run is the mutant's run: a control of a Quint record whose case declares
 //! replacements is run by the lane on a copy of its model with those replacements made, and
@@ -25,7 +27,7 @@
 //! the runner lists once, declares the row's replacement and no other, and makes it in the
 //! file at the mutant's path: with none of them, or with two, the row is refused, and the arm
 //! guesses at no control. The one such control is the rejection only where the row's expected
-//! text stands in its line and holds its declared outcome whole, so a rejection states the
+//! text ends its line and holds its declared outcome whole, so a rejection states the
 //! outcome the row expects of its mutant, and the expected text chooses among no controls.
 
 use std::path::Path;
@@ -58,15 +60,16 @@ pub(super) struct Quint;
 /// record names twice is one control. The control's declared outcome is the rejection
 /// whatever its word: a control of a check of what the model reaches declares `ok`, the
 /// search that ends with its witness unreached. The row's expected text states that outcome:
-/// it stands in the line and holds the declared outcome whole, so a text that the control's
-/// name or a part of its outcome alone holds, which the line of another control or of another
-/// property would hold as well, is no rejection.
+/// it ends the line and is no shorter than the declared outcome, which ends the line as well,
+/// so it holds that outcome whole. A text that the control's name or a part of its outcome
+/// alone holds, which the line of another control or of another property would hold as well,
+/// is no rejection.
 ///
 /// # Errors
 ///
 /// The judge selects no record, or the catalog holds none of that id; a control of the record
 /// names no case, or a case that the runner lists not once; no control is the mutant, or two
-/// are; and the row's expected text does not stand in the line, or does not hold the
+/// are; and the row's expected text does not stand in the line, or does not end it with the
 /// control's declared outcome whole.
 fn rejection(run: &Run<'_>) -> Result<String, Fault> {
     let (path, old, new) = (run.mutant.path, run.mutant.old, run.mutant.new);
@@ -130,7 +133,7 @@ fn rejection(run: &Run<'_>) -> Result<String, Fault> {
             "the row's expected text, its mutant.expect, does not stand in the line by which the lane's run rejects the mutant: {line}"
         )));
     }
-    if !expect.contains(outcome) {
+    if !line.ends_with(expect) || expect.len() < outcome.len() {
         return Err(refusal(format!(
             "the row's expected text, its mutant.expect, does not hold the declared outcome of the mutant's control whole, so it does not state the outcome by which the lane's run rejects the mutant: {line}"
         )));
