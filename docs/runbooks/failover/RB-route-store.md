@@ -49,12 +49,17 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   read adds a label and replaces none, for both rows alike: where a later read names another of the three labels,
   record both, each with the read that gave it (the firing, a later report with its writer boot and sequence, a
   later `status.json` with its `tick` and `observed_at_us`, or the journal line with the time the journal prints
-  for it), and open the procedure of each label. For `store-regression-reconciler` the journal line outranks a
-  `status.json` that disagrees with it, as the Deviation states, and does not outrank the firing: the line names
-  the client's alarm and no writer boot and no sequence (`Exit` in `crates/kestrike-reconciler/src/run.rs`), so it
-  is not shown to be of the run whose status raised the firing. The three values say which label matched and which
-  record, and nothing else of the entry or the zone. Where the alarm does not name all three values, take the
-  label from the field read first.
+  for it), and open the procedure of each label; for `store-regression-reconciler` a `status.json` that the journal
+  line outranks is recorded with its `tick` and `observed_at_us`, adds no label and opens no procedure. Where the
+  labels recorded for a `store-regression-reconciler` alarm hold `regression` or `checkpoint` beside `log`, open
+  the store restore first and read the `log` procedure behind it: that procedure's step 3 first reads the hold
+  that the store restore's step R1 recorded and starts nothing for a unit under it; the sentence orders the
+  opening alone, and each procedure's own steps decide. For `store-regression-reconciler` the journal line
+  outranks a `status.json` that disagrees with it, as the Deviation states, and does not outrank the firing: the
+  line names the client's alarm and no writer boot and no sequence (`Exit` in
+  `crates/kestrike-reconciler/src/run.rs`), so it is not shown to be of the run whose status raised the firing.
+  The three values say which label matched and which record, and nothing else of the entry or the zone. Where the
+  alarm does not name all three values, take the label from the field read first.
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it: the condition ended; record it. One read is no end:
@@ -64,11 +69,14 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   stands (`Client::open` in `storage/store/client.rs`), and an ended process that nothing reran leaves the
   report with no entry. Either read shows no repair of the log: open
   [RB-store-degraded](RB-store-degraded.md#step-l1-read-the-withdrawal) step L1, whose Deviation records it and
-  escalates. Neither read is an end for a `store-regression` alarm whose firing names all three values of the
-  Action with `regression` or `checkpoint`: the next incarnation's client reads `clear` from its open and checks a
-  record against its watermark only when it reads or writes that record, and a report with no entry shows no
-  client, so neither read shows a repair of the store; record the later read beside the three values, each with
-  its read, and open the procedure the table names for that label in step G2, whose own steps decide, while for a
+  escalates. Neither read, and no later read of the field that names none of the three labels, `unavailable`
+  among them, is an end for a `store-regression` alarm whose firing names all three values of the Action with
+  `regression` or `checkpoint`: the next incarnation's client reads `clear` from its open and checks a record
+  against its watermark only when it reads or writes that record, an entry reads `unavailable` where its producer
+  has no watermark source and `namespace` where a client withdrew on a record of another store instance, and a
+  report with no entry shows no client, so no such read shows a repair of the store; record the later read beside
+  the three values, each with its read, and open the procedure the table names for that label in step G2, whose
+  own steps decide, while for a
   `store-regression` alarm whose firing does not name all three values the end this Deviation records stays that
   of a label read from the field, recorded, where that label read `regression` or `checkpoint`, with the words
   that the later read shows no repair of the store. A journal line that names another of the three labels ends no
@@ -84,8 +92,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Rollback or roll-forward:** none.
 - **Evidence:** the field; for a `store-regression` or `store-regression-reconciler` alarm, the three values its
   firing names, or the words that it does not name all three values, and each later read that the Action or the
-  Deviation has recorded beside them: the read, and the label it names, its `clear` (`Clear` in a `status.json`),
-  or the words that it holds no entry; where two labels stand, the procedure opened for each.
+  Deviation has recorded beside them: the read, and what the field reads there in the form of its source (`clear`
+  in a report, `Clear` in a `status.json`), or the words that it holds no entry; where two labels stand, the
+  procedure opened for each.
 
 ### Step G2: Open the procedure
 
