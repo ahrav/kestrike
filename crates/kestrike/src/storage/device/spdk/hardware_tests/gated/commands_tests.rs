@@ -2120,7 +2120,11 @@ fn the_gated_owner_s_stop_finishes_an_idle_rig_s_pair_behind_a_proven_stop_and_k
         "    });\n",
     );
     assert_eq!(body.matches(stop).count(), 1, "{body}");
-    for (call, count) in [("finish(", 1), ("tenure_stopped_by(", 1), ("forget(", 0)] {
+    let handed = &body[body.find("tenure_stopped_by(").unwrap()..];
+    let closure = &handed[handed.find('|').unwrap()..];
+    let closure = &closure[..closure.find("\n    }").unwrap() + "\n    }".len()];
+    assert_eq!(closure.matches("finish(").count(), 1, "{closure}");
+    for (call, count) in [("tenure_stopped_by(", 1), ("forget(", 0)] {
         assert_eq!(body.matches(call).count(), count, "{call}");
     }
     crate::exact_child::run(
