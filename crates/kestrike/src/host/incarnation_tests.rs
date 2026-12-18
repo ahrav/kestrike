@@ -2607,11 +2607,12 @@ fn open_lines(ran: &Ran) -> Vec<&str> {
 
 /// The rule of ONE-LINE over what an incarnation offered its open writer, whatever the writer took. Each
 /// `write` call carries one whole line: text, then its one line feed. The calls of the open line's tag are one
-/// for an incarnation that ended, whose open was accepted or refused, and none for a role that waits; a line
-/// of another tag is no open. The driver calls no flush. The open's offer stands directly ahead of the caller's
-/// report in the incarnation's trace, which holds the lane's start and each reading of the turn clock beside
-/// the calls of the caller's closures. And its line is the line of the open the result carries, which is the
-/// open the caller was told of.
+/// for an incarnation that ended, whose open was accepted or refused, and none for a run that returned that
+/// its role waits; a line of another tag is no open. The caller's reports are as many as those calls, so a
+/// run that waits and told its caller of an open fails with no line offered. The driver calls no flush. The
+/// open's offer stands directly ahead of the caller's report in the incarnation's trace, which holds the
+/// lane's start and each reading of the turn clock beside the calls of the caller's closures. And its line is
+/// the line of the open the result carries, which is the open the caller was told of.
 fn one_line(ran: &Ran) -> Result<(), &'static str> {
     let whole = |offer: &Offer| {
         let feeds = offer.bytes.iter().filter(|byte| **byte == b'\n').count();
@@ -2621,8 +2622,13 @@ fn one_line(ran: &Ran) -> Result<(), &'static str> {
         return Err("a write call carried another text than one whole line");
     }
     let opens: Vec<&Offer> = ran.offered.iter().filter(|offer| offer.opens()).collect();
-    if opens.len() != usize::from(ran.ending.is_some()) {
+    let ends = usize::from(ran.ending.is_some());
+    if opens.len() != ends {
         return Err("an open wrote another count of open lines than one");
+    }
+    let told = ran.order.iter().filter(|entry| **entry == "told");
+    if told.count() != ends || ran.opened.iter().count() != ends {
+        return Err("the caller was told of another count of opens than the run's result holds");
     }
     if ran.flushes != 0 {
         return Err("the open writer was flushed");
@@ -3025,14 +3031,16 @@ fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
 
 /// Control of [`one_line`], a clause at a time. A planted second write of the open's line fails the count, for
 /// an accepted open and for a refused one; so does an ended incarnation with no line and a waiting role with
-/// one. A line and its line feed in two calls, a line without its line feed and a flush each fail their
-/// clause. An offer behind the report, one ahead of the lane's start and one ahead of the teardown that stands
-/// between a failed start and the report fail the clause on its point. A line of another open than the result
-/// carries, and a report of another, fail the last clause. A whole line of another tag, ahead of the open's
-/// line and behind the report, fails nothing and is no open line.
+/// one. A second report of an ended incarnation, and a report of a run that waits and offered no line, fail
+/// the count of reports. A line and its line feed in two calls, a line without its line feed and a flush each
+/// fail their clause. An offer behind the report, one ahead of the lane's start and one ahead of the teardown
+/// that stands between a failed start and the report fail the clause on its point. A line of another open than
+/// the result carries, and a report of another, fail the last clause. A whole line of another tag, ahead of
+/// the open's line and behind the report, fails nothing and is no open line.
 #[test]
 fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     let count = Err("an open wrote another count of open lines than one");
+    let reports = Err("the caller was told of another count of opens than the run's result holds");
     let whole = Err("a write call carried another text than one whole line");
     let point = Err("an open line was offered at another point than the caller's report");
     let names = Err("an open line names another open than the result and the caller's report");
@@ -3091,6 +3099,10 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
         "a line offered ahead of the lane's start"
     );
     open_call(&mut moved).at = told;
+    moved.order.push("told");
+    let again = "a second report of an ended incarnation";
+    assert_eq!(one_line(&moved), reports, "{again}");
+    moved.order.pop();
     moved.opened = Some(Opening::Refused(Cause::Exit(Exit::Stopped)));
     assert_eq!(one_line(&moved), names, "a report of another open");
     let unstarted = Drive {
@@ -3176,6 +3188,11 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     );
     waits.offered.push(offer);
     assert_eq!(one_line(&waits), count, "a role that waits with a line");
+    waits.offered.pop();
+    waits.order.push("told");
+    waits.opened = Some(Opening::Refused(Cause::Exit(Exit::Stopped)));
+    let unoffered = "a run that waits and told its caller of an open, with no line offered";
+    assert_eq!(one_line(&waits), reports, "{unoffered}");
     waits.opens = vec![b'o', b'p', b'e', b'n', b' ', 0xC3];
     assert!(open_lines(&waits).is_empty(), "a torn tail alone");
 }
