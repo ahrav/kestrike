@@ -1916,6 +1916,8 @@
             "failover::zone_loop::tests::replace::fence::a_bound_instance_listed_again_drops_the_first_listing_and_is_detached_again",
             "failover::zone_loop::tests::replace::fence::a_hold_latched_behind_the_fence_writes_no_flip_until_its_release",
             "failover::zone_loop::tests::replace::fence::a_loss_that_stops_reading_confirmed_waits_with_its_fence_kept_and_alarms_at_the_bound",
+            "failover::zone_loop::tests::replace::fence::a_spare_that_reads_lost_on_an_incomplete_view_alarms_fence_at_the_bound",
+            "failover::zone_loop::tests::replace::fence::a_fence_past_its_bound_alarms_on_ticks_whose_write_and_call_budgets_are_spent",
             "failover::zone_loop::tests::replace::fence::a_restarted_loop_takes_one_tick_after_its_first_survey_as_the_fence_s_last_return",
             "failover::zone_loop::tests::replace::fence::a_second_loop_sends_its_own_detaches_and_the_shard_flips_once",
             "failover::zone_loop::tests::replace::fence::an_abandon_behind_the_fence_drops_its_listings",
@@ -1923,6 +1925,7 @@
             "failover::zone_loop::tests::replace::fence::an_unknown_detach_reply_waits_and_repeats_its_request_after_the_settle_time",
             "failover::zone_loop::tests::replace::fence::an_unreadable_entry_or_a_failed_listing_holds_the_flip_and_keeps_the_first_listing",
             "failover::zone_loop::tests::replace::fence::flip_to_refuses_a_fence_of_another_volume_attempt_or_timing_and_a_moved_record",
+            "failover::zone_loop::tests::replace::fence::flip_to_refuses_a_witness_whose_displaced_entries_moved_with_no_spare_record_write",
             "failover::zone_loop::tests::replace::fence::the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_behind_two_listings",
             "failover::zone_loop::tests::replace::fence::the_fence_detaches_each_bound_instance_and_flips_once_behind_two_settled_listings",
             "failover::zone_loop::tests::replace::fence::the_fence_sends_no_detach_over_a_displaced_or_spare_record_that_names_another_shard",
@@ -2217,7 +2220,12 @@
             "failover::zone_loop::tests::spend::create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses",
             "failover::zone_loop::tests::takeover_fence::a_detach_that_sticks_alarms_fence_at_the_bound_and_a_force_detach_marks_behind_two_listings",
             "failover::zone_loop::tests::takeover_fence::a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings",
+            "failover::zone_loop::tests::takeover_fence::a_lost_owners_fence_waits_for_the_standby_s_nomination",
             "failover::zone_loop::tests::takeover_fence::a_lost_standby_starts_no_fence_of_its_owner",
+            "failover::zone_loop::tests::takeover_fence::a_nominated_standby_fences_its_owner_at_every_verdict",
+            "failover::zone_loop::tests::takeover_fence::a_nomination_whose_takeover_fails_leaves_the_shard_at_a_named_blocker_then_a_new_standby",
+            "failover::zone_loop::tests::takeover_fence::a_routine_designation_with_no_nomination_asks_no_detach_of_a_live_or_lost_owner",
+            "failover::zone_loop::tests::takeover_fence::an_attempt_past_the_silent_window_or_of_unknown_age_starts_no_fence",
             "failover::zone_loop::tests::takeover_fence::an_owners_ended_entry_takes_the_detach_and_the_mark_with_no_end",
             "failover::zone_loop::tests::takeover_fence::reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop",
             "failover::records::tests::the_fence_mark_ends_the_owners_attach_and_appends_its_detach_with_the_pair_kept",
@@ -2225,7 +2233,8 @@
             "failover::takeover::tests::a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair",
             "failover::takeover::tests::a_takeover_refuses_unfenced_over_an_ended_entry_with_no_mark",
             "failover::takeover::tests::a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach",
-            "failover::zone_loop::tests::takeover_detach::a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detached_it"
+            "failover::zone_loop::tests::takeover_detach::a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detached_it",
+            "failover::zone_loop::tests::takeover_fence::the_deposed_host_takes_no_standby_designation_while_its_entry_stays_ended"
           ]
         },
         "kestrike": {

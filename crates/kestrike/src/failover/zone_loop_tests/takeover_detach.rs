@@ -20,6 +20,7 @@ use crate::storage::{CacheVersion, LineagePreempt};
 
 use super::actuate::{Cell, shard};
 use super::directory::instance;
+use super::takeover_fence::nominating;
 
 const TICKS: usize = 400;
 
@@ -178,8 +179,9 @@ fn invalidate(cell: &Cell, done: Restarted) -> bool {
     false
 }
 
-/// The successor C takes over only once the zone loop has detached the lost owner A and marked it. After the test
-/// removes C's registration and releases the reservation, A's detachment still fences A's medium command.
+/// The successor C takes over only once the zone loop, at C's nomination, has detached the lost owner A and marked
+/// it. After the test removes C's registration and releases the reservation, A's detachment still fences A's medium
+/// command.
 #[test]
 fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detached_it() {
     let mut cell = Cell::new(6, 1);
@@ -231,9 +233,15 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
         latest.is_some_and(|event| event.kind == EventKind::Detach)
     };
     let mut listed_at_mark = None;
+    let nomination = nominating(record.shard, volume, Some(1_000_000));
     for _ in 0..TICKS {
         let listed = lists(&cell, volume, owner);
-        cell.tick();
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![nomination],
+            false => Vec::new(),
+        });
+        cell.actuate(&survey);
+        cell.after_actuate();
         if marked(&cell) {
             listed_at_mark = Some(listed);
             break;
