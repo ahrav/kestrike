@@ -6557,6 +6557,13 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
         ),
         (format!("MOUNT_EXTRA=\"a # {HOSTED}\"\n"), true),
         (format!("MOUNT_EXTRA=x#{HOSTED}\n"), true),
+        (format!("x=${{y/ #/}} MOUNT_EXTRA={HOSTED}\n"), true),
+        (format!("code=${{line%% #*}} MOUNT_EXTRA={HOSTED}\n"), true),
+        (
+            format!("[[ $line =~ ^[[:space:]]*(#.*)?$ ]] && MOUNT_EXTRA={HOSTED}\n"),
+            true,
+        ),
+        (format!("x=$(true)#{HOSTED}\n"), true),
     ];
     let placed = format!(
         "the test {HOSTED} of host that a lane runs in the library's target by name builds in failover_unit"
@@ -6590,6 +6597,16 @@ fn the_shell_reader_ends_a_line_at_the_first_hash_that_starts_a_word_outside_quo
         ("'a\\' # b", "'a\\' "),
         ("a \\# b # c", "a \\# b "),
         ("a\\ # b", "a\\ # b"),
+        ("x=${y/ #/} a=b", "x=${y/ #/} a=b"),
+        ("code=${line%% #*} a=b", "code=${line%% #*} a=b"),
+        ("${a:-${b/ #/}} # c", "${a:-${b/ #/}} "),
+        (
+            "[[ $line =~ ^[[:space:]]*(#.*)?$ ]] && a=b",
+            "[[ $line =~ ^[[:space:]]*(#.*)?$ ]] && a=b",
+        ),
+        ("x=$(true)#b", "x=$(true)#b"),
+        ("(true)#b", "(true)#b"),
+        ("x=$(true) # b", "x=$(true) "),
         ("a=b", "a=b"),
     ];
     let found: Vec<&str> = rows

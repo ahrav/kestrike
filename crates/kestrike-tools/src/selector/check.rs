@@ -3936,34 +3936,37 @@ fn kept_test(top: &Path, file: &str, prefix: &str, name: &str) -> Result<bool, E
 }
 
 /// `shell_code` returns the part of `line`, one line of a shell script, ahead of its comment: the
-/// text up to the first `#` that starts a shell word outside quotes, or the whole line. A `#`
-/// starts a word at the line's start and behind a blank or one of `;`, `&`, `|`, `(`, `)`, `<` and
-/// `>`; a `#` inside a word, as in `r#type` or `$#`, and inside single or double quotes starts no
-/// comment. A backslash outside single quotes takes the character behind it as text. The reader
-/// judges each line alone: it follows no quote that an earlier line opened, no here-document and
-/// no backslash escape inside the quotes of `$'`.
+/// text up to the first `#` that starts a shell word outside quotes and outside a parameter
+/// expansion, or the whole line. A `#` starts a word at the line's start and behind a blank or one
+/// of `;`, `&`, `|`, `<` and `>`. A `#` inside a word, as in `r#type` or `$#`, behind a
+/// parenthesis, between `${` and the `}` that closes it and inside single or double quotes starts
+/// no comment. A backslash outside single quotes takes the character behind it as text. Where
+/// the forms part, the reader keeps the rest of the line as code: Bash takes a `#` directly
+/// behind the `)` of a subshell as a comment and one behind the `)` of a substitution as text, and
+/// the reader keeps both. It judges each line alone: it follows no quote that an earlier line
+/// opened, no here-document and no backslash escape inside the quotes of `$'`.
 fn shell_code(line: &str) -> &str {
     let (mut quote, mut escaped, mut word_start) = (None, false, true);
+    let (mut dollar, mut expansions) = (false, 0_usize);
     for (at, character) in line.char_indices() {
         if escaped {
-            escaped = false;
-            word_start = false;
+            (escaped, word_start, dollar) = (false, false, false);
             continue;
         }
         match (quote, character) {
             (Some(open), _) if character == open => quote = None,
             (Some('\''), _) => {}
             (_, '\\') => escaped = true,
+            (_, '{') if dollar || expansions > 0 => expansions += 1,
+            (_, '}') if expansions > 0 => expansions -= 1,
             (None, '\'' | '"') => quote = Some(character),
-            (None, '#') if word_start => return &line[..at],
+            (None, '#') if word_start && expansions == 0 => return &line[..at],
             _ => {}
         }
+        dollar = character == '$' && quote != Some('\'');
         word_start = quote.is_none()
             && !escaped
-            && matches!(
-                character,
-                ' ' | '\t' | ';' | '&' | '|' | '(' | ')' | '<' | '>'
-            );
+            && matches!(character, ' ' | '\t' | ';' | '&' | '|' | '<' | '>');
     }
     line
 }
