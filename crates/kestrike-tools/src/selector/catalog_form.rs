@@ -1,99 +1,207 @@
 //! The form of the obligation catalog's file. The catalog's text is what
 //! [`json::indented_in_order`] writes for the document, with the records in the byte order of their
 //! ids, and one line feed behind it: two spaces a level, each member and each item on a line of its
-//! own, a record's members in the order the record holds them, and every code point above U+007E as
-//! an escape. One order and one layout give a text exactly one way to hold a set of records, so two
-//! changes that add records elsewhere in the order merge without a conflict, and a record's change
-//! reads as the lines of that record.
+//! own, a document's and a record's members in the order the text holds them, and every code point
+//! above U+007E as an escape. In that form a record stands at the place its id gives it and reads
+//! as the lines of its own members, so two changes meet in the file only where they add at one
+//! place of the order or change the same lines of one record.
 //!
-//! [`form_problem`] judges a text against that form and names the first record that stands behind a
-//! record of a larger id, or the first line that differs from the writing. [`catalog_form`] is the
-//! rule of `check` that reads the catalog under a checkout's top byte for byte and gives that
-//! judgment. A refusal of the form ends in [`REWRITE`], the line that writes the file in its form,
-//! so its reader needs no other text to cure it.
+//! [`form_problem`] judges a text against the form, and [`catalog_form`] is the rule of `check`
+//! that gives that judgment of the catalog under a checkout's top, on the file's bytes and the
+//! document the check loaded. A text out of order or off the layout is refused at the first record
+//! that stands behind a record of a larger id, or at the first line that differs from the writing,
+//! and that refusal holds [`REWRITE`], the line that writes the file in its form, so its reader
+//! needs no other text to cure it.
+//!
+//! The line is the cure only where it writes every value as the layout does. It keeps a number as
+//! the file spells it, writes a lone surrogate as another character and keeps the last of two
+//! members of one name, so a text that holds one of those is refused for it, with no line: its
+//! writer repairs the value first.
 
-use super::check::{Loaded, read};
+use super::check::{at, fault};
 use super::{CATALOG, Error};
 use crate::json::{self, Value};
 use crate::text::{Text, text};
 
-/// The line that prints the catalog in its form. A writer sends its output to a new file and moves
-/// that file into the catalog's place. The rule compares the catalog with the writing of
-/// [`json::indented_in_order`] and not with this line's output, so a `jq` that writes other bytes
-/// is refused at the first line that differs.
+/// The line that prints the catalog in its form. A writer sends its output to a separate new
+/// file, never onto the line's own input, and moves that file into the catalog's place once `jq`
+/// has exited 0. The line names its locale and takes no option that sorts keys: a record keeps
+/// its members in the order it holds them. The rule's measure is the writing of
+/// [`json::indented_in_order`], so the output of a `jq` that writes other bytes is refused at the
+/// first line that differs.
 pub(super) const REWRITE: &str =
-    "jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json";
+    "LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json";
 
 /// The most code points of a line that a refusal shows from the first one that differs.
 const SHOWN: usize = 48;
 
+const NUMBER: &str = "a number, which `jq` keeps as the file spells it where the layout writes its \
+                      shortest spelling: the form holds texts, lists, maps, true, false and null";
+const SURROGATE: &str =
+    "a lone surrogate in a text or in a member's name, which `jq` writes as another character";
+
 /// `catalog_form` reads the catalog under the top with no change to its bytes, where the loaders
-/// of [`Loaded`] read `\r\n` and `\r` as `\n`, and returns the problem of [`form_problem`].
+/// of [`Loaded`](super::check::Loaded) read `\r\n` and `\r` as `\n`, and judges those bytes against
+/// the document the check loaded: a file that is not the layout of that document is refused, one
+/// replaced since the load included.
 ///
 /// # Errors
 ///
-/// `catalog_form` returns the fault of [`read`] for a catalog that is no regular file of UTF-8
-/// within the selector's bound.
-pub(super) fn catalog_form(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let text = read(&loaded.top.join(CATALOG))?;
-    Ok(form_problem(&text).into_iter().collect())
+/// `catalog_form` returns the fault of [`read`](super::check::read) for a catalog whose open,
+/// status or read fails, or that is no regular file of UTF-8 within the selector's bound, and the
+/// fault of [`form_problem`] for a layout that finds no room.
+#[cfg(test)]
+pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, Error> {
+    let text = super::check::read(&loaded.top.join(CATALOG))?;
+    Ok(judged(&text, &loaded.catalog)?.into_iter().collect())
 }
 
 /// `form_problem` returns `None` for a text that stands in the catalog's form, and otherwise the
-/// first reason it does not: the text is no JSON or holds no list of records, a record holds no
-/// text id to sort it by, a record stands behind a record whose id sorts after its own, or a line
-/// differs from the line the layout writes there. The last two end in the cure of [`REWRITE`].
+/// first reason it does not, in this order: the text is no JSON or holds no list of records; a
+/// record holds no text id to sort it by; a record, or a member outside the records, holds a
+/// number or a lone surrogate; an object repeats a member's name; a record stands behind a record
+/// whose id sorts after its own; a line differs from the line the layout writes there. The last
+/// two hold the line of `jq` that writes the catalog in its form, and the others hold no line,
+/// since the line would change their value or leave it refused.
 ///
-/// The order is judged first: a text whose records stand in the order of their ids equals the
-/// writing of its sorted document exactly when it equals the writing of the document it holds.
-/// Records of one id stand in order either way round.
-pub(super) fn form_problem(text: &str) -> Option<Text> {
-    let document = match json::parse(text) {
-        Ok(document) => document,
-        Err(error) => {
-            return Some(text!(
-                "the catalog is no JSON at byte ",
-                error.offset(),
-                ": ",
-                error.reason()
-            ));
+/// The order is judged ahead of the layout: a text whose records stand in the order of their ids
+/// equals the writing of its sorted document exactly when it equals the writing of the document
+/// it holds. Records of one id stand in order either way round.
+///
+/// # Errors
+///
+/// `form_problem` returns [`Error::Fault`] where the document, its layout or its second reading
+/// finds no room in memory.
+pub fn form_problem(text: &str) -> Result<Option<Text>, Error> {
+    match json::try_parse(text).map_err(unfit)? {
+        Ok(document) => judged(text, &document),
+        Err(error) => Ok(Some(text!(
+            "the catalog is no JSON at byte ",
+            error.offset(),
+            ": ",
+            error.reason()
+        ))),
+    }
+}
+
+/// `judged` is the judgment of [`form_problem`] for `text` and the document read from it.
+fn judged(text: &str, document: &Value) -> Result<Option<Text>, Error> {
+    let Some(Value::Array(records)) = at(document, &["records"]) else {
+        return Ok(Some(Text::from("the catalog holds no list of records")));
+    };
+    if let Some(found) = unwritten(document, records) {
+        return Ok(Some(found));
+    }
+    let found = match unordered(records) {
+        Some(found) => Some(found),
+        None => {
+            let mut layout = json::try_indented_in_order_by(document, 2).map_err(unfit)?;
+            layout
+                .try_reserve(1)
+                .map_err(|error| fault(format!("the catalog's layout: {error}")))?;
+            layout.push('\n');
+            differing_line(text, &layout)
         }
     };
-    let Value::Object(members) = &document else {
-        return Some(Text::from("the catalog holds no list of records"));
+    let Some(found) = found else {
+        return Ok(None);
     };
-    let Some(Value::Array(records)) = members.get("records") else {
-        return Some(Text::from("the catalog holds no list of records"));
-    };
-    let mut before: Option<&Text> = None;
+    // A text in the form repeats no member, since the layout writes each member once. A text
+    // outside it is read once more, so that the line's cure is not given for a repeated member.
+    Ok(Some(match json::try_parse_unique(text).map_err(unfit)? {
+        Err(json::UniqueError::Repeated(name, _)) => text!(
+            "the catalog repeats the member ",
+            name.repr(),
+            " of one object; keep one of them by hand, since `jq` keeps the last and drops the \
+             others"
+        ),
+        _ => cured(found),
+    }))
+}
+
+fn unfit(unfit: json::Unfit) -> Error {
+    fault(format!("the catalog's form is not judged: {unfit}"))
+}
+
+/// `unwritten` names the first record with no text id, and then the first value the line of
+/// [`REWRITE`] does not write as the layout does: in a record, or in a member beside the records.
+fn unwritten(document: &Value, records: &[Value]) -> Option<Text> {
     for (index, record) in records.iter().enumerate() {
-        let Value::Object(record) = record else {
-            return Some(unsortable(index));
+        let Some(Value::String(_)) = at(record, &["id"]) else {
+            return Some(text!(
+                "the catalog's record ",
+                index,
+                " holds no text id to sort it by"
+            ));
         };
-        let Some(Value::String(id)) = record.get("id") else {
-            return Some(unsortable(index));
-        };
-        if let Some(before) = before.filter(|before| *before > id) {
-            return Some(cured(text!(
+        if let Some(kind) = apart(record) {
+            return Some(text!("the catalog's record ", index, " holds ", kind));
+        }
+    }
+    let Value::Object(members) = document else {
+        return None;
+    };
+    members
+        .iter()
+        .filter(|(name, _)| *name != "records")
+        .find_map(|(name, member)| lone(name).or_else(|| apart(member)))
+        .map(|kind| text!("the catalog holds, beside its records, ", kind))
+}
+
+/// `apart` is the kind of the first value under `value`, in document order, that the line and the
+/// layout can write apart.
+fn apart(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::Integer(_) | Value::Float(_) => Some(NUMBER),
+        Value::String(text) => lone(text),
+        Value::Array(items) => items.iter().find_map(apart),
+        Value::Object(members) => members
+            .iter()
+            .find_map(|(name, member)| lone(name).or_else(|| apart(member))),
+        Value::Bool(_) | Value::Null => None,
+    }
+}
+
+fn lone(text: &Text) -> Option<&'static str> {
+    text.to_str().is_none().then_some(SURROGATE)
+}
+
+/// `unordered` names the first record that stands behind a record whose id sorts after its own.
+/// `records` hold text ids.
+fn unordered(records: &[Value]) -> Option<Text> {
+    let ids = records
+        .iter()
+        .filter_map(|record| match at(record, &["id"]) {
+            Some(Value::String(id)) => Some(id),
+            _ => None,
+        });
+    ids.clone().zip(ids.skip(1)).find_map(|(before, id)| {
+        (before > id).then(|| {
+            text!(
                 "the catalog's record ",
                 id.repr(),
                 " stands behind ",
                 before.repr(),
                 ", whose id sorts after its own"
-            )));
-        }
-        before = Some(id);
-    }
-    let mut layout = json::indented_in_order(&document);
-    layout.push('\n');
+            )
+        })
+    })
+}
+
+/// `differing_line` names the first line of `text` that is not the line of `layout` at its place,
+/// with what each holds from the first code point that differs. A line counts with its line feed,
+/// and a text that ends before the other holds an empty line there.
+fn differing_line(text: &str, layout: &str) -> Option<Text> {
     let mut held = text.split_inclusive('\n');
     let mut written = layout.split_inclusive('\n');
-    let mut number = 0_usize;
+    let mut number = 1_usize;
     loop {
-        number += 1;
         let (held, written) = match (held.next(), written.next()) {
             (None, None) => return None,
-            (held, written) if held == written => continue,
+            (held, written) if held == written => {
+                number += 1;
+                continue;
+            }
             (held, written) => (held.unwrap_or_default(), written.unwrap_or_default()),
         };
         let same = held
@@ -101,7 +209,7 @@ pub(super) fn form_problem(text: &str) -> Option<Text> {
             .zip(written.chars())
             .take_while(|(held, written)| held == written)
             .count();
-        return Some(cured(text!(
+        return Some(text!(
             "the catalog's line ",
             number,
             " holds ",
@@ -110,16 +218,8 @@ pub(super) fn form_problem(text: &str) -> Option<Text> {
             shown(written, same),
             ", from character ",
             same + 1
-        )));
+        ));
     }
-}
-
-fn unsortable(index: usize) -> Text {
-    text!(
-        "the catalog's record ",
-        index,
-        " holds no text id to sort it by"
-    )
 }
 
 /// `shown` writes, as [`Text::repr`] does, at most [`SHOWN`] code points of `line` behind its
@@ -143,7 +243,8 @@ fn cured(found: Text) -> Text {
         " holds its records in the order of their ids, each member and each item on a line of \
          its own: write the output of `",
         REWRITE,
-        "` to a new file and move that file into its place"
+        "` to a separate new file, never onto its own input and with no option that sorts keys, \
+         and move that file into the catalog's place once `jq` has exited 0"
     )
 }
 

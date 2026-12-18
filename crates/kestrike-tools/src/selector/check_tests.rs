@@ -110,10 +110,11 @@ fn the_checkout_holds_every_rule() {
 }
 
 /// The committed catalog stands in its form exactly when the list of `check` names the rule that
-/// holds it there. `check` holds a catalog to the form where it refuses, with the rule's cure, a
-/// top whose catalog stands on one line. A list that loses the rule fails here while the file is
-/// in the form; a file that leaves the form fails here while the list names the rule, and the
-/// failure prints the rule's refusal with the line that restores the form.
+/// holds it there. `check` holds a catalog to the form where it refuses, in the rule's words and
+/// with the rule's cure, a top that loads and whose catalog stands on one line. A list that loses
+/// the rule fails here while the file is in the form; a file that leaves the form fails here while
+/// the list names the rule, and the failure prints the rule's refusal with the line that restores
+/// the form.
 #[test]
 fn the_committed_catalog_stands_in_its_form_exactly_when_check_s_list_names_the_rule() {
     let scratch = Top::new();
@@ -121,11 +122,13 @@ fn the_committed_catalog_stands_in_its_form_exactly_when_check_s_list_names_the_
     let catalog =
         json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
     fs::write(&path, json::line(&catalog)).expect("the catalog is written");
+    // A top that does not load gives the load's one problem and runs no rule.
+    scratch.loaded();
     let listed = shown(&problems(&scratch.scratch.0))
         .iter()
-        .any(|problem| problem.contains(REWRITE));
-    let committed = fs::read_to_string(top().join(CATALOG)).expect("the catalog reads");
-    let refused = form_problem(&committed);
+        .any(|problem| problem.starts_with("the catalog's ") && problem.contains(REWRITE));
+    let committed = super::read(&top().join(CATALOG)).expect("the catalog reads");
+    let refused = form_problem(&committed).expect("the committed catalog is judged");
     let found = refused
         .as_ref()
         .map_or_else(|| "nothing".to_owned(), ToString::to_string);
@@ -139,14 +142,19 @@ fn the_committed_catalog_stands_in_its_form_exactly_when_check_s_list_names_the_
 
 /// The loaders read `\r\n` as `\n`, so a top whose catalog ends its lines in both loads as the
 /// catalog in its form does. The rule of the form reads the file's bytes and refuses its first
-/// line.
+/// line. It judges those bytes against the document the check loaded, so a catalog replaced since
+/// the load by another in its form is refused as well.
 #[test]
 fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
     let scratch = Top::new();
     let path = scratch.scratch.0.join(CATALOG);
     let mut catalog =
         json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
-    records(&mut catalog).sort_by(|left, right| field(left, "id").cmp(field(right, "id")));
+    let id = |record: &Value| match super::at(record, &["id"]) {
+        Some(Value::String(id)) => Some(id.clone()),
+        _ => None,
+    };
+    records(&mut catalog).sort_by_key(id);
     let formed = format!("{}\n", json::indented_in_order(&catalog));
     fs::write(&path, &formed).expect("the catalog is written");
     assert_eq!(rule(&scratch, catalog_form), Vec::<String>::new());
@@ -157,6 +165,15 @@ fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
         "the catalog's line 1 holds '\\r\\n' where its layout writes '\\n', from character 2; ";
     assert!(found[0].starts_with(line), "{found:?}");
     assert!(found[0].contains(REWRITE), "{found:?}");
+
+    fs::write(&path, &formed).expect("the catalog is written");
+    let loaded = scratch.loaded();
+    records(&mut catalog).pop().expect("a last record");
+    let shorter = format!("{}\n", json::indented_in_order(&catalog));
+    fs::write(&path, &shorter).expect("the catalog is written");
+    let found = shown(&catalog_form(&loaded).expect("the rule reads its inputs"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("the catalog's line "), "{found:?}");
 }
 
 /// A writer whose every write fails.

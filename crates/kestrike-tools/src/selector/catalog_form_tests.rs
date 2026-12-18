@@ -1,5 +1,5 @@
 use super::{REWRITE, form_problem};
-use crate::selector::CATALOG;
+use crate::selector::{CATALOG, Error};
 
 const BASELINE: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -27,45 +27,52 @@ const FOURTH: &str = r#"    {
       "tests": []
     }"#;
 
-/// A catalog of `records` in the layout, with its final line feed.
+/// A catalog of `records` in the layout, with its final line feed. The layout writes an empty
+/// list as `[]` on its member's line.
 fn catalog(records: &[&str]) -> String {
-    format!(
-        "{{\n  \"baseline\": \"{BASELINE}\",\n  \"records\": [\n{}\n  ]\n}}\n",
-        records.join(",\n")
-    )
+    let records = if records.is_empty() {
+        "[]".to_owned()
+    } else {
+        format!("[\n{}\n  ]", records.join(",\n"))
+    };
+    format!("{{\n  \"baseline\": \"{BASELINE}\",\n  \"records\": {records}\n}}\n")
 }
 
 fn formed() -> String {
     catalog(&[FIRST, SECOND, THIRD, FOURTH])
 }
 
-/// The words of a refusal of the form behind what it found.
+/// The words of a refusal of the order or of the layout behind what it found.
 fn cure() -> String {
     format!(
         "; {CATALOG} holds its records in the order of their ids, each member and each item on a \
-         line of its own: write the output of `{REWRITE}` to a new file and move that file into \
-         its place"
+         line of its own: write the output of `{REWRITE}` to a separate new file, never onto its \
+         own input and with no option that sorts keys, and move that file into the catalog's \
+         place once `jq` has exited 0"
     )
 }
 
-fn refusal(text: &str) -> String {
+fn judged(text: &str) -> Option<String> {
     form_problem(text)
-        .unwrap_or_else(|| panic!("the text is refused: {text}"))
-        .to_string()
+        .unwrap_or_else(|error| panic!("the text is judged: {error:?}"))
+        .map(|problem| problem.to_string())
+}
+
+fn refusal(text: &str) -> String {
+    judged(text).unwrap_or_else(|| panic!("the text is refused: {text}"))
 }
 
 #[test]
 fn a_catalog_in_the_layout_with_its_records_in_the_order_of_their_ids_passes() {
-    assert_eq!(form_problem(&formed()), None);
-    let empty = format!("{{\n  \"baseline\": \"{BASELINE}\",\n  \"records\": []\n}}\n");
-    assert_eq!(form_problem(&empty), None);
+    assert_eq!(judged(&formed()), None);
+    assert_eq!(judged(&catalog(&[])), None);
 }
 
 #[test]
 fn the_line_of_the_cure_names_the_catalog_s_path() {
     assert_eq!(
         REWRITE,
-        format!("jq --indent 2 -a '.records |= sort_by(.id)' {CATALOG}")
+        format!("LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' {CATALOG}")
     );
 }
 
@@ -87,14 +94,28 @@ fn records_out_of_order_are_refused_at_the_first_one_out_of_place() {
     );
 }
 
-/// The order is that of the ids' bytes: an upper-case letter stands before every lower-case one.
+/// The order is that of the ids' bytes: an ASCII upper-case letter stands before every ASCII
+/// lower-case one.
 #[test]
 fn the_order_of_the_ids_is_the_order_of_their_bytes() {
     let upper = THIRD.replace("c-third", "Z-upper");
-    assert_eq!(form_problem(&catalog(&[&upper, FIRST, SECOND])), None);
+    assert_eq!(judged(&catalog(&[&upper, FIRST, SECOND])), None);
     assert!(
         refusal(&catalog(&[FIRST, &upper, SECOND]))
             .starts_with("the catalog's record 'Z-upper' stands behind 'a-first', "),
+    );
+}
+
+/// An id is ordered as the text it stands for and not as its spelling in the file: U+00E9 sorts
+/// behind `z`, where the backslash of its escape would sort before it.
+#[test]
+fn an_escaped_id_is_ordered_by_the_character_it_stands_for() {
+    let plain = THIRD.replace("c-third", "svc-z");
+    let escaped = THIRD.replace("c-third", "svc-\\u00e9");
+    assert_eq!(judged(&catalog(&[&plain, &escaped])), None);
+    assert!(
+        refusal(&catalog(&[&escaped, &plain]))
+            .starts_with("the catalog's record 'svc-z' stands behind 'svc-\u{e9}', "),
     );
 }
 
@@ -104,8 +125,8 @@ fn two_records_of_one_id_stand_in_order() {
         "\"tests\": []",
         "\"tests\": [],\n      \"module\": \"twin\"",
     );
-    assert_eq!(form_problem(&catalog(&[FIRST, THIRD, &twin])), None);
-    assert_eq!(form_problem(&catalog(&[FIRST, &twin, THIRD])), None);
+    assert_eq!(judged(&catalog(&[FIRST, THIRD, &twin])), None);
+    assert_eq!(judged(&catalog(&[FIRST, &twin, THIRD])), None);
 }
 
 #[test]
@@ -118,6 +139,16 @@ fn a_record_on_one_line_is_refused_at_the_first_line_that_differs() {
              layout writes '\\n', from character 6{}",
             cure()
         )
+    );
+}
+
+/// A text that is out of order and off the layout is refused for its order.
+#[test]
+fn the_order_is_judged_ahead_of_the_layout() {
+    let line = r#"    {"id": "c-third", "tests": []}"#;
+    assert!(
+        refusal(&catalog(&[FIRST, line, SECOND, FOURTH]))
+            .starts_with("the catalog's record 'b-second' stands behind 'c-third', "),
     );
 }
 
@@ -216,4 +247,86 @@ fn a_text_with_no_records_to_order_is_refused_for_what_it_lacks() {
             "the catalog's record 1 holds no text id to sort it by"
         );
     }
+}
+
+/// The line of `jq` keeps a number as the file spells it, and the layout writes its shortest
+/// spelling: a number is refused for itself, in the layout's spelling too, and the refusal holds
+/// no line.
+#[test]
+fn a_number_is_refused_with_no_line_of_the_cure() {
+    let number = "a number, which `jq` keeps as the file spells it where the layout writes its \
+                  shortest spelling: the form holds texts, lists, maps, true, false and null";
+    for spelled in ["3", "1.000", "1E+2", "-0", "NaN", "Infinity"] {
+        let counted = THIRD.replace(
+            "\"tests\": []",
+            &format!("\"tests\": [],\n      \"count\": {spelled}"),
+        );
+        assert_eq!(
+            refusal(&catalog(&[FIRST, SECOND, &counted, FOURTH])),
+            format!("the catalog's record 2 holds {number}"),
+            "{spelled}"
+        );
+    }
+    let beside = formed().replace("  \"records\": [", "  \"revision\": 7,\n  \"records\": [");
+    assert_eq!(
+        refusal(&beside),
+        format!("the catalog holds, beside its records, {number}")
+    );
+}
+
+/// `jq` writes a lone surrogate as another character, so the line would change the value.
+#[test]
+fn a_lone_surrogate_is_refused_with_no_line_of_the_cure() {
+    let surrogate =
+        "a lone surrogate in a text or in a member's name, which `jq` writes as another character";
+    for member in ["\"note\": \"\\ud800\"", "\"\\udfff\": \"note\""] {
+        let noted = THIRD.replace("\"tests\": []", &format!("\"tests\": [],\n      {member}"));
+        assert_eq!(
+            refusal(&catalog(&[FIRST, SECOND, &noted, FOURTH])),
+            format!("the catalog's record 2 holds {surrogate}"),
+            "{member}"
+        );
+    }
+}
+
+/// `jq` keeps the last of two members of one name and drops the others, so the line would lose
+/// a value: the repeat is refused for itself, out of order and off the layout as it may be.
+#[test]
+fn a_repeated_member_is_refused_with_no_line_of_the_cure() {
+    let twice = THIRD.replace(
+        "\"tests\": []",
+        "\"tests\": [\n        \"net::one\"\n      ],\n      \"tests\": [\n        \"net::other\"\n      ]",
+    );
+    let repeated = "the catalog repeats the member 'tests' of one object; keep one of them by \
+                    hand, since `jq` keeps the last and drops the others";
+    for records in [
+        [FIRST, SECOND, twice.as_str(), FOURTH],
+        [FIRST, twice.as_str(), SECOND, FOURTH],
+    ] {
+        assert_eq!(refusal(&catalog(&records)), repeated);
+    }
+}
+
+/// A list of short items nested 200 deep has a layout a hundred times its text. Under a limit
+/// that the reading fits and the layout does not, the judgment is a fault that the check reports,
+/// where a writer with no way to refuse would end the process.
+#[test]
+fn a_layout_that_finds_no_room_is_a_fault() {
+    let items = vec!["\"x\""; 10_000].join(",");
+    let text = format!(
+        "{{\"records\":[],\"notes\":{}{items}{}}}",
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let found = crate::heap::limited(1 << 20, || form_problem(&text));
+    let Err(Error::Fault(words)) = found else {
+        panic!("{found:?}");
+    };
+    let words = words.to_string();
+    assert!(
+        words.starts_with("the catalog's form is not judged: ")
+            && words.ends_with(" more bytes do not fit in memory"),
+        "{words}"
+    );
+    assert!(refusal(&text).starts_with("the catalog's line 1 holds "));
 }

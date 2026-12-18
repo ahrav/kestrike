@@ -179,8 +179,8 @@ fn rust_source(path: &Path) -> Result<String, Error> {
 
 /// `read` opens `path` once with `O_NOFOLLOW` and returns the bytes of a regular file as the UTF-8
 /// they are, with no change to a line ending. It returns an `Error::Fault` that names `path` where
-/// the open fails, the opened entry is no regular file, it holds more than `READ_BYTES` bytes or it
-/// is no UTF-8.
+/// the open, the status or the read fails, the opened entry is no regular file, it holds more than
+/// `READ_BYTES` bytes or it is no UTF-8.
 pub(super) fn read(path: &Path) -> Result<String, Error> {
     let unread = |words: String| fault(format!("{}: {words}", path.display()));
     let mut file = fs::File::options()
