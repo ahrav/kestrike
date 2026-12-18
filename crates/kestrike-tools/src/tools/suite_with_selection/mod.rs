@@ -1425,8 +1425,10 @@ mod linux {
     /// thread, and keeps a stop signal that the process ignored at its start ignored. It sets no
     /// disposition of SIGPIPE: the calling process is to ignore that signal, as the startup of a Rust
     /// binary does, so that a write to a pipe with no reader fails and is the fault the module
-    /// states. Under that signal's default action such a write ends the process, with no command
-    /// signalled or waited for and the work directory left. The calling
+    /// states. Under that signal's default action, and with the signal unblocked in the thread that
+    /// writes, such a write ends the process, with no command
+    /// signalled or waited for and the work directory left; where that thread blocks the signal, the
+    /// write fails and the signal stays pending. The calling
     /// process has no other waiter while `run` runs: no other code of it waits for any child, so each
     /// command `run` starts stays unreaped, and its id its own, until `run`'s wait reads its end.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
@@ -1440,8 +1442,10 @@ mod linux {
 }
 
 /// On a target other than Linux, `run` writes the Linux requirement to standard error and returns 2.
-/// It sets no disposition of SIGPIPE: under that signal's default action a write of the line to a
-/// pipe with no reader ends the process.
+/// It sets no disposition of SIGPIPE: under that signal's default action, and with the signal
+/// unblocked in the thread that writes, a write of the line to a
+/// pipe with no reader ends the process; where that thread blocks the signal, the write fails, the
+/// line is dropped and `run` returns 2.
 #[cfg(not(target_os = "linux"))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     use std::io::Write;
