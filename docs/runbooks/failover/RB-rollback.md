@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 59 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the earlier artifact's declared shard record read range, or a shard record's format cannot be read, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; where an earlier send of the rollback installed a wave, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -606,9 +606,7 @@ generations only rise across it. A shard record that names no checkpoint where t
   it serves with no open phase, a loop in a new process or one never opened, first opens the deploy phase, on
   the successor of a lost gate only once the check below of the halt that lost gate held lets it, and
   rebuilds it from its action log, its standing moves, its record of the gate's kept owners and the whole last `ZoneLoop::members` reading, every
-  member complete or owed and any canary, passed unfiltered (`ZoneLoop::open_deploy`, then
-  `ZoneLoop::rebuild_deploy` until it succeeds), and only then sends a command or moves a host outside the
-  gate. A controller that restarts and finds the loop's phase still open does not open it again: an open
+  member complete or owed and any canary, passed unfiltered (`ZoneLoop::open_deploy`, then `ZoneLoop::rebuild_deploy` until it succeeds or the rebuild rule of that step ends the replay of its log), and only then sends a command or moves a host outside the gate. A controller that restarts and finds the loop's phase still open does not open it again: an open
   replaces the gate, its wave and its verification, which a rebuild does not restore, and the new gate keeps the
   latched halt (`Gate::succeeding`); it keeps the live gate and
   reconciles its own log with it. The controller passes that open a `started_s` strictly above every one an earlier loop of the zone opened
@@ -626,16 +624,11 @@ generations only rise across it. A shard record that names no checkpoint where t
   lost gate, as behind a gap in its sends, it reads the lost gate's cause as unknown and keeps the successor's
   phase closed. A controller that keeps running holds a reopen to the reopen rule of [RB-wave](RB-wave.md)
   step 3 as that step states it, each reading that it counts as no reading included, and this step restates its
-  frame alone: a reading counts only where the controller takes it behind the loop's last deploy phase, from
-  `ZoneLoop::deployed` or from the status of a survey taken behind that phase, with no `ZoneLoop::actuate`
-  between the reading and the reopen that its own record of the loop's calls shows, a state of `Held` with
+  frame alone: a reading counts only where the controller takes it behind the loop's last deploy phase, from `ZoneLoop::deployed`, under the actuation whose deploy phase gave that outcome, since a `ZoneLoop::actuate` that ran no deploy phase leaves the earlier outcome in place, or from the status of a survey taken behind that phase, with no `ZoneLoop::actuate` between the reading and the reopen that its own record of the loop's calls from that actuation on shows, a state of `Held` with
   `rebuilding` counts as no reading, and where no reading can count the phase stays as it stands. The
   controller records why its reading does not count and takes one that counts ahead of any reopen. It writes
   each rebuild into its record ahead of its `ZoneLoop::rebuild_deploy` call and the call's result behind it,
-  counts a rebuild whose result the record does not hold as a refused one behind the last successful one, and on
-  a gate that reads `Held` with `rebuilding` rebuilds the phase, with the same log rows, logged times and move
-  identities, where its record holds no successful rebuild of it or a refused rebuild behind its last successful
-  one, escalating a rebuild of the same log that the gate refuses again. It sends no rebuild to a gate whose
+  counts a rebuild whose result the record does not hold as a refused one behind the last successful one, and rebuilds the phase, with the same log rows, logged times and move identities, where its record holds no successful rebuild of it or a refused rebuild behind its last successful one, on that record and whatever state the gate reads, since a rebuild whose result it does not hold can have succeeded and its gate then shows no `Held` with `rebuilding`. That replay stands under the limit of the move rule above: behind a `Start` or a `Rollback` that changed the installed release id the controller first reconciles its log with the gate's unreleased actions and sends no replay where it cannot. It escalates a rebuild of the same log that the gate refuses again, and a replay whose result the record again does not hold, and sends no further rebuild of that log. It sends no rebuild to a gate whose
   last rebuild succeeded, which reads a latched halt ahead of the loop's warm-up (`Gate::advance`): a counted
   reading of `Halted` that such a gate reports takes [RB-wave](RB-wave.md) step 5's path at once, as below,
   while the warm-up still runs, and a deploy phase behind that rebuild that reads `Held` with `rebuilding` shows
@@ -645,8 +638,7 @@ generations only rise across it. A shard record that names no checkpoint where t
   still counts at the reopen, a halt that a later reading shows taking that path of its own, and before that
   reopen it takes each action that the halt withheld out of the log it gives the
   rebuild or records why it sends it again, as that step states. The loop holds the halt in code beside this
-  rule: a reopen installs a new gate that keeps the halt the gate it replaces latched (`Gate::succeeding`) until
-  a deploy phase of the new gate decides a `Resume` or an admitted `Rollback`. A loop whose configuration names the controller gives no host a new role and flips no replacement
+  rule: a reopen installs a new gate that keeps the halt the gate it replaces latched (`Gate::succeeding`) until a deploy phase of the new gate decides a `Resume` or installs a `Rollback`; a `Rollback` that the gate refuses, or answers `Accepted` as a repeat, installs nothing and leaves the halt (`Gate::start`). A loop whose configuration names the controller gives no host a new role and flips no replacement
   from its own start until that rebuild has succeeded, and a loop whose configuration names no controller
   refuses the open `Unserved`: the controller serves no such loop and moves no host of its zone outside the
   gate. From that refusal the loop gives no host a new role and flips no replacement for the rest of its

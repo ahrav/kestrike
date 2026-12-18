@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 78 |
+| Revision | 79 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the target's declared shard record read range, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; where a wave of the release is installed, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -341,13 +341,7 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   and defers a replacement's flip onto the host (`ZoneLoop::promote`). While the gate of an open phase has not
   rebuilt, the loop reads every host as under a move: it flips no replacement and chooses no host for a new role until `ZoneLoop::rebuild_deploy` succeeds, while a replacement whose attach event already names its host goes on to its attach and its naming as spare, as it does beside a standing move of that host, and it discards at its actuation a survey whose reading of the moves
   an `open_deploy` or a `rebuild_deploy` behind it changed. The loop's configuration states whether a deploy
-  controller serves it (`controller` of the loop's `ZoneConfig`; SERVED in the loop's deploy phase). A loop whose
-  configuration names a controller reads every host as under a move from its start, while its phase is still
-  closed, in the same way and for the same writes, until the gate of the phase its controller opened has rebuilt;
-  a successor loop in a new process starts so again. Such a loop chooses no host for a new standby or a fresh
-  takeover host and takes no step of an enrollment whose census entry names a host: a shard that needs one reads
-  `NoEligibleHost` where no earlier blocker of the plan stands, in state `NoCandidate`, or `Enrolling` where its
-  census entry names a host at the record's target, and its status holds no `gate` until the open;
+  controller serves it (`controller` of the loop's `ZoneConfig`; SERVED in the loop's deploy phase). A loop whose configuration names a controller reads every host as under a move from its start, while its phase is still closed, in the same way and for the same writes, until the gate of the phase its controller opened has rebuilt; a successor loop in a new process starts so again. Such a loop chooses no host for a new standby or a fresh takeover host and takes no step of an enrollment whose census entry names a host: a shard that needs one reads `NoEligibleHost` where no earlier blocker of the plan stands, in state `NoCandidate`, or in state `Enrolling` where its census entry stands at the record's target and names a host that has not failed for that entry and that the tick's plan does not end (`Zone::enroll`), and its status holds no `gate` until the open;
   the controller's open and rebuild end that state, so refer it to the controller's owner. A survey that reads
   the owner short of live, as the first survey of a new loop does, meets such a blocker: it shows a shard that
   needs a new standby as `OwnerUnknown` with `OwnerNotReady`, since the plan reads the owner ahead of its choice
@@ -879,9 +873,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   The order at the controller's start: a controller that finds the loop it serves with no open phase, a loop in
   a new process or one never opened, first opens the deploy phase, on the successor of a lost gate only once
   the check below of the halt that lost gate held lets it, and rebuilds it from its action log, its standing moves, its record of the gate's kept owners and the whole last `ZoneLoop::members` reading, every
-  member complete or owed and any canary, passed unfiltered (`ZoneLoop::open_deploy`, then
-  `ZoneLoop::rebuild_deploy` until it succeeds), and only then
-  sends a command or moves a host outside the gate. The controller passes that open a `started_s` strictly
+  member complete or owed and any canary, passed unfiltered (`ZoneLoop::open_deploy`, then `ZoneLoop::rebuild_deploy` until it succeeds or the rebuild rule below ends the replay of its log), and only then sends a command or moves a host outside the gate. The controller passes that open a `started_s` strictly
   above every one an earlier loop of the zone opened with (SEQUENCE in the loop's deploy phase): an owner that
   outlives the earlier loop refuses a request at or below the sequence it has seen `LowSequence`, and a
   delivered copy is not sent again. Where the controller cannot establish such a value, as behind a clock that
@@ -906,10 +898,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   so the controller opens no phase on the successor of a lost gate until step 5's cause is repaired and
   `{approver}` agrees: record the lost halt and escalate to `{escalation_owner}`. Where the controller's record
   reads the lost gate `Halted` in a reading that shows the gate behind the decision of each `Resume` and
-  `Rollback` the controller sent to that gate, step 5 reads that halt's reason: the gate holds a latched halt
-  until a `Resume` or an admitted `Rollback` clears it, at the deploy phase that decides the command
-  (`Command::Resume`, `Command::Rollback`), and that phase can latch another halt behind the command
-  (`Gate::tick`). A reading shows the gate behind a decision where it is the outcome of `ZoneLoop::deployed`
+  `Rollback` the controller sent to that gate, step 5 reads that halt's reason: the gate holds a latched halt until a `Resume` or a `Rollback` that the gate installs clears it, at the deploy phase that decides the command (`Command::Resume`, `Command::Rollback`), and that phase can latch another halt behind the command (`Gate::tick`). A `Rollback` that the gate refuses installs nothing and leaves the halt, and so does one that the gate answers `Accepted` as a repeat: of the installed release under its authorization, of an earlier color of the installed release, or, on the gate of a reopen, of the release that gate carries, under its authorization or at an earlier color (`Gate::start`). A reading shows the gate behind a decision where it is the outcome of `ZoneLoop::deployed`
   that holds the decision, an outcome `ZoneLoop::deployed` returns later, or the status of a survey taken
   behind the deploy phase that decided the command; the status of the survey that phase actuates shows the
   gate ahead of the decision, also where the controller reads it behind the phase. The controller shows which
@@ -938,35 +927,20 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   gate and reconciles its own log with it, and a latched halt stays latched for step 5 and step 6.
   A controller that keeps running holds a reopen to that halt as well: `ZoneLoop::open_deploy` on an open
   phase installs a new gate in the live one's place. The loop holds the halt in code beside this procedure: the
-  new gate takes the halt that the gate it replaces latched (`Gate::succeeding`), reads `Held` with `rebuilding`
-  until its rebuild succeeds and `Halted` with that reason behind it, and keeps the halt until a deploy phase of
-  the new gate decides a `Resume` or an admitted `Rollback`, so the halt outlasts the reopen and step 6 ends it.
-  Every other state of the new gate, its rows, wave, verification and moves, comes from its own rebuild.
+  new gate takes the halt that the gate it replaces latched (`Gate::succeeding`), and keeps it until a deploy phase of the new gate decides a `Resume` or installs a `Rollback`, so the halt outlasts the reopen and step 6 ends it. Until its rebuild succeeds a deploy phase of the new gate reads `Held` with `rebuilding` (`Gate::advance`), and behind the rebuild it reads `Halted` with that reason. A survey's status reads the loop's cached outcome, as above: `Held` with `rebuilding` from the reopen until a deploy phase or a survey replaces it, and `Halted` with that reason, ahead of the rebuild too, from a survey whose zone view, census or required store read fails or that leaves a shard unread (`Gate::unobserved`). Beside the halt the new gate takes from the gate it replaces that gate's installed release and authorization alone, for comparison while the halt stands: a copy of that `Rollback`, or a `Rollback` of an earlier color of that release, installs nothing on the new gate and leaves the halt, also where the gate answers it `Accepted` (`Gate::start`). The new gate's rows, moves, kept owners and members come from its own rebuild, and it holds no wave and no verification of the gate it replaces, which a rebuild does not restore.
   A reading of the live gate's state counts for a reopen only where the controller takes it behind the loop's
   last deploy phase, from `ZoneLoop::deployed` or from the status of a survey taken behind that phase, with no
   `ZoneLoop::actuate` between the reading and the `open_deploy`: the deploy phase of an actuation can latch a
-  halt that no status published ahead of it shows, so every other reading counts as no reading. The controller
-  shows that order from its own record of the loop's calls, which holds the reading, each `ZoneLoop::actuate`
-  and the `open_deploy` with its time on the gate's clock; where its record does not hold every
-  `ZoneLoop::actuate` of the loop, the read that shows the order is `TBD - BLOCKS EXECUTION` and the reading
-  counts as no reading. A state of `Held` with `rebuilding` counts as no reading: a gate whose rebuild is
+  halt that no status published ahead of it shows, so every other reading counts as no reading. An outcome that `ZoneLoop::deployed` returns is the outcome of the last actuation that ran a deploy phase, or the one a survey behind that phase refreshed: a `ZoneLoop::actuate` that returns a `Discard`, or whose survey's zone view failed, runs no deploy phase and leaves the queued commands waiting, so `ZoneLoop::deployed` behind it returns the outcome it returned ahead of it, with the decisions of the commands that the earlier phase took. The controller's record names, for each outcome it reads from `ZoneLoop::deployed`, the actuation whose deploy phase gave it, and counts that outcome's decisions for the commands that phase took and for no command passed to `ZoneLoop::command` behind that actuation; an outcome whose actuation the record cannot name counts as no reading. The controller shows that order from its own record of the loop's calls, which holds the reading, the `ZoneLoop::actuate` whose deploy phase the reading stands behind, each `ZoneLoop::actuate` behind that one and the `open_deploy` with its time on the gate's clock. The proof reads the loop's calls from that actuation on and none ahead of it: where the record does not hold every `ZoneLoop::actuate` of the loop from that actuation to the `open_deploy`, the read that shows the order is `TBD - BLOCKS EXECUTION` and the reading counts as no reading. A state of `Held` with `rebuilding` counts as no reading: a gate whose rebuild is
   refused reads `Held` with `rebuilding` ahead of a halt it still holds (`Gate::advance`), and a rebuild that
   succeeds keeps that halt (`Gate::rebuild`). On such a gate, where the controller's record holds no successful
   rebuild of the open phase or a refused rebuild behind its last successful one, a rebuild whose result the
   record does not hold counting as such a refused one, the controller rebuilds the phase with the same log rows,
-  logged times and move identities, lets a deploy phase run behind the rebuild that succeeds, and takes a reading
-  that counts, as above, ahead of any reopen. A rebuild of the same rows, times and identities that the gate
-  refuses again names a row or a move that the gate holds otherwise (`RebuildError`), so a repeat of that log
-  cannot succeed: the controller sends no further rebuild of it, records each refusal, leaves the phase in its
-  rebuild wait, which admits nothing and reads every host as under a move, and escalates to
-  `{escalation_owner}`. A gate whose last rebuild in that record succeeded reads a latched halt ahead of the
+  logged times and move identities, lets a deploy phase run behind the rebuild that succeeds, and takes a reading that counts, as above, ahead of any reopen. The record decides that rebuild and no reading of the gate does: a rebuild whose result the record does not hold can have succeeded, and its gate then reads as a rebuilt gate reads and shows no `Held` with `rebuilding`, so the controller sends the replay on its record, whatever state the gate reads. That replay stands under the limit that the move rule above states: the gate takes the log as repeats only while it still accounts the log's rows, so where a deploy phase behind the unresolved rebuild decided a `Start` or a `Rollback` that changed the installed release id (`Gate::forget`), the controller first reconciles its log with the gate's unreleased actions and, where it cannot, sends no replay and escalates to `{escalation_owner}`. A rebuild of the same rows, times and identities that the gate refuses again is refused for the log itself or for a row, a move, a recorded owner or a member that the gate holds otherwise (`RebuildError`), and a repeat of that log meets the same refusal unless the gate's rows, moves or records change: the controller sends no further rebuild of it, records each refusal, leaves the phase in its rebuild wait, which admits nothing and reads every host as under a move, and escalates to `{escalation_owner}`. A replay whose result the record again does not hold takes the same exit: the controller sends no third rebuild of that log, records that the record holds neither result, and escalates. A gate whose last rebuild in that record succeeded reads a latched halt ahead of the
   warm-up hold (`Gate::advance`): a deploy phase that runs behind that rebuild reads `Halted` with the halt's
   reason also while the loop's warm-up runs or a zone host that the directory has not retired has no report the
   loop accepted (`Reason::Rebuilding`), so a deploy phase behind that rebuild that reads `Held` with `rebuilding`
-  shows that warm-up, or such a host, and no latched halt, and it still counts as no reading for a reopen. The
-  status of a survey that reads whole behind that rebuild and ahead of the first deploy phase behind it shows the
-  cached outcome of the last deploy phase ahead of the rebuild (`status` in the loop's deploy phase,
-  `ZoneLoop::deployed`), a latched halt or `Held` with `rebuilding` alike, and no state of the rebuilt gate. The
+  shows that warm-up, or such a host, and no latched halt, and it still counts as no reading for a reopen. The status of a survey that reads whole behind that rebuild and ahead of the first deploy phase behind it shows the loop's cached outcome as it stood ahead of the rebuild (`status` in the loop's deploy phase, `ZoneLoop::deployed`): the outcome of the last deploy phase ahead of the rebuild, the one that a survey behind that phase refreshed where it did not read whole (`Gate::unobserved`), or `Held` with `rebuilding` where the open phase has run no deploy phase. It shows a latched halt or `Held` with `rebuilding` alike, and no state of the rebuilt gate. The
   controller sends that gate no
   further rebuild, which ends no warm-up, since a rebuild supersedes the loop's latest survey
   (`ZoneLoop::rebuild_deploy`) and a refused one returns the gate to its rebuild wait (`Gate::rebuild`). It takes
@@ -979,13 +953,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `TBD - BLOCKS EXECUTION`, the phase stays as it stands. A reading that counts and shows `Halted` takes step
   5's path: the controller reopens no phase until step 5's cause of that halt is repaired and `{approver}`
   agrees, and the reading must still count at the `open_deploy`. Where a `ZoneLoop::actuate` ran behind it, the
-  controller takes a reading that counts again ahead of the reopen: the deploy phase of that actuation can clear
-  the halt by a `Resume` or an admitted `Rollback` and latch another (`Gate::tick`), and a halt that the later
+  controller takes a reading that counts again ahead of the reopen: the deploy phase of that actuation can clear the halt by a `Resume` or a `Rollback` that the gate installs and latch another (`Gate::tick`), and a halt that the later
   reading shows takes step 5's path of its own, since a repair and approval of an earlier halt give no leave to
-  reopen over it. The later reading shows the approved halt, and no later one, only where the controller's
-  record holds no `Resume` and no `Rollback` that a deploy phase decided between the two readings: the gate
-  latches no halt over one it holds (`Gate::latch`), so a halt read behind such a decision is a later halt, whatever
-  its reason, and takes step 5's path of its own. The interval in which the reading must still count runs from
+  reopen over it. The later reading shows the approved halt, and no later one, only where no `Resume` and no `Rollback` can have cleared that halt between the two readings: the gate latches no halt over one it holds (`Gate::latch`), so the halt stands as approved while no command clears it. A command that `ZoneLoop::command` refused, or that a deploy phase decided `Refused`, clears nothing. Every other `Resume` and `Rollback` that the controller's record holds between the two readings counts as one that cleared the approved halt: a command whose decision the record does not hold, since a deploy phase can have decided it; a `Resume`; and a `Rollback` decided `Accepted`, since that decision reads the same for an install, which clears the halt, and for a repeat, which installs nothing (`Gate::start`). A halt read behind such a command counts as a later halt, whatever its reason, and takes step 5's path of its own. The interval in which the reading must still count runs from
   the reading's time to the `open_deploy`'s on the gate's clock, both in the controller's record, and holds no
   `ZoneLoop::actuate`. Record the halt and escalate to `{escalation_owner}`. Before that reopen it takes each
   action that the halt withheld out of the log it gives the rebuild, under step 7's proofs and approval, or
@@ -1052,11 +1022,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   decision; and the record's entry of each `Resume` and `Rollback` passed to that gate, written ahead of its
   `ZoneLoop::command` call. For a lost gate whose cause
   this step's Action reads as unknown, its last published state and any halt its record holds, where one
-  exists, with that halt's place among the loop's calls or that the record cannot show it, each gap in the
-  record's sends, each `Resume` and `Rollback` sent to that gate whose decision the record does not hold or that
+  exists, with that halt's place among the loop's calls or that the record cannot show it, the order of its readings, of each `ZoneLoop::actuate` and of each command among the loop's calls as the controller's record holds it, or that the record holds no such order, each gap in the record's sends, each `Resume` and `Rollback` sent to that gate whose decision the record does not hold or that
   `ZoneLoop::command` refused, that its cause is unknown, the closed successor and
-  the escalation. For a reopen, the reading of the live gate it counted, its source and the survey's tick where
-  a survey gave it, the times on the gate's clock of that reading, of the loop's last `ZoneLoop::actuate`
+  the escalation. For a reopen, the reading of the live gate it counted, its source, the actuation whose deploy phase gave the outcome where `ZoneLoop::deployed` gave it, and the survey's tick where a survey gave it, the times on the gate's clock of that reading, of the loop's last `ZoneLoop::actuate`
   and of the `open_deploy`, and the order of the reading, each `ZoneLoop::actuate` and the `open_deploy` among
   the loop's calls as the controller's record holds it; the record's entries of the phase's rebuilds ahead of
   that reading, each with its result or that the record holds none; where a counted reading showed `Halted`,
@@ -1065,7 +1033,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   or that it held none, and why that reading did not count; or the counted reading that showed `Halted`, with
   its source and its reason, and the escalation. For each rebuild of the phase, the record's entry written ahead
   of its `ZoneLoop::rebuild_deploy` call and its result behind it, or that the record holds no result and the
-  rebuild counted as refused; for a rebuild of the same log refused again, each refusal and the escalation.
+  rebuild counted as refused; for a rebuild of the same log refused again, each refusal and the escalation; for a replay whose result the record again does not hold, that the record holds neither result and the escalation; and for a replay behind a change of the installed release id, the reconciliation of the log with the gate's unreleased actions, or that none could be made and the escalation.
 
 ### Step 4: A held wave
 
