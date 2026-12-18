@@ -673,6 +673,11 @@ fn a_lost_submit_at_the_flush_fails_the_runs_behind_it_as_device_failures() {
         [],
         "no run behind the loss is submitted"
     );
+    assert_eq!(
+        volume.report().writes_refused,
+        1,
+        "the run behind the loss ends with no submit attempt"
+    );
     for index in [0, 2] {
         let set = sets[index].1;
         let progress = volume.write_progress(set).expect("live");
