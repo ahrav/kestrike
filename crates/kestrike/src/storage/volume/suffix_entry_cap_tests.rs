@@ -164,9 +164,10 @@ fn body(n: u8) -> Vec<u8> {
     vec![n; len]
 }
 
-/// The key of the wide fill, whose body only [`capacity_storage`] admits: no history fills it on another storage,
-/// and [`keys`] draws none of it. Its placement window holds two slots that no fill of keys 1 to 49 takes, so the
-/// wide fill takes a slot that no entry of those keys held, whichever of them a load left out.
+/// The key of the wide fill. The fixture's `storage` and `storage_of` refuse its body at their body cap, no
+/// history fills it on a storage with a sequence arena, and [`keys`] draws none of it. Its placement window holds
+/// the slots of keys 20 and 37 and two slots that no fill of keys 1 to 49 takes, so the wide fill takes a slot
+/// that no entry of those keys held where the load left out a key other than 20 and 37.
 const WIDE_KEY: u8 = 62;
 
 /// The units of the one extent the wide fill holds, the widest record [`capacity_storage`] admits.
@@ -175,27 +176,22 @@ const WIDE: u32 = 16;
 /// The fixture's storage, a pool of 65 payload units under a reserve of one, so a unit capacity of 64, whose body
 /// cap admits the wide fill as one extent.
 fn capacity_storage() -> Storage<TestPlatform> {
-    storage_changed(|config| {
-        config.body_cap = body(WIDE_KEY).len();
-        config.volume.alloc_search_words =
-            crate::storage::extent::work_bound(65, 64, u64::from(WIDE));
-    })
+    storage_changed(|config| config.body_cap = body(WIDE_KEY).len())
 }
 
-/// Where a pool holds a key, as its slot records state it: the fingerprint the slot's record stores, the slot, and
-/// the device units of the slot's extent.
+/// Where a pool holds a key, as its slot records state it: the slot whose record stores the key's fingerprint,
+/// and the device units of that slot's extent.
 #[derive(Debug)]
 struct Located {
-    fingerprint: u64,
     slot: usize,
     units: std::ops::Range<u64>,
 }
 
 impl Located {
-    /// Whether the two placements hold one fingerprint, one slot or a common unit.
+    /// Whether the two placements hold one slot or a common unit.
     fn shares(&self, other: &Self) -> bool {
         let apart = self.units.end <= other.units.start || other.units.end <= self.units.start;
-        self.fingerprint == other.fingerprint || self.slot == other.slot || !apart
+        self.slot == other.slot || !apart
     }
 }
 
@@ -209,7 +205,6 @@ fn located(storage: &Storage<TestPlatform>, n: u8) -> Option<Located> {
     let slot = (facts.iter()).position(|fact| fact.resident && fact.fingerprint == fingerprint)?;
     let first = facts[slot].device_unit;
     Some(Located {
-        fingerprint: facts[slot].fingerprint,
         slot,
         units: first..first + u64::from(facts[slot].len_units),
     })
@@ -2168,8 +2163,8 @@ fn capacity_history(
 }
 
 /// Judges that the second tenure of a history of the unit capacity acknowledged the wide fill: its suffix holds
-/// that one record, in a block that landed, and the fill took a slot and units that the absent entry never held,
-/// under another fingerprint, so a replay of the record keeps both.
+/// that one record, in a block that landed, and the fill, of a key the first tenure never filled, took a slot and
+/// units that the absent entry never held, so a replay of the record keeps both.
 fn judge_acknowledged(seen: &Capacity) {
     assert_eq!(
         (seen.second.published, seen.recorded),
@@ -2179,8 +2174,8 @@ fn judge_acknowledged(seen: &Capacity) {
     let taken = (seen.placed.as_ref()).expect("the second tenure's pool holds the wide fill's key");
     assert!(
         taken.units.end - taken.units.start == u64::from(WIDE) && !taken.shares(&seen.absent),
-        "the wide fill holds {WIDE} units, and its fingerprint, its slot and its units are none the absent entry \
-         held: {taken:?} beside {:?}",
+        "the wide fill holds {WIDE} units, and its slot and its units are none the absent entry held: {taken:?} \
+         beside {:?}",
         seen.absent
     );
 }
