@@ -781,7 +781,7 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
         BTreeMap::from([
             ("+%s", 2),
             ("NIGHTLY", 9),
-            ("STABLE_CARGO", 24),
+            ("STABLE_CARGO", 25),
             ("cargo", 1)
         ]),
         "starts of \"${{STABLE_CARGO[@]}}\", of cargo \"+$NIGHTLY\", of the printed cargo +%s miri replay lines \
@@ -1315,6 +1315,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         [
             "fmt",
             "check",
+            "measure",
             "clippy",
             "tool",
             "build-worker",

@@ -923,6 +923,8 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
+  # The `kestrike-measure` target requires the `measure` feature.
+  step measure deadline 2m "${STABLE_CARGO[@]}" check --locked -p kestrike --features measure --bin kestrike-measure
   began=$SECONDS
   deadline 3m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
@@ -979,7 +981,7 @@ workspace() {
   # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
-  # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's watchdog of 140 minutes holds twice the suite's
+  # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's watchdog of 138 minutes holds twice the suite's
   # 3,990 s and at most three times it, as a build step's deadline holds its build. The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
@@ -1039,7 +1041,7 @@ workspace() {
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 140m --cfg ordinary
+  judge 138m --cfg ordinary
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
@@ -1279,6 +1281,8 @@ asan() {
 # test whose ID starts with it.
 TSAN_FILTERS=(storage:: index:: net::client::route)
 TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter
+TSAN_SHALLOW=storage::device::spdk::hardware_tests::cell::binding_tests::the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line
+TSAN_SHALLOW_REASON="the job's shallow clone holds no history of the recipe's start commit, whose files the case reads"
 # The production gate under the control's contention workload; its passing
 # line ties the control's report to the control's Relaxed take.
 TSAN_POSITIVE=storage::gate::tests::contending_takers_and_waiters_never_overlap_and_see_each_other
@@ -1315,6 +1319,7 @@ tsan() {
   rm -rf -- "$run_reports" "$control_reports"
   rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,list,run,exit,control,controls,failure}.txt
   summary "- this step credits no obligation record; a clean run judges only the schedules that ran and is no evidence about reordering on a weakly ordered CPU"
+  summary "- the selection skips $TSAN_SHALLOW: $TSAN_SHALLOW_REASON"
   # The runtime splits TSAN_OPTIONS at whitespace, commas and colons and expands % patterns in log_path.
   case $EVIDENCE in *[[:space:],:%]*) fail "the evidence path $EVIDENCE holds a character TSAN_OPTIONS cannot carry in log_path" ;; esac
   [ "$(uname -m)" = aarch64 ] || fail "the ThreadSanitizer run needs a native AArch64 host, not $(uname -m)"
@@ -1337,7 +1342,7 @@ tsan() {
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
   local sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$TSAN_TARGET" -p kestrike)
   local build=("${sanitized[@]}" "${TSAN_EXECUTABLES[@]}")
-  local run=("${build[@]}" -- "${TSAN_FILTERS[@]}" --skip "$TSAN_CONTROL")
+  local run=("${build[@]}" -- "${TSAN_FILTERS[@]}" --skip "$TSAN_CONTROL" --skip "$TSAN_SHALLOW")
   { printf '%q ' env -u CARGO_ENCODED_RUSTFLAGS CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
       CARGO_TERM_COLOR=never CARGO_TERM_QUIET=false CARGO_TERM_VERBOSE=false \
       "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" "SPDK_PKG_CONFIG_PATH=$SPDK_PKG_CONFIG_PATH" "RUSTFLAGS=$RUSTFLAGS" \
