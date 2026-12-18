@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-v3-ownership-frame-grammar",
+  "kind": "contract-change",
+  "changed": "The invariant of the record v3-ownership-frame-grammar of verification/obligations.json. The count of version 3 kinds that round-trip rises from 28 to 29, and one clause states the field rule of the new kind, PARKED, byte 29: it carries its request and its key with every other object, length, fragment, grant, status and duration field zero and no body. The record's tests gain net::frame_kind_set_tests::a_parked_frame_carries_its_request_and_key_and_fails_on_every_other_field, which writes each of those fields and a body byte on the corpus vector v3-parked and names the field the frame fails with. The frame codec lists the kind as Kind::Parked, owner to client, and its reference decoder takes the kind bytes 1 to 29. The first unlisted kind byte is 30: the cases no_export_kind and v3_rejects_before_state_change and the refusal seed reject-kind write 30 where they wrote 29, and frame.dict gains kind_29. The wire version stays 3, and an end that lists no kind 29 drops the frame as it drops every unlisted kind. No other word of the invariant changes. No rule text, no model and no item that a row of verification/models/links.json cites changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-parked-get-waits-for-its-fill-while-its-owner-answers"
+  }
+}

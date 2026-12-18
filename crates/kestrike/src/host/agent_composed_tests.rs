@@ -229,6 +229,7 @@ fn linked_duties<'w>(
         run: crate::host::link::tests::run(1),
         status_us: H,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
+        ended: None,
     })
 }
 

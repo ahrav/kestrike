@@ -257,7 +257,7 @@ fn started_on<R>(
         let mut lane = Lane::start(
             &HostGate::qualified(),
             scope,
-            locked_client(store),
+            &mut Some(locked_client(store)),
             &storage,
             on,
         )
@@ -619,41 +619,45 @@ pub(super) fn refused_placement_sent() {
     }
 }
 
-/// Starts a lane on a CPU set the kernel refuses, in a scope of its own, and returns the count of references to the
-/// store read inside the scope after `start` returned its error.
+/// Starts a lane on a CPU set the kernel refuses, in a scope of its own, and returns whether the client stands in
+/// the place `start` was given, with the count of references to the store, both read inside the scope after
+/// `start` returned its error.
 ///
 /// # Panics
 ///
 /// As [`std::thread::scope`] does, when the lane thread unwound and no join of its handle took the unwind.
-fn refused_start(store: &Locked) -> usize {
+fn refused_start(store: &Locked) -> (bool, usize) {
     let storage: Storage<TestPlatform> = storage(1);
     std::thread::scope(|scope| {
+        let mut client = Some(locked_client(store));
         let refused = Lane::start(
             &HostGate::qualified(),
             scope,
-            locked_client(store),
+            &mut client,
             &storage,
             CpuSet::empty(),
         )
         .err();
         let error = refused.expect("an empty CPU set refuses the start");
         assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
-        Arc::strong_count(&store.store)
+        (client.is_some(), Arc::strong_count(&store.store))
     })
 }
 
-/// A CPU set the kernel refuses ends the start with its error, no store request runs, and when `start` returned the
-/// test holds the one reference to the store. `start` joins the lane thread: in the second start that thread unwinds
-/// after it sent the refusal, and a scope panics at its end for a thread that unwound unless a join of its handle
-/// took the unwind, whichever of the two threads ended first. The second scope returns, so `start` joined.
+/// A CPU set the kernel refuses ends the start with its error, no store request runs, and the client stays in the
+/// place the start was given: when `start` returned, that place holds the client, whose reference to the store is
+/// the one beside the test's. `start` joins the lane thread: in the second start that thread unwinds after it sent
+/// the refusal, and a scope panics at its end for a thread that unwound unless a join of its handle took the
+/// unwind, whichever of the two threads ended first. The second scope returns, so `start` joined, and the thread
+/// that unwound took no client with it.
 #[test]
 fn a_refused_placement_ends_the_start_with_no_request() {
     let store = seeded();
     let before = store.requests().len();
     assert_eq!(
         refused_start(&store),
-        1,
-        "start returned before the lane thread dropped its client"
+        (true, 2),
+        "the client left its place, or a reference to the store outlived the start"
     );
     let (reached, acknowledged) = mpsc::channel();
     *REFUSED_PLACEMENT.lock().unwrap() = Some(reached);
@@ -661,8 +665,8 @@ fn a_refused_placement_ends_the_start_with_no_request() {
     assert_eq!(acknowledged.try_recv(), Ok(()), "the lane thread unwound");
     assert_eq!(
         joined.ok(),
-        Some(1),
-        "start returned without joining the lane thread that unwound"
+        Some((true, 2)),
+        "start returned without joining the lane thread that unwound, or that thread held the client"
     );
     assert_eq!(store.requests().len(), before);
 }
@@ -681,7 +685,7 @@ fn closing_a_lane_drops_its_queued_jobs_unrun() {
             let mut lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                locked_client(&store),
+                &mut Some(locked_client(&store)),
                 &storage,
                 cpus(),
             )
@@ -887,8 +891,14 @@ fn a_threaded_lane_reads_the_monitors_its_adopted_completion_carried() {
     let started = client.outcomes();
     let storage: Storage<TestPlatform> = storage(1);
     std::thread::scope(|scope| {
-        let mut lane = Lane::start(&HostGate::qualified(), scope, client, &storage, cpus())
-            .expect("a started lane");
+        let mut lane = Lane::start(
+            &HostGate::qualified(),
+            scope,
+            &mut Some(client),
+            &storage,
+            cpus(),
+        )
+        .expect("a started lane");
         lane.submit(view()).unwrap();
         let Mode::Thread { waiting, .. } = &lane.mode else {
             panic!("a threaded lane");
