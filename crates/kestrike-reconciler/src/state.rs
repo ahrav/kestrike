@@ -70,7 +70,11 @@ impl fmt::Display for StateError {
             ),
             Self::Staging(kept) => {
                 let step = match kept.iter().any(|kept| kept.entry().is_some()) {
-                    true => "remove or restore each kept staging entry by hand, and open the directory again",
+                    true => {
+                        "with the service stopped, move each kept staging entry aside by hand, put no staging entry \
+                         in the place of `watermark`, restore a missing or damaged `watermark` as the \
+                         store-degraded runbook states, and open the directory again"
+                    }
                     false => "open the directory again once the step that failed succeeds",
                 };
                 write!(f, "{}; {step}", kestrike::bind::KeptStaging::joined(kept))
