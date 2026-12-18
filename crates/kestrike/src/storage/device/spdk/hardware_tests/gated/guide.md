@@ -408,7 +408,8 @@ a cycle of `activation-write` is cut at its second `start`. By the definition of
 is refused with `local` and `Retained`, the held unit's reading ahead of the bind is judged as in every
 other cycle, and no other rule of the verdict fails. At this tree no command prints that count: the check
 behind the refused start prints the cell's failed rule, `check:open`, whatever the held unit read as, and
-the unit's reading stands in the report `cell-reading` alone. The commands' stated end for that cycle comes
+the unit's reading stands in the report `cell-reading`, which the check prints as its `READING` line
+where the report stands, whatever the cell's `ok`. The commands' stated end for that cycle comes
 with the change on top of this one. The
 retention does not outlive the cycle: the step `wipe` removes it with the directory's other entries.
 
@@ -429,7 +430,10 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   crc32c (`Activation::encode`), and nothing of a cycle: under one session every cycle writes the same bytes.
   Over a unit 8 that an earlier cycle activated, the hold's two images are one; the reading's unit states
   `same` true and the check reads `check:held-unit`, since such a unit shows neither a kept write nor a landed
-  one. The member `same` tells such a cycle from one whose unit is torn. The activation admits the unit
+  one. The member `same` is the equality of the trip record's two images, piece for piece, and tells
+  nothing of the bytes the reading read: a reader reads the unit's `whole` first, and a unit whose `whole`
+  is `torn` is torn whatever `same` states. Where `whole` is the image the hold requires, `same` tells such
+  a cycle from one that showed a kept write. The activation admits the unit
   whatever it holds: the fresh sequence issues no read of the device ahead of the record's write, and the
   step writes the unit, reads it back and holds the read-back to the bytes it wrote (`Fresh::activate` in
   `crates/kestrike/src/failover/fresh.rs`; `ActivationStep` in `activation.rs`). Zeros over unit 8 alone are admitted.
@@ -440,12 +444,22 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   of a cycle that goes past its activation is refused, whether or not unit 8 was given other bytes. Over a
   root area of zeros, bytes 0 to 32,767, the start formats anew and opens cold. A cycle of
   `activation-write` ends at its hold ahead of that probe and needs unit 8 alone.
-- **A root slot's write and a suffix block are not the bytes an earlier cycle left.** Both are metadata
-  blocks, and each carries the format ID, sixteen bytes that a formatting draws once from the system's
+- **A root slot's write is not the bytes an earlier cycle left, and a suffix block's second image comes
+  from what the block records.** A root block carries the format ID, sixteen bytes that a formatting draws
+  once from the system's
   entropy (`FormatId` in `crates/kestrike/src/storage/recovery/block.rs`; `format_from` in
   `crates/kestrike/src/storage/volume/metadata.rs`). Over a root area of zeros the start formats anew, so
-  the first root slot's write is held with two images, and the first suffix block of a fill is held over
-  the block an earlier cycle landed at the same place with two images too, whatever the fill's seed.
+  the first root slot's write is held with two images. A suffix block carries no format ID: it is a delta
+  block, a record header under the shard's delta key with the block's sequence number and the session, and
+  the mutation records behind it (`crates/kestrike/src/storage/recovery/delta.rs`). So a formatting alone
+  gives the first suffix block of a fill no second image, and neither does the fill's seed, which no field
+  of the block follows. The insert that a fill's block records states the object's key, its allocation,
+  the session, the version, the record's tail and extents and the expiry pair, whose deadline counts
+  nanoseconds since the epoch from a reading of the clock
+  (`crates/kestrike/src/storage/portable/pair.rs`). Over the block an earlier cycle landed at the same
+  place, the first suffix block of a fill is held with two images where one of those fields differs, as
+  the deadline of a pair does between two readings of the clock; where every field is the earlier
+  cycle's, the two images are one.
 - **A segment's and a header's write follow the fill's seed.** The held units of a fill lie past the root
   area and unit 8: the delta region begins behind the checkpoint slots, at unit 9 or later, and the payload
   behind the layout's units. A zeroing of bytes 0 to 36,863 reaches none of them, so their old image is what
@@ -456,7 +470,11 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   108 bytes: the key, the allocation, the session, the version and the lengths, which do not follow the
   seed, and two checksums; then one crc32c for each chunk of the payload, and then the payload, which do
   (`crates/kestrike/src/storage/record/header.rs`). So a fill under another seed than an earlier cycle's
-  writes other bytes into each piece of a held segment and of a held header. A fill under the same seed,
+  writes another word at each eight-byte word of the payload, and not other bytes into every held piece:
+  a piece that holds a whole word of the payload has other bytes, and one that holds less of it need
+  not. The last piece of a record's last segment holds the record's last bytes and zeros behind them
+  (`submit_segment` in `crates/kestrike/src/storage/writable.rs`), and can hold one payload byte, which
+  two seeds can give alike. A fill under the same seed,
   key and version writes the same payload, and where its record lands on an earlier cycle's the unit's two
   images are one.
 
@@ -831,7 +849,7 @@ The report's line is a JSON object:
 | `by_piece` | the numbers of the unresolved writes that the reading compared at a settled piece alone: a write the profile does not qualify, and a qualified write at a piece it shares with another unresolved write that is no identical write, where the piece is held to one image or to the set of the images. Such a range is the application's verdict on its bytes and no trial of a write unit |
 | `profiles` | the summary of the profile of each attach of the recorded tenure, in the record's order, as the attach's line states it and as the replay derived it again from that line's facts: null, or the profile's summary |
 | `trip` | what the reading found at the name of `cell-trip` in its one look ahead of its reads: null where no entry stood, the SHA-256 of the entry's bytes where one stood and read, whether or not they state a trip record, and false where an entry stood that did not read. It is stated whatever the reading then read; where `held` states a unit, the unit's `trip` is this digest |
-| `held` | null where no `cell-trip` stood beside a record that states no hold: the cycle held no unit, which by itself puts no reason into `unread`. Null as well where the reading took no trip record (one it refuses, or none beside a `held` line), where the road gave no read of a piece of the unit, and where the record did not replay; `unread` then holds a reason, which is the reads' own where they ended first. So null alone does not show a cycle that held no unit. Else what the reading read of the unit the hold left: `trip` (the SHA-256 of the trip record's line as the reading read it), `instant`, `kept`, `start` and `len` as that record states them, `read` (what the read of each piece of the unit that the road read gave, in the device's order, in the form of a kept read: the piece's first byte, the count of bytes given and the SHA-256 of those bytes at each length of an image of the piece that the read reached; it holds fewer entries than the unit has pieces where the reads ended inside the unit), `pieces` (the class each of those pieces read as: `old`, as the piece stood at the hold; `new`, as the held write's; `torn`, as neither, a short read among them; a piece that is one in both images has the label its hold requires), `whole` (`old` where every piece of the unit was read and gave what it held at the hold, `new` where every piece gave the held write's bytes, the image the hold requires where every piece gave both, else `torn`; a piece that is one in both images does not make a unit that read whole as the other image `torn`, and a unit read in part is `torn`, with a reason in `unread`, and the check reads `check:reading` for it) and `same` (true where the trip record's two images are one in every piece: the unit then reads as its hold requires and shows neither a kept write nor a landed one, which is a fault of the exercise's pattern and no torn unit; the check reads `check:held-unit` for it, and a reader of the line tells it from a failure of the device by this member) |
+| `held` | null where no `cell-trip` stood beside a record that states no hold: the cycle held no unit, which by itself puts no reason into `unread`. Null as well where the reading took no trip record (one it refuses, or none beside a `held` line), where the road gave no read of a piece of the unit, and where the record did not replay; `unread` then holds a reason, which is the reads' own where they ended first. So null alone does not show a cycle that held no unit. Else what the reading read of the unit the hold left: `trip` (the SHA-256 of the trip record's line as the reading read it), `instant`, `kept`, `start` and `len` as that record states them, `read` (what the read of each piece of the unit that the road read gave, in the device's order, in the form of a kept read: the piece's first byte, the count of bytes given and the SHA-256 of those bytes at each length of an image of the piece that the read reached; it holds fewer entries than the unit has pieces where the reads ended inside the unit), `pieces` (the class each of those pieces read as: `old`, as the piece stood at the hold; `new`, as the held write's; `torn`, as neither, a short read among them; a piece that is one in both images has the label its hold requires), `whole` (`old` where every piece of the unit was read and gave what it held at the hold, `new` where every piece gave the held write's bytes, the image the hold requires where every piece gave both, else `torn`; a piece that is one in both images does not make a unit that read whole as the other image `torn`, and a unit read in part is `torn`, with a reason in `unread`, and the check reads `check:reading` for it) and `same` (true where the trip record's two images are one in every piece. It is the equality of the record's two lists of digests and tells nothing of the bytes the reads gave: a reader reads `whole` first, and a unit whose `whole` is `torn` is torn whatever `same` states. Where `whole` is the image the hold requires and `same` is true, the unit shows neither a kept write nor a landed one, which is a fault of the exercise's pattern and no torn unit; the check reads `check:held-unit` for it, and a reader of the line tells it by `whole` and this member together from a unit that read torn or as the other image) |
 | `read` | the count of the compared pieces, those `settled` counts, that the road gave a read of |
 | `touched` | the count of the other pieces due, those the record holds no image of, that the road read whole. The reading is whole only where `read` equals `settled` and `settled` with `touched` equals `due` |
 | `neither` | the count of the pieces read whole as neither what they stood as nor an unresolved write's, under a write with no recorded terminal that the profile does not qualify. They fail nothing and are among `unjudged` |
@@ -845,7 +863,8 @@ completed write, and also for one whose completed writes all lie under an unqual
 opened their pieces, or under two unresolved writes of differing images, which take their pieces out of the
 compared ones; the report's `unjudged` and `overlapped` count those pieces, and `due` and `touched` state
 that they were read. A record that names no piece at all is read by neither road for its writes. The held
-unit is judged apart: under an instant, a cycle with no `cell-trip` reads `check:held-unit`, and a held
+unit is judged apart: under an instant, a cycle with no `cell-trip` reads `check:held-unit` only where the
+record states no hold, and `check:reading` where the record's last line states one; a held
 range is read where the record names no write.
 
 The reading reads the unit a hold left by the same road and the same function as the record's pieces. A
@@ -923,8 +942,11 @@ the case prints `ok` false with that fact as `reason_code`:
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
 unread, and that one failure of the completed writes is the held unit's: it reads `check:held-unit` where
-the unit does not read as its hold requires and the comparison over the whole plan passes once each piece
-of the unit is taken as that hold requires, by the digest the trip record states for it. A unit over a
+the unit does not read as its hold requires and the comparison of the plan with the kept reads fails no
+piece, and ends where it ended, once each piece
+of the unit is taken as that hold requires, by the digest the trip record states for it. That comparison
+is not held to reach the plan's last piece: one that ends ahead of it, at the same read and for the same
+reason, still reads `check:held-unit`. A unit over a
 settled piece that reads as neither image is such a failure. A piece of the plan is so taken only where
 every image the record admits for it has the length of the unit's piece there; a settled piece that the
 unit covers in part keeps its own read. So a completed write that was lost under the unit ahead of the
