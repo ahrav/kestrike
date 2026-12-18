@@ -2,9 +2,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use super::super::catalog_form::{REWRITE, catalog_form};
 use super::{Loaded, load, problems, put_census_problems};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::CATALOG;
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -105,6 +107,43 @@ fn the_checkout_holds_every_rule() {
         (code, out.as_slice(), String::from_utf8_lossy(&err).as_ref()),
         (0, &b""[..], "")
     );
+}
+
+/// `check` holds the committed catalog to its form through the rule its list names: the rule's
+/// refusal of the checkout's file is a failure here, and it names the line that restores the form.
+#[test]
+fn the_committed_catalog_stands_in_the_form_check_holds_it_to() {
+    let refused: Vec<String> = shown(&problems(&top()))
+        .into_iter()
+        .filter(|problem| problem.contains(REWRITE))
+        .collect();
+    assert!(
+        refused.is_empty(),
+        "{CATALOG} stands outside its form; write the output of `{REWRITE}` to a new file and move \
+         that file into its place: {refused:?}"
+    );
+}
+
+/// The loaders read `\r\n` as `\n`, so a top whose catalog ends its lines in both loads as the
+/// catalog in its form does. The rule of the form reads the file's bytes and refuses its first
+/// line.
+#[test]
+fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let mut catalog =
+        json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
+    records(&mut catalog).sort_by(|left, right| field(left, "id").cmp(field(right, "id")));
+    let formed = format!("{}\n", json::indented_in_order(&catalog));
+    fs::write(&path, &formed).expect("the catalog is written");
+    assert_eq!(rule(&scratch, catalog_form), Vec::<String>::new());
+    fs::write(&path, formed.replace('\n', "\r\n")).expect("the catalog is written");
+    let found = rule(&scratch, catalog_form);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let line =
+        "the catalog's line 1 holds '\\r\\n' where its layout writes '\\n', from character 2; ";
+    assert!(found[0].starts_with(line), "{found:?}");
+    assert!(found[0].contains(REWRITE), "{found:?}");
 }
 
 /// A writer whose every write fails.

@@ -17,6 +17,8 @@
 //! [`judge_rows`] read a crate's manifest under the supplied root. Each other function computes its
 //! result from its arguments alone.
 
+#[cfg(test)]
+mod catalog_form;
 mod check;
 mod command;
 mod day;

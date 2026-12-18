@@ -340,9 +340,30 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
     let probe = "catalog_fixture::only_here";
     let held =
         fs::read_to_string(made.join("verification/obligations.json")).expect("the catalog reads");
-    let cites = "\"job\": \"workspace\", \"tests\": [";
-    assert!(held.contains(cites), "the catalog holds a workspace record");
-    let alternate = held.replacen(cites, &format!("{cites}\"{probe}\", "), 1);
+    let mut alternate = json::parse(&held).expect("the catalog is JSON");
+    let records = match &mut alternate {
+        Value::Object(catalog) => match catalog.get_mut("records") {
+            Some(Value::Array(records)) => records,
+            other => panic!("{other:?} is no list of records"),
+        },
+        other => panic!("{other:?} is no object"),
+    };
+    let tests = records
+        .iter_mut()
+        .find_map(|record| match record {
+            Value::Object(record)
+                if matches!(record.get("job"), Some(Value::String(job)) if *job == "workspace") =>
+            {
+                match record.get_mut("tests") {
+                    Some(Value::Array(tests)) => Some(tests),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .expect("the catalog holds a workspace record");
+    tests.insert(0, Value::String(probe.into()));
+    let alternate = json::line(&alternate);
     let reached = scratch.0.join("reached");
     symlink("top", &reached).expect("the link is made");
     let default = served_at(&made, &["inventory"]);
