@@ -824,7 +824,7 @@ when the step's test selection or the nightly pin changes.
   batch can hold several such harnesses beside weight-1 ones. Measure both
   from the CBMC command Kani prints for the harness under the lane's own
   CBMC arguments, which `bash scripts/tool.sh judge-kani arguments` prints:
-  `cargo kani -p kestrike --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
+  `cargo kani -p kestrike --lib --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
   with `--cbmc-args` and its arguments last. The `[Kani] Running: cbmc ...`
   line names the command, which holds those arguments and ends with
   `--json-ui`. Run that command once as `/usr/bin/time -f %M COMMAND > /dev/null`

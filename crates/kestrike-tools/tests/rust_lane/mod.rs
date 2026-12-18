@@ -91,7 +91,7 @@ case " $* " in
     [ -z "${STUB_CARGO_CONFIG_EXIT:-}" ] || exit "$STUB_CARGO_CONFIG_EXIT"
     [ ! -f "${STUB_CARGO_CONFIG_FILE:-}" ] || { cat "$STUB_CARGO_CONFIG_FILE"; exit 0; }
     echo "${STUB_CARGO_CONFIG:-{\}}"; exit 0 ;;
-  *" kani list "*) [ -z "${STUB_LISTING:-}" ] || { cp "$STUB_LISTING" kani-list.json; exit 0; } ;;&
+  *" kani --lib list "*) [ -z "${STUB_LISTING:-}" ] || { cp "$STUB_LISTING" kani-list.json; exit 0; } ;;&
   *" tree "*) echo "loom v$LOOM"; exit 0 ;;
   *" fuzz --version "*) echo "cargo-fuzz $CARGO_FUZZ"; exit 0 ;;
   *" --doc "*) exit 0 ;;
