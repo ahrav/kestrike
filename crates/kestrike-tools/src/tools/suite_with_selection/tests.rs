@@ -684,6 +684,15 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
 /// `ended` with no run of the tool, so it holds it through the cases' guard, [`sole_waiter`],
 /// ahead of that call: under an ignored SIGCHLD, or one set with `SA_NOCLDWAIT`, the case fails
 /// there and starts no command.
+///
+/// The stop at the `execve` is a SIGTRAP, and a command that has that signal blocked gets none:
+/// the signal stays pending, the command runs to its own end, and the wait reads an end and no
+/// fault. A command inherits its mask from the thread that starts it. So the command's hook is
+/// the crate's [`try_trace_me`](crate::restart::try_trace_me), which unblocks SIGTRAP in the
+/// command alone ahead of its request, and the case holds that: its thread blocks SIGTRAP for
+/// the start, as a test runner that was started with the signal blocked hands it to each
+/// command, and sets its own mask back behind `ended`. A hook that asks for the trace and
+/// unblocks nothing fails the case at the fault it reads.
 #[test]
 fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
     sole_waiter();
@@ -711,19 +720,35 @@ fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
     );
     let mut call = Command::new("sleep");
     call.arg("30");
-    // SAFETY: the hook runs in the child between `fork` and `execve` and calls `ptrace` alone,
-    // which is async-signal-safe; the kernel reads none of the last three arguments of
-    // `PTRACE_TRACEME`.
-    unsafe {
-        call.pre_exec(|| {
-            let none = std::ptr::null_mut::<libc::c_void>();
-            if libc::ptrace(libc::PTRACE_TRACEME, 0, none, none) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
+    // SAFETY: between `fork` and `execve` the command calls `try_trace_me` alone, whose calls are
+    // async-signal-safe.
+    unsafe { call.pre_exec(crate::restart::try_trace_me) };
+    // Blocks SIGTRAP in the calling thread, or unblocks it, as `how` says, and returns whether
+    // the signal stood blocked there ahead of the call.
+    let trap = |how: libc::c_int| {
+        // SAFETY: the zeroed bytes are a valid `sigset_t`, which `sigemptyset` initializes and to
+        // which `sigaddset` adds the one signal. `pthread_sigmask` reads that set and writes the
+        // calling thread's mask as it stood through its last pointer, which names a live value
+        // that `sigismember` then reads.
+        let (changed, stood) = unsafe {
+            let mut only: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut only);
+            libc::sigaddset(&raw mut only, libc::SIGTRAP);
+            let mut earlier: libc::sigset_t = std::mem::zeroed();
+            let changed = libc::pthread_sigmask(how, &raw const only, &raw mut earlier);
+            let stood = libc::sigismember(&raw const earlier, libc::SIGTRAP) == 1;
+            (changed, stood)
+        };
+        assert_eq!(changed, 0, "the thread's mask is changed");
+        stood
+    };
+    // The command inherits SIGTRAP blocked from this thread, and its hook is to unblock it.
+    let stood = trap(libc::SIG_BLOCK);
+    let waited = ended(&mut [vec![call]], |_| Ok(())).map(drop);
+    if !stood {
+        trap(libc::SIG_UNBLOCK);
     }
-    let said = fault(ended(&mut [vec![call]], |_| Ok(())).map(drop));
+    let said = fault(waited);
     assert!(
         said.starts_with("cannot wait for sleep: its wait status ")
             && said.ends_with("read its end"),
