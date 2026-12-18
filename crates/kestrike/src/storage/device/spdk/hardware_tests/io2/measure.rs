@@ -99,7 +99,9 @@ early end whatever cut names, a storage's refusal of the proof as capture-proof 
 and is null where the pass ended with its proof or its owner cut it with no early end of its own. A pass that
 ended early at its unit N
 over a volume that admits no unit command again, one that is lost or closed or whose metadata work ended,
-states as its cut capture-unit N: the volume admits no unit command.
+states under the pass's ended capture-unit N: the volume admits no unit command. A tenure's cut goes ahead of
+the pass's unit failure: cut states the step that cut the tenure where one did, and the pass's unit failure
+only where no step of the tenure was cut.
 RECORD's arms states for each arm whether its lines were printed and, where not, one word of why. Beside them
 it states under targets the target ids of the lines the arm relayed, in their order, and under owed the ids of
 the rows the arm owes: with no targets file the kind's word, a dot and each of the five names of the arm none,
@@ -142,8 +144,11 @@ first_recovered_hit and refill_time are the values of the lines of those names a
 from the arm none's judge, in seconds as that judge wrote them, or null where the run took no line of the
 name: a run with a targets file states null for both, since the
 arm none's copy of that file holds no row of either measure. A figure is stated only where its number restates
-the judge's digits: one that a double would round, of sixteen digits or more, is stated as null, and a figure
-with a point is stated only below 2^33 seconds and with at most six places behind its point. A value stated
+the judge's digits. A whole number is stated as the judge wrote it, up to 2^64 - 1. A figure with a point is
+stated only where it is written in digits and one point alone, lies below 2^33 seconds, holds at most six
+places behind its point once its trailing zeros are dropped, and is the shortest decimal of its double: one
+that a double would round, of sixteen digits or more, is stated as null. A figure with a sign or an exponent,
+a value that is no number and a whole number past 64 bits are stated as null as well. A value stated
 is the judge's own: where the
 restart holds no recovered hit inside its span, the judge's line reads the restart span's seconds, so a value
 of first_recovered_hit does not by itself show a recovered hit.
@@ -347,7 +352,7 @@ impl Judging {
     }
 }
 
-/// Publishes `text` as the file `name` in the directory the owner lock `sealing` holds and returns its digest. A write that fails returns no digest and removes nothing: the entry that stood at the name ahead of the write, another writer's file, or a file this write left there stays as it stands, and the next admitted run retires the name. A run judges no samples file without its digest.
+/// Publishes `text` as the file `name` in the directory the owner lock `sealing` holds and returns its digest. A write that fails returns no digest and removes nothing at the name: the entry that stood there ahead of the write, another writer's file, or a file this write left there stays as it stands, and the next admitted run retires the name. At the staging name, `name` with the suffix `.tmp`, the cell's publication does remove: every write first unlinks an entry that stands there, and a write that fails ahead of its rename unlinks the staging file it made where that name still links it, while a staging entry that is another file than the one it wrote stays. A run judges no samples file without its digest.
 pub(super) fn published_as(sealing: Option<&OwnerLock>, name: &str, text: &str) -> Option<String> {
     let held = binding::held_state(sealing?);
     let written = state::publish(&held, name, text.as_bytes());
@@ -980,7 +985,7 @@ pub(super) fn publishing(held: Option<&OwnerLock>, retired: bool) -> Option<&Own
     held.filter(|lock| !retired || unpublished(lock))
 }
 
-/// The identity claim of the directory an owner lock holds, as two entries read with no link followed: the one at the identity record's name and the one at the name of the cell's claim mark, each nothing or the entry there, which this value keeps open so that its device and inode numbers pass to no other entry while it lives. This tree's cell links the file of its identity claim at the mark's name ahead of the identity record's own link and removes the mark behind the claim's verdict. It keeps the mark where that verdict leaves the claim's end unproven or unresolved, and where the mark's own removal is unproven; its next admission reads a mark it finds as a cut claim's and removes it. The start commit's cell writes no mark. So under a run's locks the record is the entry the run's admission claimed or found, and the mark is absent or is the entry that admission left: a record that is another entry, and a mark that appears, goes or changes, between two of the run's locks is another command's claim, also where that claim's record reads the run's own line and its mark is gone again. The mark's name is the identity record's with the staging suffix; the cell keeps its constant private, so it is spelled here. A run carries one from behind its admission to its end: a claim that cannot be read refuses the run ahead of the retirement and the bind ([`Unsynced::claim`]).
+/// The identity claim of the directory an owner lock holds, as two entries read with no link followed: the one at the identity record's name and the one at the name of the cell's claim mark, each nothing or the entry there, which this value keeps open so that its device and inode numbers pass to no other entry while it lives. This tree's cell links the file of its identity claim at the mark's name ahead of the identity record's own link and removes the mark behind the claim's verdict. It keeps the mark where that verdict leaves the claim's end unproven or unresolved, and where the mark's own removal is unproven. Its next admission removes a mark it finds only where the mark is a regular file with one link and the directory's identity record is the admitted run's own line, or is absent with no bound volume on record: such a mark is a cut claim's. Every other mark stays. A mark with another link count leaves the admission's identity unsynced where it holds the run's line and refuses the run where it holds another; a mark that is no regular file or cannot be read leaves the identity unsynced; and under an identity record of another run, or a bound volume with no identity record, the admission is refused with the mark untouched. The start commit's cell writes no mark. So under a run's locks the record is the entry the run's admission claimed or found, and the mark is absent or is the entry that admission left: a record that is another entry, and a mark that appears, goes or changes, between two of the run's locks is another command's claim, also where that claim's record reads the run's own line and its mark is gone again. The mark's name is the identity record's with the staging suffix; the cell keeps its constant private, so it is spelled here. A run carries one from behind its admission to its end: a claim that cannot be read refuses the run ahead of the retirement and the bind ([`Unsynced::claim`]).
 pub(super) enum Claim {
     /// The two entries as they were read under a lock, each nothing or the entry kept open.
     Pinned {
