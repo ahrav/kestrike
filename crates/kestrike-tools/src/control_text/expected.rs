@@ -7,7 +7,9 @@
 //! item and those directly above the item's first line, and the inner attributes at the head of
 //! the function's body, which opens at the first `{` behind the header that stands outside the
 //! brackets of the signature and behind no macro's name. Among those, a `should_panic` in a form
-//! the read does not take gives [`ExpectedPanic::Unreadable`] and never reads as no attribute.
+//! the read does not take gives [`ExpectedPanic::Unreadable`] and never reads as no attribute,
+//! and so does a search for the body that ends with none behind macro syntax, where a macro
+//! makes the function from what the read holds.
 //! Other code between an attribute and the function's header ends the run, and an attribute
 //! above it is not read. `const` or `extern "C"` on a line of its own is such code; `pub` and
 //! `async` on a line of their own belong to the header, so the attributes above them are read.
@@ -59,9 +61,10 @@ pub enum ExpectedPanic {
     /// `should_panic` stands in another form: in an outer attribute of another shape, in two
     /// attributes, inside a `cfg_attr`, or in an inner attribute at the head of the body. A
     /// reader also gives this answer for one definition that stands at several places where
-    /// this read gives two answers, as a text at one place and none at another, and behind an
+    /// this read gives two answers, as a text at one place and none at another, behind an
     /// interpreter line where the read cannot place the selected function in the text the
-    /// compiler reads.
+    /// compiler reads, and where the search for the function's body ends with none behind
+    /// macro syntax.
     Unreadable,
 }
 
@@ -96,7 +99,8 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// case of the workspace's sources fails where a Rust source that is no root of a crate opens
 /// with one. It gives what the one
 /// outer attribute that names `should_panic` says, [`ExpectedPanic::NoText`] where none names
-/// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does. The
+/// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does, and
+/// where the search for the body ends with none behind macro syntax ([`Body::Unresolved`]). The
 /// reader selects the item in its own mask. Behind an interpreter line the read also gives
 /// [`ExpectedPanic::Unreadable`] where the two masks differ on the item from its header on, or
 /// where the run of attributes ends at code that the reader's mask shows blank in a part, from
@@ -131,7 +135,12 @@ pub(super) fn expected_panic(
     {
         return ExpectedPanic::Unreadable;
     }
-    if body_open(read, header).is_some_and(|open| inner_names(read, open + 1)) {
+    let unread = match body_open(source, read, header) {
+        Body::Opens(open) => inner_names(read, open + 1),
+        Body::Ends => false,
+        Body::Unresolved => true,
+    };
+    if unread {
         return ExpectedPanic::Unreadable;
     }
     // The header's line can open with the end of a block comment, which the mask blanks. The
@@ -179,37 +188,60 @@ fn same_items(read: &str, code: &str) -> bool {
     shown(read, code) && shown(code, read)
 }
 
-/// The `{` that opens the body of the `fn` whose header starts at `from` in `code`: the first
-/// one behind it that stands outside every `(..)`, `[..]` and `<..>` of the signature and
-/// behind no macro's name. A `{` inside one of those groups, as the block of an array's length
-/// or of a const argument, and the input of a macro call are passed over with what they hold.
-/// The item's span ends with the first block of all, so the body can open behind its end. `None`
-/// where a `;` outside every `(..)` and `[..]` ends a declaration with no body, where a `)`, a
-/// `]` or a `}` that the header did not open closes what holds the declaration, as the input of
-/// a macro call, where the header of another named function stands outside every `(..)` and
-/// `[..]` ahead of a body, where a `,` outside every `(..)`, `[..]` and `<..>` stands ahead of
-/// a `where` clause, as behind a declaration of a macro's input that a comma ends, and
-/// where the text ends first.
-fn body_open(code: &str, from: usize) -> Option<usize> {
+/// Where the search for the body of a `fn` ends.
+enum Body {
+    /// At the `{` that opens the body.
+    Opens(usize),
+    /// With no body, behind a header of plain tokens: the declaration has none.
+    Ends,
+    /// With no body, behind macro syntax: a macro makes the function from what the search
+    /// read, so neither a body nor its absence is known.
+    Unresolved,
+}
+
+/// Where the search for the body of the `fn` whose header starts at `from` in `code`, the
+/// masked code of `source`, ends. The body opens at the first `{` behind the header that stands
+/// outside every `(..)`, `[..]` and `<..>` of the signature and behind no macro's name. A `{`
+/// inside one of those groups, as the block of an array's length or of a const argument, and
+/// the input of a macro call are passed over with what they hold. The item's span ends with the
+/// first block of all, so the body can open behind its end.
+///
+/// The search ends with no body where a `;` outside every `(..)` and `[..]` ends the
+/// declaration, where a `)`, a `]` or a `}` that the header did not open closes what holds the
+/// declaration, as the input of a macro call, where the header of another named function stands
+/// outside every `(..)` and `[..]` ahead of a body, where a `,` outside every `(..)`, `[..]`
+/// and `<..>` stands ahead of a `where` clause, as behind a declaration of a macro's input that
+/// a comma ends, and where the text ends first.
+///
+/// Such an end shows a declaration with no body ([`Body::Ends`]) behind a header of plain
+/// tokens alone. Where a `$` stands ahead of it, as of a metavariable or of a repetition, whose
+/// separator can be the comma that ends the search, or where the `fn` of a named function is
+/// the suffix of a literal or the name of a lifetime, a macro reads the header and can make the
+/// function's body of what stands behind the end: the answer is [`Body::Unresolved`].
+fn body_open(source: &str, code: &str, from: usize) -> Body {
     let bytes = code.as_bytes();
     let (mut groups, mut angles) = (0_usize, 0_usize);
-    let (mut named, mut clause) = (false, false);
+    let (mut named, mut clause, mut unresolved) = (false, false, false);
     let mut at = from;
-    loop {
-        match *bytes.get(at)? {
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'$' => unresolved = true,
             b'(' | b'[' => groups += 1,
-            b')' | b']' if groups == 0 => return None,
+            b')' | b']' if groups == 0 => break,
             b')' | b']' => groups -= 1,
             // Each `{` of the header is passed over with its block, so this one closes another.
-            b'}' => return None,
-            b';' if groups == 0 => return None,
+            b'}' => break,
+            b';' if groups == 0 => break,
             // Ahead of a `where` clause a signature holds a comma inside its groups alone.
-            b',' if groups == 0 && angles == 0 && !clause => return None,
+            b',' if groups == 0 && angles == 0 && !clause => break,
             b'w' if groups == 0 && word_at(code, at, "where") => clause = true,
-            // The header's own `fn` and name come first; a second names another function.
+            // The header's own `fn` and name come first; a second names another function. The
+            // mask blanks a literal up to its suffix and shows a lifetime whole, so the text
+            // says whether the word ends one of the two, which is no keyword.
             b'f' if groups == 0 && named_fn(code, at) => {
+                unresolved |= source[..at].ends_with(['"', '\'', '#']);
                 if named {
-                    return None;
+                    break;
                 }
                 named = true;
             }
@@ -217,13 +249,18 @@ fn body_open(code: &str, from: usize) -> Option<usize> {
             // The `>` of the arrow ahead of a return type closes no `<`.
             b'>' if groups == 0 && !code[..at].ends_with('-') => angles = angles.saturating_sub(1),
             b'{' if groups > 0 || angles > 0 || macro_call(&code[..at]) => {
-                at = closing(code, at)?;
+                at = closing(code, at).unwrap_or(code.len());
                 continue;
             }
-            b'{' => return Some(at),
+            b'{' => return Body::Opens(at),
             _ => {}
         }
         at += 1;
+    }
+    if unresolved {
+        Body::Unresolved
+    } else {
+        Body::Ends
     }
 }
 

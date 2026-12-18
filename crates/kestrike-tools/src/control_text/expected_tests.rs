@@ -541,6 +541,21 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             text("own"),
         ),
         (
+            "in an inner attribute of a body that a macro forwards from behind a literal whose suffix spells `fn`",
+            "macro_rules! row {\n    (#[test] fn $name:ident() $lit:tt $tag:tt $body:tt) => {\n        #[test]\n        fn $name() $body\n    };\n}\nrow! {\n    #[test]\n    fn t() \"\"fn tag {\n        #![should_panic(expected = \"real\")]\n        let _ = \"guard\";\n        panic!(\"real\");\n    }\n}\n",
+            Unreadable,
+        ),
+        (
+            "in an inner attribute of a body behind a repetition of a macro's rule whose separator is a comma",
+            "macro_rules! make {\n    ($($ty:ty),*) => {\n        #[test]\n        fn t() $(where $ty: Copy),* {\n            #![should_panic(expected = \"real\")]\n            let _ = \"guard\";\n            panic!(\"real\");\n        }\n    };\n}\nmake!(u8);\n",
+            Unreadable,
+        ),
+        (
+            "in an inner attribute of a body behind a metavariable of a macro's rule that is named `fn`",
+            "macro_rules! make {\n    ($fn:tt) => {\n        #[test]\n        fn t() where *$fn u8: Sized {\n            #![should_panic(expected = \"real\")]\n            let _ = \"guard\";\n            panic!(\"real\");\n        }\n    };\n}\nmake!(const);\n",
+            Unreadable,
+        ),
+        (
             "in an inner attribute of a body behind a const argument of the return type",
             "#[test]\nfn t() -> Result<(), Fault<{ 1 }>> {\n    #![should_panic]\n}\n",
             Unreadable,
