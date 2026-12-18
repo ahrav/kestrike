@@ -1679,10 +1679,12 @@ impl Churn {
 
     /// Releases `token` and delivers its terminal by single rounds, since
     /// `settle` waits for an idle device and `held` other writes stay held.
-    /// The helper compares counts and reads no token: the volume counts one
-    /// more write end, under the helper's first text, and the device lists
-    /// `held` commands, under a text of its own, so a round that only
-    /// changed what the device lists does not fail by the terminal's text.
+    /// The helper compares counts and reads no token. Its first text covers
+    /// every write-end count of the volume other than one more: rounds that
+    /// ended no write fail by it as rounds that ended two do. The device's
+    /// text, under which the device lists `held` commands, is reached only
+    /// behind the first, so a round that only changed what the device lists
+    /// does not fail by the terminal's text.
     fn end_held_write(&mut self, token: CommandToken, held: usize) {
         let ended = self.dev.volume.write_ends();
         self.dev.control.release(token);
@@ -4568,8 +4570,9 @@ fn a_successor_lookup_maps_only_informative_answers() {
 /// count with every census, budget and allocation check active after
 /// every action, recovers within the geometry's funded limit and turns its
 /// usable capacity over at least three times. Across its seeds each
-/// geometry holds the fixture occupancy for two thirds of its checks after
-/// warmup, fires each situation of `LARGER_SITUATIONS` and has each fault
+/// geometry holds the fixture occupancy for two thirds of its checks from
+/// action `WARMUP` on, through the recovery and ahead of the terminal
+/// faults, fires each situation of `LARGER_SITUATIONS` and has each fault
 /// of `LARGER_FAULTS` affect an operation.
 #[test]
 fn larger_geometries_reconcile_every_seed() {
