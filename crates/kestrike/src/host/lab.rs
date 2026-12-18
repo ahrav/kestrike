@@ -22,9 +22,11 @@
 //!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:
 //!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. No
 //!   item of the door resets a directory whose places were not admitted: the provision holds the admitted
-//!   state directory by a descriptor from its admission on and compares the lock's directory with it; the
-//!   store directory and the key file's directory are resolved by their names at
-//!   the reset, so a move of either behind the admission, which the same user or root can make, is not seen.
+//!   state directory by a descriptor from its admission on and compares the lock's directory with it, and it
+//!   compares the directory under the store's name with the identity the admission read of the store
+//!   directory, so a reset empties no store directory but the one the places were judged against. The key
+//!   file's directory is resolved by its path at
+//!   the reset, so a move of it behind the admission, which the same user or root can make, is not seen.
 //!
 //! In the tree as it stands the door is the one path to the client, the stop guard and the lab clock, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so

@@ -15,7 +15,9 @@
 //!   or through a path at or below a `proc` file system, where a link names a process's own view: the two
 //!   paths then name one file each for the writer and for every start, and a reset removes neither, while the
 //!   paths stay as they were admitted. The places are judged once, here: the admission holds the state
-//!   directory alone, and a move of the configuration, of the key file's directory or of the store's path
+//!   directory by a descriptor and the store directory by the identity it read of it, which a reset compares
+//!   with the directory under the store's name, so a reset empties no store directory but the one the places
+//!   were judged against. A move of the configuration or of the key file's directory
 //!   behind it, which the same user or root can make, is not seen. The names it refuses are spellings by
 //!   ASCII case and by such an ending and no more: a file system that gives a name a second spelling by
 //!   another rule, a short alias or a fold beyond ASCII, can resolve an admitted name to an entry of the
@@ -100,9 +102,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::assignment::{Assignment, AssignmentError, Content};
 use crate::failover::identity::{Generation, Incarnation};
 use crate::net::KEY_LEN;
-use crate::soak::store::STORE_DIR;
-#[cfg(kestrike_lab)]
-use crate::soak::store::emptied;
+use crate::soak::store::{STORE_DIR, emptied};
 
 /// The label [`lab_key`] hashes ahead of the principal.
 const KEY_LABEL: &[u8] = b"kestrike-lab-principal-key-v1";
@@ -425,6 +425,9 @@ enum Unprovisioned {
     /// The lock is of another directory than the state directory whose places were admitted, by the identity
     /// the admission read, or the lock's directory cannot be read.
     Lock,
+    /// The store directory under the lock is another than the one the places were admitted against, or it
+    /// cannot be read: a reset removes nothing.
+    Store,
     /// The owner lock's check of its state directory refused.
     Directory(AdmissionError),
     /// The mappings cannot be read, are a file that another user than the state directory's owner or root
@@ -473,6 +476,9 @@ impl fmt::Display for Unprovisioned {
         match self {
             Self::Lock => f.write_str(
                 "the owner lock is of another directory than the state directory whose places were admitted, or its directory cannot be read",
+            ),
+            Self::Store => f.write_str(
+                "the store directory under the owner lock is another than the one the places were admitted against, or it cannot be read, and nothing is removed",
             ),
             Self::Directory(refusal) => write!(f, "the state directory is refused: {refusal:?}"),
             Self::Mappings => f.write_str(
@@ -560,13 +566,15 @@ fn settled(
 }
 
 /// A provision whose places [`Provision::admitted`] accepted: the state directory they were admitted for, held
-/// by a descriptor from the admission on, with its identity as that descriptor read it; the key file's path
+/// by a descriptor from the admission on, with its identity as that descriptor read it; the identity of the
+/// store directory the places were judged against, `None` where none stood; the key file's path
 /// and its bytes; and the configuration's
 /// clients and PUT grant, under which a key file that stands is loaded.
 #[derive(Debug)]
 struct Provision {
     held: HeldDirectory,
     state: Identity,
+    store: Option<Identity>,
     keys: PathBuf,
     text: Vec<u8>,
     principals: Vec<u32>,
@@ -667,6 +675,7 @@ impl Provision {
         Ok(Self {
             held,
             state,
+            store,
             keys: config.keys.clone(),
             text,
             principals,
@@ -704,6 +713,39 @@ impl Provision {
             (Ok(locked), Ok(admitted)) if locked == admitted && admitted == self.state => Ok(()),
             _ => Err(Unprovisioned::Lock),
         }
+    }
+
+    /// Whether the store directory a reset under `lock` empties is the one the places were admitted against,
+    /// by the identity the admission read: the entry under the store's name in the directory `lock` holds,
+    /// read with no link followed. A store directory that took the name since, and one that another view of
+    /// the state directory shows under it, is another directory, whose entries no place was judged against.
+    /// Where no store stood at the admission no place could stand in one, and where none stands now a reset
+    /// removes nothing of one: both pass.
+    ///
+    /// # Errors
+    ///
+    /// `Store` for another directory under the store's name and for an entry there that cannot be read.
+    fn stored(&self, lock: &OwnerLock) -> Result<(), Unprovisioned> {
+        let named = lock.directory().link_metadata(OsStr::new(STORE_DIR));
+        match (self.store, named) {
+            (None, _) => Ok(()),
+            (Some(_), Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            (Some(admitted), Ok(named)) if (named.dev(), named.ino()) == admitted => Ok(()),
+            _ => Err(Unprovisioned::Store),
+        }
+    }
+
+    /// A reset under `lock`: the two comparisons, of the lock's directory ([`locked`](Self::locked)) and of
+    /// the store directory under it ([`stored`](Self::stored)), and behind them the removals of [`emptied`].
+    /// Returns the count of entries removed.
+    ///
+    /// # Errors
+    ///
+    /// The line of `Lock` or of `Store`, with nothing removed; then the failures of [`emptied`].
+    fn reset(&self, lock: &mut OwnerLock) -> Result<usize, String> {
+        self.locked(lock).map_err(|other| other.to_string())?;
+        self.stored(lock).map_err(|other| other.to_string())?;
+        emptied(lock)
     }
 
     /// ONLY-WHEN-ABSENT, ONE-WRITER and WHAT-STANDS under `lock`, the owner lock of the configuration's state
@@ -964,10 +1006,12 @@ impl LabProvision {
     /// nothing is seeded, as [`emptied`] states it. The admitted places stood outside the store directory at
     /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as
     /// they were admitted (PLACES-BEFORE-LOCK). The places are judged once, at the admission: the state
-    /// directory alone is held to the lock, through the descriptor the provision holds of it, and the store
-    /// directory and the
-    /// key file's directory are resolved by their names at the reset. A move of the configuration, of its key
-    /// file's directory or of the store's path behind the admission, which the same user or root can make, is
+    /// directory is held to the lock, through the descriptor the provision holds of it, and the store
+    /// directory to the identity the admission read of it, so a reset empties no store directory but the one
+    /// the places were judged against; the store directory is resolved by its name under the lock at the
+    /// reset, and the
+    /// key file's directory by its path. A move of the configuration or of its key
+    /// file's directory behind the admission, which the same user or root can make, is
     /// not seen, and it asks for a new admission. The caller holds
     /// the owner lock, so no owner process runs over the directory meanwhile, and holds it exclusively, so
     /// no client of the store that borrows this lock lives across the reset: the lab door's documentation
@@ -979,11 +1023,11 @@ impl LabProvision {
     ///
     /// # Errors
     ///
-    /// As the text its caller prints to its operator: another directory's lock, with nothing removed; then
+    /// As the text its caller prints to its operator: another directory's lock, with nothing removed; another
+    /// store directory than the admitted one under the lock, with nothing removed; then
     /// the failures of [`emptied`].
     pub fn reset(self, lock: &mut OwnerLock) -> Result<usize, String> {
-        self.0.locked(lock).map_err(|other| other.to_string())?;
-        emptied(lock)
+        self.0.reset(lock)
     }
 }
 

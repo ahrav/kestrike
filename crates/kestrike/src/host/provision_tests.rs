@@ -405,7 +405,11 @@ fn a_directory_made_behind_the_admitted_one_s_removal_is_another_directory() {
         Err(Unprovisioned::Lock)
     );
     // A reset's first step is the same comparison.
-    assert_eq!(provision.locked(&lock), Err(Unprovisioned::Lock));
+    let mut lock = lock;
+    assert_eq!(
+        provision.reset(&mut lock),
+        Err(Unprovisioned::Lock.to_string())
+    );
     assert_eq!(rig.entries(), before, "nothing is written");
     let made = fs::metadata(state).map(|state| (state.dev(), state.ino()));
     assert_ne!(
@@ -413,6 +417,49 @@ fn a_directory_made_behind_the_admitted_one_s_removal_is_another_directory() {
         admitted,
         "the held directory keeps its numbers"
     );
+}
+
+/// A reset empties the store directory the places were admitted against and no other: under a store
+/// directory that took the store's name behind the admission, the reset ends ahead of its first removal, with
+/// its own line, and the file of the new directory stands. A store directory made where none stood at the
+/// admission, the admitted one, and none where the admitted one is removed, pass the comparison.
+#[test]
+fn a_reset_refuses_a_store_directory_that_took_the_name_behind_the_admission() {
+    let rig = Rig::new();
+    let store = rig.state.path("soak-store");
+    let private = || {
+        let mut private = fs::DirBuilder::new();
+        private.mode(0o700);
+        private
+    };
+    private().create(&store).unwrap();
+    let (provision, _) = rig.provision();
+    // The admitted store directory is moved out of the state directory, and another stands under its name.
+    fs::rename(&store, rig.files.path("moved")).unwrap();
+    private().create(&store).unwrap();
+    fs::write(store.join("watermark"), b"kept").unwrap();
+    let mut lock = rig.lock();
+    let before = rig.entries();
+    assert_eq!(provision.stored(&lock), Err(Unprovisioned::Store));
+    let refused = "the store directory under the owner lock is another than the one the places were \
+                   admitted against, or it cannot be read, and nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed");
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), b"kept");
+    drop(lock);
+
+    // No store directory stood at this admission, and one is made since: no place was judged against one.
+    let rig = Rig::new();
+    let store = rig.state.path("soak-store");
+    let (unstored, _) = rig.provision();
+    private().create(&store).unwrap();
+    let lock = rig.lock();
+    assert_eq!(unstored.stored(&lock), Ok(()));
+    // The admitted store directory itself, and then none.
+    let (provision, _) = rig.provision();
+    assert_eq!(provision.stored(&lock), Ok(()));
+    fs::remove_dir(&store).unwrap();
+    assert_eq!(provision.stored(&lock), Ok(()));
 }
 
 /// ONLY-WHEN-ABSENT under the lock of the admitted state directory alone: under another directory's owner
