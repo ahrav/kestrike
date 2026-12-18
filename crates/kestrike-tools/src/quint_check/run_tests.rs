@@ -188,6 +188,22 @@ fn a_poll_takes_one_sample_at_or_behind_its_limit() {
     assert_eq!(calls.get(), 4, "each poll sampled once behind its limit");
     let took = passed.elapsed();
     assert!(took < LONG, "a poll behind its limit pauses: {took:?}");
+    let limit = Instant::now() + Duration::from_millis(100);
+    let mut begun = Vec::new();
+    let spanning = || {
+        let at = Instant::now();
+        let sampled = begun.last().is_some_and(|last| *last >= limit);
+        assert!(!sampled, "a poll samples once at or behind its limit");
+        begun.push(at);
+        thread::sleep(limit.saturating_duration_since(at));
+        false
+    };
+    assert!(!sampled(limit, Duration::ZERO, spanning));
+    assert!(
+        begun.last().is_some_and(|last| *last >= limit),
+        "the last sample of a poll begins at or behind its limit: of {} taken, none did",
+        begun.len()
+    );
 }
 
 #[test]
