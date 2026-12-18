@@ -231,6 +231,15 @@ takes that long; ending the process ahead of that is a killed owner. The runner 
 limit, or where it cannot capture the tool's output, by a kill
 of the tools program alone. That kill is an attempt and ends no fio: fio-run and every fio it started can
 still write the volume while this entry returns and releases its lock.
+An exit of fio-run other than 0 is also what each refusal of fio-run ahead of fio's start gives, and this
+entry makes only some of those refusals itself ahead of its mark: behind each of the others the run ends
+with exit 1 and the mark stands on a volume that no job wrote, and the operator lifts it as RECORD offers
+under unstopped, or by a reboot. By their class those others are the workload's, fio-run's rules of fit for
+the workload's sizes and its span and a class of large_object_bytes of weight 0; the host's, a mount list
+that fio-run's own reads refuse, a kernel before 5.8, an ignored SIGCHLD, and a path it is handed that
+meets a mount of type proc or an entry on a device that no row of the mount list names; and the device's
+and the program's, a device that is mounted or held open exclusively, one shorter than the span, a device
+name that gives fio no word, and a program whose first line is neither the ELF magic nor a #! line.
 Under the mark every command of the kind and of the cell that is given this state directory and binds the
 volume is refused in this boot, in the cell's words on an unproven stop, though no driver was stopped: this
 entry, the case measure of this module, and the cell's measure, start, tenure and release. A reboot of the
