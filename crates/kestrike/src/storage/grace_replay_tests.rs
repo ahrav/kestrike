@@ -6,7 +6,7 @@
 //! Model era `e` is production era `BASE + e`, with zero kept as zero, so the model's terminal era 3 is the production [`ERA_TERMINAL`] and `Sequential` runs with its own band. The model's absent pin, `NOPIN`, is the cursor's `u64::MAX`.
 //!
 //! `bash scripts/tool.sh grace_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: seven directed recipes and six traces of sixteen steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
-//! So does a trace whose state count is not its recorded steps plus one. A trace whose first state is another action than `init` fails at that state, and a state whose pin rows name other readers than 0 and then 1, or whose pass records a negative smallest pin, fails at its index.
+//! So does a trace whose state count is not its recorded steps plus one. A trace whose first state is another action than `init` fails at that state, a state whose pin rows name other readers than 0 and then 1, or whose pass records a negative smallest pin, fails at its index, and so does a release whose state records a negative stamp.
 //! The replay is evidence for exactly the schedules these traces record.
 
 use std::collections::BTreeSet;
@@ -162,7 +162,7 @@ fn modelled(model: &Value, i: usize) -> Result<Held, String> {
 ///
 /// # Errors
 ///
-/// A trace that fails to parse or whose model digest or length is wrong, its length being one state for `init` and one for each recorded step; a trace whose first state is another action than `init`; a state whose pin rows name other readers than 0 and then 1 or whose pass records a negative smallest pin; a step whose field the replay cannot read, that names an unknown action, or that visits or completes outside a pass; otherwise the first step whose action name, production return or words differ from the model's event and state, or whose caller's act changed the words, named with its index.
+/// A trace that fails to parse or whose model digest or length is wrong, its length being one state for `init` and one for each recorded step; a trace whose first state is another action than `init`; a state whose pin rows name other readers than 0 and then 1 or whose pass records a negative smallest pin; a release whose state records a negative stamp; a step whose field the replay cannot read, that names an unknown action, or that visits or completes outside a pass; otherwise the first step whose action name, production return or words differ from the model's event and state, or whose caller's act changed the words, named with its index.
 ///
 /// # Panics
 ///
@@ -259,7 +259,11 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 (outcome, certified, false)
             }
             "release" => {
-                let (stamp, certified) = (era(n(model, "stamp")), before.1);
+                let stamp = n(model, "stamp");
+                if u64::try_from(stamp).is_err() {
+                    return Err(format!("release at {i}: stamp {stamp} does not fit a u64"));
+                }
+                let (stamp, certified) = (era(stamp), before.1);
                 let released = if driver == Driver::ReleaseAtEqual {
                     stamp <= certified
                 } else {
@@ -510,6 +514,29 @@ fn negative_control_a_negative_smallest_pin_fails_at_its_state() {
             Err(format!(
                 "pass at {at}: smallest pin {low} does not fit a u64"
             ))
+        );
+    }
+}
+
+/// A release whose state records a negative stamp is refused at its step. The production era of `i64::MIN`, and of the two values above it, is `BASE` plus the value as a `u64` with no overflow, an era above every certified one, so the release answers the recorded `Held`. The model answers `Released` for a stamp below the certified era and records no such state.
+#[test]
+fn negative_control_a_negative_release_stamp_fails_at_its_step() {
+    for stamp in [i64::MIN, i64::MIN + 2] {
+        assert!(
+            BASE.checked_add(stamp as u64).is_some(),
+            "premise: the production era of {stamp} does not overflow"
+        );
+        // State 9 of readerBeforePass is a release at stamp 1, which the certified era 1 holds.
+        let negative = edited("readerBeforePass", |trace| {
+            let state = &mut trace["states"][9][STATE];
+            assert_eq!(state["ev"]["act"], "release", "premise: state 9's action");
+            assert_eq!(state["ev"]["res"], "Held", "premise: state 9's outcome");
+            assert_eq!(state["stamp"]["#bigint"], "1", "premise: state 9's stamp");
+            state["stamp"]["#bigint"] = stamp.to_string().into();
+        });
+        assert_eq!(
+            negative,
+            Err(format!("release at 9: stamp {stamp} does not fit a u64"))
         );
     }
 }

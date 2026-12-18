@@ -5611,7 +5611,10 @@ fail at their state. It fails as well a state whose pass records a
 negative smallest pin, in a pass or outside one: -9223372036854775806,
 whose production era is `u64::MAX`, does not read as the value that the
 cursor reports while its pass has seen no pin, for which the model records
-1000.
+1000. It fails as well a release whose state records a negative stamp: the
+production era of -9223372036854775808 lies above every certified era, so
+the release would answer the recorded `Held`, which the model records for
+no stamp below the certified era.
 Controls: a driver that releases
 at a stamp equal to the certified era, one that skips the second visit and
 one that skips the unpin each fail at the step they change, and a trace
