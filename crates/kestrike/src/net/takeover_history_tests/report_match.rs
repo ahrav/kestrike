@@ -75,9 +75,11 @@
 //! warm read and the owner holds its loss account as undecided (`Volume::warm_decided`): the load ended ahead of
 //! the stage that records the account, or stopped ahead of its commit, so its report holds no count of failed
 //! units that its attach decided. A warm load that recorded its account and then ended refused, as unloadable,
-//! collided or with failed metadata, is decided like one that committed, and the leg judges it. A note that names
-//! no range of its checkpoint's units stops the judgment ahead of that second skip, so an undecided warm read
-//! under another layout than the fixture's stops it as a decided one does.
+//! collided or with failed metadata, is decided like one that committed, and the leg judges it. Both skips fall
+//! behind every stop of the next paragraph and leave out the count alone, so a note the leg cannot judge stops
+//! the judgment whether or not the owner decided its account: an undecided warm read under another layout than
+//! the fixture's stops it as a decided one does, and so does an undecided load whose note holds a lie that the
+//! rows behind its `Activate` row lack.
 //!
 //! A note the legs cannot judge stops the judgment with a sentence that names what it lacks ([`judge`]): no
 //! `Activate` row of the note's tenure and cut or a second one, wherever it stands, no one cut record of its cut
@@ -166,7 +168,7 @@ pub(super) struct Load {
     /// warm load's loss account as decided (`Volume::warm_decided`), by its commit or by an ending refused as
     /// unloadable, collided or with failed metadata behind the stage that recorded the account. A load that began
     /// a warm read and ended ahead of that stage, or stopped ahead of its commit, holds no decided count, and the
-    /// failed-units leg leaves it unjudged.
+    /// failed-units leg leaves its count unjudged, behind every stop of the leg.
     staged: bool,
     /// The owner's recovery report at the activation, of which the legs read the warm report.
     report: crate::storage::RecoveryReport,
@@ -349,9 +351,9 @@ impl Load {
     /// `Activate` row stands at index `at` of `events`, as the module states them: the units the load read of its
     /// checkpoint that a damage row of the load names and that neither a restore read whole nor a noted repair
     /// restored since, with each unit the load's own bootstrap was lied to about. `None` leaves the leg unjudged:
-    /// a whole-volume damage row stands between the cut record and the `Activate` row, which is looked for behind
-    /// the damage rows of the noted lies,
-    /// or the load began a warm read whose loss account the owner holds as undecided.
+    /// the load began a warm read whose loss account the owner holds as undecided, or a whole-volume damage row
+    /// stands between the cut record and the `Activate` row. Both are asked behind every stop below, the damage
+    /// rows of the noted lies included, so they leave out the count alone.
     ///
     /// # Errors
     ///
@@ -367,15 +369,12 @@ impl Load {
         (cut, at): (CutId, usize),
     ) -> Result<Option<u64>, String> {
         let tenure = self.tenure;
-        // The note's own lack stands ahead of the skip of an undecided load: a warm read whose note names no range
-        // of the checkpoint's units stops the judgment whether or not the owner decided its account.
+        // Every stop stands ahead of the skip of an undecided load, the note's own lack first: a note the leg
+        // cannot judge stops the judgment whether or not the owner decided its account.
         let slot = match self.slot.as_ref() {
             Ok(slot) => slot,
             Err(lack) => return Err(format!("{lack}: {tenure:?} of {cut:?}")),
         };
-        if !self.staged {
-            return Ok(None);
-        }
         // A capture that passed its bound shows no delivery behind the bound, and one that was emptied shows none
         // ahead of the emptying, so it proves no unit of `unread`
         // unread, and the count of the units the load read has no ground.
@@ -445,6 +444,11 @@ impl Load {
                     ));
                 }
             }
+        }
+        // An undecided load holds no count of failed units that its attach decided. The skip leaves out the count
+        // alone: every stop above holds for the note as for a decided one.
+        if !self.staged {
+            return Ok(None);
         }
         // Each damaged unit the load read with the index of the last damage row that names it.
         let mut damaged = BTreeMap::new();
@@ -957,7 +961,9 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
 /// ways: its note names no unit of its checkpoint, the rows hold no cut record ahead of the damage row, or the
 /// note holds a lie whose damage row the rows lack. With one install too many in the later load's report, `judge`
 /// returns the installed leg's rule at the later load's `Activate` row in each. With the later load's count
-/// matching, the judgment stops with the sentence of the earlier load's lack.
+/// matching, the judgment stops with the sentence of the earlier load's lack. Each of the three holds for an
+/// earlier load whose account the owner decided and for one it holds as undecided: the skip of an undecided load
+/// falls behind every stop.
 #[test]
 fn the_installed_leg_of_every_load_is_judged_ahead_of_a_stop_of_the_failed_units_leg() {
     let [earlier, later] = [10, 12].map(|a| Tenure { g: 3, a });
@@ -991,22 +997,26 @@ fn the_installed_leg_of_every_load_is_judged_ahead_of_a_stop_of_the_failed_units
         ("no damage row of the lie", NO_LIE_ROWS, &recorded[..], lied),
     ];
     for (name, lack, events, spoil) in table {
-        let first_row = events.len() - 4;
-        let mut loads = [note(earlier, first_row), note(later, first_row + 2)];
-        spoil(&mut loads[0]);
-        loads[0].report.warm.installed = 1;
-        loads[1].report.warm.installed = 2;
-        let raised = Verdict::Violation(Violation {
-            obligation: Obligation::Restart,
-            op: OpId(first_row as u32 + 2),
-            rule: INSTALLED,
-        });
-        assert_eq!(judge(events, &loads), Err(raised), "{name}");
-        loads[1].report.warm.installed = 1;
-        let stop = refusal(|| {
-            let _ = judge(events, &loads);
-        });
-        assert!(stop.starts_with(lack), "{name}: {stop}");
+        for staged in [true, false] {
+            let first_row = events.len() - 4;
+            let mut loads = [note(earlier, first_row), note(later, first_row + 2)];
+            spoil(&mut loads[0]);
+            loads[0].staged = staged;
+            loads[0].report.warm.installed = 1;
+            loads[1].report.warm.installed = 2;
+            let raised = Verdict::Violation(Violation {
+                obligation: Obligation::Restart,
+                op: OpId(first_row as u32 + 2),
+                rule: INSTALLED,
+            });
+            let name = format!("{name}, decided {staged}");
+            assert_eq!(judge(events, &loads), Err(raised), "{name}");
+            loads[1].report.warm.installed = 1;
+            let stop = refusal(|| {
+                let _ = judge(events, &loads);
+            });
+            assert!(stop.starts_with(lack), "{name}: {stop}");
+        }
     }
 }
 
@@ -2035,7 +2045,8 @@ fn a_later_load_of_a_history_is_noted_and_fails_at_its_own_row() {
 /// the whole unit beside it, deliver none.
 ///
 /// A load whose account the owner holds as undecided is left unjudged where its note names the units of its
-/// checkpoint. Where the note names no range, for a layout that does not hold the checkpoint's units or for
+/// checkpoint and its capture is whole. Where the capture is not whole, and where the note names no range, for a
+/// layout that does not hold the checkpoint's units or for
 /// another layout than the fixture's, the judgment stops with the note's sentence ahead of that skip, and behind
 /// the installed leg, which names a raised install count first.
 #[test]
@@ -2092,6 +2103,13 @@ fn a_report_is_held_to_the_count_of_the_rows_and_no_unread_unit_counts() {
         Some(Ok(false)),
         "a load whose account the owner holds as undecided"
     );
+    // The same note with a capture that is not whole: the stop stands ahead of the skip.
+    undecided.complete = false;
+    let legs = undecided.broken(&rows(10));
+    let legs = legs.map(|(_, installed, leg)| (installed, leg));
+    let named = format!("{NO_CAPTURE}: {tenure:?} of {CUT:?}");
+    assert_eq!(legs, Some((false, Err(named))), "undecided: the capture");
+    undecided.complete = true;
     // The same note with no range of its checkpoint's units: the stop stands ahead of the skip and behind the
     // installed leg.
     for lack in [NO_UNITS, OTHER_LAYOUT] {
