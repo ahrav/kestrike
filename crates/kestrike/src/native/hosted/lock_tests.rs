@@ -216,6 +216,65 @@ fn a_wait_returns_expired_at_its_deadline_while_the_polling_side_is_stalled() {
     assert_eq!(lock.counters().late_results, 1);
 }
 
+/// A start the polling thread hands back waits in its entry again: the polling thread's sleep returns at once, and the next drain gives the request out under the same key with its own buffer. A start whose admission was reported is the driver's: the lock hands its submit back whole, and the request ends with the terminal the polling thread then publishes.
+#[test]
+fn a_start_handed_back_is_given_out_again_and_an_admitted_one_is_refused() {
+    let lock = lock(1);
+    let ticket = get(&lock, 7, FAR_US).unwrap();
+    let mut work = Vec::with_capacity(2);
+    lock.drain(&mut work);
+    let Some(Work::Start { started, submit }) = work.pop() else {
+        panic!("the request starts");
+    };
+    let home = submit.buffer.as_ptr();
+    assert!(lock.unstarted(started, submit).is_ok());
+    assert!(
+        matches!(lock.take(ticket), Taken::Pending { .. }),
+        "the request waits under its own ticket"
+    );
+    let began = Instant::now();
+    lock.idle(lock.now_us() + FAR_US);
+    assert!(began.elapsed() < PROMPT, "the returned request is work");
+
+    let (now_us, _) = lock.drain(&mut work);
+    let Some(Work::Start {
+        started: again,
+        submit,
+    }) = work.pop()
+    else {
+        panic!("the returned request starts again");
+    };
+    assert_eq!(
+        (again, submit.intended_us, submit.buffer.as_ptr()),
+        (started, 7, home),
+        "under the same key, with its own buffer"
+    );
+
+    let admitted = Report::Admitted {
+        started,
+        admitted_us: now_us,
+    };
+    assert_eq!(lock.publish(&mut vec![admitted]), 0);
+    let submit = (lock.unstarted(started, submit)).expect_err("an admitted start is the driver's");
+    assert_eq!(
+        (submit.intended_us, submit.buffer.as_ptr()),
+        (7, home),
+        "the submit comes back whole"
+    );
+    let terminal = Terminal::of(submit, Outcome::Complete, now_us);
+    assert_eq!(
+        lock.publish(&mut vec![Report::Ended { started, terminal }]),
+        0
+    );
+    let read = done(lock.wait(ticket));
+    assert_eq!(
+        read.terminal().outcome,
+        Outcome::Complete,
+        "the request ends with the polling thread's own terminal"
+    );
+    lock.release(read);
+}
+
 /// A stop wakes every waiter: each pending request is read `Stopped` by exactly one of its waiters, with the stop's clock read, and every later call is refused `Stopped`.
 #[test]
 fn a_stop_wakes_every_waiter_and_ends_each_request_stopped_once() {

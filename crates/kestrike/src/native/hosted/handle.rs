@@ -35,6 +35,9 @@ struct Turns {
     engine: Option<driver::Counters>,
     /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key.
     refused_reports: u64,
+    /// The starts the polling side's driver did not take and the table took back.
+    #[cfg(test)]
+    returned_starts: u64,
 }
 
 impl Shell {
@@ -58,6 +61,20 @@ impl Shell {
     pub(crate) fn refused_reports(&self) -> u64 {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.refused_reports
+    }
+
+    /// Notes a start that the polling side's driver did not take and the table took back: the request waits in its entry again, and nothing of it is lost.
+    #[cfg(test)]
+    pub(crate) fn returned(&self) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.returned_starts += 1;
+    }
+
+    /// The starts the table took back from the polling side.
+    #[cfg(test)]
+    pub(crate) fn returned_starts(&self) -> u64 {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.returned_starts
     }
 
     /// A handle to this shell's requests.
@@ -91,7 +108,7 @@ pub struct Counters {
     pub entries_in_use: u32,
     /// Calls refused `Busy`.
     pub busy: u64,
-    /// Answers that came too late for their ticket: the table's, of a result the polling thread published behind a caller's expiry, a cancel or the stop, and the driver's own as of the last finished turn. It counts no ending that no reply decided. A cancelled put's answer counts here when it arrives, which is no fault. The count says of no request whether it took effect.
+    /// Results that a reply of the owner decided and that were dropped behind a terminal or a cancel: the table's, and the driver's own as of the last finished turn. A cancelled put's conclusive answer counts here when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not. The count says of no request whether it took effect.
     pub late_results: u64,
 }
 
@@ -104,6 +121,12 @@ pub struct Handle {
 }
 
 impl Handle {
+    /// The reports the table refused over the polling thread's finished turns, which stays readable behind the runtime's stop.
+    #[cfg(test)]
+    pub(crate) fn refused_reports(&self) -> u64 {
+        self.shell.refused_reports()
+    }
+
     /// The time on the runtime's one monotonic clock, in microseconds since the runtime's start.
     pub fn now_us(&self) -> u64 {
         self.shell.lock.now_us()
