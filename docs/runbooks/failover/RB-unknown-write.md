@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when the record names it owner, or its standby wait when a takeover write did not commit; after a transfer write the host the record names owner reaches its restart; a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md); on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again while the record reads `E = 0`, or its same-host restart once the record reads `E = 1`; or the procedure stops with the shard left to the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -16,7 +16,7 @@
 | Verification | A shard-record read issued after the unknown reply, and a later host report that shows the end the record decides: the restart's outcome; after a restart's bump or coverage fence whose held shard the former standby took over, the record naming that host owner and its entry reading `serving`; after a takeover write that did not commit, the writer in its standby wait; for a fresh acquisition's unknown first bump on a shard record of shared reach, the handoff to [RB-retirement](RB-retirement.md) with the entry still parked on its request, or, for a `retention` refusal whose bump committed, the restart of step 4's first branch or its `local` refusal; for a fresh acquisition's unknown first bump on a shard record of single reach, a record read that holds `E = 0` beside the outcome of the fresh acquisition the host runs again, or a record read that names this host owner at `E = 1` or above beside the outcome of its same-host restart, which bumps again, with no retirement request in either case; for a fresh acquisition's unknown enrollment write, the outcome of the fresh acquisition the host runs again; for a later tenure (step 3's deviation), the record read that names a third host or a later generation, and the writer's entry in its standby wait (`entries.phase` `standby`) under a third host, reading `entries.ended` `retired` under a later generation, still parked where a fresh acquisition parked on its request, or reading `entries.ended` `deposed` where one of its sequences was already running or its tenure had withdrawn for a transfer of unknown outcome. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the record read stands as evidence, the entry reads as step 1 read it, and the handoff to [RB-blocker](RB-blocker.md) or the escalation is recorded. |
 | Escalation | `{escalation_store}` |
 | Entry points | `unknown-recovery-write` (page); the blocker `RestartHeld` in `status.json`, a held restart's diagnostic entry; `entries.exit.status` `restarting-transfer-unknown` (seen through `exit-restarting`, the deploy route's row). |
-| Evidence | The alarm record, the host report entry, the shard record read with its read time, kept in `{evidence_store}`. |
+| Evidence | The alarm record, the shard record's raw item with its `ver` and its read time, the host report entry, kept in `{evidence_store}`. |
 
 The recorded-holder exit in [step 4](#step-4-follow-the-record-to-its-host) rests on the restart's lineage arm
 (`failover/restart.rs`, `Check::Lineage`). The index entry anchors `pub enum Lineage`: `check` refuses the index
@@ -73,15 +73,22 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   entry whose `entries.exit.status` reads `restarting-transfer-unknown`.
 - **Target proof:** the alarm's series names the writer host, the shard and the volume; for the blocker, the
   shard's row names the shard, and the host and volume are the owner and active volume its shard record names.
-- **Action:** read the host report entry of that series ([reading a host report](README.md#reading-a-host-report)).
+- **Action:** this step makes two reads, the shard record first. First read the record of the shard that the
+  alarm's series names (for the blocker, the shard its row names), strongly consistent, by the command of
+  [reading a store record](README.md#reading-a-store-record) with the key `shard#<shard>`. Save the item raw,
+  with its `ver` and the time of the read, before any other read or act; step 2 decodes it. Then read the host
+  report entry of that series ([reading a host report](README.md#reading-a-host-report)).
   For the alarm: `entries.recovery.kind` (`restart`, `lineage`, `takeover` or `fresh`), `entries.recovery.check`,
   `entries.recovery.store` and `entries.recovery.next`. For a planned transfer: `entries.exit.status` and the
   exit's operation; a planned transfer's unknown outcome lives in the exit, and its entry sets no
-  `entries.recovery.store`.
-- **Expected invariant:** the alarm's entry reads `entries.recovery.store` `unknown`, and its kind names the
+  `entries.recovery.store`. Neither read leads to a write by hand or to a retry of the write: the record
+  decides (step 3), and the operator writes nothing.
+- **Expected invariant:** the record's read, issued after the unknown reply, returns one item with its `ver`;
+  the alarm's entry reads `entries.recovery.store` `unknown`, and its kind names the
   sequence whose write is unknown; the transfer's entry reads `restarting-transfer-unknown`.
-- **Timeout:** none; this is a read.
-- **Deviation:** the alarm's `entries.recovery.store` reads another class: leave this runbook for the
+- **Timeout:** none; both are reads, and the record's read keeps the deadline step 2 states.
+- **Deviation:** the record's read fails: step 2's Deviation applies, and this step starts again at that read.
+  The alarm's `entries.recovery.store` reads another class: leave this runbook for the
   [store hold](RB-blocker.md#a-restart-held-on-a-store-error). For the blocker: the owner the shard record names
   holds no held restart's entry and reads `entries.recovery.kind` `takeover` at a later `E`: the named standby
   took the held restart's shard over before this read, and the record's owner is that successor, not the writer.
@@ -92,16 +99,21 @@ So the operator's job is to read, confirm that the record decides, and not to wr
   step 3 decide by the record.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none; nothing changed.
-- **Evidence:** the report entry's fields and its sequence number.
+- **Evidence:** the shard record's raw item with its `ver` and the time of its read, then the report entry's
+  fields and its sequence number.
 
 ### Step 2: Read the shard record
 
 - **Effect:** READ-ONLY
-- **Precondition:** step 1 named the shard.
+- **Precondition:** step 1 named the shard and saved its record's item.
 - **Target proof:** the item key is `shard#<shard>` (`storage/store/dynamo.rs`, `fn text`), the shard of
   step 1.
-- **Action:** read and decode the shard record as [reading a store record](README.md#reading-a-store-record)
+- **Action:** decode the item that step 1 saved, as [reading a store record](README.md#reading-a-store-record)
   states. The decode step reads `TBD - BLOCKS EXECUTION`.
+  Step 1 made the first read of the record, ahead of the report entry, so this step makes no first read: it
+  reads what the saved item names. A read this step repeats (Retry or reconcile) is the same strongly
+  consistent read, saved raw with its `ver` and the time of the read, and its item is decoded in place of the
+  earlier one. Neither the item nor its decode leads to a write by hand or to a retry of the write.
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
 - **Deviation:** the read fails: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and

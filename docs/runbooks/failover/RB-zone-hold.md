@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -16,7 +16,7 @@
 | Verification | `holds.operator` in `status.json` reads the value set. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
-| Evidence | Both directory versions and the documents after them, in `{evidence_store}`. |
+| Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it (step 1), in `{evidence_store}`. |
 
 ## What the code does
 
@@ -48,15 +48,32 @@ hold.
 - **Precondition:** `{approver}` agrees.
 - **Target proof:** the directory file's `zone` is `{zone_name}`'s number, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
-- **Action:** set `zone_hold` to `true` (or `false`) as [editing the directory file](README.md#editing-the-directory-file)
-  states.
-- **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`.
+- **Action:** under the directory lock that the edit holds, and ahead of the write, read `zone_hold` in the
+  current file and record three things: the hold's value as read, the reason recorded for it, and whether this
+  run changes it. The directory file holds the hold as one flag and has no field for a reason (`zone_hold` in
+  `failover/zone_loop/directory.rs`; [the reconciler guide](../../agents/reconciler.md#directory-file) lists the
+  file's fields), so the reason of a hold stands in the Evidence of the run that set it: read it there, and
+  record that no evidence names a reason where none does. A run is one execution of this runbook by itself, or
+  of the runbook that sets or clears the hold through this step. A run changes the flag only where the value
+  read is the opposite of the value it sets; a run that reads the value it was to set writes nothing. A hold
+  that already reads `true` when the run begins is an inherited hold: another run set it, for that run's reason.
+  A run leaves an inherited hold set, at its rollback and at its completion, unless the hold's original reason
+  is accounted for and the two persons of this step agree to clear it. The reason is accounted for where the
+  evidence of the run that set the hold names it and the event it names has ended; a hold whose reason no
+  evidence names is not accounted for. Then set `zone_hold` to `true` (or `false`) as
+  [editing the directory file](README.md#editing-the-directory-file) states.
+- **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
+  that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
+  read the flag.
 - **Timeout:** one tick.
 - **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; follow
   the README's rule.
 - **Retry or reconcile:** none.
-- **Rollback or roll-forward:** the opposite value at a raised version.
-- **Evidence:** both versions.
+- **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag. A run
+  that found the hold inherited and wrote nothing returns nothing: the hold stays set.
+- **Evidence:** both versions, and the three records of the Action: the hold's value as read, the reason
+  recorded for it and whether this run changed it. A run that sets the hold records its own reason here, where a
+  later run reads it as the hold's reason.
 
 ### Step 2: Watch what waits
 
