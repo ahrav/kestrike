@@ -68,12 +68,13 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   this run changes it. A hold that already reads true is an inherited hold, which another run set: this run
   writes nothing, records the hold as inherited with its reason, and goes on under it. The run that set an
   inherited hold can clear it. So under an inherited hold, read `holds.operator` in the document of each
-  repetition of step 2: where it reads false, run this step again before the next batch, which then sets the
-  hold as this run's own.
+  repetition of step 2. Where it reads false, run this step again: it then sets the hold as this run's own, and
+  step 5 goes by that later record. Wait until `holds.operator` reads true, and repeat step 2 before the next
+  batch.
 - **Expected invariant:** `holds.operator` reads true.
 - **Timeout:** one tick.
 - **Deviation:** as that runbook.
-- **Retry or reconcile:** none.
+- **Retry or reconcile:** none, but the repeat that the Action states under an inherited hold.
 - **Rollback or roll-forward:** clear the hold that this run set. An inherited hold stays set at this rollback,
   unless its original reason is accounted for and the two persons of this step agree to clear it, as step 1 of
   RB-zone-hold states.
@@ -376,9 +377,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   names the last recorded cause, or reads `admission` where none is recorded, and shows that the owner's read
   gate refused reads when the entry was built. These are three of the readings that the rollout gate's grade
   asks of a serving host. The check does not ask the entry's served count `entries.served`, which that grade
-  asks above 0: the count is of the tenure's completed reads, so an owner that no read reached since its tenure
-  began counts none, and no traffic in that window is no failed probe. A hit that an operator observed is no
-  reading of the entry: record it apart from the check, which it neither passes nor fails.
+  asks above 0: the count is of the tenure's completed reads, so no traffic since the tenure began is no failed
+  probe. A hit that an operator observed is no reading of the entry: record it apart from the check, which it
+  neither passes nor fails.
 - **Timeout:** `{restart_wait}`.
 - **Deviation:** the origin rate passes `{origin_load_budget}` above `{origin_baseline}`: pause the starts and
   escalate. A host of the batch does not run or report: the batch is not verified; start no further batch and
@@ -487,8 +488,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   value as read, the reason recorded for it, and whether this run changes it. An inherited hold, one that step 1
   recorded as set before this run, stays set at the return's completion: this step clears it only where its
   original reason is accounted for, as step 1 of RB-zone-hold states, and the two persons of this step agree
-  to clear it. Otherwise this step writes nothing, and the return is complete with the hold left set and
-  recorded as inherited.
+  to clear it. Otherwise this step writes nothing, and the return is complete with the hold left as this step
+  read it and recorded as inherited.
 - **Expected invariant:** the loop resumes enrollment for shards that lost a standby. Under an inherited hold
   left set, `holds.operator` keeps reading true and the loop goes on withholding what that hold withholds
   ([RB-zone-hold](RB-zone-hold.md#step-2-watch-what-waits)).
@@ -498,4 +499,5 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Rollback or roll-forward:** set the hold again.
 - **Evidence:** the version, and the rows, the count, the records, the listing of volumes joined with its
   status checks, the owner entries the precondition read and the host part of each named standby; and the three
-  things the Action records.
+  things the Action records. Where this step clears an inherited hold, also what showed that its reason's event
+  had ended, as step 1 of RB-zone-hold records it.
