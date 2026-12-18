@@ -26,8 +26,8 @@
 //! 0 for the rows below, 1 for the compact form. A unit of a form above 1 fails its content check.
 //!
 //! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form, then zeros.
-//! - A later unit: `0..4` its row count, `4` its form, `5` its mask, `6..8` zero, then its rows from byte 8, then
-//!   zeros. Under form 0 the mask is zero.
+//! - A later unit: `0..4` its row count, `4` its form, `5` its mask, `6..8` zero, then from byte 8 its stated
+//!   fields and rows, followed by zero padding. Form 0 uses a zero mask and starts its rows at byte 8.
 //! - A row of form 0: `0..32` entry key, `32..40` allocation, `40..48` session, `48..56` cache version, `56..64`
 //!   deadline, `64..68` lifetime, `68..70` tail, `70..72` the extent's index in its entry, `72..74` the entry's extent
 //!   count, `74..80` zero, `80..88` the extent's locator bits, `88..96` zero. Behind the sector tags a row is its
@@ -2595,7 +2595,7 @@ impl SlotDecode {
     /// The load of the slot and its suffix: the final entries by destination and their verdict, the damage found, if
     /// any, and the suffix's report. A short data unit before the last, a row that breaks an entry other than by
     /// continuing the entry an undecoded unit cut, an intact unit 0 that contradicts the named count, rows or entries
-    /// above unit 0's counts, a last unit holding other rows than those counts imply, and counts missed while every unit
+    /// above unit 0's counts, a last unit of a form-0 slot holding other rows than those counts imply, and counts missed while every unit
     /// decoded cannot follow from another unit's damage: the slot holds an encoding other than the one its identity
     /// names, so it loads cold with the stale-write refusal. Every other damage keeps the entries of the intact units
     /// (`LossIsFaultLocal`).

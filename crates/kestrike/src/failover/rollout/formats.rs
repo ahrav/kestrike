@@ -29,6 +29,7 @@ pub enum Family {
     RecordHeader,
     /// A recovery metadata block on a cache volume.
     RecoveryBlock,
+    /// A checkpoint unit of a slot on a cache volume; its version is the unit's form.
     CheckpointUnit,
     /// The store client's watermark log on the host.
     Watermark,

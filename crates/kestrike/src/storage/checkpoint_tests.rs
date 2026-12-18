@@ -1844,7 +1844,10 @@ fn the_reader_refuses_a_slot_outside_the_layout_or_past_the_budget() {
         SlotDecode::bytes((narrow.units, slot_units), &limits, 4, windows).unwrap()
     };
     let wide = estimate(layout.slot_units);
-    assert!(wide > estimate(narrow.units), "the slot's rows lift the estimate");
+    assert!(
+        wide > estimate(narrow.units),
+        "the slot's rows lift the estimate"
+    );
     assert_eq!(reader(&layout, narrow, &EngineBudget::new(wide)), Ok(()));
     assert_eq!(
         reader(&layout, narrow, &EngineBudget::new(wide - 1)),
