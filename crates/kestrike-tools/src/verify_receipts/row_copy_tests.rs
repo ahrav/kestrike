@@ -1,12 +1,29 @@
 //! The scratch copy's unit cases: the one-line change of a mutant, the end of a run behind its
-//! copy's removal, and a Git directory as Git names it.
+//! copy's removal, and a Git directory as Git names it; and the guard of a temporary
+//! directory that a case of the row command makes for itself.
 
 use std::fs;
+use std::path::PathBuf;
 
 use super::row_copy::{closing, git_path, mutated};
 use super::row_receipt::refusal;
 use crate::measurement_frame::tracked_tree::{environ, output};
 use crate::paths::tests::Scratch;
+
+/// A directory that a case of the row command made with `make_temp_dir` at a place of its own
+/// choosing, the directory beside the test executable among them, as the temporary directory
+/// of a run's scratch copies. The guard holds the path it was given and removes that
+/// directory with what it holds when it is dropped; a removal that fails is passed over. A
+/// case that makes its directory so keeps its own branch for a place that another user can
+/// write, where the command refuses a copy: the crate's scratch helper refuses such a parent
+/// itself, ahead of the case.
+pub(super) struct Temporary(pub(super) PathBuf);
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 /// RW4: the receipt's place is held outside the Git directory that Git names, so the name is
 /// read as Git prints it, less its one line feed: a Git directory whose name ends with a

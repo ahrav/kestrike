@@ -9,6 +9,7 @@ use std::path::Path;
 
 use super::super::admit::WORKFLOW;
 use super::super::row_copy::Scratch;
+use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
     Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, STREAM_LIMIT, THREADS, borne, built,
@@ -53,7 +54,7 @@ fn a_child_that_cannot_start_is_refused_by_name_and_the_copy_is_removed() {
     let beside = std::env::current_exe().expect("the test executable's path");
     let beside = beside.parent().expect("the executable's directory");
     let scratch = make_temp_dir("row-child-tmp-", beside).expect("a directory beside it");
-    let scratch = Directory(scratch);
+    let scratch = Temporary(scratch);
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
     let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
@@ -293,7 +294,7 @@ fn no_child_inherits_the_path_of_a_lock_file_outside_its_copy() {
     let head = commit(top, "a commit");
     let beside = std::env::current_exe().expect("the test executable's path");
     let beside = beside.parent().expect("the executable's directory");
-    let scratch = Directory(make_temp_dir("row-lock-tmp-", beside).expect("a directory"));
+    let scratch = Temporary(make_temp_dir("row-lock-tmp-", beside).expect("a directory"));
     if !foreign_toolchain_paths(&scratch.0)
         .expect("the directory's owners read")
         .is_empty()
@@ -608,7 +609,7 @@ fn a_child_not_seen_to_stop_keeps_its_copy_and_one_that_never_ran_does_not() {
     let beside = std::env::current_exe().expect("the test executable's path");
     let beside = beside.parent().expect("the executable's directory");
     let scratch = make_temp_dir("row-kept-tmp-", beside).expect("a directory beside it");
-    let scratch = Directory(scratch);
+    let scratch = Temporary(scratch);
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
     let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
