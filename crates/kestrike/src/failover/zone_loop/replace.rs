@@ -1003,7 +1003,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if self.moving().holds(spare.1) {
             return (Verdict::Wait(Reason::Attacher), None);
         }
-        self.displaced.entry((shard, displaced)).or_insert(None);
         let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
             .map(|entry| Peer {
                 host: entry.host,
@@ -1013,7 +1012,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let witness = match (self.reconciler).displacement(gate, shard, target, spare, &peers) {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
-            Err(error) => return (self.failed(error), None),
+            Err(error) => {
+                // A stale displacement can leave the survey's active volume pending retirement.
+                let stale = matches!(error, ReconcileError::Stale);
+                let active = stale.then(|| self.stored_active(shard)).flatten();
+                if active.is_some_and(|active| active != displaced) {
+                    self.displaced.entry((shard, displaced)).or_insert(None);
+                }
+                return (self.failed(error), None);
+            }
         };
         let (first, second, timing) = match self.fence(tick, &witness, effects) {
             Fenced::Stop(verdict) => return (verdict, None),
@@ -1053,6 +1060,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
+        // The retirement debt precedes the flip's write and persists when that write returns unknown.
+        // `retire_displaced` retires the displaced volume once the shard record shows the flip.
+        self.displaced.entry((shard, displaced)).or_insert(None);
         let listings = [&first, &second].map(|(at, ids)| DisplacedListing {
             volume: displaced,
             request: witness.request(),
@@ -1101,7 +1111,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let active = match records(view, shard) {
             Some(records) => Some(records.record.active),
             None if listed => None,
-            None => self.omitted_active(shard),
+            None => self.stored_active(shard),
         };
         if active.is_none_or(|active| active == volume) || !budget.spend_write() {
             return;
@@ -1117,10 +1127,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// The active volume the record of `shard` names, by a read of this call, for a shard the tick's directory
-    /// omits. `None` when the store holds no record of the shard or the read fails; a failed read reaches the
+    /// Each call reads the active volume of `shard` from the store. `retire_displaced` uses the read when the
+    /// tick's directory omits the shard, and `promote` when the stored record holds another tenure than the step's
+    /// target. `None` when the store holds no record of the shard or the read fails; a failed read reaches the
     /// status events.
-    fn omitted_active(&mut self, shard: Shard) -> Option<VolumeId> {
+    fn stored_active(&mut self, shard: Shard) -> Option<VolumeId> {
         match self.reconciler.read::<ShardRecord>(Key::Shard(shard)) {
             Ok(read) => Some(read.value().active),
             Err(StoreError::Absent) => None,

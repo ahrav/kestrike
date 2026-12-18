@@ -1365,6 +1365,24 @@ fn a_directory_that_omits_the_shard_drops_its_fence() {
 }
 
 #[test]
+fn the_displaced_volume_s_retirement_is_owed_from_the_flip_s_write_on() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    kept(&mut cell);
+    assert!(!flipped(&cell, &lost));
+    let owed = |cell: &Cell| -> Vec<_> { cell.zone.displaced.keys().copied().collect() };
+    assert_eq!(owed(&cell), [], "a fence that waits owes no retirement");
+    super::list_shard_1(&mut cell, false);
+    for _ in 0..3 {
+        turn(&mut cell);
+        assert_eq!(owed(&cell), [], "an omitted shard with no flip written");
+    }
+    super::list_shard_1(&mut cell, true);
+    turns_to_flip(&mut cell, &lost);
+    generation_once(&cell, &lost);
+    assert_eq!(owed(&cell), [], "the retirement settled");
+}
+
+#[test]
 fn a_fence_designates_only_on_a_tick_whose_survey_lists_the_displaced_volume_clean() {
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let survey = cell.survey();
@@ -1417,6 +1435,111 @@ fn a_binding_that_lands_after_the_flip_s_own_read_refuses_its_displaced_write() 
         Some(Replaced::Flipped)
     );
     assert!(cell.store().0.borrow().flips.is_empty());
+}
+
+fn peer_standby(
+    cell: &Cell,
+    volume: VolumeId,
+    host: crate::failover::records::Host,
+) -> Box<dyn FnOnce() -> Result<(), ReconcileError>> {
+    use super::super::actuate::reconciler_client;
+    use crate::failover::reconcile::{Binding, Reconciler};
+    let (store, bounds) = (cell.store().clone(), cell.bounds.clone());
+    Box::new(move || {
+        let binding = Binding {
+            listing: Some(&[]),
+            ..crate::failover::sim::binding(host)
+        };
+        let era = crate::failover::records::MIN_ERA;
+        let gate = StandbyGate::qualified();
+        let mut peer = Reconciler::new(reconciler_client(&store));
+        let recorded = peer.record_standby(
+            &gate,
+            shard(1),
+            volume,
+            host,
+            era,
+            bounds.bounds(),
+            &binding,
+        );
+        recorded.map(drop)
+    })
+}
+
+fn unrecorded_host(cell: &Cell, volume: VolumeId) -> crate::failover::records::Host {
+    let held = record_of(cell, volume);
+    let mut hosts = (1..=4).map(crate::failover::sim::host);
+    let free = hosts.find(|host| held.events.iter().all(|event| event.host != *host));
+    free.expect("one of the zone's four hosts is outside the record")
+}
+
+#[test]
+fn a_named_spare_closes_the_displaced_volume_to_an_attach_record_inside_the_flip() {
+    let (open, lost) = lost_zone();
+    assert_eq!(open.shard(1).spare, None);
+    let host = unrecorded_host(&open, lost.active);
+    let recorded = peer_standby(&open, lost.active, host)();
+    assert_eq!(recorded, Ok(()), "a shard record with an empty spare slot");
+    let (mut cell, lost) = flip_tick();
+    let host = unrecorded_host(&cell, lost.active);
+    let entries = record_of(&cell, lost.active).events.len();
+    let answer = Rc::new(std::cell::RefCell::new(None));
+    let (peer, seen) = (peer_standby(&cell, lost.active, host), answer.clone());
+    let record = Box::new(move || *seen.borrow_mut() = Some(peer()));
+    *cell.after.borrow_mut() = Some((Key::Volume(lost.active), record));
+    let flip = turn(&mut cell);
+    assert!(cell.after.borrow().is_none(), "the hook ran");
+    assert_eq!(*answer.borrow(), Some(Err(ReconcileError::Conflict)));
+    assert_eq!(
+        flip.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    let now = record_of(&cell, lost.active);
+    assert_eq!(now.events.len(), entries, "{:?}", now.events);
+    generation_once(&cell, &lost);
+}
+
+#[test]
+fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_volume() {
+    use super::super::actuate::reconciler_client;
+    use super::super::turns::{sent, two_attaches_requesting};
+    use crate::failover::loss::{Decision, Health, Receipt, decide};
+    use crate::failover::zone_loop::plan::Step;
+    for created in [false, true] {
+        let (mut cell, _, _) = two_attaches_requesting();
+        let survey = cell.survey();
+        let spare = super::own_spare_of(&cell);
+        if created {
+            let record = cell.shard(1);
+            let Decision::Provision(request) = decide(&record, (record.active, Health::Lost), 0)
+            else {
+                panic!("the loss of the shard provisions");
+            };
+            let receipt = Receipt {
+                request,
+                layout: cell.bounds.config().replacement,
+                attempt: 1,
+                phase: Phase::Created(spare),
+                held: false,
+                released: true,
+            };
+            let key = Key::Replacement(shard(1));
+            let stored = reconciler_client(cell.store()).create(key, receipt);
+            assert!(stored.is_ok(), "{created}");
+        }
+        let outcomes = cell.actuate(&survey);
+        let attach = outcomes.iter().find(
+            |outcome| matches!(outcome.step, Step::Attach { shard: at, .. } if at == shard(1)),
+        );
+        let verdict = attach.map(|outcome| outcome.verdict);
+        let (requests, waits) = match created {
+            true => (0, Some(Verdict::Wait(Reason::Moved))),
+            false => (1, Some(Verdict::Advance)),
+        };
+        assert_eq!(sent(&outcomes, 1), requests, "{created}: {outcomes:?}");
+        assert_eq!(verdict, waits, "{created}");
+        assert_eq!(sent(&outcomes, 2), 1, "{created}: shard 2 names no spare");
+    }
 }
 
 #[test]
@@ -1761,6 +1884,60 @@ fn a_named_spare_at_its_fence_keeps_a_call_beside_two_attach_steps_that_request_
     let sent = [first.2[0], second.2[0]];
     assert_eq!(sorted(sent.to_vec()), sorted(bound));
     cell.clean();
+}
+
+#[test]
+fn a_named_spare_whose_host_stands_under_a_move_leaves_both_calls_to_two_attach_steps() {
+    use super::super::observe::error;
+    use super::super::turns::{sent, two_attaches_requesting};
+    use crate::failover::rollout::{Bounds, MoveId};
+    let (mut cell, before, _) = two_attaches_requesting();
+    let layout = cell.bounds.config().replacement;
+    super::open_with(&mut cell, &before, layout, true);
+    cell.fixture.world.volume(before.active, error());
+    let owner = instance(before.owner.get());
+    for _ in 0..20 {
+        if cell.shard(3).spare.is_some() {
+            break;
+        }
+        let from = cell.fixture.world.events().len();
+        cell.tick();
+        let made = receipt(&cell, 3).and_then(|held| held.phase.volume());
+        let events = cell.fixture.world.events();
+        let requested = events[from..].iter().any(|event| match *event {
+            Event::Attach(volume, to) => Some(volume) == made && to == owner,
+            _ => false,
+        });
+        if let (true, Some(replacement)) = (requested, made) {
+            cell.fixture.world.attach(replacement, owner);
+        }
+    }
+    let (_, attacher) = cell.shard(3).spare.expect("a spare named within 20 ticks");
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+    assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
+    let moved = vec![(attacher, MoveId::new([7; 16]))];
+    let restored = cell
+        .zone
+        .rebuild_deploy(Vec::new(), moved, Vec::new(), None, cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    for tick in 0..3 {
+        let from = cell.fixture.world.events().len();
+        let (_, outcomes) = cell.tick();
+        let step = replace_of(&outcomes, 3).map(|step| step.verdict);
+        assert_eq!(step, Some(Verdict::Wait(Reason::Attacher)), "tick {tick}");
+        let events = cell.fixture.world.events();
+        let detached = events[from..]
+            .iter()
+            .any(|event| matches!(event, Event::Detach(..)));
+        assert!(!detached, "tick {tick}: a detach request under the move");
+        assert_eq!(
+            sent(&outcomes, 1) + sent(&outcomes, 2),
+            2,
+            "tick {tick}: each attach step sends beside the waiting step"
+        );
+    }
 }
 
 #[test]

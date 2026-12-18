@@ -191,6 +191,8 @@
 //!   When an enrolled host passes the binding check, the attach step returns `(Verdict::Advance, None)` and `designate`
 //!   names the host standby. The binding check compares the host's live entry with its directory instance, and an
 //!   entry with a matching instance or `None` passes.
+//!   When the replacement receipt records the shard's named spare as created, the attach step waits `Moved`
+//!   ahead of its census read (SPARE-CLOSES-ATTACH in `failover::reconcile`).
 //! - REQUEST-RETURNED: the loop reads a request as returned at the first survey after the call that sent it. The
 //!   attach and detach calls are synchronous and a survey follows the previous `actuate` on the same loop, so a
 //!   survey time that the caller reads at the survey's entry is at or after the request's return or deadline,
@@ -1068,6 +1070,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// which a replacement record that names another shard or none refuses on every tick. The step holds to the
     /// same reading: where the row passes the check and the step's own listing omits the instance, the step
     /// waits `Moved` and sends no request (`ZoneLoop::replace`).
+    /// A created receipt also reserves one call for `ZoneLoop::promote` to request detaches when `complete_loss`
+    /// admits the loss, the volume appears as available, the rejected set excludes the volume, its record reads
+    /// `unused` for the host of its attach event, `replace::admits` admits that host, the shard record names the
+    /// volume spare under that host, and `Moves::holds` is false for that host. When the host is moving, `promote`
+    /// returns `Wait(Attacher)` before requesting any detaches, and the `Attach` and `Detach` steps use the call.
     fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
         let shard = step.shard();
         if self.replace_call(view, step).is_none() || self.free(view, shard) {
@@ -1095,8 +1102,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let kept = !self.rejected.contains_key(&made);
                 let requests = held.record.spare.is_none();
                 let landed = landed(view, held, made) == Some(true);
-                let named = (held.record.spare)
-                    .is_some_and(|(spare, host)| spare == made && attacher == Some(host));
+                let named = (held.record.spare).is_some_and(|(spare, host)| {
+                    spare == made && attacher == Some(host) && !self.moving().holds(host)
+                });
                 admitted && available && live && kept && ((requests && !landed) || named)
             }
         }
@@ -1843,6 +1851,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let shared = tenure.reach == Reach::Shared;
         if Target::of(&tenure) != target || tenure.active != volume || !shared {
             return (Verdict::Wait(Reason::Moved), None);
+        }
+        match self.reconciler.spare_pending(&tenure) {
+            Ok(false) => {}
+            Ok(true) => return (Verdict::Wait(Reason::Moved), None),
+            Err(error) => return (self.failed(error), None),
         }
         if let Err(verdict) = self.slot(shard, host, target) {
             return (verdict, None);

@@ -82,6 +82,19 @@
 //!   pair for its live attach, so the named standby's takeover finds its pair, and only at the `(g, owner, E)` of a
 //!   census slot [`Reconciler::reserve`] wrote or read, so the designations of every reconciler stay under the AZ's
 //!   cap (`failover::standbys`, POPULATION-CAP).
+//! - SPARE-CLOSES-ATTACH: a named spare that the shard's replacement receipt records as created closes the active
+//!   volume to new attach entries and attach requests. [`Reconciler::record_standby`] reads the volume record, then
+//!   the shard record, then the replacement receipt if the shard names a spare. For a named spare whose receipt
+//!   records it as created, `record_standby` returns [`ReconcileError::Conflict`] before writing. The zone loop
+//!   defers its attach request while `Reconciler::spare_pending` observes that condition in the shard record and
+//!   the receipt. The receipt leaves the created phase only after a write of the shard record
+//!   (SUPERSESSION-FENCE, RETIRED-IS-FINAL), so the condition holds from the fenced flip's shard read to its
+//!   exact-version shard write. The fenced flip writes the displaced volume's record by exact version between
+//!   the shard read and the shard write. An attach entry that reads the displaced volume before the flip writes
+//!   its record either commits first or loses its version condition. If the entry commits first, the fence's
+//!   witness includes it or the flip fails. If `record_standby` reads the displaced volume after the flip's
+//!   volume write, it returns [`ReconcileError::Conflict`]. The entries of the fence's witness are therefore the
+//!   displaced record's entries at the flip's shard write (FLIP-FENCE).
 //! - LISTED-SPARE: the caller flips only to a spare whose control-plane attachment listing holds its standby's
 //!   instance alone ([`check`] against that instance), and retires a spare whose listing shows another attachment
 //!   with [`Reconciler::retire_spare`].
@@ -1123,6 +1136,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`StoreError::Unknown`] stays unsettled until a later call's read shows its entry. After the write, a shard
     /// record that fails STANDBY-TENURE or `serving` conflicts, and a failed shard or page 0 read returns its store
     /// error; in both cases the volume record keeps the entry and the step returns no witness.
+    /// `record_standby` also returns [`ReconcileError::Conflict`] before its write when the shard record names a
+    /// spare that the replacement receipt records as created.
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,
@@ -1136,7 +1151,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ) -> Result<StandbyRecorded, ReconcileError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
-        standby_serving(&mut self.client, shard, held, host)?.reconciled()?;
+        let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        standing(&mut self.client, tenure.value(), held, host)?.reconciled()?;
+        if self.spare_pending(tenure.value())? {
+            return Err(ReconcileError::Conflict);
+        }
         if let Some((_, latest)) = held
             .latest(host)
             .filter(|(_, event)| event.kind == EventKind::Attach)
@@ -2506,6 +2525,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
+    /// The caller reads `tenure` before `spare_pending` reads the replacement receipt. The two reads can observe
+    /// different shard states.
+    pub(crate) fn spare_pending(&mut self, tenure: &ShardRecord) -> Result<bool, ReconcileError> {
+        let Some((spare, _)) = tenure.spare else {
+            return Ok(false);
+        };
+        let receipt = self.receipt(tenure.shard)?;
+        Ok(receipt.is_some_and(|held| held.value().phase == Phase::Created(spare)))
+    }
+
     /// Refuses [`ReconcileError::Held`] while the shard's replacement receipt holds `volume` as the volume its create
     /// returned (CORRELATED-HOLD), so neither the spare naming nor the flip advances a held replacement. A hold of
     /// `volume` that latches after this read does not stop the write that follows it. Returns the receipt it read.
@@ -3124,11 +3153,19 @@ fn standby_serving<S: Store, L: WatermarkLog>(
     host: Host,
 ) -> Result<Standing, StoreError> {
     let tenure = client.read::<ShardRecord>(Key::Shard(shard))?;
-    if tenure.value().reach != Reach::Shared {
+    standing(client, tenure.value(), held, host)
+}
+
+fn standing<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    tenure: &ShardRecord,
+    held: &VolumeRecord,
+    host: Host,
+) -> Result<Standing, StoreError> {
+    if tenure.reach != Reach::Shared {
         return Ok(Standing::SingleReach);
     }
-    let serves =
-        standby_tenure(tenure.value(), held.volume, host) && serving(client, held, tenure.value())?;
+    let serves = standby_tenure(tenure, held.volume, host) && serving(client, held, tenure)?;
     Ok(if serves {
         Standing::Serving
     } else {
