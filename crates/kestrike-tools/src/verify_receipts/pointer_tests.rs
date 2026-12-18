@@ -24,6 +24,7 @@ use super::report::Refusal;
 use super::shared::READ_LIMIT;
 use super::starts::Starts;
 use crate::args::Parsed;
+use crate::chaos_contract::yaml_list;
 use crate::environ::Environ;
 use crate::json::{self, Object, Text, Value};
 use crate::measurement_frame::test_support::shell_word;
@@ -750,6 +751,45 @@ fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
     ] {
         let refused = frozen_paths(text).unwrap_err();
         assert!(refused.contains(part), "{text:?}: {refused}");
+    }
+}
+
+/// Each item of the list stands at the first item's indentation. A dash line that stands
+/// deeper than the item above it is a part of that item's text to a YAML reader and an item of
+/// its own to the chaos contract's reader, and one that stands less deep is no entry of the
+/// same sequence, so the list is refused by the sentence that names the line. A blank line and
+/// a comment are held to no indentation, and the items of another key are none of the list.
+/// The two project files of the tree read as the lists the chaos contract's reader gives.
+#[test]
+fn a_frozen_list_whose_items_stand_at_more_than_one_indentation_is_refused() {
+    for (text, line) in [
+        ("frozen_paths:\n  - a\n    - b\n", "    - b"),
+        ("frozen_paths:\n    - a\n  - b\n", "  - b"),
+        (
+            "frozen_paths:\n  - a\n\n      # deeper\n  - b\n   - c\n  - d\n",
+            "   - c",
+        ),
+    ] {
+        let stated = format!(
+            "its item line {line:?} stands at another indentation than the list's first item, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(text), Err(stated), "{text:?}");
+    }
+    let parted = "scope:\n - x\nfrozen_paths:\n    - a\n\n# c\n        # deeper\n \n    - b\ntools:\n  - t\n";
+    assert_eq!(
+        frozen_paths(parted),
+        Ok(vec!["a".to_owned(), "b".to_owned()])
+    );
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for project in [
+        "chaos/project.yaml",
+        "crates/kestrike-tools/tests/chaos_contract_streams/project.yaml",
+    ] {
+        let text = fs::read_to_string(top.join(project)).unwrap();
+        let shared = yaml_list(&Text::from(text.as_str()), "frozen_paths", None);
+        let shared: Vec<String> = shared.iter().map(Text::to_string).collect();
+        assert!(!shared.is_empty(), "{project}");
+        assert_eq!(frozen_paths(&text), Ok(shared), "{project}");
     }
 }
 
