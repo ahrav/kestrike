@@ -2605,7 +2605,9 @@ exit 7
 /// stream runs would print the line there, inside the stream's text.
 ///
 /// The entry fails closed, each time behind one line on the standard error it was started with, with
-/// nothing on standard output, no program started and no byte added to the stream's file. Given no
+/// nothing on standard output, no program started and no byte added to the stream's file, but for
+/// the line feed that ends a file's open last line ahead of a start that then fails at `execve`
+/// itself; a start that the entry refuses ahead of that try adds no byte to such a file. Given no
 /// program, it ends 2 behind its usage line. It ends 1 for a file that is absent, for a link to the
 /// stream's file, for a FIFO, which it does not wait on, and for a file with a second name. It ends
 /// 126 for a program that is absent, for one its user may not run, and for a file that the kernel
@@ -2773,6 +2775,24 @@ fn a_program_started_through_the_runner_word_keeps_its_environment_arguments_and
     crate::stand_in::executable(&text, "exit 0\n");
     let why = "Exec format error (os error 8)";
     refused(&runner, &[text.as_path()], 126, unstarted(&text, why));
+    // A file whose last line stands open. A start that the entry refuses ahead of its try of the
+    // replacement, here a program of one name that no file can have, adds no byte to it; a start
+    // that fails at `execve` itself has ended that line.
+    let (open, ahead) = given("open.err");
+    let seeded = "a last line that stands open";
+    fs::write(&open, seeded).expect("the file is seeded");
+    let stood = || fs::read_to_string(&open).expect("the file is read");
+    let long = PathBuf::from("p".repeat(300));
+    let why = "File name too long (os error 36)";
+    refused(&ahead, &[long.as_path()], 126, unstarted(&long, why));
+    assert_eq!(stood(), seeded, "a start refused ahead of its try");
+    let why = "No such file or directory (os error 2)";
+    refused(&ahead, &[missing.as_path()], 126, unstarted(&missing, why));
+    assert_eq!(
+        stood(),
+        format!("{seeded}\n"),
+        "a start that failed at execve"
+    );
 
     File::create(&released).expect("the release is made");
     let (rest, errors) = drained(

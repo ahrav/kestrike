@@ -47,7 +47,10 @@
 //! reads it. Where FILE is refused or cannot be opened, its open last line cannot be ended, or the
 //! program cannot be started, the entry
 //! writes one line to the standard error it was started with and returns above 0, so Cargo reports the
-//! test program as failed and its call ends above 0. It writes that line with SIGXFSZ caught and
+//! test program as failed and its call ends above 0. The entry ends FILE's open last line once
+//! `exec_last` has taken the start: a start that `exec_last` refuses, as for a name that no file
+//! can have, adds no byte to FILE, and a start that fails at `execve` itself has ended that line.
+//! The entry writes its one line with SIGXFSZ caught and
 //! SIGPIPE ignored, so a standard error that takes no byte fails the write and the entry still returns
 //! its status; a program that starts gets neither setting.
 
@@ -293,12 +296,7 @@ pub(super) fn entered(words: &[OsString], inherited: io::Result<File>) -> u8 {
         return 2;
     };
     let shown = Path::new(program).display();
-    let opened = appended(Path::new(file)).and_then(|errors| {
-        line_ended(&errors)
-            .map_err(|error| io::Error::other(format!("its last line cannot be ended: {error}")))?;
-        Ok(errors)
-    });
-    let errors = match opened {
+    let errors = match appended(Path::new(file)) {
         Ok(errors) => errors,
         Err(error) => {
             say(format!(
@@ -309,11 +307,21 @@ pub(super) fn entered(words: &[OsString], inherited: io::Result<File>) -> u8 {
         }
     };
     let mut start = Command::new(program);
-    start.args(arguments).stderr(errors);
-    // The try of the replacement makes FILE descriptor 2, so only a start that reaches it marks the
-    // descriptor as replaced.
+    start.args(arguments);
+    // FILE's open last line is ended once `exec_last` has taken the start, so a start that it
+    // refuses adds no byte to FILE. The try of the replacement makes FILE descriptor 2, so only a
+    // start that reaches it marks the descriptor as replaced.
     let error = match exec_last(&mut start, Environment::Inherited) {
         Ok(()) => {
+            if let Err(error) = line_ended(&errors) {
+                say(format!(
+                    "{NAME}: cannot open {} for the standard error of {shown}: its last line \
+                     cannot be ended: {error}\n",
+                    Path::new(file).display()
+                ));
+                return 1;
+            }
+            start.stderr(errors);
             replaced.set(true);
             start.exec()
         }
