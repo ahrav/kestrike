@@ -1296,11 +1296,12 @@ fn the_bind_read_prints_a_live_process_that_holds_by_descriptor_and_by_mapping_a
         "{descriptor}"
     );
     // The kernel prints the resolved path, which can hold a byte the scratch path's own check did not
-    // see: the pattern takes it as the scan prints it.
+    // see, and writes a line feed of it as `\012`: the pattern takes the path as the kernel writes it
+    // and as the scan then prints it.
     let mapping = regex::Regex::new(&format!(
         "^{NAME_ONLY}{}/maps:[0-9a-f]+-[0-9a-f]+ rw-s .* {}$",
         live.first,
-        regex::escape(&printable(&live.named))
+        regex::escape(&printable(&live.named.replace('\n', "\\012")))
     ))
     .expect("the pattern compiles");
     let mappings: Vec<&&str> = lines.iter().filter(|line| mapping.is_match(line)).collect();
