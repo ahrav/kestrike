@@ -171,7 +171,9 @@ fn displaced_under(
                     for command in rounds.control.held() {
                         if !command.moved && !command.posted {
                             let status = DeviceStatus::Nvme(DETACHED);
-                            let _ = rounds.control.try_fault(command.token, Fault::Status(status));
+                            let _ = rounds
+                                .control
+                                .try_fault(command.token, Fault::Status(status));
                         }
                     }
                 }
@@ -239,9 +241,16 @@ fn a_displaced_tenure_behind_a_settled_detach_returns_no_byte_behind_the_flip() 
     for (reads, phase, jump, horizon) in cases {
         let attached = displaced_under(false, phase, reads, jump, horizon);
         println!("ROW attached {reads:?} phase={phase} {attached:?}");
-        assert!(attached.hits > 0, "{reads:?} phase {phase}: the plant reads no byte: {attached:?}");
+        assert!(
+            attached.hits > 0,
+            "{reads:?} phase {phase}: the plant reads no byte: {attached:?}"
+        );
         let fenced = displaced_under(true, phase, reads, jump, horizon);
         println!("ROW detached {reads:?} phase={phase} {fenced:?}");
-        assert_eq!((fenced.hits, fenced.last_hit), (0, None), "{reads:?} phase {phase}: {fenced:?}");
+        assert_eq!(
+            (fenced.hits, fenced.last_hit),
+            (0, None),
+            "{reads:?} phase {phase}: {fenced:?}"
+        );
     }
 }
