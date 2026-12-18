@@ -5149,6 +5149,7 @@
             "storage::volume::warm::tests::a_load_handed_a_saturated_coverage_page_omits_its_member_and_serves_the_other_entry",
             "storage::volume::warm::tests::a_load_handed_a_saturated_coverage_page_omits_its_member_at_a_later_version",
             "storage::volume::warm::tests::a_load_in_descending_slot_order_installs_its_late_entries_and_serves_every_key",
+            "storage::volume::warm::tests::a_load_omits_the_members_of_its_saturated_pages_under_every_routing_of_its_entries",
             "storage::volume::warm::tests::a_load_over_four_lanes_and_many_ticks_serves_every_key_at_live",
             "storage::volume::warm::tests::a_load_refused_at_the_marks_keeps_its_omitted_count",
             "storage::volume::warm::tests::a_load_with_nothing_to_restore_opens_empty_and_reaches_live",
