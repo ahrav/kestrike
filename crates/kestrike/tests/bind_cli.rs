@@ -271,6 +271,8 @@ fn a_refused_line_keeps_the_exit_status() {
         stderr.starts_with("kestrike-bind: the help text: "),
         "{stderr}"
     );
+    assert!(stderr.ends_with('\n'), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(fs::read(dir.join("help")).unwrap().is_empty());
     let status = capped(command(&help).current_dir(&dir).stdout(full()))
         .stderr(file("help-error"))
@@ -313,14 +315,14 @@ fn a_refused_line_keeps_the_exit_status() {
                 assert!(output.stdout.is_empty(), "{stderr}: {args:?}");
             }
         }
+        let status = capped(command(&bind).current_dir(&dir).stderr(refuse()))
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1), "{stderr}: {status:?}");
         // SAFETY: `geteuid` has no caller-side safety preconditions.
         if unsafe { libc::geteuid() } != 0 {
-            let status = capped(command(&bind).current_dir(&dir).stderr(refuse()))
-                .status()
-                .unwrap();
-            assert_eq!(status.code(), Some(1), "{stderr}: {status:?}");
+            assert!(!state.exists(), "{stderr}");
         }
-        assert!(!state.exists(), "{stderr}");
     }
     let _ = fs::remove_dir_all(&dir);
 }
