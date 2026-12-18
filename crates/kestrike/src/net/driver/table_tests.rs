@@ -840,6 +840,30 @@ fn a_dropped_ending_that_no_reply_decided_is_no_late_result() {
     );
 }
 
+/// A dropped `Stopped` is no late result: the stop is the runtime's own ending, and no reply of the owner decided it. Behind the stop's terminal, which the table wrote, the polling side's `Stopped` for the same request is dropped with the request's own buffer, and the count stays.
+#[test]
+fn a_dropped_stopped_publication_is_no_late_result() {
+    let mut table = Table::new(1, LIMITS);
+    let ticket = get(&mut table, 1, 10, 100).unwrap();
+    let (started, stopped) = start(&mut table, 11, Outcome::Stopped);
+    table.stop(20);
+    assert_eq!(
+        table.publish(started, stopped, 21),
+        Ok(false),
+        "the stop's terminal stands"
+    );
+    assert_eq!(
+        table.counters(),
+        counters(1, 0, 0),
+        "the runtime's own ending is no late result"
+    );
+    let read = done(table.take(ticket, 22));
+    assert_eq!(stamps(&read), (Outcome::Stopped, 20, 20, None));
+    table.release(read);
+    assert!(table.retired(started));
+    assert_eq!(table.counters(), counters(0, 0, 0));
+}
+
 /// BOUNDED: the tested calls preserve the thread's allocation count measured after `Table::new`.
 #[test]
 fn no_call_behind_the_construction_allocates() {
