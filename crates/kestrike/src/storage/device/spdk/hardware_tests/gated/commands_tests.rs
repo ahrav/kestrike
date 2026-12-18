@@ -19,7 +19,7 @@ use super::super::cell::rules::{
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::ops::{Link, PLANT, Plant};
-use super::owner::{BOUNDS, SERVICING, Tenured};
+use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
 use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -29,7 +29,7 @@ use crate::storage::owner_fixture::TestPlatform;
 pub(super) const SPAN: Duration = Duration::from_secs(20);
 pub(super) const KEYS: u64 = 12;
 const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
-const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
+pub(super) const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
 const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
 
 pub(super) fn acts() -> Acts {
@@ -107,7 +107,11 @@ impl Held {
     pub(super) fn hook(&self, rig: &mut Sim<'_>, region: std::ops::Range<u64>) {
         let attached = Rc::clone(&self.control);
         let watched = Rc::clone(&attached);
+        let mut before = rig.watch.take();
         rig.watch = Some(Box::new(move |control| {
+            if let Some(before) = before.as_mut() {
+                before(control);
+            }
             *watched.borrow_mut() = control.cloned();
         }));
         let held = self.clone();
@@ -160,13 +164,18 @@ fn invalidations(acts: &Acts) -> Vec<Act> {
         .collect()
 }
 
-struct Killed {
-    tenured: Tenured,
-    filled: Result<(), String>,
+pub(super) struct Killed {
+    pub(super) tenured: Tenured,
+    pub(super) filled: Result<(), String>,
     page: Vec<u8>,
 }
 
-fn killed(setup: &Setup, rig: &mut Sim<'_>, doubled: &mut Doubled, shrinks: bool) -> Killed {
+pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
+    setup: &Setup,
+    rig: &mut Sim<'a>,
+    doubled: &mut W,
+    shrinks: bool,
+) -> Killed {
     let acts = acts();
     let pattern = super::commands::counted(&acts);
     let held = Held::default();
@@ -244,7 +253,7 @@ fn killed(setup: &Setup, rig: &mut Sim<'_>, doubled: &mut Doubled, shrinks: bool
     }
 }
 
-fn served<T: Send>(
+pub(super) fn served<T: Send>(
     setup: &Setup,
     rig: &mut Sim<'_>,
     doubled: &mut Doubled,
@@ -272,9 +281,9 @@ fn served<T: Send>(
     })
 }
 
-type Judged = Result<(serde_json::Value, u64), String>;
+pub(super) type Judged = Result<(serde_json::Value, u64), String>;
 
-fn judge(
+pub(super) fn judge(
     dir: &std::path::Path,
     call: &mut dyn Call,
     open: &Opening,
@@ -309,7 +318,10 @@ pub(super) fn ledger(dir: &std::path::Path) -> Ledger {
     Book::open(dir, &header()).unwrap().unwrap().0
 }
 
-fn rebooted<'a>(killed: &Sim<'_>, arena: &'a crate::storage::BufferArena<TestPlatform>) -> Sim<'a> {
+pub(super) fn rebooted<'a>(
+    killed: &Sim<'_>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+) -> Sim<'a> {
     let (mut rig, _) = rig(arena);
     rig.media = Rc::clone(&killed.media);
     rig
@@ -1000,7 +1012,7 @@ fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return
         body.find(text).unwrap()
     };
     let withdrawn = at("readying.withdraw();");
-    assert!(at("super::owner::tenure(") < withdrawn, "{body}");
+    assert!(at("super::hold::tenured(") < withdrawn, "{body}");
     assert!(withdrawn < at("hand.until("), "{body}");
 }
 
@@ -1798,9 +1810,9 @@ pub(super) mod custody {
     use super::super::commands::Records;
     use crate::native::Environment;
 
-    pub(super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
+    pub(in super::super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
-    pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
+    pub(in super::super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 
     pub(super) struct Watched {
         pub(super) binder: Binder,
@@ -1986,11 +1998,24 @@ pub(super) mod custody {
             |name| self.vars.get(name).map(std::ffi::OsString::from)
         }
 
-        pub(super) fn base(&self) -> super::super::super::cell::inputs::Base {
+        pub(in super::super) fn base(&self) -> super::super::super::cell::inputs::Base {
             Reader(&self.var()).base().unwrap()
         }
 
-        pub(super) fn started(&mut self, ordinal: u64) {
+        /// `manifested` writes a write-combining manifest a start admits at the cycle's `WC_MANIFEST` path.
+        pub(in super::super) fn manifested(&self) {
+            let manifest = format!(
+                "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+                 module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+                "aa".repeat(32),
+                "bb".repeat(32)
+            );
+            let wc = self.root.join("wc");
+            std::fs::write(&wc, manifest).unwrap();
+            std::fs::set_permissions(&wc, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        pub(in super::super) fn started(&mut self, ordinal: u64) {
             let base = self.base();
             let boot = crate::bind::mappings_tests::sample(None).boot;
             let start = start_record(&base, ordinal, &boot, (1_000_000, None, None), true);
@@ -2014,7 +2039,7 @@ pub(super) mod custody {
                 .insert(Reader::name("ORDINAL"), ordinal.to_string());
         }
 
-        pub(super) fn kind(
+        pub(in super::super) fn kind(
             &self,
             log: &Log,
         ) -> impl Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String> {
@@ -2215,6 +2240,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
                 (1, loaded, &shape),
                 &*binder,
                 (&records, &crash),
+                super::hold::Armed::Nothing,
             );
             assert_eq!(
                 (served, log.borrow().len()),
@@ -2341,10 +2367,10 @@ fn unclaimed(state: &std::path::Path, ordinal: u64, row: &str) {
     }
 }
 
-struct Lingering {
-    ran: Vec<Vec<String>>,
-    stopped: Vec<String>,
-    unit: String,
+pub(super) struct Lingering {
+    pub(super) ran: Vec<Vec<String>>,
+    pub(super) stopped: Vec<String>,
+    pub(super) unit: String,
 }
 
 impl super::super::cell::units::Units for Lingering {
@@ -2443,18 +2469,6 @@ fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_a
     assert!(out.is_empty(), "no OPEN line");
 }
 
-fn manifested(cycle: &custody::Cycle) {
-    let manifest = format!(
-        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
-         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
-        "aa".repeat(32),
-        "bb".repeat(32)
-    );
-    let wc = cycle.root.join("wc");
-    std::fs::write(&wc, manifest).unwrap();
-    std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-}
-
 fn gated_started(
     cycle: &custody::Cycle,
     host: &super::super::cell::binding::Host,
@@ -2488,7 +2502,7 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         return;
     }
     let mut cycle = custody::Cycle::new();
-    manifested(&cycle);
+    cycle.manifested();
     let large = String::from_utf8(custody::WORKLOAD.to_vec())
         .unwrap()
         .replace("200000", "300000");
@@ -2642,7 +2656,7 @@ fn a_gated_start_given_the_event_successor_exits_2_ahead_of_its_launch() {
         return;
     }
     let mut cycle = custody::Cycle::new();
-    manifested(&cycle);
+    cycle.manifested();
     assert_eq!(gated_started(&cycle, &host), (7, 1, 1), "no event");
     for event in ["replace", "return", "cut"] {
         cycle
@@ -3028,11 +3042,14 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     );
     let (_, owner) = source.split_once("pub(crate) fn owner_under(").unwrap();
     let (owner, _) = owner.split_once("\n}\n").unwrap();
-    assert!(owner.contains("Given::read(var)") && owner.contains("(records, &crash)"));
+    assert!(
+        owner.contains("Given::read(&instant::crash_words(var))")
+            && owner.contains("(records, &crash)")
+    );
     let (_, start) = source.split_once("pub(crate) fn start_under<").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
     let steps = [
-        "Given::read(var)",
+        "Given::read(&instant::crash_words(var))",
         "Cased(binder, crash)",
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",
