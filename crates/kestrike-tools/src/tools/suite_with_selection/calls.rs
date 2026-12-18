@@ -40,7 +40,8 @@ const SELECTIONS: [&[&str]; 2] = [&["-p", TOOLS], &["--workspace", "--exclude", 
 /// under a target that no listing holds, and the judge refuses the run. The call selects fewer
 /// packages than the build step's second call, and finds that call's builds where taking the
 /// excluded members out together leaves each package it still builds with the features and the
-/// other build inputs it had; the two excluded here hold no dependency table and no feature table,
+/// other build inputs it had; the two excluded here hold none of the tables `dependencies`,
+/// `dev-dependencies`, `build-dependencies`, `target` and `features`,
 /// which a case of the tool holds.
 pub(super) const STREAMS: [(&str, &[&[&str]]); 3] = [
     ("tools", &[&["-p", TOOLS, "--test", "tools"]]),

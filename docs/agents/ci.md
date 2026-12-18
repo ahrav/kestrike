@@ -668,9 +668,10 @@ each command that runs, the Cargo calls and `uname -m`, and waits for each; a
 failed write sends each of them
 SIGTERM. Where the kernel refuses a signal that the tool sends a command, the
 tool writes one line that names the signal, the command and the error, sends
-it no second time and waits for the command as before. Where the first stop signal the tool gets is a SIGINT or a SIGHUP
-that arrives while the tool waits
-behind that fault, it goes to each command the tool still waits for; a stop
+it no second time and waits for the command as before. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
+goes, in the wait
+behind that fault, to each command the tool still waits for and has not sent
+it, whether it came ahead of the fault or during that wait; a stop
 signal that arrives behind another goes to no command. [The pre-push hook](#pre-push-checks) runs
 the tool's cases for a push that changes the tool, its cases, the judge or a
 file the judge loads. The `workspace` lane does not call the tool: the lane
