@@ -856,7 +856,14 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
                     let _ = storage.withdraw();
                     poll(&mut dev);
                 }
-                "lost" => dev.volume.lost = true,
+                "lost" => {
+                    dev.control.set_gone();
+                    poll(&mut dev);
+                    assert!(
+                        dev.volume.is_lost(),
+                        "{case}: premise: the volume latched the loss"
+                    );
+                }
                 "closed" => {
                     let _ = dev.volume.close();
                 }
