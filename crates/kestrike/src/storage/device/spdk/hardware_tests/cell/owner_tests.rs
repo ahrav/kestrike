@@ -2052,7 +2052,12 @@ impl owner::Attach for Turns {
                 self.taken = left;
                 Turn::Taken
             }
-            None => self.then.clone(),
+            None => {
+                let then = std::mem::replace(&mut self.then, Turn::Patience);
+                let asked = "the wait asked for a turn behind the answer that ended it";
+                assert_ne!(then, Turn::Patience, "{asked}");
+                then
+            }
         }
     }
 }

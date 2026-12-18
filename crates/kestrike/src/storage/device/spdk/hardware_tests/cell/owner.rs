@@ -432,7 +432,9 @@ pub(crate) trait Attach {
 /// `Turn` determines whether a warm wait makes its next attempt. `Over` ends the wait as a spent patience does, and `Cut` ends it and refuses the open with the cut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Turn {
+    /// `R::PATIENCE` bounds the wait.
     Patience,
+    /// The caller that answers `Taken` bounds the wait.
     Taken,
     Over,
     Cut(Cut),
@@ -912,25 +914,27 @@ impl OwnerFile {
 }
 
 fn waited<'a, R: Rig<'a>, T>(attempt: impl FnMut() -> Option<T>) -> Option<T> {
-    let started = Instant::now();
-    turned(
-        |polls| R::PATIENCE.allows(polls, started.elapsed()),
-        attempt,
-    )
+    turned::<R, T>(|| Turn::Patience, attempt).unwrap_or(None)
 }
 
-fn turned<T>(
-    mut granted: impl FnMut(usize) -> bool,
+/// `turned` calls `turn` before every attempt, including the first. `Turn::Patience` checks `R::PATIENCE` against elapsed time since entry and all prior attempts, including those authorized by `Turn::Taken`.
+fn turned<'a, R: Rig<'a>, T>(
+    mut turn: impl FnMut() -> Turn,
     mut attempt: impl FnMut() -> Option<T>,
-) -> Option<T> {
-    let mut polls = 0;
-    while granted(polls) {
+) -> Result<Option<T>, Cut> {
+    let (started, mut polls) = (Instant::now(), 0);
+    loop {
+        match turn() {
+            Turn::Taken => {}
+            Turn::Patience if R::PATIENCE.allows(polls, started.elapsed()) => {}
+            Turn::Patience | Turn::Over => return Ok(None),
+            Turn::Cut(cut) => return Err(cut),
+        }
         if let Some(done) = attempt() {
-            return Some(done);
+            return Ok(Some(done));
         }
         polls += 1;
     }
-    None
 }
 
 fn label(outcome: &MetadataOutcome) -> String {
@@ -1106,18 +1110,8 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None
         }
     };
-    let started = Instant::now();
-    let mut cut = None;
-    let granted = |polls: usize| match hooks.attach.turn() {
-        Turn::Patience => R::PATIENCE.allows(polls, started.elapsed()),
-        Turn::Taken => true,
-        Turn::Over => false,
-        Turn::Cut(ended) => {
-            cut = Some(ended);
-            false
-        }
-    };
-    let opened = turned(granted, || {
+    let turn = || hooks.attach.turn();
+    let waited = turned::<R, _>(turn, || {
         if let Some(failure) = rig.read_failure() {
             return Some(Replayed::Terminal(failure));
         }
@@ -1133,9 +1127,10 @@ fn warm<'s, 'a, R: CellRig<'a>>(
             None => replayed(rig, &mut volume, &mut out, polled),
         }
     });
-    if let Some(cut) = cut {
-        return Err(hooks.refused("warm-wait", cut).behind(shut(rig, volume)));
-    }
+    let opened = match waited {
+        Ok(opened) => opened,
+        Err(cut) => return Err(hooks.refused("warm-wait", cut).behind(shut(rig, volume))),
+    };
     if let Some(failure) = rig.read_failure() {
         return Err(Refused::new(failure).behind(shut(rig, volume)));
     }
