@@ -12,7 +12,7 @@ use regex::{Captures, Regex};
 
 use super::{Case, Error};
 use crate::classes::{self, SPACE};
-use crate::json::Integer;
+use crate::json::{Integer, MAX_INTEGER_DIGITS};
 use crate::python;
 use crate::text::{self, Text};
 
@@ -26,48 +26,79 @@ const TRACE_HEADINGS: [&str; 2] = [
     "Error: The following behavior constitutes a counter-example:",
 ];
 
+/// `occurrences` returns the starting byte offsets of every match of `text` in `log`, overlapping
+/// matches included, in ascending order.
+///
+/// # Panics
+///
+/// `occurrences` panics when `text` is empty.
+fn occurrences<'a>(log: &'a str, text: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let first = text
+        .chars()
+        .next()
+        .expect("the searched text holds a code point");
+    log.match_indices(first)
+        .map(|(at, _)| at)
+        .filter(move |&at| log[at..].starts_with(text))
+}
+
 /// `outcomes` returns the lines of `log` that start with `Model checking completed.` or `Error: `, in
 /// log order, skipping the two whole-line trace headings TLC prints ahead of a trace. A carriage
 /// return ends a line of its own,
 /// so `\r\n` leaves an empty line between its two code points.
 pub fn outcomes(log: &str) -> Vec<String> {
-    log.split(|c: char| text::is_line_break(u32::from(c)))
-        .filter(|line| {
-            TERMINAL_HEADS.iter().any(|head| line.starts_with(head))
-                && !TRACE_HEADINGS.contains(line)
-        })
-        .map(str::to_owned)
-        .collect()
+    let is_break = |c: char| text::is_line_break(u32::from(c));
+    let mut found: Vec<(usize, &str)> = Vec::new();
+    for head in TERMINAL_HEADS {
+        for at in occurrences(log, head) {
+            if log[..at].chars().next_back().is_some_and(|c| !is_break(c)) {
+                continue;
+            }
+            let line = &log[at..];
+            let line = &line[..line.find(is_break).unwrap_or(line.len())];
+            if !TRACE_HEADINGS.contains(&line) {
+                found.push((at, line));
+            }
+        }
+    }
+    found.sort_unstable_by_key(|&(at, _)| at);
+    found.into_iter().map(|(_, line)| line.to_owned()).collect()
 }
 
 /// `parsed` is true where `log` contains neither `*** Errors:` nor `Fatal errors` and one of its lines
 /// equals `Semantic processing of module <case.module>`. `case` must have passed [`Case::checked`].
 pub fn parsed(case: &Case, log: &str) -> bool {
     let processed = format!("Semantic processing of module {}", case.module);
+    let is_break = |c: char| text::is_line_break(u32::from(c));
     !log.contains("*** Errors:")
         && !log.contains("Fatal errors")
-        && Text::from(log)
-            .splitlines()
-            .iter()
-            .any(|line| line.to_str() == Some(processed.as_str()))
+        && !processed.contains(is_break)
+        && log.match_indices(processed.as_str()).any(|(at, found)| {
+            log[..at].chars().next_back().is_none_or(is_break)
+                && log[at + found.len()..].chars().next().is_none_or(is_break)
+        })
 }
 
-/// `COVERAGE` matches behind a line's opening `<`: the action, ` line`, a location that runs to the
-/// first `>`, across line feeds where it reaches one, then `: distinct:generated`, an optional carriage
-/// return and the line's end.
-static COVERAGE: LazyLock<Regex> = LazyLock::new(|| {
-    classes::compiled(&format!(
-        r"\A({word}+) line[^>]+>: ({digit}+):({digit}+)\r?(?m:$)",
-        word = *python::WORD,
-        digit = *python::DIGIT
-    ))
-});
-
+/// [`python::decimal`] gives the same integer as [`Integer::from_digits`] for a run of at most 4,300
+/// ASCII digits.
+///
 /// # Errors
 ///
 /// [`Error::Refused`] with the statement of [`python::decimal`] for a run of more than 4,300 digits.
 fn count(digits: &str) -> Result<Integer, Error> {
+    if digits.len() <= MAX_INTEGER_DIGITS
+        && let Some(value) = Integer::from_digits(false, digits)
+    {
+        return Ok(value);
+    }
     python::decimal(digits).map_err(refused)
+}
+
+fn generated_count<'a>(rest: &mut Cursor<'a>) -> Option<&'a str> {
+    rest.literal(">: ")?;
+    rest.digits()?;
+    rest.literal(":")?;
+    rest.digits()
 }
 
 /// The actions of `case.coverage`, in its order, whose last coverage line in `log` reports no generated
@@ -80,12 +111,32 @@ fn count(digits: &str) -> Result<Integer, Error> {
 /// [`Error::Refused`] where the generated count of an action of `case.coverage` holds more than 4,300
 /// digits.
 pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
-    let lines = format!("\n{log}");
     let mut generated: HashMap<&str, &str> = HashMap::new();
-    for (at, _) in lines.match_indices("\n<") {
-        if let Some(found) = COVERAGE.captures(&lines[at + 2..]) {
-            let (_, [action, _, states]) = found.extract();
-            generated.insert(action, states);
+    let mut close = 0;
+    for at in line_starts(log, "<") {
+        let mut rest = Cursor(&log[at + 1..]);
+        let Some(action) = rest.word() else {
+            continue;
+        };
+        if rest.literal(" line").is_none() {
+            continue;
+        }
+        let from = log.len() - rest.0.len();
+        if close < from {
+            let Some(next) = log[from..].find('>') else {
+                break;
+            };
+            close = from + next;
+        }
+        if close == from {
+            continue;
+        }
+        let mut rest = Cursor(&log[close..]);
+        if let Some(states) = generated_count(&mut rest) {
+            let end = rest.0.strip_prefix('\r').unwrap_or(rest.0);
+            if end.is_empty() || end.starts_with('\n') {
+                generated.insert(action, states);
+            }
         }
     }
     let zero = Integer::from(0u64);
@@ -100,30 +151,153 @@ pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
 }
 
 const REPORT_OPENS: &str = "The coverage statistics at ";
+const REPORT_CLOSES: &str = "End of statistics";
 
-fn location(digit: &str, word: &str) -> String {
-    format!(
-        r"line (?P<first>{digit}+), col (?P<start>{digit}+) to line (?P<last>{digit}+), col (?P<end>{digit}+) of module (?P<module>{word}+)"
-    )
+fn is_ascii_word(byte: &u8) -> bool {
+    byte.is_ascii_alphanumeric() || *byte == b'_'
 }
 
-/// `\A` and `\z` hold the match to the whole line. A header holds no count, one or two, and `generated`
-/// is its second.
-static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    let (digit, word) = (&*python::DIGIT, &*python::WORD);
-    classes::compiled(&format!(
-        r"\A<(?P<operator>{word}+) {}(?: \((?P<located>{digit}+ {digit}+ {digit}+ {digit}+)\))?>(?:: {digit}+(?::(?P<generated>{digit}+))?)?\z",
-        location(digit, word)
-    ))
-});
+/// `Cursor` holds the unmatched suffix of a line. Each method matches its part at the start of the
+/// suffix and removes it.
+struct Cursor<'a>(&'a str);
 
-static SPAN: LazyLock<Regex> = LazyLock::new(|| {
-    let (digit, word) = (&*python::DIGIT, &*python::WORD);
-    classes::compiled(&format!(
-        r"\A  (?P<depth>\|*){}: (?P<count>{digit}+)(?::{digit}+)?\z",
-        location(digit, word)
-    ))
-});
+impl<'a> Cursor<'a> {
+    fn literal(&mut self, expected: &str) -> Option<()> {
+        self.0 = self.0.strip_prefix(expected)?;
+        Some(())
+    }
+
+    /// `run` matches the longest nonempty run of code points for which `member` holds. `ascii` and
+    /// `member` agree on every ASCII code point.
+    fn run(&mut self, ascii: fn(&u8) -> bool, member: fn(char) -> bool) -> Option<&'a str> {
+        let bytes = self.0.as_bytes();
+        let mut end = 0;
+        while end < bytes.len() && ascii(&bytes[end]) {
+            end += 1;
+        }
+        if bytes.get(end).is_some_and(|byte| !byte.is_ascii()) {
+            let rest = &self.0[end..];
+            end += rest.find(|c| !member(c)).unwrap_or(rest.len());
+        }
+        let (run, rest) = self.0.split_at(end);
+        self.0 = rest;
+        (!run.is_empty()).then_some(run)
+    }
+
+    fn digits(&mut self) -> Option<&'a str> {
+        self.run(u8::is_ascii_digit, is_decimal)
+    }
+
+    fn word(&mut self) -> Option<&'a str> {
+        self.run(is_ascii_word, python::is_word)
+    }
+
+    /// `place` matches `line <first>, col <start> to line <last>, col <end> of module <module>`: digit
+    /// runs for the coordinates and a word run for the module.
+    fn place(&mut self) -> Option<Place<'a>> {
+        self.literal("line ")?;
+        let first = self.digits()?;
+        self.literal(", col ")?;
+        let start = self.digits()?;
+        self.literal(" to line ")?;
+        let last = self.digits()?;
+        self.literal(", col ")?;
+        let end = self.digits()?;
+        self.literal(" of module ")?;
+        let module = self.word()?;
+        Some(Place {
+            first,
+            start,
+            last,
+            end,
+            module,
+        })
+    }
+}
+
+/// A source location's coordinates and module as the log writes them.
+struct Place<'a> {
+    first: &'a str,
+    start: &'a str,
+    last: &'a str,
+    end: &'a str,
+    module: &'a str,
+}
+
+/// A coverage report's header line. `located` is the text between its parentheses, and `generated` is
+/// its second count.
+struct Header<'a> {
+    operator: &'a str,
+    located: Option<&'a str>,
+    generated: Option<&'a str>,
+}
+
+/// `header` matches a whole line: `<`, a word run, a space and a location, an optional ` (d d d d)`,
+/// `>`, and an optional `: d` or `: d:d`, where `d` is a digit run.
+fn header(line: &str) -> Option<Header<'_>> {
+    let mut rest = Cursor(line);
+    rest.literal("<")?;
+    let operator = rest.word()?;
+    rest.literal(" ")?;
+    rest.place()?;
+    let mut located = None;
+    if rest.literal(" (").is_some() {
+        let inside = rest.0;
+        rest.digits()?;
+        for _ in 0..3 {
+            rest.literal(" ")?;
+            rest.digits()?;
+        }
+        located = Some(&inside[..inside.len() - rest.0.len()]);
+        rest.literal(")")?;
+    }
+    rest.literal(">")?;
+    let mut generated = None;
+    if !rest.0.is_empty() {
+        rest.literal(": ")?;
+        rest.digits()?;
+        if !rest.0.is_empty() {
+            rest.literal(":")?;
+            generated = Some(rest.digits()?);
+        }
+    }
+    rest.0.is_empty().then_some(Header {
+        operator,
+        located,
+        generated,
+    })
+}
+
+/// A coverage report's span line. `depth` counts the `|` that nest the span, and `count` is the line's
+/// first count.
+struct Span<'a> {
+    depth: usize,
+    place: Place<'a>,
+    count: &'a str,
+}
+
+/// `span` matches a whole line: two spaces, any number of `|`, a location, `: `, a digit run, and an
+/// optional `:` with a digit run.
+fn span(line: &str) -> Option<Span<'_>> {
+    let nested = line.strip_prefix("  ")?;
+    let mut depth = 0;
+    while nested.as_bytes().get(depth) == Some(&b'|') {
+        depth += 1;
+    }
+    let mut rest = Cursor(&nested[depth..]);
+    let place = rest.place()?;
+    rest.literal(": ")?;
+    let count = rest.digits()?;
+    if !rest.0.is_empty() {
+        rest.literal(":")?;
+        rest.digits()?;
+    }
+    rest.0.is_empty().then_some(Span {
+        depth,
+        place,
+        count,
+    })
+}
 
 /// A span's module, then its first line and column, then its last line and column; the derived order
 /// compares the parts in that order.
@@ -151,6 +325,44 @@ fn refused(sentence: String) -> Error {
     Error::Refused(Text::from(sentence))
 }
 
+/// `line_starts` returns, in ascending order, the byte offsets where `text` stands at the start of
+/// `log` or directly behind a line feed.
+fn line_starts<'a>(log: &'a str, text: &'a str) -> impl Iterator<Item = usize> + 'a {
+    occurrences(log, text).filter(move |&at| at == 0 || log.as_bytes()[at - 1] == b'\n')
+}
+
+/// `line_at` reads `log` from `at` up to the next line feed or the end of `log` and strips one
+/// trailing carriage return.
+fn line_at(log: &str, at: usize) -> &str {
+    let line = &log[at..];
+    let line = &line[..line.find('\n').unwrap_or(line.len())];
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+/// `last_report` returns the lines between the opening and closing lines of the last complete
+/// coverage report of `log`. Each opening line starts a report and replaces any unfinished report.
+fn last_report(log: &str) -> Option<&str> {
+    let mut opens = line_starts(log, REPORT_OPENS).peekable();
+    let closes = line_starts(log, REPORT_CLOSES).filter(|&at| {
+        let line = line_at(log, at);
+        line == "End of statistics." || line.starts_with("End of statistics (")
+    });
+    let mut last = None;
+    for close in closes {
+        let mut open = None;
+        while let Some(at) = opens.next_if(|&at| at < close) {
+            open = Some(at);
+        }
+        if let Some(open) = open {
+            last = Some((open, close));
+        }
+    }
+    let (open, close) = last?;
+    let report = &log[open..close];
+    let opening = report.find('\n')?;
+    Some(&report[opening + 1..])
+}
+
 /// The sections of the last complete coverage report of `log`, in log order, with lines cut at a line
 /// feed. `listed` strips one trailing carriage return if present. A line that starts with
 /// `The coverage statistics at ` opens a report, and a line
@@ -163,39 +375,27 @@ fn refused(sentence: String) -> Error {
 /// header, a line that is neither a header nor a span line, a report without a section, and a count it
 /// reads of more than 4,300 digits.
 pub fn listed(log: &str) -> Result<Vec<Section>, Error> {
-    let mut pending: Option<Vec<&str>> = None;
-    let mut last = None;
-    for line in log.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.starts_with(REPORT_OPENS) {
-            pending = Some(Vec::new());
-        } else if let Some(lines) = pending.as_mut() {
-            if line == "End of statistics." || line.starts_with("End of statistics (") {
-                last = pending.take();
-            } else {
-                lines.push(line);
-            }
-        }
-    }
-    let last = last.ok_or_else(|| refused("tlc.log has no complete coverage report".to_owned()))?;
+    let last = last_report(log)
+        .ok_or_else(|| refused("tlc.log has no complete coverage report".to_owned()))?;
     let zero = Integer::from(0u64);
     let mut report: Vec<Option<Section>> = Vec::new();
-    for line in last {
-        if let Some(header) = HEADER.captures(line) {
-            let operator = &header["operator"];
-            let name = match header.name("located") {
-                Some(located) => format!("{operator} ({})", located.as_str()),
+    for line in last.split_terminator('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(header) = header(line) {
+            let operator = header.operator;
+            let name = match header.located {
+                Some(located) => format!("{operator} ({located})"),
                 None => operator.to_owned(),
             };
-            report.push(match header.name("generated") {
+            report.push(match header.generated {
                 Some(generated) if operator != "Init" => Some(Section {
                     name,
-                    ran: count(generated.as_str())? > zero,
+                    ran: count(generated)? > zero,
                     spans: Vec::new(),
                 }),
                 _ => None,
             });
-        } else if let Some(span) = SPAN.captures(line) {
+        } else if let Some(span) = span(line) {
             let Some(above) = report.last_mut() else {
                 return Err(refused(format!(
                     "tlc.log's coverage report holds a span line before its first header: {}",
@@ -203,15 +403,15 @@ pub fn listed(log: &str) -> Result<Vec<Section>, Error> {
                 )));
             };
             if let Some(section) = above {
+                let place = span.place;
                 let location = Location {
-                    module: span["module"].to_owned(),
-                    first: (count(&span["first"])?, count(&span["start"])?),
-                    last: (count(&span["last"])?, count(&span["end"])?),
+                    module: place.module.to_owned(),
+                    first: (count(place.first)?, count(place.start)?),
+                    last: (count(place.last)?, count(place.end)?),
                 };
-                let depth = span["depth"].len();
                 section
                     .spans
-                    .push((depth, location, count(&span["count"])?));
+                    .push((span.depth, location, count(span.count)?));
             }
         } else {
             return Err(refused(format!(
@@ -257,28 +457,46 @@ pub fn state_counts(log: &str) -> Option<[String; 2]> {
     None
 }
 
-/// Transition headers start at `State 2`, since `State 1` is the initial state. `number` holds the
-/// state's digits as written.
-static STEP: LazyLock<Regex> = LazyLock::new(|| {
-    let (digit, word) = (&*python::DIGIT, &*python::WORD);
-    classes::compiled(&format!(
-        r"\AState (?P<number>[2-9]|[1-9]{digit}+): <(?P<action>{word}+)(?:\((?P<arguments>.*)\))? {}>\z",
-        location(digit, word)
-    ))
-});
-
 /// TLC opens a trace with this line.
 const INITIAL: &str = "State 1: <Initial predicate>";
 
 /// The longest line, in code points, that a counterexample's block may hold with a double quote in it.
 const QUOTED_LINE_LIMIT: usize = 65536;
 
-/// Inside a counterexample block, every line containing a case-insensitive match for `state` is a
-/// header candidate.
-static STATE_WORD: LazyLock<Regex> = LazyLock::new(|| classes::compiled("(?i)state"));
+/// `state_words` counts the case-insensitive matches of `state` in `line`. Under simple case folding
+/// `s` also matches U+017F, and `t`, `a` and `e` match their two ASCII cases.
+fn state_words(line: &str) -> usize {
+    let bytes = line.as_bytes();
+    let mut count = 0;
+    let mut at = 2;
+    while at + 2 < bytes.len() {
+        if bytes[at] | 0x20 == b'a'
+            && bytes[at - 1] | 0x20 == b't'
+            && bytes[at + 1] | 0x20 == b't'
+            && bytes[at + 2] | 0x20 == b'e'
+            && (bytes[at - 2] | 0x20 == b's' || bytes[..at - 1].ends_with("\u{17f}".as_bytes()))
+        {
+            count += 1;
+        }
+        at += 1;
+    }
+    count
+}
 
-static STEP_LOCATION: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(&format!("{}>", location(&python::DIGIT, &python::WORD))));
+/// `closed_places` counts, from left to right, the non-overlapping source locations of `line` that
+/// `>` directly follows.
+fn closed_places(line: &str) -> usize {
+    let mut count = 0;
+    let mut from = 0;
+    for at in occurrences(line, "line ") {
+        let mut rest = Cursor(&line[at..]);
+        if at >= from && rest.place().is_some() && rest.literal(">").is_some() {
+            count += 1;
+            from = line.len() - rest.0.len();
+        }
+    }
+    count
+}
 
 static BACK_TO_STATE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r"\A(?i:back){SPACE}+(?i:to){SPACE}+(?i:state)")));
@@ -300,6 +518,9 @@ static STATE: LazyLock<Regex> = LazyLock::new(|| {
 /// folding the phrase opens only at `b` or `B`, and `state` only at `s`, `S` or U+017F, so those code
 /// points are the starts it tries.
 fn state_header(text: &str, from: usize) -> Option<usize> {
+    if state_words(&text[from..]) == 0 {
+        return None;
+    }
     text[from..]
         .char_indices()
         .filter(|&(_, c)| matches!(c, 'b' | 'B' | 's' | 'S' | '\u{17f}'))
@@ -325,9 +546,9 @@ const BREAKS: &str = r"\n\r\x0B\x0C\x1C\x1D\x1E\x{85}\x{2028}\x{2029}";
 static LOG_STRING: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(&format!(r#""(?:\\[^{BREAKS}]|[^"\\{BREAKS}])*("?)"#)));
 
-/// `line` with each closed string literal replaced by `|`, so a double quote stays only where a string
-/// stays open. `|` stands outside the word class, so a quoted action or module name fails the name
-/// slots of [`STEP`].
+/// `masked` returns `line` with each closed string literal replaced by `|`, so a double quote stays
+/// only where a string stays open. `|` stands outside the word class, so [`step`] refuses a quoted
+/// action or module name.
 fn masked(line: &str) -> Cow<'_, str> {
     if !line.contains('"') {
         return Cow::Borrowed(line);
@@ -356,91 +577,83 @@ fn nested(arguments: &str) -> bool {
     depth == 0
 }
 
-/// The state number, as its digits, and the action of the state line `line`, whose masked text is
-/// `text`: `text` holds no open string, `line` as written holds `state` once and one source location,
-/// and `STEP` matches `text` with arguments that nest. A header, a location or the word inside a string
-/// or a name of `line` counts, so a step with such an argument or name reads as no step.
-fn step(line: &str, text: &str) -> Option<(String, String)> {
-    if text.contains('"')
-        || STATE_WORD.find_iter(line).count() != 1
-        || STEP_LOCATION.find_iter(line).count() != 1
-    {
+/// Returns the action of state `number` when `line` is that step of a TLC trace, by the rules
+/// `takes_step` states.
+fn step(line: &str, text: &str, number: usize) -> Option<String> {
+    if text.contains('"') || state_words(line) != 1 || closed_places(line) != 1 {
         return None;
     }
-    let found = STEP.captures(text)?;
-    nested(
-        found
-            .name("arguments")
-            .map_or("", |arguments| arguments.as_str()),
-    )
-    .then(|| (found["number"].to_owned(), found["action"].to_owned()))
+    let mut rest = Cursor(text);
+    rest.literal("State ")?;
+    rest.literal(&number.to_string())?;
+    rest.literal(": <")?;
+    let action = rest.word()?;
+    let mut arguments = "";
+    if rest.0.starts_with('(') {
+        let close = rest.0.rfind(')')?;
+        arguments = &rest.0[1..close];
+        rest.0 = &rest.0[close + 1..];
+    }
+    rest.literal(" ")?;
+    rest.place()?;
+    rest.literal(">")?;
+    (rest.0.is_empty() && nested(arguments)).then(|| action.to_owned())
 }
 
-/// TLC's final state-count summary. TLC prints its coverage report between a trace and this summary.
-static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
-    let digit = &*python::DIGIT;
-    classes::compiled(&format!(
-        r"\A{digit}+ states generated, {digit}+ distinct states found, {digit}+ states left on queue\.\z"
-    ))
-});
+/// `summary` matches TLC's final state-count summary as a whole line.
+fn summary(line: &str) -> Option<()> {
+    let mut rest = Cursor(line);
+    rest.digits()?;
+    rest.literal(" states generated, ")?;
+    rest.digits()?;
+    rest.literal(" distinct states found, ")?;
+    rest.digits()?;
+    rest.literal(" states left on queue.")?;
+    rest.0.is_empty().then_some(())
+}
 
-/// The lines of `log`, each cut at a line feed with one carriage return taken off its end, and the
-/// bounds `start` and `end` of the counterexample's block among them. The block opens behind the log's
-/// one line of [`TRACE_HEADINGS`] and ends ahead of the first line behind it that opens a coverage
-/// report ([`REPORT_OPENS`]) or is a [`SUMMARY`] line. A log with no heading or with more than one has
-/// an empty block at its start.
-fn counterexample(log: &str) -> (Vec<&str>, usize, usize) {
-    let lines: Vec<&str> = log
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .collect();
-    let mut headings = (0..lines.len()).filter(|&at| TRACE_HEADINGS.contains(&lines[at]));
+/// Returns the trace block's step actions in log order and the log behind the block, by the rules
+/// `ends_with` states.
+fn trace(log: &str) -> Option<(Vec<String>, &str)> {
+    let mut headings = TRACE_HEADINGS.iter().flat_map(|heading| {
+        line_starts(log, heading).filter(move |&at| line_at(log, at) == *heading)
+    });
     let (Some(heading), None) = (headings.next(), headings.next()) else {
-        return (lines, 0, 0);
+        return None;
     };
-    let start = heading + 1;
-    let end = (start..lines.len())
-        .find(|&at| lines[at].starts_with(REPORT_OPENS) || SUMMARY.is_match(lines[at]))
-        .unwrap_or(lines.len());
-    (lines, start, end)
-}
-
-/// `numbered` returns step actions from `lines[start..end]` in order, or `None` unless the block's
-/// first [`STATE_WORD`] line is [`INITIAL`] and every such line behind it is a step [`step`] reads that
-/// carries the next number, 2, 3 and so on. A line longer than [`QUOTED_LINE_LIMIT`] code points that
-/// holds a double quote gives `None` before [`masked`] reads it.
-fn numbered(lines: &[&str], start: usize, end: usize) -> Option<Vec<String>> {
+    let mut rest = log[heading..].split_once('\n').map_or("", |(_, rest)| rest);
     let mut found = Vec::new();
     let mut opened = false;
-    for line in &lines[start..end] {
+    while !rest.is_empty() {
+        let (line, behind) = rest.split_once('\n').unwrap_or((rest, ""));
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.starts_with(REPORT_OPENS) || summary(line).is_some() {
+            break;
+        }
+        rest = behind;
         if line.len() > QUOTED_LINE_LIMIT
             && line.contains('"')
             && line.chars().count() > QUOTED_LINE_LIMIT
         {
             return None;
         }
-        if !STATE_WORD.is_match(line) {
+        if state_words(line) == 0 {
             continue;
         }
         if !opened {
-            if *line != INITIAL {
+            if line != INITIAL {
                 return None;
             }
             opened = true;
             continue;
         }
-        let (number, action) = step(line, &masked(line))?;
-        if number != (found.len() + 2).to_string() {
-            return None;
-        }
-        found.push(action);
+        found.push(step(line, &masked(line), found.len() + 2)?);
     }
-    opened.then_some(found)
+    opened.then_some((found, rest))
 }
 
 pub fn steps(log: &str) -> Vec<String> {
-    let (lines, start, end) = counterexample(log);
-    numbered(&lines, start, end).unwrap_or_default()
+    trace(log).map(|(found, _)| found).unwrap_or_default()
 }
 
 /// False where `actions` is empty or `log` holds no step. A counterexample's block gives no step where
@@ -458,15 +671,16 @@ pub fn takes_step<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
 /// After the block, a line where `state_header` finds a match and which matches neither the coverage
 /// report's header pattern nor its span pattern whole makes the answer false.
 pub fn ends_with<S: AsRef<str>>(log: &str, actions: &[S]) -> bool {
-    let (lines, start, end) = counterexample(log);
-    if lines[end..].iter().any(|line| {
-        state_header(line, 0).is_some() && !(HEADER.is_match(line) || SPAN.is_match(line))
-    }) {
+    let Some((mut found, behind)) = trace(log) else {
         return false;
-    }
-    numbered(&lines, start, end)
-        .and_then(|mut found| found.pop())
+    };
+    found
+        .pop()
         .is_some_and(|step| actions.iter().any(|action| action.as_ref() == step))
+        && !behind.split('\n').any(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            state_header(line, 0).is_some() && header(line).is_none() && span(line).is_none()
+        })
 }
 
 #[cfg(test)]

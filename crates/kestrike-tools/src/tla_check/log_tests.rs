@@ -265,12 +265,8 @@ fn locations_order_by_module_then_by_each_number_s_value() {
     assert_eq!(found, ordered);
 }
 
-/// For a CRLF log of 20,000 value lines, the block spans line 1 through the end of the log, and the
-/// reader strips each CRLF terminator while it asks for fewer bytes than three times the log's length.
-/// For 20,000 value lines with 2,000 `a` characters inside each quoted string, the reader requests
-/// fewer bytes than half the log's length, which a reader that copies each line exceeds.
 #[test]
-fn the_block_reader_holds_a_cr_lf_log_s_lines_once() {
+fn the_block_reader_walks_a_cr_lf_log_s_lines_without_holding_them() {
     let value = "/\\ media = <<[l |-> 1, g |-> 1], [l |-> 0, g |-> 0]>>\n";
     let step = "State 2: <Exclude(1) line 160, col 5 to line 167, col 60 of module Recovery>\n";
     let crlf = |value: &str| {
@@ -282,26 +278,19 @@ fn the_block_reader_holds_a_cr_lf_log_s_lines_once() {
         .replace('\n', "\r\n")
     };
     let log = crlf(value);
-    let _ = super::counterexample(&crlf("/\\ x = 1\n"));
-    let ((lines, start, end), bytes) = crate::heap::asked(|| super::counterexample(&log));
-    assert_eq!(
-        (start, end, lines[1], lines[lines.len() - 2]),
-        (
-            1,
-            20_004,
-            "State 1: <Initial predicate>",
-            value.trim_end_matches('\n')
-        )
-    );
+    let _ = super::trace(&crlf("/\\ x = 1\n"));
+    let (found, bytes) = crate::heap::asked(|| super::trace(&log));
+    assert_eq!(found, Some((vec!["Exclude".to_owned()], "")));
     assert!(
-        bytes < 3 * log.len(),
+        bytes < 1_024,
         "{bytes} bytes asked for a log of {}",
         log.len()
     );
     let wide = crlf(&format!("/\\ x = \"{}\"\n", "a".repeat(2_000)));
-    let (_, bytes) = crate::heap::asked(|| super::counterexample(&wide));
+    let (found, bytes) = crate::heap::asked(|| super::trace(&wide));
+    assert_eq!(found, Some((vec!["Exclude".to_owned()], "")));
     assert!(
-        bytes < wide.len() / 2,
+        bytes < 1_024,
         "{bytes} bytes asked for a log of {}",
         wide.len()
     );
