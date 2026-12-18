@@ -473,6 +473,11 @@ fn fresh_bumps_before_its_connect() {
         Some(fresh_fixture::own()),
         "the pair is enrolled"
     );
+    assert_eq!(
+        activated.layout(),
+        volume.value().layout,
+        "the capability carries the enrolled volume record's layout to the attach"
+    );
 }
 
 pub(crate) fn reaches() -> [Reach; 3] {
