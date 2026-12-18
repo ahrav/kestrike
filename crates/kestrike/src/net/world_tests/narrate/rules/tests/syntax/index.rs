@@ -91,8 +91,8 @@ fn diverging_macro(mac: &syn::Macro, shadowed: &BTreeSet<String>) -> bool {
     library_macro(mac, "panic", shadowed) || library_macro(mac, "unreachable", shadowed)
 }
 
-/// The names a file's own items and imports bind, which can shadow a
-/// library macro, a library type or a prelude value.
+/// The names a file's own items, imports and generic parameters bind, which
+/// can shadow a library macro, a library type or a prelude value.
 #[derive(Default)]
 struct Spellings {
     shadowed: BTreeSet<String>,

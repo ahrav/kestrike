@@ -6884,11 +6884,6 @@ fn carried_round_inputs_fail_closed_or_read_as_rust_does() {
     );
 }
 
-/// A forwarded return reads the prelude's `Some` and `None` where no item,
-/// import or glob import of the file can bind them, reads `then_some` and a
-/// one-segment diverging macro as the library's where no scanned file
-/// defines that name, and fails the scan at a macro that can expand to a
-/// `return`.
 #[test]
 fn a_forwarded_return_reads_the_prelude_and_library_names_alone() {
     let returns = |head: &str, body: &str| {
