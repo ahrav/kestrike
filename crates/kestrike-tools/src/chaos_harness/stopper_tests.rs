@@ -50,15 +50,39 @@ fn seconds(seconds: u64) -> Integer {
 /// it gets in `group-terms`. Both run until SIGKILL. The command writes `ready` once both traps
 /// stand.
 const SLEEPER: &str = r#"trap 'echo term >> "$PWD/terms"' TERM
-(trap 'echo term >> "$PWD/group-terms"' TERM
- read -r pid rest < /proc/self/stat; echo "$pid" > "$PWD/sleeper"; : > "$PWD/member"
+(trap 'echo term >> "$PWD/group-terms"' TERM; : > "$PWD/member"
  while :; do /usr/bin/sleep 0.05; done) &
+echo "$!" > "$PWD/sleeper"
 while [ ! -f "$PWD/member" ]; do /usr/bin/sleep 0.02; done
 : > "$PWD/ready"
 while :; do /usr/bin/sleep 0.05; done"#;
 
 /// `DEADLINES` gives [`SLEEPER`] progressively longer startup windows, in seconds.
 const DEADLINES: [u64; 6] = [1, 2, 4, 8, 16, 32];
+
+fn vacated(bench: &Bench) -> bool {
+    let here = fs::canonicalize(&bench.0.0).expect("the scratch directory");
+    let within = |id: u32| match fs::read_link(format!("/proc/{id}/cwd")) {
+        Ok(directory) => directory == here,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => false,
+        Err(error) => panic!("the working directory of process {id}: {error}"),
+    };
+    let held = || {
+        let listed = fs::read_dir("/proc").expect("the process table");
+        let mut ids = listed.filter_map(|entry| {
+            let name = entry.expect("the process table").file_name();
+            name.to_str()?.parse::<u32>().ok()
+        });
+        ids.any(within)
+    };
+    let cutoff = Instant::now() + Duration::from_secs(30);
+    while held() && Instant::now() < cutoff {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    !held()
+}
 
 /// `cut_unready` checks deadline-only termination before the test retries with a longer startup
 /// window.
@@ -77,9 +101,8 @@ fn cut_unready(
     let deadline = Duration::from_secs(deadline_s);
     let terms = bench.file("terms");
     let sleeper = bench.file("sleeper");
-    let member = bench.path("member").exists();
     let unready = !bench.path("ready").exists() && terms.is_empty();
-    let unstarted = !bench.path("sleeper").exists() && !member;
+    let unstarted = !bench.path("sleeper").exists() && !bench.path("member").exists();
     let explained = match exit {
         Ok(None | Some(-15)) => unready && unstarted && ran >= deadline,
         Ok(Some(-9)) => terms == "term\n" && ran >= deadline + wait,
@@ -98,7 +121,7 @@ fn cut_unready(
     let pid = sleeper.strip_suffix('\n');
     let pid = pid.filter(|pid| pid.parse::<u32>().is_ok());
     assert!(
-        pid.map_or(!member && sleeper.is_empty(), wait_gone),
+        pid.is_none_or(wait_gone) && vacated(bench),
         "the group of a run its deadline ended got SIGKILL, the member {sleeper:?} with it"
     );
 }
@@ -335,29 +358,30 @@ fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_grou
         let started = Instant::now();
         let exit = bench.run(&mut stopper, "sweep");
         let elapsed = started.elapsed();
-        if !bench.path("ready").exists() {
+        let ready = bench.path("ready").exists();
+        if ready {
+            assert_eq!(exit, Ok(Some(-9)));
+            assert!(
+                elapsed >= Duration::from_secs(deadline_s) + wait,
+                "SIGKILL came {elapsed:?} after the start"
+            );
+            assert_eq!(
+                bench.file("terms"),
+                "term\n",
+                "the deadline sends SIGTERM once"
+            );
+            assert!(
+                wait_gone(&bench.file("sleeper")),
+                "the command's group got SIGKILL"
+            );
+            assert_eq!(
+                bench.file("group-terms"),
+                "",
+                "SIGTERM goes to the command, not to its group"
+            );
+        } else {
             cut_unready(&bench, &stopper, &exit, elapsed, deadline_s, wait);
-            continue;
         }
-        assert_eq!(exit, Ok(Some(-9)));
-        assert!(
-            elapsed >= Duration::from_secs(deadline_s) + wait,
-            "SIGKILL came {elapsed:?} after the start"
-        );
-        assert_eq!(
-            bench.file("terms"),
-            "term\n",
-            "the deadline sends SIGTERM once"
-        );
-        assert!(
-            wait_gone(&bench.file("sleeper")),
-            "the command's group got SIGKILL"
-        );
-        assert_eq!(
-            bench.file("group-terms"),
-            "",
-            "SIGTERM goes to the command, not to its group"
-        );
         assert!(stopper.deadline_fired() && stopper.stopped() && stopper.signal().is_none());
         let reason = format!("run_scenario: the run passed its deadline of {deadline_s} s");
         assert_eq!(stopper.reason(), Some(reason));
@@ -366,7 +390,9 @@ fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_grou
             !bench.path("sweep-status.out").exists(),
             "a stopped run makes no capture file"
         );
-        return;
+        if ready {
+            return;
+        }
     }
     panic!("the deadline came ahead of the stand-in's readiness at each deadline up to 32 s");
 }
@@ -454,30 +480,32 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         let due = began + Duration::from_secs(deadline_s);
         stopper.deadline = Some(due);
         let ended = std::sync::atomic::AtomicBool::new(false);
-        let (exit, first, end) = std::thread::scope(|scope| {
+        let (exit, sent, end) = std::thread::scope(|scope| {
             let signals = scope.spawn(|| {
+                let stood = bench.ready(due);
                 let opens = due - Duration::from_millis(1000);
-                let stood = bench.ready(due - Duration::from_millis(800));
                 std::thread::sleep(opens.saturating_duration_since(Instant::now()));
                 let first = Instant::now();
-                if !stood || first + Duration::from_millis(800) > due {
+                if !stood || first >= due {
                     return None;
                 }
-                for _ in 0..400 {
-                    interrupt.record(libc::SIGINT);
+                interrupt.record(libc::SIGINT);
+                let recorded = Instant::now();
+                for _ in 1..400 {
                     if ended.load(Ordering::SeqCst) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(5));
+                    interrupt.record(libc::SIGINT);
                 }
-                Some(first)
+                Some((first, recorded))
             });
             let exit = bench.run(&mut stopper, "sweep");
             let end = Instant::now();
             ended.store(true, Ordering::SeqCst);
             (exit, signals.join().expect("the signals"), end)
         });
-        let Some(first) = first else {
+        let Some((first, recorded)) = sent else {
             cut_unready(
                 &bench,
                 &stopper,
@@ -506,16 +534,18 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         );
         assert_eq!(stopper.signal(), Some(libc::SIGINT));
         assert!(
-            first < due && due < end && !stopper.deadline_fired(),
+            first < due && due < end && (recorded >= due || !stopper.deadline_fired()),
             "a run a signal stopped fires no deadline behind it"
         );
         assert_eq!(
             stopper.reason().as_deref(),
             Some("run_scenario: stopped by signal 2")
         );
-        return;
+        if first + Duration::from_millis(800) <= due {
+            return;
+        }
     }
-    panic!("the stand-in was ready ahead of the first signal at no deadline up to 32 s");
+    panic!("no first signal stood 0.8 s ahead of its deadline at a deadline up to 32 s");
 }
 
 #[test]
