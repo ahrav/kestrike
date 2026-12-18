@@ -1266,7 +1266,7 @@ fn a_start_whose_counts_miss_the_level_or_pass_a_bound_ends_at_one() {
 fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     let line = |state: &Path, host: Option<Free>| {
         let mut count = || host.clone();
-        check(Ok((&held(state), trusted())), &mut count)
+        check(Ok((&held(state), trusted())), &mut count).0
     };
     let result = |ok: bool, reason: &str| {
         format!(
@@ -1286,7 +1286,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     let _ = std::fs::remove_dir_all(&empty);
     // A state directory the step could not admit, and one whose lock another holder has.
     for code in ["check:state", "check:running"] {
-        let refused = check(Err(code), &mut || free(10));
+        let refused = check(Err(code), &mut || free(10)).0;
         assert_eq!(refused, result(false, &format!("\"{code}\"")));
     }
 
@@ -1312,7 +1312,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         std::fs::write(served.join("end"), &later).unwrap();
         free(10)
     };
-    let paired = check(Ok((&held(&served), trusted())), &mut count);
+    let paired = check(Ok((&held(&served), trusted())), &mut count).0;
     assert_eq!(
         paired,
         result(true, "null"),
@@ -1516,6 +1516,165 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     }
 }
 
+/// `check` returns the cause of each reason code that the end record or the host's count decides.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn check_states_the_cause_of_each_reason_code_it_decides() {
+    let said = |state: &Path, host: Option<Free>| {
+        let mut count = || host.clone();
+        check(Ok((&held(state), trusted())), &mut count).1
+    };
+    let stated = |state: &Path, host: Option<Free>, cause: &str| {
+        assert_eq!(said(state, host).as_deref(), Some(cause));
+    };
+    let empty = scratch("cause-empty");
+    let unstarted = "check:record: no end record stands, and no whole ready record: no start that began here reported ready or published its end";
+    stated(&empty, free(10), unstarted);
+    let unread = "check:count: the free hugepages under /sys/kernel/mm/hugepages could not be read";
+    stated(&empty, None, unread);
+    let _ = std::fs::remove_dir_all(&empty);
+    for code in ["check:state", "check:running"] {
+        assert_eq!(check(Err(code), &mut || free(10)).1, None, "{code}");
+    }
+
+    let three = no_share(free(10), free(6), free(10));
+    let served = scratch("cause-served");
+    run_start("serve", &served, ROUTED, (None, None), &three, true);
+    assert_eq!(said(&served, free(10)), None, "a start that met its rule");
+    let unequal = "check:unequal: the host's count reads 2048kB:9,1048576kB:0, and the end record holds first=2048kB:10,1048576kB:0";
+    stated(&served, free(9), unequal);
+    let whole = std::fs::read_to_string(served.join("end")).unwrap();
+    let other = |from: &str, to: &str| {
+        let changed = whole.replacen(from, to, 1);
+        assert_ne!(changed, whole, "{from}");
+        changed
+    };
+    let unmade = [
+        (String::new(), "is empty"),
+        (
+            whole[..whole.len() - 1].to_owned(),
+            "does not end with a line feed: it is cut inside its last pair",
+        ),
+        (format!("{whole}ready=true\n"), "gives \"ready\" twice"),
+        (
+            format!("{whole}\n"),
+            "holds the line \"\", which is no pair",
+        ),
+        (
+            other("format=1", "format=2"),
+            "is of the format \"2\", where this program reads 1",
+        ),
+        (other("format=1\n", ""), "holds no format"),
+        (other("page=2048kB\n", ""), "holds no page"),
+        (
+            other("backing=1\n", "backing=0\n"),
+            "holds backing=\"0\", a value the writer does not write",
+        ),
+        (
+            other("first=2048kB:10,", "first=2048kB:010,"),
+            "holds first=\"2048kB:010,1048576kB:0\", a value the writer does not write",
+        ),
+        (other(&format!("run={RUN}\n"), "run=\n"), "names no run"),
+        (
+            other("share=2048kB:0,", "share=2048kB:1,"),
+            "holds share=\"2048kB:1,1048576kB:0\", where its counts give 2048kB:0,1048576kB:0",
+        ),
+        (
+            format!("{whole}later=5\n"),
+            "ends with the pair \"later\", where the writer puts `ok` last",
+        ),
+        (
+            other("ok=true", "ok=false"),
+            "holds ok=false, where its other pairs meet the start's rule",
+        ),
+        (
+            other("failed=none", "failed=Stations"),
+            "holds ok=true, where its other pairs give: a served start names a stage that refused",
+        ),
+    ];
+    for (text, rule) in unmade {
+        std::fs::write(served.join("end"), text).unwrap();
+        let cause = format!("check:record: the end record {rule}");
+        stated(&served, free(10), &cause);
+    }
+    let wordy = other("ready=true", &format!("ready={}", "y".repeat(60)));
+    std::fs::write(served.join("end"), wordy).unwrap();
+    let quoted = format!(
+        "check:record: the end record holds ready=\"{}\"..., a value the writer does not write",
+        "y".repeat(48)
+    );
+    stated(&served, free(10), &quoted);
+    let before = whole
+        .lines()
+        .rev()
+        .nth(1)
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .0;
+    std::fs::write(served.join("end"), other("ok=true\n", "")).unwrap();
+    let cut =
+        format!("check:record: the end record holds no verdict `ok`: its last pair is {before:?}");
+    stated(&served, free(10), &cut);
+    let long = other(
+        &format!("run={RUN}"),
+        &format!("run={}", "r".repeat(70_000)),
+    );
+    std::fs::write(served.join("end"), long).unwrap();
+    let above =
+        "check:record: the end record holds 70278 bytes, above the 65536 a record holds at most";
+    let above = above.replace(
+        "70278",
+        &std::fs::metadata(served.join("end"))
+            .unwrap()
+            .len()
+            .to_string(),
+    );
+    stated(&served, free(10), &above);
+    let end = served.join("end");
+    std::fs::write(&end, &whole).unwrap();
+    std::fs::set_permissions(&end, Permissions::from_mode(0o620)).unwrap();
+    let ruled = "check:record: the end record is to be a file that root or this user owns and no other user can write";
+    stated(&served, free(10), ruled);
+    std::fs::remove_file(&end).unwrap();
+    std::fs::create_dir(&end).unwrap();
+    stated(
+        &served,
+        free(10),
+        "check:record: the end record is no regular file",
+    );
+    std::fs::remove_dir(&end).unwrap();
+    let exited = format!(
+        "check:record: no end record stands, and the ready record names the run {RUN:?}: that start reported ready, published no end record and has exited"
+    );
+    stated(&served, free(10), &exited);
+    let refused = other("failed=none", "failed=Stations").replace("ok=true", "ok=false");
+    std::fs::write(&end, refused).unwrap();
+    let unmet = "check:start: with the host's count as the third count: a served start names a stage that refused, and the end record holds failed=\"Stations\"";
+    stated(&served, free(10), unmet);
+    let _ = std::fs::remove_dir_all(&served);
+
+    let refused = Some(Plant::Refuse(ReleaseStage::Undo));
+    let held_back = scratch("cause-held");
+    run_start("serve", &held_back, ROUTED, (None, refused), &three, true);
+    stated(
+        &held_back,
+        free(10),
+        "check:release: the end record holds held=\"Undo\"",
+    );
+    let _ = std::fs::remove_dir_all(&held_back);
+
+    let uncounted = scratch("cause-unread");
+    let counts = no_share(None, free(6), free(10));
+    run_start("serve", &uncounted, ROUTED, (None, None), &counts, true);
+    let first = "check:first: the end record holds first=unread: its start read no count ahead of its first stage";
+    stated(&uncounted, free(10), first);
+    let _ = std::fs::remove_dir_all(&uncounted);
+}
+
 /// An end record whose backing passes the largest extent the arena's validator takes is no record. The
 /// record names 1 GiB pages, and its counts give its backing, so its verdict agrees with its facts and the
 /// host's count equals its first. With 2 to the 33rd pages less one, the largest count whose bytes stay
@@ -1536,7 +1695,7 @@ fn an_end_record_whose_backing_passes_the_arena_s_largest_extent_is_no_record() 
         );
         std::fs::write(&end, text).unwrap();
         std::fs::set_permissions(&end, Permissions::from_mode(0o600)).unwrap();
-        check(Ok((&held(&state), trusted())), &mut || Some(first.clone()))
+        check(Ok((&held(&state), trusted())), &mut || Some(first.clone())).0
     };
     let largest = (1_u64 << 33) - 1;
     let (fits, passes) = (line(largest), line(largest + 1));
@@ -1729,7 +1888,7 @@ fn a_start_publishes_into_the_state_directory_it_holds_whatever_its_path_names()
     };
     assert_eq!(names(&moved), ["end", "ready"], "the held directory");
     assert!(names(&named).is_empty(), "the directory the path names now");
-    let line = check(Ok((&state, trusted())), &mut || free(10));
+    let line = check(Ok((&state, trusted())), &mut || free(10)).0;
     assert!(line.contains("\"ok\": true"), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1753,7 +1912,7 @@ fn a_record_whose_owner_reads_as_the_overflow_user_is_no_record() {
     assert!(run_start("serve", &served, ROUTED, (None, None), &counts, true).ok);
     let owner = std::fs::metadata(served.join("end")).unwrap().uid();
     assert_eq!(owner, user(), "the record is this user's");
-    let line = |trusted: Trusted| check(Ok((&held(&served), trusted)), &mut || free(10));
+    let line = |trusted: Trusted| check(Ok((&held(&served), trusted)), &mut || free(10)).0;
     let mapped = line(trusted());
     assert!(mapped.contains("\"ok\": true"), "{mapped}");
     let unmapped = {

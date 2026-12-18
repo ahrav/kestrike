@@ -690,34 +690,89 @@ impl Record {
             .map_err(|error| format!("the {name} record: {error}"))
     }
 
-    /// The pairs of `state`'s record `name` and the key of its last pair;
-    /// `None` for an absent or unreadable record, for one whose owner
-    /// `trusted` does not admit or that another user can write, for one
-    /// that gives a key twice, for one of another format and for one that
-    /// does not end with the line feed its writer ends every pair with, as
-    /// a record cut inside its last pair.
+    /// `read` returns the pairs in `state`'s record `name` and the last key in file order.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns [`Unread::Absent`] when `Mappings::read_bytes_in` reports `NotFound`.
+    /// `read` returns [`Unread::Unmade`] with a diagnostic when reading or validation fails for another reason.
     fn read(
         state: &HeldDirectory,
         name: &str,
         trusted: Trusted,
-    ) -> Option<(BTreeMap<String, String>, String)> {
-        let name = OsStr::new(name);
-        let admitted = |entry: &std::fs::Metadata| owned(entry, trusted);
-        let bytes = Mappings::read_bytes_in(state, name, RECORD_BYTES, admitted).ok()?;
-        let text = String::from_utf8(bytes).ok()?;
+    ) -> Result<(BTreeMap<String, String>, String), Unread> {
+        let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
+        // `read` uses the opened file's admission result and length to distinguish the causes of `InvalidData`.
+        let mut ruled = None;
+        let admitted = |entry: &std::fs::Metadata| {
+            let admits = owned(entry, trusted);
+            ruled = Some((admits, entry.len()));
+            admits
+        };
+        let bytes = Mappings::read_bytes_in(state, OsStr::new(name), RECORD_BYTES, admitted);
+        let bytes = bytes.map_err(|error| match (error.kind(), ruled) {
+            (std::io::ErrorKind::NotFound, _) => Unread::Absent,
+            (std::io::ErrorKind::InvalidData, None) => unmade("is no regular file".to_owned()),
+            (std::io::ErrorKind::InvalidData, Some((false, _))) => unmade(
+                "is to be a file that root or this user owns and no other user can write"
+                    .to_owned(),
+            ),
+            (std::io::ErrorKind::InvalidData, Some((true, len))) if len > RECORD_BYTES => unmade(
+                format!("holds {len} bytes, above the {RECORD_BYTES} a record holds at most"),
+            ),
+            _ => unmade(format!("could not be read: {error}")),
+        })?;
+        let text = String::from_utf8(bytes);
+        let text = text.map_err(|_| unmade("holds bytes that are no UTF-8".to_owned()))?;
+        if text.is_empty() {
+            return Err(unmade("is empty".to_owned()));
+        }
         let mut pairs = BTreeMap::new();
         let mut last = None;
         // RECORDS: the writer ends each pair, the last among them, with one line feed, and the lines are taken as it wrote them.
-        for line in text.strip_suffix('\n')?.split('\n') {
-            let (key, value) = line.split_once('=')?;
+        let lines = text.strip_suffix('\n').ok_or_else(|| {
+            unmade("does not end with a line feed: it is cut inside its last pair".to_owned())
+        })?;
+        for line in lines.split('\n') {
+            let (key, value) = line.split_once('=').ok_or_else(|| {
+                unmade(format!("holds the line {}, which is no pair", shown(line)))
+            })?;
             if pairs.insert(key.to_owned(), value.to_owned()).is_some() {
-                return None;
+                return Err(unmade(format!("gives {} twice", shown(key))));
             }
             last = Some(key);
         }
-        let last = last?.to_owned();
-        (pairs.get("format").map(String::as_str) == Some(FORMAT)).then_some((pairs, last))
+        let last = last
+            .ok_or_else(|| unmade("is empty".to_owned()))?
+            .to_owned();
+        match pairs.get("format").map(String::as_str) {
+            Some(FORMAT) => Ok((pairs, last)),
+            Some(other) => Err(unmade(format!(
+                "is of the format {}, where this program reads {FORMAT}",
+                shown(other)
+            ))),
+            None => Err(unmade("holds no format".to_owned())),
+        }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// The lookup of the record's name reported `NotFound`.
+    Absent,
+    /// The diagnostic names the record and describes the read or validation failure.
+    Unmade(String),
+}
+
+/// A diagnostic quotes at most `SHOWN` characters of a record's text.
+const SHOWN: usize = 48;
+
+/// `shown` returns the first [`SHOWN`] characters of `text`, escaped, and
+/// appends `...` where `text` holds more.
+fn shown(text: &str) -> String {
+    let head: String = text.chars().take(SHOWN).collect();
+    let rest = if head.len() < text.len() { "..." } else { "" };
+    format!("{head:?}{rest}")
 }
 
 /// Whether `entry`, a record or the mappings file, is one that an owner
@@ -735,7 +790,7 @@ fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
 /// at the end of any pair ahead of its last, and another record that
 /// holds a run, name no start.
 pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
-    let (pairs, last) = Record::read(state, READY, trusted)?;
+    let (pairs, last) = Record::read(state, READY, trusted).ok()?;
     let text = |key: &str| pairs.get(key).map(String::as_str);
     let served = text("word")? == Kind::Serve.word();
     let run = text("run").filter(|run| !run.is_empty())?;
@@ -877,6 +932,18 @@ impl End {
         remainder(self.first.as_ref(), self.third.as_ref())
     }
 
+    fn short(&self) -> Option<String> {
+        let (backing, first) = (self.backing?, self.first.as_ref()?);
+        let size = kilobytes(self.page);
+        let free = first.get(&size).copied().unwrap_or(0);
+        let failed = self.failed == format!("{:?}", Stage::Arena);
+        (failed && free < backing).then(|| {
+            format!(
+                "the arena's backing is {backing} pages of {size} kB, and the host showed {free} free ahead of the start"
+            )
+        })
+    }
+
     fn record(&self, times: &[(Stage, Duration)]) -> Record {
         let asked = |count: &Option<Option<Free>>| match count {
             Some(count) => counted(count.as_ref()),
@@ -907,37 +974,87 @@ impl End {
             .with("ok", self.ok())
     }
 
-    /// The end record of `state`, held to `trusted`'s rule of owner, where
-    /// it is whole and its verdict agrees
-    /// with its facts: a record that names a start as ok whose own counts,
-    /// backing pages, release or stage say otherwise, or the reverse, is
-    /// none the writer made, and neither is one whose last pair is not its
-    /// verdict, that names no run or that holds no page size or no backing.
-    fn read(state: &HeldDirectory, trusted: Trusted) -> Option<Self> {
+    /// `read` reads the end record from `state` under the ownership policy specified by `trusted`.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns [`Unread::Unmade`] with a diagnostic if a required pair is missing, a value violates the writer's format, `run` is empty, another pair follows `ok`, or `share`, `stayed`, or `ok` disagrees with its derived value.
+    fn read(state: &HeldDirectory, trusted: Trusted) -> Result<Self, Unread> {
         let (pairs, last) = Record::read(state, END, trusted)?;
-        let text = |key: &str| pairs.get(key).map(String::as_str);
-        let asked = |key: &str| match text(key)? {
-            "unasked" => Some(None),
-            count => count_of(count).map(Some),
+        let unmade = |why: String| Unread::Unmade(format!("the end record {why}"));
+        let text = |key: &str| {
+            let value = pairs.get(key).map(String::as_str);
+            value.ok_or_else(|| match key {
+                "ok" => unmade(format!(
+                    "holds no verdict `ok`: its last pair is {}",
+                    shown(&last)
+                )),
+                _ => unmade(format!("holds no {key}")),
+            })
         };
-        let page = page_of(text("page")?)?;
+        let spelled = |key: &str, value: &str| {
+            unmade(format!(
+                "holds {key}={}, a value the writer does not write",
+                shown(value)
+            ))
+        };
+        let count = |key: &str| {
+            let value = text(key)?;
+            count_of(value).ok_or_else(|| spelled(key, value))
+        };
+        let asked = |key: &str| match text(key)? {
+            "unasked" => Ok(None),
+            value => count_of(value).map(Some).ok_or_else(|| spelled(key, value)),
+        };
+        let read = |key: &str| {
+            let value = text(key)?;
+            value.parse::<bool>().map_err(|_| spelled(key, value))
+        };
+        let (page, word, backing) = (text("page")?, text("word")?, text("backing")?);
+        let size = page_of(page).ok_or_else(|| spelled("page", page))?;
+        let run = text("run")?;
+        if run.is_empty() {
+            return Err(unmade("names no run".to_owned()));
+        }
         let end = Self {
-            kind: Kind::of(text("word")?)?,
-            run: text("run").filter(|run| !run.is_empty())?.to_owned(),
-            ready: text("ready")?.parse().ok()?,
+            kind: Kind::of(word).ok_or_else(|| spelled("word", word))?,
+            run: run.to_owned(),
+            ready: read("ready")?,
             failed: text("failed")?.to_owned(),
             held: text("held")?.to_owned(),
-            page,
-            backing: backing_of(text("backing")?, page)?,
-            first: count_of(text("first")?)?,
+            page: size,
+            backing: backing_of(backing, size).ok_or_else(|| spelled("backing", backing))?,
+            first: count("first")?,
             arena: asked("arena")?,
             environment: asked("environment")?,
             second: asked("second")?,
-            third: count_of(text("third")?)?,
+            third: count("third")?,
         };
-        let ok: bool = text("ok")?.parse().ok()?;
-        let derived = text("share")? == end.share() && text("stayed")? == end.stayed();
-        (last == "ok" && derived && ok == end.ok()).then_some(end)
+        let ok = read("ok")?;
+        for (key, derived) in [("share", end.share()), ("stayed", end.stayed())] {
+            let value = text(key)?;
+            if value != derived {
+                return Err(unmade(format!(
+                    "holds {key}={}, where its counts give {derived}",
+                    shown(value)
+                )));
+            }
+        }
+        if last != "ok" {
+            return Err(unmade(format!(
+                "ends with the pair {}, where the writer puts `ok` last",
+                shown(&last)
+            )));
+        }
+        match end.unmet() {
+            Some(unmet) if ok => Err(unmade(format!(
+                "holds ok=true, where its other pairs give: {unmet}"
+            ))),
+            None if !ok => Err(unmade(
+                "holds ok=false, where its other pairs meet the start's rule".to_owned(),
+            )),
+            _ => Ok(end),
+        }
     }
 }
 
@@ -1242,6 +1359,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     if let Err(error) = &body {
         unsaid.push(format!("the start failed: {error:?}"));
     }
+    unsaid.extend(end.short());
     if let Err(held) = &release {
         unsaid.push(format!("the release held: {held:?}"));
     }
@@ -1431,7 +1549,12 @@ fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, S
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             );
         }
-        format!("{entry:?} is to stand, owned and writable by root and this user alone")
+        match std::fs::symlink_metadata(&entry) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                format!("{entry:?} names no entry")
+            }
+            _ => format!("{entry:?} is to stand, owned and writable by root and this user alone"),
+        }
     })
 }
 
@@ -1475,7 +1598,7 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
         let held = match OwnerLock::acquire(directory) {
             Ok(lock) => return Ok(lock),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => began.elapsed(),
-            Err(error) => return Err(format!("{what}: {error}")),
+            Err(error) => return Err(format!("{what}: taking the lock `bind.lock`: {error}")),
         };
         let Some(left) = wait.checked_sub(held).filter(|left| !left.is_zero()) else {
             return Err(format!("another holder has the lock of {what}"));
@@ -1692,14 +1815,21 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
         );
     };
     match End::read(state, trusted) {
-        Some(end) if end.run != run => failed(format_args!(
-            "the end record is another start's than the one that was up: {end:?}"
+        Ok(end) if end.run != run => failed(format_args!(
+            "the end record is another start's than the one that was up: it names the run {}, and the ready record named {}",
+            shown(&end.run),
+            shown(&run)
         )),
-        Some(end) if end.kind == Kind::Serve && end.ok() => 0,
-        Some(end) => failed(format_args!(
-            "the end record reads no stop that freed: {end:?}"
+        Ok(end) if end.kind == Kind::Serve && end.ok() => 0,
+        Ok(end) => failed(format_args!(
+            "the end record reads no stop that freed: {}: {}",
+            end.unmet().unwrap_or("it is the record of a start-fail"),
+            end.record(&[]).line("END")
         )),
-        None => failed("the state directory holds no whole end record"),
+        Err(Unread::Absent) => failed("the state directory holds no whole end record: none stands"),
+        Err(Unread::Unmade(why)) => failed(format_args!(
+            "the state directory holds no whole end record: {why}"
+        )),
     }
 }
 
@@ -1723,32 +1853,75 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// could not admit or lock, `check:running` where another holder has the
 /// lock: a start, which keeps it until its process exits, or another
 /// `check` at that moment.
+/// `check` returns the `RESULT` line. When the record or count determines `reason_code`, `check` also returns one stderr sentence beginning with the code and explaining its cause.
+/// For an absent end record the sentence states whether a whole ready record names a run.
 pub(crate) fn check(
     state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
-) -> String {
-    let end = state.map(|(state, trusted)| End::read(state, trusted));
+) -> (String, Option<String>) {
+    let end = state.map(|(state, trusted)| {
+        End::read(state, trusted).map_err(|unread| match unread {
+            Unread::Unmade(why) => why,
+            Unread::Absent => match served_run(state, trusted) {
+                Some(run) => format!(
+                    "no end record stands, and the ready record names the run {}: that start reported ready, published no end record and has exited",
+                    shown(&run)
+                ),
+                None => "no end record stands, and no whole ready record: no start that began here reported ready or published its end".to_owned(),
+            },
+        })
+    });
     let host = counts();
     let reason = match (end, &host) {
-        (Err(refused), _) => Some(refused),
-        (_, None) => Some("check:count"),
-        (Ok(None), _) => Some("check:record"),
-        (Ok(Some(end)), Some(host)) => match &end.first {
-            None => Some("check:first"),
-            Some(first) if first != host => Some("check:unequal"),
-            Some(_) if end.held != "none" => Some("check:release"),
+        (Err(refused), _) => Some((refused, None)),
+        (_, None) => Some((
+            "check:count",
+            Some(format!("the free hugepages under {HUGEPAGES} could not be read")),
+        )),
+        (Ok(Err(unread)), _) => Some(("check:record", Some(unread))),
+        (Ok(Ok(end)), Some(host)) => match &end.first {
+            None => Some((
+                "check:first",
+                Some("the end record holds first=unread: its start read no count ahead of its first stage".to_owned()),
+            )),
+            Some(first) if first != host => Some((
+                "check:unequal",
+                Some(format!(
+                    "the host's count reads {}, and the end record holds first={}",
+                    counted(Some(host)),
+                    counted(Some(first))
+                )),
+            )),
+            Some(_) if end.held != "none" => Some((
+                "check:release",
+                Some(format!("the end record holds held={}", shown(&end.held))),
+            )),
             Some(_) => {
+                let failed = match end.failed.as_str() {
+                    "none" => String::new(),
+                    stage => format!(", and the end record holds failed={}", shown(stage)),
+                };
                 let third = Some(host.clone());
-                let met = End { third, ..end }.ok();
-                (!met).then_some("check:start")
+                let unmet = End { third, ..end }.unmet();
+                unmet.map(|unmet| {
+                    let said =
+                        format!("with the host's count as the third count: {unmet}{failed}");
+                    ("check:start", Some(said))
+                })
             }
         },
     };
     let ok = reason.is_none();
-    let reason = reason.map_or("null".to_owned(), |code| format!("\"{code}\""));
-    format!(
+    let (code, said) = reason.unzip();
+    let said = said
+        .flatten()
+        .zip(code)
+        .map(|(said, code)| format!("{code}: {said}"));
+    let reason = code.map_or("null".to_owned(), |code| format!("\"{code}\""));
+    let line = format!(
         "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}\n"
-    )
+    );
+    (line, said)
 }
 
 /// `check` for the state directory `state` names: the line [`check`]
@@ -1770,19 +1943,25 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
                         .to_owned(),
                     "check:running",
                 ),
-                _ => (error.to_string(), "check:state"),
+                _ => (
+                    format!("taking the lock `bind.lock`: {error}"),
+                    "check:state",
+                ),
             })?;
             Ok((lock, trusted))
         });
     let held = lock
         .as_ref()
         .map(|(lock, trusted)| (lock.directory(), *trusted));
-    let line = check(held.map_err(|(_, code)| *code), counts);
+    let (line, said) = check(held.map_err(|(_, code)| *code), counts);
     // RECORDS: the lock goes back here, ahead of the write, which can wait on its reader.
     let refused = lock.err();
     let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
     if let Some((refused, _)) = refused {
         complain(format_args!("--state: {refused}"));
+    }
+    if let Some(said) = said {
+        complain(said);
     }
     match written {
         Ok(()) => 0,

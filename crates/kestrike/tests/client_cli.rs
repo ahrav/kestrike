@@ -461,6 +461,68 @@ fn check_prints_one_result_line_and_exits_zero() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn check_writes_the_cause_of_its_reason_code_on_the_error_stream() {
+    let root = scratch("check-cause");
+    let dir = root.join("state");
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    let check_of = |state: &Path| {
+        let output = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
+        assert_eq!(output.status.code(), Some(0));
+        let line = String::from_utf8(output.stdout).unwrap();
+        (line, String::from_utf8(output.stderr).unwrap())
+    };
+    let (line, said) = check_of(&root.join("absent"));
+    assert_eq!(line, result(false, "\"check:state\""));
+    let absent = format!(
+        "kestrike-client: --state: {:?} names no entry\n",
+        root.join("absent")
+    );
+    assert_eq!(said, absent);
+    if host_count().is_none() {
+        let (line, said) = check_of(&dir);
+        assert_eq!(line, result(false, "\"check:count\""));
+        assert!(said.starts_with("kestrike-client: check:count: "), "{said}");
+        let _ = fs::remove_dir_all(&root);
+        return;
+    }
+    let (line, said) = check_of(&dir);
+    assert_eq!(line, result(false, "\"check:record\""));
+    let unstarted = "kestrike-client: check:record: no end record stands, and no whole ready record: no start that began here reported ready or published its end\n";
+    assert_eq!(said, unstarted);
+    let ready = "format=1\nword=serve\nrun=a\nfirst=2048kB:10,1048576kB:0\nsecond=2048kB:6,1048576kB:0\nstart_us=1500\nus.Arena=700\nus.Burst=40\n";
+    written(&dir.join("ready"), ready);
+    let (line, said) = check_of(&dir);
+    assert_eq!(line, result(false, "\"check:record\""));
+    let exited = "kestrike-client: check:record: no end record stands, and the ready record names the run \"a\": that start reported ready, published no end record and has exited\n";
+    assert_eq!(said, exited);
+    let other = "1kB:1,2048kB:10";
+    end_record(
+        &dir.join("end"),
+        ("serve", "a"),
+        [other, other, other],
+        "none",
+        false,
+    );
+    let (line, said) = check_of(&dir);
+    assert_eq!(line, result(false, "\"check:unequal\""));
+    let counts = format!(
+        "kestrike-client: check:unequal: the host's count reads {}, and the end record holds first={other}\n",
+        host_count().unwrap()
+    );
+    assert_eq!(said, counts);
+    let locked = root.join("locked");
+    fs::create_dir(&locked).unwrap();
+    mode(&locked, 0o700);
+    fs::create_dir(locked.join("bind.lock")).unwrap();
+    let (line, said) = check_of(&locked);
+    assert_eq!(line, result(false, "\"check:state\""));
+    let lock = "kestrike-client: --state: taking the lock `bind.lock`: ";
+    assert!(said.starts_with(lock), "{said}");
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A `bind.lock` entry that is a second name of the state directory's `end` record, left at mode 0666, is no
 /// lock file: `check` answers `check:state`, with the refusal on the error stream, and the record keeps its
 /// mode and both its names, so the step sets no record another user could have written to a mode it then
@@ -619,7 +681,10 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     // The ready record names run `a`; the words leave the end record of run `b`.
     let (status, said) = stop(&ended);
     assert_eq!(status, Some(1), "another start's end record");
-    assert!(said.contains("another start's"), "{said}");
+    assert!(
+        said.contains("another start's than the one that was up: it names the run \"b\", and the ready record named \"a\""),
+        "{said}"
+    );
     fs::remove_file(&end).unwrap();
     plant("a");
     // Words that leave the same end record and end at 1.
@@ -640,18 +705,62 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
     assert_eq!(cannot, Some(1), "the words cannot run");
     let nothing = stop(&["true".as_ref()]).0;
     assert_eq!(nothing, Some(1), "no end record behind the words");
-    for (word, counts, held, ok) in [
-        ("start-fail", good, "none", true),
-        ("serve", good, "PortStop", false),
-        ("serve", [ten, six, nine], "none", false),
-        ("serve", [ten, ten, ten], "none", false),
-        ("serve", ["unread", six, ten], "none", false),
-        ("serve", [ten, "unasked", ten], "none", false),
+    for (word, counts, held, ok, fact) in [
+        (
+            "start-fail",
+            good,
+            "none",
+            true,
+            "no stop that freed: it is the record of a start-fail: END format=1 word=start-fail run=a ",
+        ),
+        (
+            "serve",
+            good,
+            "PortStop",
+            false,
+            "no stop that freed: the release held: END format=1 ",
+        ),
+        (
+            "serve",
+            [ten, six, nine],
+            "none",
+            false,
+            "no stop that freed: the third count is lower than the first less the environment's share: END ",
+        ),
+        (
+            "serve",
+            [ten, ten, ten],
+            "none",
+            false,
+            "no stop that freed: the second count is not lower than the first less the environment's share: END ",
+        ),
+        (
+            "serve",
+            ["unread", six, ten],
+            "none",
+            false,
+            "no stop that freed: a count is unread: END ",
+        ),
+        (
+            "serve",
+            [ten, "unasked", ten],
+            "none",
+            false,
+            "no stop that freed: a count is unread: END ",
+        ),
         // A verdict the record's own counts do not give.
-        ("serve", [ten, six, nine], "none", true),
+        (
+            "serve",
+            [ten, six, nine],
+            "none",
+            true,
+            "no whole end record: the end record holds ok=true, where its other pairs give: the third count is lower than the first less the environment's share",
+        ),
     ] {
         end_record(&planted, (word, "a"), counts, held, ok);
-        assert_eq!(stop(&ended).0, Some(1), "{word} {counts:?} {held}");
+        let (status, said) = stop(&ended);
+        assert_eq!(status, Some(1), "{word} {counts:?} {held}");
+        assert!(said.contains(fact), "{word} {counts:?} {held}: {said}");
         fs::remove_file(&end).unwrap();
     }
     plant("a");
@@ -1275,7 +1384,7 @@ fn a_directory_named_through_a_process_relative_link_is_refused() {
     let (status, line, said) = check(&client.state);
     assert_eq!(status, Some(0), "{said}");
     assert!(!line.contains("check:state"), "{line}");
-    assert!(said.is_empty(), "{said}");
+    assert!(!said.contains("--state: "), "{said}");
     let stood = files(&client.state);
 
     let (status, line, said) = check(&state);
