@@ -1146,23 +1146,23 @@ fn counted(samples: &Samples) -> Vec<(&str, Counted)> {
     closed
 }
 
-/// The arm "none"'s saturation span, from the five phases' samples and the processor time `cpu_between` gives for the span's two readings: the count of the rows the span sampled, read from the rows between the span's opening line and its closing one ([`counted`]), and its microseconds. `None` where the samples hold no closed saturation span.
+/// For the arm "none", `saturated` returns `Some` when `samples` holds a closed saturation span and `spans` holds a saturation entry. The saturation entry of the list that [`phased`] gives supplies `rows` and `length_us`, so the samples' rows are counted once for both. `cpu_between` gives the optional `cpu` value for the span's two readings in `samples`.
 pub(super) fn saturated(
     samples: &Samples,
+    spans: &[Phased],
     cpu_between: impl FnOnce(u64, u64) -> Option<Windowed>,
 ) -> Option<Saturated> {
-    let span = samples.spanned("saturation")?;
-    let closed = counted(samples);
-    let rows = closed.iter().find(|(phase, _)| *phase == "saturation");
+    let read = samples.spanned("saturation")?;
+    let stated = spans.iter().find(|span| span.phase == "saturation")?;
     Some(Saturated {
-        rows: rows.map_or_else(Counted::default, |(_, rows)| *rows),
-        length_us: span.end_us.saturating_sub(span.begin_us),
-        cpu: cpu_between(span.begin_us, span.end_us),
+        rows: stated.rows,
+        length_us: stated.length_us,
+        cpu: cpu_between(read.begin_us, read.end_us),
         cpu_grain_us: CPU_GRAIN_US,
     })
 }
 
-/// The arm "none"'s closed spans for `RECORD`'s `spans`, from the five phases' samples, in the phases' order: for each phase whose span closed, the span's microseconds between its two readings and the count of the rows it sampled, read as [`saturated`] reads the saturation span's. The count holds the span's refused and failed fills beside its gets'. Empty where the samples closed no span.
+/// For the arm "none", `phased` returns one entry of `RECORD`'s `spans` per closed phase span, in the phases' order. Each entry's `length_us` is the microseconds between the span's opening and closing readings. In one pass over the samples' text, [`counted`] counts the rows within each span, the refused and the failed fills beside the gets. The saturation entry supplies `rows` and `length_us` to [`saturated`]. The list is empty where the samples closed no span.
 pub(super) fn phased(samples: &Samples) -> Vec<Phased> {
     let closed = counted(samples);
     let phased = |phase: &&'static str| {
@@ -1513,8 +1513,8 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                         gated(bench, &inputs.state, &plan, tape, clock, None)
                     });
                     let between = |begin_us, end_us| metered.between(begin_us, end_us);
-                    let saturation = saturated(&none.samples, between);
                     let spans = phased(&none.samples);
+                    let saturation = saturated(&none.samples, &spans, between);
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
                     *generated = generator(&none.samples, buffer, seed, clock);

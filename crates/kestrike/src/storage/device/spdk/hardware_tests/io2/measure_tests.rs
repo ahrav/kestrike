@@ -3447,7 +3447,8 @@ fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_pro
         cpu_us: 31,
         window_us: 47,
     };
-    let span = saturated(&none.samples, |begin, end| {
+    let spans = phased(&none.samples);
+    let span = saturated(&none.samples, &spans, |begin, end| {
         handed.set((begin, end));
         Some(window)
     });
@@ -3459,7 +3460,7 @@ fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_pro
     };
     assert_eq!(span, Some(stated));
     assert_eq!(handed.get(), (begin_us, end_us));
-    let unread = saturated(&none.samples, |_, _| None);
+    let unread = saturated(&none.samples, &spans, |_, _| None);
     let null = Saturated {
         cpu: None,
         ..stated
@@ -3476,7 +3477,8 @@ fn the_saturation_span_of_the_five_phases_states_its_rows_its_length_and_its_pro
     };
     let (cut, _) = played(&limited, &Dir::new());
     assert!(cut.cut.is_some(), "premise: a tenure cut inside its steady");
-    assert_eq!(saturated(&cut.samples, |_, _| Some(window)), None);
+    let closed = phased(&cut.samples);
+    assert_eq!(saturated(&cut.samples, &closed, |_, _| Some(window)), None);
 }
 
 /// `samples` with one closed saturation span behind what it holds, from `begin_us` to `end_us`, with a row for each operation and outcome of `rows`, as the cell's writer writes them: a get under a key of its own, and a fill under the key of the row ahead of it, the get that missed and queued it.
@@ -3547,7 +3549,7 @@ fn metered_saturation(readings: &[u64], (begin_us, end_us): (u64, u64)) -> Value
         assert_eq!(metered.reading(), Some(at));
     }
     let samples = saturation(begin_us, end_us, &[]);
-    recorded(saturated(&samples, |begin, end| {
+    recorded(saturated(&samples, &phased(&samples), |begin, end| {
         metered.between(begin, end)
     }))
 }
@@ -3628,7 +3630,7 @@ fn the_saturation_span_counts_every_row_as_completed_and_its_hit_alone_as_hits()
     let samples = saturation_behind(steady, (7_000, 9_000), &sampled);
     let rows = samples.text().lines().filter(|line| line.starts_with('['));
     assert_eq!(rows.count(), 8, "two rows of the steady and six behind");
-    let span = saturated(&samples, |_, _| None).unwrap();
+    let span = saturated(&samples, &phased(&samples), |_, _| None).unwrap();
     let counted = Counted {
         completed: 6,
         hits: 1,
@@ -3755,7 +3757,8 @@ fn the_saturation_span_s_entry_of_spans_states_the_counts_that_saturation_states
             assert_eq!(span.rows.hits == 0, fills_alone, "{}", span.phase);
         }
     }
-    let saturation = saturated(&none.samples, |_, _| None).expect("a closed saturation span");
+    let saturation =
+        saturated(&none.samples, &spans, |_, _| None).expect("a closed saturation span");
     assert_eq!(
         (spans[2].rows, spans[2].length_us),
         (saturation.rows, saturation.length_us)
@@ -3767,6 +3770,226 @@ fn the_saturation_span_s_entry_of_spans_states_the_counts_that_saturation_states
     }
     assert_eq!(stated[2]["phase"], "saturation");
     assert_eq!(stated.as_array().map(Vec::len), Some(5));
+}
+
+/// The differing values distinguish the two sources: `saturated` takes `rows` and `length_us` from the first saturation entry in `spans` and passes the saturation span's opening and closing readings from `samples` to `cpu_between`.
+#[test]
+fn the_saturation_span_states_the_list_s_entry_and_the_samples_two_readings() {
+    let steady = [(Op::Get, Outcome::Hit), (Op::Get, Outcome::Refused)];
+    let sampled = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Acked),
+    ];
+    let samples = Samples::bounded(FILE_LIMIT);
+    let samples = span_behind(samples, "steady", (1_000, 4_000), &steady);
+    let samples = saturation_behind(samples, (7_000, 9_000), &sampled);
+    let mut spans = phased(&samples);
+    let of_text = Phased {
+        phase: "saturation",
+        length_us: 2_000,
+        rows: Counted {
+            completed: 3,
+            hits: 1,
+            ..Counted::default()
+        },
+    };
+    assert_eq!(spans.get(1), Some(&of_text), "premise: the text's count");
+    let listed = Counted {
+        completed: 70,
+        hits: 50,
+        refused: 11,
+        failed: 9,
+        fills_refused: 3,
+        fills_failed: 2,
+    };
+    spans[1] = Phased {
+        length_us: 123,
+        rows: listed,
+        ..of_text
+    };
+    let handed = Cell::new((0, 0));
+    let window = Windowed {
+        cpu_us: 31,
+        window_us: 47,
+    };
+    let span = saturated(&samples, &spans, |begin, end| {
+        handed.set((begin, end));
+        Some(window)
+    });
+    let stated = Saturated {
+        rows: listed,
+        length_us: 123,
+        cpu: Some(window),
+        cpu_grain_us: CPU_GRAIN_US,
+    };
+    assert_eq!(span, Some(stated), "the list's counts and length");
+    assert_eq!(handed.get(), (7_000, 9_000), "the samples' two readings");
+    let steady_alone = &spans[..1];
+    assert_eq!(
+        saturated(&samples, steady_alone, |_, _| Some(window)),
+        None,
+        "a list with the steady's entry alone"
+    );
+}
+
+/// `phased` counts rows per closed span. `saturated` takes `rows` and `length_us` from the first saturation entry in `spans`. It returns `Some` with zero counts for a closed, rowless saturation span and `None` for empty samples or an open saturation span.
+#[test]
+fn mixed_outcomes_in_three_phases_count_apart_and_the_saturation_span_states_its_entry() {
+    let steady = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Error),
+    ];
+    let sampled = [
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Error),
+        (Op::Get, Outcome::Error),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Refused),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Refused),
+    ];
+    let restart = [
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Acked),
+        (Op::Get, Outcome::Error),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Refused),
+        (Op::Get, Outcome::Miss),
+        (Op::Fill, Outcome::Refused),
+    ];
+    let samples = Samples::bounded(FILE_LIMIT);
+    let samples = span_behind(samples, "steady", (1_000, 4_000), &steady);
+    let samples = saturation_behind(samples, (7_000, 9_500), &sampled);
+    let samples = span_behind(samples, "restart", (10_000, 15_000), &restart);
+    let spans = phased(&samples);
+    let entry = |phase, length_us, counts: [u64; 6]| {
+        let [
+            completed,
+            hits,
+            refused,
+            failed,
+            fills_refused,
+            fills_failed,
+        ] = counts;
+        Phased {
+            phase,
+            length_us,
+            rows: Counted {
+                completed,
+                hits,
+                refused,
+                failed,
+                fills_refused,
+                fills_failed,
+            },
+        }
+    };
+    let closed = [
+        entry("steady", 3_000, [4, 1, 1, 0, 0, 1]),
+        entry("saturation", 2_500, [9, 2, 3, 2, 1, 0]),
+        entry("restart", 5_000, [7, 0, 0, 1, 2, 0]),
+    ];
+    assert_eq!(spans, closed);
+    let handed = Cell::new((0, 0));
+    let whole = saturated(&samples, &spans, |begin, end| {
+        handed.set((begin, end));
+        None
+    });
+    let whole = whole.expect("a closed saturation span");
+    assert_eq!(
+        (whole.rows, whole.length_us),
+        (closed[1].rows, closed[1].length_us)
+    );
+    assert_eq!(handed.get(), (7_000, 9_500));
+    let (stated, span) = spans_recorded(spans, Some(whole));
+    for member in ["completed", "hits", "refused", "failed", "length_us"] {
+        assert_eq!(stated[1][member], span[member], "{member}");
+    }
+    let counts = ["completed", "hits", "refused", "failed"].map(|member| &span[member]);
+    assert_eq!(counts, [&json!(9), &json!(2), &json!(3), &json!(2)]);
+    assert_eq!(stated[1]["fills_refused"], json!(1));
+
+    let window = Windowed {
+        cpu_us: 31,
+        window_us: 47,
+    };
+    let blank = Samples::bounded(FILE_LIMIT);
+    let listed = phased(&blank);
+    assert_eq!(listed, Vec::new(), "samples with an empty text");
+    assert_eq!(saturated(&blank, &listed, |_, _| Some(window)), None);
+
+    let mut open = span_behind(blank, "steady", (1_000, 4_000), &steady);
+    open.begin("saturation", 7_000, None).unwrap();
+    let hit = Sample {
+        intended_us: 7_000,
+        start_us: 7_000,
+        end_us: 8_000,
+        op: Op::Get,
+        key: 0,
+        bytes: 4096,
+        outcome: Outcome::Hit,
+    };
+    open.take(hit).unwrap();
+    open.rows().unwrap();
+    let last = open.text().lines().last().expect("a row");
+    assert!(last.starts_with("[7000,"), "premise: a row: {last}");
+    let listed = phased(&open);
+    assert_eq!(listed, closed[..1], "the steady's entry alone");
+    let unclosed = saturated(&open, &listed, |_, _| Some(window));
+    assert_eq!(unclosed, None, "an open saturation span");
+    let (stated, span) = spans_recorded(listed, unclosed);
+    assert_eq!(stated.as_array().map(Vec::len), Some(1));
+    assert_eq!(span, Value::Null);
+
+    let empty = saturation(7_000, 9_000, &[]);
+    let listed = phased(&empty);
+    assert_eq!(listed, [entry("saturation", 2_000, [0; 6])]);
+    let zero = Saturated {
+        rows: Counted::default(),
+        length_us: 2_000,
+        cpu: Some(window),
+        cpu_grain_us: CPU_GRAIN_US,
+    };
+    let span = saturated(&empty, &listed, |_, _| Some(window));
+    assert_eq!(span, Some(zero), "a closed span of zero rows");
+    let (stated, span) = spans_recorded(listed, span);
+    for member in ["completed", "hits", "refused", "failed"] {
+        assert_eq!((&stated[0][member], &span[member]), (&json!(0), &json!(0)));
+    }
+}
+
+/// The driver's lines, read from the source: it lists the closed spans once, hands that list to the saturation span, and `counted` is called in one place, inside `phased`.
+#[test]
+fn the_driver_lists_the_spans_once_and_hands_the_list_to_the_saturation_span() {
+    let source = include_str!("measure.rs");
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    let listed = "let spans = phased(&none.samples);";
+    let handed = "let saturation = saturated(&none.samples, &spans, between);";
+    for text in [listed, handed] {
+        assert_eq!(driver.matches(text).count(), 1, "{text}");
+    }
+    for call in ["phased(", "saturated("] {
+        assert_eq!(driver.matches(call).count(), 1, "{call}");
+    }
+    assert_eq!(driver.matches("counted(").count(), 0);
+    assert!(driver.find(listed) < driver.find(handed));
+    let code = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"));
+    let calls: Vec<&str> = code
+        .filter(|line| line.contains("counted(") && !line.starts_with("fn counted("))
+        .collect();
+    assert_eq!(calls, ["let closed = counted(samples);"]);
+    let lister = source.split("\npub(super) fn phased(").nth(1);
+    let lister = lister.expect("the lister").split("\n}\n").next().unwrap();
+    assert_eq!(lister.matches("= counted(samples);").count(), 1);
 }
 
 /// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.
