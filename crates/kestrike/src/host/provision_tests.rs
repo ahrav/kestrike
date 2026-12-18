@@ -128,6 +128,12 @@ impl Rig {
     fn lock(&self) -> OwnerLock {
         OwnerLock::acquire(&self.state.path("")).expect("the state directory's lock")
     }
+
+    /// Sets the mode of the state directory's entry `name`.
+    fn mode(&self, name: &str, mode: u32) {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(self.state.path(name), mode).expect("the entry's mode");
+    }
 }
 
 /// ONLY-WHEN-ABSENT and PROVISION-LOADS: the three files are written closed to group and others, the key source
@@ -709,7 +715,8 @@ fn a_key_file_whose_name_cannot_be_read_is_reported_as_unread_and_never_as_absen
 
 /// A provision that ends ahead of its first write leaves both directories as they stood: a state directory
 /// whose mode the owner lock's check refuses, mappings that are
-/// absent or of another instance, an assignment with no host key, a host key that is no 32 bytes, entropy that
+/// absent, that group or others can write or that are of another instance, an assignment with no host key, a
+/// host key that is no 32 bytes, entropy that
 /// refuses, and an instance the signer refuses.
 #[test]
 fn a_provision_refused_ahead_of_its_first_write_writes_nothing() {
@@ -736,6 +743,25 @@ fn a_provision_refused_ahead_of_its_first_write_writes_nothing() {
         refused(unmapped, INSTANCE, drawn),
         Err(Unprovisioned::Mappings)
     );
+    // Mappings that another user can write, by the group's bit and then by the others': the volume they name
+    // is no word to sign for, and the file the binder wrote closed to both is the control.
+    for mode in [0o620, 0o602, 0o622] {
+        let writable: fn(&Rig) = match mode {
+            0o620 => |rig: &Rig| rig.mode("mappings", 0o620),
+            0o602 => |rig: &Rig| rig.mode("mappings", 0o602),
+            _ => |rig: &Rig| rig.mode("mappings", 0o622),
+        };
+        assert_eq!(
+            refused(writable, INSTANCE, drawn),
+            Err(Unprovisioned::Mappings),
+            "{mode:o}"
+        );
+    }
+    let closed = Rig::new();
+    closed.mode("mappings", 0o600);
+    let (provision, _) = closed.provision();
+    let wrote = provision.written(&closed.lock(), HOST, draws());
+    assert_eq!(wrote, Ok([true; 3]), "mappings closed to group and others");
     let grouped = |rig: &Rig| {
         let group = fs::Permissions::from_mode(0o750);
         fs::set_permissions(rig.state.path(""), group).unwrap();

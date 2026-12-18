@@ -388,7 +388,8 @@ enum Unprovisioned {
     Lock,
     /// The owner lock's check of its state directory refused.
     Directory(AdmissionError),
-    /// The mappings cannot be read or record no NVMe volume.
+    /// The mappings cannot be read, are a file that another user than the state directory's owner or root
+    /// owns or that group or others can write, or record no NVMe volume.
     Mappings,
     /// The mappings were written on another instance than the one the provision signs for.
     Instance,
@@ -433,7 +434,9 @@ impl fmt::Display for Unprovisioned {
                 "the owner lock is of another directory than the state directory whose places were admitted, or its directory cannot be read",
             ),
             Self::Directory(refusal) => write!(f, "the state directory is refused: {refusal:?}"),
-            Self::Mappings => f.write_str("the mappings cannot be read or record no volume"),
+            Self::Mappings => f.write_str(
+                "the mappings cannot be read, are a file another user owns or can write, or record no volume",
+            ),
             Self::Instance => f.write_str("the mappings are of another instance than this host"),
             Self::Boot => f.write_str("the mappings are of another boot than this one"),
             Self::Look(file) => write!(f, "the name of {file} cannot be read"),
@@ -665,7 +668,16 @@ impl Provision {
         let owner = lock
             .check_authority_directory()
             .map_err(Unprovisioned::Directory)?;
-        let mappings = lock.mappings().map_err(|_| Unprovisioned::Mappings)?;
+        // The volume the assignment is signed for is the mappings' word, so the mappings are read under the
+        // rule the host key is read under: the file whose bytes are decoded is one the state directory's
+        // owner or root owns and neither group nor others can write. A mappings file another user can write
+        // names no volume to sign for.
+        let binders = |entry: &std::fs::Metadata| {
+            (entry.uid() == owner || entry.uid() == 0) && entry.mode() & 0o022 == 0
+        };
+        let mappings = lock
+            .mappings_where(binders)
+            .map_err(|_| Unprovisioned::Mappings)?;
         let volume = (mappings.nvme.as_ref())
             .map(|nvme| nvme.volume.clone())
             .ok_or(Unprovisioned::Mappings)?;
@@ -858,7 +870,10 @@ impl LabProvision {
     /// The caller reads `instance` and `boot` in one read of the host's identity. The provision takes them as
     /// given and holds them to the instance and the boot the mappings under `lock` were written on, and to
     /// nothing else: a caller that passed the mappings' own pair would sign for a state directory carried
-    /// from another host or left by another boot. The zone is the caller's word too, read from the host's
+    /// from another host or left by another boot. The mappings name the volume the assignment is signed for,
+    /// so they are read under the rule the host key is read under: a mappings file that another user than
+    /// the state directory's owner or root owns, or that group or others can write, ends the provision with
+    /// nothing written. The zone is the caller's word too, read from the host's
     /// metadata: admission takes the assignment only where it names the zone that metadata reports, so an
     /// assignment that stands for another zone is refused and never kept.
     ///
