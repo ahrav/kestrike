@@ -1,4 +1,4 @@
-//! The hook's twelve checks in run order, the paths whose change selects each, and the selection itself.
+//! This module lists the hook's checks in run order and selects checks based on which paths changed.
 //! [`checks_for`] names rows of [`ORDER`] and no command's words, so a check that changes its command
 //! changes its row and the path lists that name its script.
 
@@ -28,6 +28,7 @@ pub enum Check {
     HostStop,
     Suite,
     TlaCheck,
+    CellStarts,
 }
 
 /// One check: its argument vector, run in a worktree of the tip, the path whose presence at the tip the
@@ -62,6 +63,7 @@ const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
 /// The module of the suite tool's cases, whose presence at a tip says the tip holds them.
 const SUITE: &str = "crates/kestrike-tools/tests/suite_with_selection/mod.rs";
+const CELL_STARTS: &str = "crates/kestrike-tools/tests/cell_start_scan/mod.rs";
 /// The committed test inventory, whose presence at a tip runs the test selection's check there.
 const INVENTORY: &str = "scripts/test-inventory.json";
 
@@ -79,7 +81,7 @@ const LINKS_TOOL: &str = "crates/kestrike-tools/src/tools/model_links/mod.rs";
 const LINKS_CASES: &str = "crates/kestrike-tools/tests/model_links/mod.rs";
 
 /// The checks in run order; the row of `check` stands at index `check as usize`.
-pub const ORDER: [Row; 12] = [
+pub const ORDER: [Row; 13] = [
     Row {
         check: Check::SelectTests,
         argv: &["bash", "scripts/tool.sh", "select-tests", "check"],
@@ -246,6 +248,23 @@ pub const ORDER: [Row; 12] = [
         tools_target: true,
         image: false,
     },
+    Row {
+        check: Check::CellStarts,
+        argv: &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--test",
+            "tools",
+            "--",
+            "cell_start_scan::",
+        ],
+        held: Some(CELL_STARTS),
+        tools_target: true,
+        image: false,
+    },
 ];
 
 const _: () = {
@@ -361,6 +380,8 @@ const RESTART_CORE: &str = "crates/kestrike/src/restart/";
 /// The tools library test build and the `tools` test executable both include `stand_in`.
 const STAND_IN: &str = "crates/kestrike-tools/tests/stand_in/";
 
+const STAND_IN_SIGCHLD: &str = "crates/kestrike-tools/tests/restart/sigchld.rs";
+
 /// The tools library’s restart module, the tools test executable’s restart module and their shared token code.
 const RESTART: [&str; 4] = [
     "crates/kestrike-tools/src/restart/",
@@ -449,12 +470,13 @@ const HOST_STOP_READS: [&str; 3] = [
     "crates/kestrike/src/failover/standbys.rs",
 ];
 
-/// A change at or under the suite tool's directory, its cases' directory, or the selector library that
-/// judges the suite's run runs the suite's cases at any tip.
-const SUITE_OWN: [&str; 3] = [
+/// A change at or under the suite tool's directory, its cases' directory, the selector library that
+/// judges the suite's run or the stand-in writer the cases use selects the suite's cases at any tip.
+const SUITE_OWN: [&str; 4] = [
     SELECTOR_PREFIX,
     "crates/kestrike-tools/src/tools/suite_with_selection/",
     "crates/kestrike-tools/tests/suite_with_selection/",
+    STAND_IN,
 ];
 
 /// The files of the tree the suite tool's cases read: the inventory, the registry and the catalog.
@@ -535,16 +557,31 @@ pub(super) fn selection_input(path: &str) -> bool {
             .is_some_and(|name| name.ends_with(".qnt") && !name.contains('/'))
 }
 
-/// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`], a change to which runs the
-/// suite tool's cases at any tip.
+/// `suite_own` holds for a path at or under a directory of [`SUITE_OWN`] and for [`STAND_IN_SIGCHLD`].
+/// A change to such a path runs the suite tool's cases at any tip.
 pub(super) fn suite_own(path: &str) -> bool {
-    at_or_under(&SUITE_OWN, path)
+    at_or_under(&SUITE_OWN, path) || path == STAND_IN_SIGCHLD
 }
 
 /// `suite_input` holds for a path the suite tool's cases read from the tree, whose change runs them at a
 /// tip that holds them.
 pub(super) fn suite_input(path: &str) -> bool {
     SUITE_READS.contains(&path)
+}
+
+const CELL_STARTS_OWN: [&str; 1] = ["crates/kestrike-tools/tests/cell_start_scan/"];
+
+const CELL_STARTS_SOURCES: [&str; 1] =
+    ["crates/kestrike/src/storage/device/spdk/hardware_tests/cell/"];
+
+const CELL_STARTS_SPAWNER: &str = "crates/kestrike/src/exact_child.rs";
+
+pub(super) fn cell_starts_own(path: &str) -> bool {
+    at_or_under(&CELL_STARTS_OWN, path)
+}
+
+pub(super) fn cell_starts_input(path: &str) -> bool {
+    at_or_under(&CELL_STARTS_SOURCES, path) || path == CELL_STARTS_SPAWNER
 }
 
 pub(super) fn gameday_input(path: &str) -> bool {
@@ -684,6 +721,7 @@ pub struct Held {
     pub host_stop: bool,
     pub suite: bool,
     pub tla_check: bool,
+    pub cell_starts: bool,
 }
 
 impl Default for Held {
@@ -698,6 +736,7 @@ impl Default for Held {
             host_stop: true,
             suite: true,
             tla_check: true,
+            cell_starts: true,
         }
     }
 }
@@ -715,8 +754,9 @@ impl Default for Held {
 /// The replay runs on a chaos-tree change at a tip that holds `chaos/ledger.json`. A
 /// change at or under a directory of the host stop controller's Rust modules or cases runs its cases at
 /// any tip, where a tip that lacks them matches no case and the weakened-test scan reports the removal.
-/// The suite tool's cases run the same way: at any tip for a change at or under the tool's directory or
-/// the cases' directory, and at a tip that holds them for a change to a file they read.
+/// The suite tool's cases run at any tip when a changed path matches [`suite_own`], and at a tip that
+/// holds them when a changed path matches [`suite_input`]. The cell start scan's cases run at any tip
+/// for [`cell_starts_own`] and at a tip that holds them for [`cell_starts_input`].
 /// The cases of the TLC runner's and the TLC judge's library modules run the same way: at any tip for a
 /// change at or under either module's directory, and at a tip that holds them for a change to a file
 /// they read.
@@ -792,6 +832,9 @@ pub fn checks_for<S: AsRef<str>>(
     }
     if any(&tla_check_own) || held.tla_check && any(&tla_check_input) {
         checks.push(Check::TlaCheck);
+    }
+    if any(&cell_starts_own) || held.cell_starts && any(&cell_starts_input) {
+        checks.push(Check::CellStarts);
     }
     checks
 }
