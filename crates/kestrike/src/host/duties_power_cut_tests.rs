@@ -80,6 +80,7 @@ enum Planted {
     Replay(ReplayPlant),
     Restart(crate::failover::restart::tests::Plant),
     Probe(usize),
+    Capture,
     DurableBlock,
     Payload,
     Pages,
@@ -140,7 +141,8 @@ fn damage(left: &Left) {
             }
             *left.store.0.borrow_mut() = rebuilt;
         }
-        Some(Planted::Replay(_) | Planted::Restart(_) | Planted::Probe(_)) | None => {}
+        Some(Planted::Replay(_) | Planted::Restart(_) | Planted::Probe(_) | Planted::Capture)
+        | None => {}
     }
 }
 
@@ -447,7 +449,14 @@ fn tenure(
                         && !dead.get()
                         && failure.borrow().is_none()
                     {
-                        let waiting = waiting_on(&rounds.control);
+                        let waiting = match waiting_on(&rounds.control) {
+                            Ok(waiting) => waiting,
+                            Err(lost) => {
+                                failure.replace(Some(lost));
+                                stop.store(true, Ordering::Release);
+                                return;
+                            }
+                        };
                         let landed = rounds.control.cut(seed);
                         let mut units: Vec<u64> = (landed.sectors.iter())
                             .map(|sector| sector / IO_UNIT as u64)
@@ -1263,7 +1272,12 @@ fn sweep(
     })
 }
 
-fn waiting_on(control: &crate::storage::device::sim::SimControl) -> Vec<(u64, u64)> {
+fn waiting_on(
+    control: &crate::storage::device::sim::SimControl,
+) -> Result<Vec<(u64, u64)>, String> {
+    if PLANTED.get() == Some(Planted::Capture) {
+        control.clear_capture();
+    }
     let events = control.capture().events;
     let range = |ordinal: u64| {
         events.iter().find_map(|event| match event {
@@ -1280,7 +1294,14 @@ fn waiting_on(control: &crate::storage::device::sim::SimControl) -> Vec<(u64, u6
     };
     (control.held().iter())
         .filter(|held| held.operation == Operation::Write && !held.moved)
-        .filter_map(|held| range(held.ordinal))
+        .map(|held| {
+            range(held.ordinal).ok_or_else(|| {
+                format!(
+                    "the capture holds no submit of the waiting write {}",
+                    held.ordinal
+                )
+            })
+        })
         .collect()
 }
 
@@ -1295,7 +1316,7 @@ struct CutOpen {
 fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> Option<CutOpen> {
     use crate::host::serve::loop_tests::ROUND_START;
     let (store, media) = (copied_store(&base.0), copied_media(&base.1));
-    let taken = Rc::new(RefCell::new(None::<CutOpen>));
+    let taken = Rc::new(RefCell::new(None::<Result<CutOpen, String>>));
     let (slot, at_store, at_media) = (Rc::clone(&taken), store.clone(), media.clone());
     struct Unobserved;
     impl Drop for Unobserved {
@@ -1309,7 +1330,13 @@ fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> Option<CutOpen>
             if turn != round || slot.borrow().is_some() {
                 return;
             }
-            let waiting = waiting_on(control);
+            let waiting = match waiting_on(control) {
+                Ok(waiting) => waiting,
+                Err(lost) => {
+                    slot.replace(Some(Err(lost)));
+                    return;
+                }
+            };
             let writes = control.accepted(Operation::Write);
             let cut = control.cut(seed);
             let mut landed: Vec<u64> = cut
@@ -1318,20 +1345,21 @@ fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> Option<CutOpen>
                 .map(|sector| sector / IO_UNIT as u64)
                 .collect();
             landed.dedup();
-            slot.replace(Some(CutOpen {
+            slot.replace(Some(Ok(CutOpen {
                 store: copied_store(&at_store),
                 media: copied_media(&at_media),
                 waiting,
                 landed,
                 writes,
-            }));
+            })));
         })));
     });
     let registry = crate::host::recover_tests::own_holds();
     let _ = crate::sim::unwind::caught(|| {
         staged_reading_on((store, media), registry, TRUSTED, |staged| drop(staged));
     });
-    taken.take()
+    let cut = taken.take();
+    cut.map(|cut| cut.unwrap_or_else(|lost| panic!("round {round} seed {seed}: {lost}")))
 }
 
 fn sweep_open(name: &str, base: &(Shared, Media), expected: &Held, draws: u64) -> Swept {
@@ -2196,6 +2224,30 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
         "{failure}"
     );
     assert_eq!(earlier.marked, earlier.rows.len());
+}
+
+#[test]
+fn control_a_capture_that_lost_a_waiting_write_s_submit_fails_each_sweep_that_reads_it() {
+    use crate::host::serve::tests::{inline, warm_volume_with};
+    const LOST: &str = "the capture holds no submit of the waiting write";
+    let warm = planted(Planted::Capture, || {
+        inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
+    });
+    let failure = warm
+        .err()
+        .expect("a cut of the warm tenure finds a write waiting");
+    assert!(failure.contains(LOST), "{failure}");
+    inline(|| {
+        let (store, media, _) = warm_volume_with(true);
+        assert!(matches!(restart(&store, &media), Opened::Short { .. }));
+        assert!(fallen(&store, &media).starts_with("Dropped"));
+        let open = || sweep_open("cold", &(store, media), &Held::new(), 1);
+        let cold = planted(Planted::Capture, || crate::sim::unwind::caught(open));
+        let failure = cold
+            .err()
+            .expect("a cut of the cold open finds a write waiting");
+        assert!(failure.contains(LOST), "{failure}");
+    });
 }
 
 fn older_image(seed: u64, prior: usize) -> Swept {
