@@ -29,7 +29,7 @@ use super::tools::{
     judged, limits_as_errors, sha256_of, taped, threaded, until,
 };
 use crate::native::Environment;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle;
 
 const BLOCK: usize = 4096;

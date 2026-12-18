@@ -15,10 +15,10 @@ use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, varia
 use super::tools::sha256_of;
 use crate::failover::records::{Layout, NamedCheckpoint};
 use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::placement::NodeMask;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::Session;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{

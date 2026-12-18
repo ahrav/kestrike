@@ -26,7 +26,7 @@ use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
 use super::tools::sha256_of;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CpuSet, IO_UNIT, MAX_READ_AHEAD};
 
 const MERGED: &str = include_str!("fixtures/merged.jsonl");

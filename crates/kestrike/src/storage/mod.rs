@@ -869,11 +869,7 @@ mod os;
 mod outstanding_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod owner;
-#[cfg(all(
-    any(test, feature = "measure"),
-    target_os = "linux",
-    target_pointer_width = "64"
-))]
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod owner_fixture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod owner_tests;

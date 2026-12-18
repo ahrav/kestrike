@@ -715,7 +715,7 @@ fn a_refused_attach_ends_with_its_code_and_one_release_and_an_unproven_stop_hold
     use super::super::super::phases_tests::{TAPE, plan};
     use super::super::super::sim::Sim;
     use super::super::super::tape::Tape;
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     let _quiet = spawn_quiet();
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     for (code, expected) in [
@@ -6362,7 +6362,7 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     use super::super::super::owner_tests::shape;
     use super::super::super::sim::Sim;
     use crate::storage::device::identify_fixture::HDD_CD02;
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     assert_eq!(HDD_CD02.vwc, 1, "the captured disk's write cache bit");
     let held = super::labelled(&var(&DIRECT_PAIRS));
     assert!(held.is_some());

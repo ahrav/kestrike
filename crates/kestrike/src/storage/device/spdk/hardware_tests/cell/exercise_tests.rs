@@ -22,7 +22,7 @@ use super::rules_tests::{KEYS, SEED, classes, pattern};
 use super::sim::Sim;
 use super::state;
 use crate::storage::device::sim::QuiesceMode;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 
 const BOOT: &str = "boot-a";
 const STEP_US: u64 = 1_000;

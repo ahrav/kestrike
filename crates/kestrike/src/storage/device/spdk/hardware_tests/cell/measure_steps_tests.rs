@@ -4945,7 +4945,7 @@ fn a_run_that_starts_with_a_kept_store_beside_a_live_one_zeroes_ahead_of_its_fir
     let tape = Tape::parse(TAPE).unwrap();
     let arena = plan
         .shape
-        .arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+        .arena(crate::storage::test_platform::TestPlatform::heap(4096));
     let mut rig = super::sim::Sim::new(&arena, plan.shape.bytes);
     let standing = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let (seen, root) = (std::rc::Rc::clone(&standing), store.clone());
