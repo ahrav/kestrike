@@ -947,6 +947,8 @@ impl Polling {
         }
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);
+        // A refused report comes back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report ends here, outside the lock.
+        self.reports.clear();
         shell.report(driver.counters(), refused + unreturned);
         let period = if outstanding {
             OUTSTANDING_PERIOD_US.min(self.idle_sleep_us)

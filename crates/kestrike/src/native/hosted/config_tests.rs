@@ -186,13 +186,7 @@ pub(super) const ROWS: &[Row] = &[
     Row {
         bound: "a batch above the request driver's bound, inside a reserve that holds it",
         field: "clients.batch",
-        change: |config| {
-            let batch = INVALIDATED_INBOX + 1;
-            let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
-            let pool = config.dataplane.pools.iter_mut().find(receive);
-            pool.expect("a receive pool").count = batch + 31;
-            (config.dataplane.reserve, config.clients[0].batch) = (batch, batch);
-        },
+        change: |config| roomy(config, INVALIDATED_INBOX + 1),
     },
     RESERVE,
     Row {
@@ -246,6 +240,14 @@ pub(super) fn resize(config: &mut Config, kind: PoolKind, buffer_len: u32) {
         .iter_mut()
         .find(|pool| pool.kind == kind);
     pool.expect("a pool of the kind").buffer_len = buffer_len;
+}
+
+/// Gives `config`'s client a batch of `batch` datagrams inside a reserve that holds it and a receive pool that holds the reserve.
+fn roomy(config: &mut Config, batch: u32) {
+    let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
+    let pool = config.dataplane.pools.iter_mut().find(receive);
+    pool.expect("a receive pool").count = batch + 31;
+    (config.dataplane.reserve, config.clients[0].batch) = (batch, batch);
 }
 
 /// The fixed bytes of the completion table's entries under `config`, a record in the table and a waiter in its lock for each, from the sizes the two modules state.
@@ -488,6 +490,18 @@ fn each_refusal_carries_the_validator_s_own_error() {
         ConfigError::Endpoint(EndpointConfigError::Batch)
     );
     assert_eq!(
+        refusal(|config| roomy(config, INVALIDATED_INBOX + 1)),
+        ConfigError::Batch,
+        "a batch above the request driver's bound, inside a reserve that holds it"
+    );
+    let mut bound = config();
+    roomy(&mut bound, INVALIDATED_INBOX);
+    let refused = bound.validate().err();
+    assert_eq!(
+        refused, None,
+        "a batch at the request driver's bound passes"
+    );
+    assert_eq!(
         refusal(RESERVE.change),
         ConfigError::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve))
     );
@@ -498,6 +512,15 @@ fn each_refusal_carries_the_validator_s_own_error() {
         }),
         ConfigError::Sources
     );
+    assert_eq!(
+        refusal(|config| resize(config, PoolKind::ReadResponse, FRAGMENT_LEN / 2)),
+        ConfigError::Sources,
+        "a put sends from no buffer shorter than one fragment"
+    );
+    let mut least = config();
+    resize(&mut least, PoolKind::ReadResponse, FRAGMENT_LEN);
+    let refused = least.validate().err();
+    assert_eq!(refused, None, "buffers of one fragment pass");
 }
 
 #[test]
