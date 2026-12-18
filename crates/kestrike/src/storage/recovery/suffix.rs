@@ -318,7 +318,8 @@ impl SuffixLog {
     /// tenure's start; the log reads it at this call and does not keep it. The
     /// membership of a tenure that loaded such a record warm is what one load restored, and a later load of the
     /// record can rebuild other entries: those the conversion omitted, those of a checkpoint unit that failed its
-    /// checks, and those of a suffix block the load took for the unflushed tail. While `inherited`,
+    /// checks, those of a suffix block the load took for the unflushed tail, and those its replay found superseded
+    /// by an entry that a later removal excludes. While `inherited`,
     /// [`past_entry_cap`](Self::past_entry_cap) bounds the replayed set by the pool's slot count. For a record
     /// that names a checkpoint and suffixes of this tenure alone the bound is the membership: a replay of it keeps
     /// only entries that were members, and the tenure's next checkpoint holds every member at its cut. Such a
