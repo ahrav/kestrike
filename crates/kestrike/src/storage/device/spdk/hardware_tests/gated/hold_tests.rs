@@ -1933,18 +1933,29 @@ fn an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record() {
 }
 
 /// A record begun under an instant in a scratch directory of its own and armed over [`LAYOUT`], with the
-/// wrapper of one simulated driver over it. The hold's turn ticks the device and its park counts its calls.
-/// A case declares its arena and its buffers ahead of this value, so they outlive the driver, and ends
-/// each row that may owe a command with [`Holding::stopped`].
-struct Holding {
+/// wrapper of one driver over it, the simulated one or a driver around it. The hold's park counts its
+/// calls. A case declares its arena and its buffers ahead of this value, so they outlive the driver, and
+/// ends each row that may owe a command with [`Holding::stopped`].
+struct Holding<D = SimDisk> {
     scratch: Scratch,
     writes: Rc<RefCell<Writes>>,
-    held: HoldAt<SimDisk>,
+    held: HoldAt<D>,
     control: SimControl,
     parks: Rc<Cell<u32>>,
 }
 
+/// A [`Holding`] over the simulated driver, whose hold's turn ticks the device.
 fn holding(instant: Instant) -> Holding {
+    holding_over(instant, |disk| disk, |device| device.tick(64))
+}
+
+/// A [`Holding`] over the driver `inner` makes of the simulated one. `turn` runs between two looks for the
+/// completion of the read at the hold, with the device's control.
+fn holding_over<D: Disk>(
+    instant: Instant,
+    inner: impl FnOnce(SimDisk) -> D,
+    turn: impl Fn(&SimControl) + 'static,
+) -> Holding<D> {
     let scratch = Scratch::new();
     let begun = Header {
         instant,
@@ -1956,9 +1967,9 @@ fn holding(instant: Instant) -> Holding {
     let (parked, device) = (Rc::clone(&parks), control.clone());
     let park = Box::new(move || parked.set(parked.get() + 1));
     let hold = writes.arm(&LAYOUT, park).expect("a record's hold");
-    hold.turn = Box::new(move || device.tick(64));
+    hold.turn = Box::new(move || turn(&device));
     let writes = Rc::new(RefCell::new(writes));
-    let held = HoldAt::new(disk, Rc::clone(&writes));
+    let held = HoldAt::new(inner(disk), Rc::clone(&writes));
     Holding {
         scratch,
         writes,
@@ -1968,7 +1979,7 @@ fn holding(instant: Instant) -> Holding {
     }
 }
 
-impl Holding {
+impl<D: Disk> Holding<D> {
     /// The record's lines behind its header, each a whole line of the record.
     fn lines(&self) -> Vec<Value> {
         let text = std::fs::read_to_string(self.scratch.path().join(WRITES)).unwrap();
@@ -2196,4 +2207,60 @@ fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one()
     assert_eq!(why, Some(earlier), "{lines:?}");
     assert_eq!((case.trip(), case.parks.get()), (None, 0));
     case.stopped();
+}
+
+/// The read at the hold goes out under the held write's token. Where the write's submit unwinds with that
+/// read outstanding, at a pick ahead of the read's completion, at a pick behind that completion's push or
+/// in the turn between two looks, the completion stays the wrapper's own: a later pick hands nothing on
+/// under the token, the device took no write and the record states none. A proven stop ends the read as
+/// well, and behind either the wrapper gives its driver up.
+#[test]
+fn the_read_at_the_hold_that_an_unwind_left_is_never_handed_on_as_the_write_s() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum At {
+        Pick,
+        Pushed,
+        Turn,
+        Stop,
+    }
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    for at in [At::Pick, At::Pushed, At::Turn, At::Stop] {
+        let armed = Rc::new(Cell::new(false));
+        let (arms, turned) = (Rc::clone(&armed), Cell::new(false));
+        let inner = |disk: SimDisk| Unwinding { disk, armed };
+        let turn = move |device: &SimControl| {
+            device.tick(64);
+            match at {
+                // The device answered the read: the next pick pushes its completion and unwinds.
+                At::Pushed => arms.set(true),
+                At::Turn if !turned.replace(true) => panic!("a turn that unwinds"),
+                _ => {}
+            }
+        };
+        let mut case = holding_over(Instant::SegmentLanded, inner, turn);
+        if matches!(at, At::Pick | At::Stop) {
+            case.control.unwind_after(0, Some(Unwind::Pick));
+        }
+        let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+            unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
+        }));
+        assert!(submitted.is_err(), "{at:?}: the submit unwinds");
+        assert!(case.writes.borrow().latched(), "{at:?}");
+        if at != At::Stop {
+            // The device completes the read, and the caller picks, twice.
+            let handed = [case.picked(), case.picked()].concat();
+            assert_eq!(handed, [0_u64; 0], "{at:?}: the read's completion");
+        }
+        let took = case.control.accepted(Operation::Write);
+        assert_eq!(took, 0, "{at:?}: the device took no write");
+        let lines = case.lines();
+        let lined = ["write", "completed", "held"].map(|member| stated(&lines, member).len());
+        assert_eq!(lined, [0, 0, 0], "{at:?}: {lines:?}");
+        case.stopped();
+        // Behind the read's picked completion and the stop the wrapper owes nothing.
+        let _driver = case.held.into_inner();
+    }
 }

@@ -756,6 +756,11 @@ pub(crate) struct HoldAt<D> {
     picked: VecDeque<Completion>,
     /// The buffer of one pick from the inner driver, of the queue depth's capacity. It is empty between picks.
     fresh: Vec<Completion>,
+    /// The token of the read at the hold while that read may be with the inner driver: from ahead of its
+    /// submit until the driver refuses it, its completion is picked or the driver's stop is proven. It is
+    /// the held write's token, and an unwind out of the read leaves it set, so a later pick takes the
+    /// read's completion as the wrapper's own.
+    probe: Option<CommandToken>,
 }
 
 /// `summary` states the facts of a persistence profile as [`PersistenceProfile::derive`] gave them, or null
@@ -897,6 +902,7 @@ impl<D: Disk> HoldAt<D> {
             passed: Vec::new(),
             picked: VecDeque::new(),
             fresh: Vec::with_capacity(depth.max(1)),
+            probe: None,
         }
     }
 
@@ -909,11 +915,13 @@ impl<D: Disk> HoldAt<D> {
     ///
     /// # Panics
     ///
-    /// Where the wrapper holds a write it passed on whose completion it has not handed on, or a completion it
-    /// picked: a caller that released its driver idle, or stopped it, leaves neither.
+    /// Where the wrapper holds a write it passed on whose completion it has not handed on, a completion it
+    /// picked, or a read at the hold that may still be with the driver: a caller that released its driver
+    /// idle, or stopped it, leaves none.
     pub(crate) fn into_inner(self) -> D {
+        let idle = self.passed.is_empty() && self.picked.is_empty() && self.fresh.is_empty();
         assert!(
-            self.passed.is_empty() && self.picked.is_empty() && self.fresh.is_empty(),
+            idle && self.probe.is_none(),
             "a wrapper that owes a write's line or a picked completion gives up no driver"
         );
         self.disk
@@ -976,7 +984,8 @@ impl<D: Disk> HoldAt<D> {
     /// A landed write is noted with the trip record its completion leaves, and passes on behind its line.
     /// A read the driver refuses or fails ends the arming behind its line, and the write passes on. The
     /// record is latched while the read is outstanding: a pick that unwinds there leaves a record that
-    /// passes no later command on, with no line of a hold.
+    /// passes no later command on, with no line of a hold, and the read's token with the wrapper, which
+    /// takes that read's completion as its own at a later pick ([`HoldAt::handed`]).
     ///
     /// # Safety
     ///
@@ -1066,8 +1075,12 @@ impl<D: Disk> HoldAt<D> {
         // SAFETY: The caller holds the inner driver's `submit_read` preconditions for `token`, `device` and
         // `memory`, and the buffer stays the caller's, unreferenced, until the loop below has picked the
         // read's completion.
-        unsafe { self.disk.submit_read(token, device, memory) }
-            .map_err(|refusal| format!("the driver refused the read: {:?}", refusal.reason))?;
+        self.probe = Some(token);
+        if let Err(refusal) = unsafe { self.disk.submit_read(token, device, memory) } {
+            self.probe = None;
+            let reason = refusal.reason;
+            return Err(format!("the driver refused the read: {reason:?}"));
+        }
         let status = loop {
             let mut inner = CompletionSink::new(&mut self.fresh, 1);
             self.disk.pick_completions(&mut inner);
@@ -1077,6 +1090,7 @@ impl<D: Disk> HoldAt<D> {
                 None => turn(),
             }
         };
+        self.probe = None;
         if status.classify(device.byte_len()) != Classification::Success {
             return Err(format!("the device failed the read: {status:?}"));
         }
@@ -1165,6 +1179,14 @@ impl<D: Disk> HoldAt<D> {
         let mut at = 0;
         while sink.remaining() > 0 && at < self.picked.len() {
             let completion = self.picked[at];
+            if self.probe == Some(completion.token) {
+                // The read at the hold, which an unwind left with the driver under the held write's token.
+                // The latched record passed no command on behind it, so the completion is that read's: it
+                // is the wrapper's own and no completion of the caller's write.
+                self.picked.remove(at);
+                self.probe = None;
+                continue;
+            }
             if let Some((trip, hold)) = self.landing(Some(completion.token)) {
                 if completion.status.classify(trip.len) == Classification::Success {
                     return self.tripped(&trip, Some(completion.status), hold);
@@ -1239,7 +1261,10 @@ impl<D: Disk> HoldAt<D> {
 // behind that read: the inner driver never received the write, and the read that touched its memory has ended
 // (I1). A landed write's completion is withheld behind the hold's latch, as the latch withholds any (I2). An
 // unwind inside the hold leaves the read possibly with the device and the buffer possibly unrestored, as I10
-// allows of a submit that unwinds; the record stays latched behind it.
+// allows of a submit that unwinds; the record stays latched behind it, so no later command goes out under the
+// token, and the wrapper keeps the token until the driver refuses the read, its completion is picked or a stop
+// is proven: a later pick takes that completion as the wrapper's own, and none reaches the caller under the
+// token of a write the device never received (I2).
 unsafe impl<D: Disk> Disk for HoldAt<D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -1344,6 +1369,8 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        // What a pick of the read at the hold pushed ahead of its unwind joins the queue in its place.
+        self.picked.extend(self.fresh.drain(..));
         // What an earlier pick left queued goes first, so no unwind of the inner driver keeps it back.
         self.handed(sink);
         let unwound = {
@@ -1373,6 +1400,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         if status == QuiesceStatus::Stopped {
             self.fresh.clear();
             self.picked.clear();
+            self.probe = None;
             self.forget(|_| true);
             self.ended(
                 None,
