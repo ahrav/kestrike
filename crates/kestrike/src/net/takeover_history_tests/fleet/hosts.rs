@@ -4392,7 +4392,9 @@ impl<'c> Fleet<'c> {
     /// which they publish this round:
     ///
     /// - each tenure that runs on the host, a deposed one included, with its authority's phase, tenure and ages and
-    ///   its report entry, as the serving duties publish it;
+    ///   its report entry, as the serving duties publish it; a deposed tenure's sample carries the volume, the run
+    ///   and the exit label its slot kept at the deposition ([`Fleet::deposed_status`]), and asks the cell's
+    ///   supervisor for nothing;
     /// - each restart or takeover of the host that holds ([`Fleet::holds`]), with `Held` and its held entry;
     /// - each retired serving tenure's parked process (`Fleet::park_retired`), with the tenure's last status as
     ///   `Parked`, its entry and flip flag kept, on a volume no tenure or hold of the host publishes;
@@ -4432,15 +4434,29 @@ impl<'c> Fleet<'c> {
         let flat = self.config.planted_at(Plant::FlatProgress, member);
         let cells = self.cells.len();
         let mut statuses: Vec<LinkStatus> = Vec::new();
+        // The index of each status that samples a deposed tenure. It carries the run and the exit label its
+        // slot kept, and takes none from the supervisor's current child below.
+        let mut sampled = Vec::new();
         for (slot, serving) in live.iter().enumerate() {
-            let (at, runs_on) = match slot.checked_sub(cells) {
+            let deposed = slot.checked_sub(cells);
+            let (at, runs_on) = match deposed {
                 None => (slot, self.cells[slot].holder),
                 Some(index) => self.deposed[index],
             };
             let Some(serving) = serving.as_ref().filter(|_| runs_on == member) else {
                 continue;
             };
-            statuses.push(self.serving_status(serving, (at, member), t, flat));
+            let status = match deposed {
+                None => self.serving_status(serving, (at, member), t, flat),
+                Some(index) => {
+                    let Some(kept) = self.deposed_children.get(&index).copied() else {
+                        continue;
+                    };
+                    sampled.push(statuses.len());
+                    self.deposed_status(serving, (at, kept), t, flat)
+                }
+            };
+            statuses.push(status);
             self.planted |= flat;
         }
         let mut hidden = Vec::new();
@@ -4571,10 +4587,11 @@ impl<'c> Fleet<'c> {
             }
         }
         // Each status of a run carries the exit label its start carried, the label of the run ahead of it; a held
-        // and a parked status keep the label of their own exit.
-        for status in &mut statuses {
+        // and a parked status keep the label of their own exit, and a deposed tenure's sample the label its slot
+        // kept.
+        for (index, status) in statuses.iter_mut().enumerate() {
             let at = self.cell_of(status.shard);
-            if let (None, Some(at)) = (status.ended, at) {
+            if let (None, Some(at), false) = (status.ended, at, sampled.contains(&index)) {
                 status.ended = self.behind(member, at, status.incarnation);
             }
         }
@@ -4685,14 +4702,49 @@ impl<'c> Fleet<'c> {
     }
 
     /// The status `serving`, a tenure of cell `at` on `member`, publishes at `t`: its authority's phase, tenure and
-    /// ages and its report entry, as the serving duties publish it. Under the flat-progress plant its counters stay
-    /// at zero with one command pending.
+    /// ages and its report entry, as the serving duties publish it, under the run of `member`'s process for the
+    /// cell ([`Fleet::run_or_start`]). Under the flat-progress plant its counters stay at zero with one command
+    /// pending.
     pub(super) fn serving_status(
         &self,
         serving: &super::Serving<'_>,
         (at, member): (usize, usize),
         t: u64,
         flat: bool,
+    ) -> LinkStatus {
+        let placement = &self.cells[at].placement;
+        let of = (placement.shard, placement.volume);
+        self.tenure_status(serving, of, self.run_or_start(member, at), (t, flat))
+    }
+
+    /// The sample the host's agent takes of `serving`, a deposed tenure of cell `at`: the tenure's status
+    /// ([`Fleet::serving_status`]) on the volume, under the run and with the exit label its slot `kept` at the
+    /// deposition ([`Fleet::depose`]). The sample asks the cell's supervisor for nothing: it reads no end, takes
+    /// no start and no label of the supervisor's current child, which may be another process of the host's, a
+    /// queued incarnation's predecessor, or none where the cell's supervisors started again for a replacement
+    /// volume.
+    pub(super) fn deposed_status(
+        &self,
+        serving: &super::Serving<'_>,
+        (at, kept): (usize, super::supervised::Deposed),
+        t: u64,
+        flat: bool,
+    ) -> LinkStatus {
+        let of = (self.cells[at].placement.shard, kept.volume);
+        LinkStatus {
+            ended: kept.behind,
+            ..self.tenure_status(serving, of, kept.run, (t, flat))
+        }
+    }
+
+    /// The status the tenure `serving` of `shard` publishes at `t` as `run`: its authority's phase, tenure and
+    /// ages and its report entry, on the entry's volume, and on `volume` where the tenure holds no entry.
+    fn tenure_status(
+        &self,
+        serving: &super::Serving<'_>,
+        (shard, volume): (crate::net::ownership::Shard, VolumeId),
+        run: Run,
+        (t, flat): (u64, bool),
     ) -> LinkStatus {
         use crate::failover::serving::State;
         let count = self.round;
@@ -4709,8 +4761,7 @@ impl<'c> Fleet<'c> {
         let observed =
             (serving.duties.as_ref()).map_or(report::Observed::UNAVAILABLE, |d| d.observed());
         let entry = owner.report_entry_at(authority, t, &observed);
-        let placement = &self.cells[at].placement;
-        let volume = entry.map_or(placement.volume, |entry| entry.volume);
+        let volume = entry.map_or(volume, |entry| entry.volume);
         LinkStatus {
             tenure: Some(authority.tenure),
             report_age_us: authority.report_age_us,
@@ -4719,12 +4770,7 @@ impl<'c> Fleet<'c> {
             completions: if flat { 0 } else { count },
             pending: u64::from(flat),
             entry,
-            ..LinkStatus::idle(
-                placement.shard,
-                volume,
-                self.run_or_start(member, at),
-                phase,
-            )
+            ..LinkStatus::idle(shard, volume, run, phase)
         }
     }
 

@@ -3905,15 +3905,17 @@ fn the_agent_seals_the_held_load_of_a_final_status_behind_the_withdrawn_status_o
 }
 
 /// The statuses a volume's incarnations announced reach the agent in the order the volume published them and
-/// ahead of every status the fleet built for the volume that turn, on a host that holds two tenures of the
-/// volume. No scripted run brings a host there, so the case builds the turn. On the host-loss layout with no
+/// ahead of every status the fleet built for the volume that turn under their run or a newer one, on a host
+/// that holds two tenures of the volume. No scripted run brings a host there, so the case builds the turn. On
+/// the host-loss layout with no
 /// fault scripted, s3's boot tenure on H3 moves to a deposed slot of its own host, as a takeover moves the
 /// tenure it deposes; H3 stands by for s0 as well, so it holds a tenure slot for a second load. An incarnation
 /// of H3's process for s3 publishes `Starting`, which the link side takes,
 /// and ends at its role read. The process then restarts as the record's owner: its incarnation publishes
 /// `Starting`, which the link side takes, and acquires a tenure that rises in the cell's slot. H3's next turn
-/// builds two statuses of the volume under the restart's run, the rising tenure's and, behind it, the deposed
-/// tenure's sample. The agent receives the two `Starting` statuses, the older run's first, then the rising
+/// builds two statuses of the volume: the rising tenure's under the restart's run and, behind it, the deposed
+/// tenure's sample under the boot run, the one its slot kept at the deposition. The agent receives the two
+/// `Starting` statuses, the older run's first, then the rising
 /// tenure's status and the deposed tenure's sample: each run's `Starting` status is the first status of the
 /// run the agent takes. The agent drops the sample as one of an earlier tenure than the rising one's, so the
 /// report that turn seals carries no entry of the deposed tenure; it carries none of the shard, as the rising
@@ -3981,6 +3983,7 @@ fn the_starting_statuses_of_a_volume_reach_the_agent_in_their_order_ahead_of_two
             fleet.turn(live);
             assert!(reported(fleet).is_empty(), "a report ahead of its period");
         }
+        let boot = fleet.run_or_start(member, at);
         let moved = live[at].take().expect("the boot tenure");
         live.push(Some(moved));
         fleet.depose(at, member);
@@ -4007,10 +4010,11 @@ fn the_starting_statuses_of_a_volume_reach_the_agent_in_their_order_ahead_of_two
         fleet.turn(live);
         let reports = reported(fleet);
         let watched = fleet.hosts[member].watched.clone();
-        read = Some((first, next, watched, reports));
+        read = Some(([boot, first, next], watched, reports));
         Ok(())
     });
-    let (first, next, watched, reports) = read.expect("the script ran");
+    let ([boot, first, next], watched, reports) = read.expect("the script ran");
+    assert!(first.1 > boot.1, "{first:?} follows {boot:?}");
     assert!(next.1 > first.1, "{next:?} follows {first:?}");
     let entries: Vec<bool> = (watched.iter())
         .map(|(_, status)| status.entry.is_some())
@@ -4042,8 +4046,9 @@ fn the_starting_statuses_of_a_volume_reach_the_agent_in_their_order_ahead_of_two
     );
     assert_eq!(
         [older, newer, rising, sampled],
-        [first, next, next, next],
-        "the announced statuses stand in the order of their runs, ahead of the two the fleet built"
+        [first, next, next, boot],
+        "the announced statuses stand in the order of their runs, ahead of the rising tenure's status, and \
+         the deposed tenure's sample keeps the run of its deposition"
     );
     assert!(risen > deposed, "{risen:?} follows {deposed:?}");
     assert_eq!(

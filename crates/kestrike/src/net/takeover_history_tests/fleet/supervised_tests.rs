@@ -887,7 +887,7 @@ fn a_deposed_tenure_s_withdrawal_ends_the_child_that_ran_it_and_no_child_behind_
     let second = fleet.start_run(0, KILLED);
     fleet.depose(KILLED, 0);
     assert!(second.1 > first.1, "{second:?} follows {first:?}");
-    let kept = |slot: usize| fleet.deposed_children.get(&slot).copied();
+    let kept = |slot: usize| fleet.deposed_children.get(&slot).map(|kept| kept.child);
     assert_eq!([kept(0), kept(1)], [Some(first.1), Some(second.1)]);
     let logged = fleet.cells[KILLED].supervised.borrow().len();
     fleet.end_deposed(0, KILLED, kept(0), &Exit::Deposed);
@@ -933,6 +933,225 @@ fn a_deposed_tenure_s_withdrawal_ends_the_child_that_ran_it_and_no_child_behind_
         };
         assert_eq!(ended, boot);
     }
+}
+
+/// The host-loss layout's fleet with no fault scripted, which a case plays to its boot tenures.
+fn unscripted(config: &Config) -> (Fleet<'_>, Draws) {
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    (fleet, draws)
+}
+
+/// What a sample must leave as it stood: the shard's supervision log, and the core of `member`'s supervisor for
+/// cell `at` with the handle of the child it holds.
+type Stood = (
+    Vec<Supervised>,
+    Core,
+    Option<crate::host::link::Incarnation>,
+);
+
+fn stood(fleet: &Fleet<'_>, member: usize, at: usize) -> Stood {
+    let supervisors = fleet.supervisors.borrow();
+    let of = &supervisors[&(member, at)];
+    let child = of.child.as_ref().map(|child| child.incarnation);
+    let log = fleet.cells[at].supervised.borrow().clone();
+    (log, of.core.clone(), child)
+}
+
+/// The samples of cell `at`'s tenures among the statuses `member`'s agent takes this turn: each with its
+/// volume, its run and its exit label.
+fn sampled(
+    fleet: &mut Fleet<'_>,
+    live: &Live<'_>,
+    (member, at): (usize, usize),
+) -> Vec<(VolumeId, Run, Option<Ended>)> {
+    let shard = fleet.cells[at].placement.shard;
+    let now = fleet.detector_now();
+    let statuses = fleet.statuses(live, member, now);
+    let tenures =
+        (statuses.iter()).filter(|status| status.shard == shard && status.tenure.is_some());
+    tenures
+        .map(|status| (status.volume, status.run(), status.ended))
+        .collect()
+}
+
+/// The sample the agent takes of a deposed tenure asks the cell's supervisor for nothing, across a replacement of
+/// the cell's volume (ONE-CORE-A-VOLUME). On the host-loss layout with no fault scripted, H3 pauses and s3's boot
+/// tenure moves to a deposed slot, as a takeover moves the tenure it deposes: the slot keeps the volume the tenure
+/// serves and the run and the exit label its child publishes with. The cell then moves to a replacement volume as
+/// a first activation moves it: its placement names the replacement, and its supervisors start again, each with an
+/// idle core that assigned no incarnation. H3 resumes, and its agent's turn samples the tenure ahead of the
+/// tenure's withdrawal. The sample names the displaced volume under the boot child's run and label. The shard's
+/// supervision log and the core of H3's supervisor for the cell stand as they stood: the replacement's core gave
+/// no start to a process of the displaced volume, and holds no child.
+#[test]
+fn the_sample_of_a_deposed_tenure_across_a_replacement_takes_no_start_from_the_replacement_s_core()
+{
+    let config = Config::host_loss(1);
+    let (fleet, draws) = unscripted(&config);
+    let _inline = Inline::set();
+    let at = hosts::FAULTED;
+    let mut read = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let member = fleet.cells[at].holder;
+        let displaced = fleet.cells[at].placement.volume;
+        let boot = fleet.run_or_start(member, at);
+        fleet.hosts[member].up = hosts::Up::Paused;
+        let moved = live[at].take().expect("the boot tenure");
+        live.push(Some(moved));
+        fleet.depose(at, member);
+        let replacement = VolumeId::new("vol-0f000000000000ccc").expect("a volume id");
+        fleet.cells[at].placement.volume = replacement;
+        fleet.retire_supervisors(at);
+        fleet.hosts[member].up = hosts::Up::Running;
+        let before = stood(fleet, member, at);
+        let sample = sampled(fleet, live, (member, at));
+        let after = stood(fleet, member, at);
+        // The run's end closes the tenure on the volume it served.
+        fleet.cells[at].placement.volume = displaced;
+        read = Some((boot, displaced, sample, before, after));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    let (boot, displaced, sample, before, after) = read.expect("the script ran");
+    assert_eq!(
+        sample,
+        [(displaced, boot, None)],
+        "the sample carries what the slot kept at the deposition"
+    );
+    assert!(
+        matches!(before.1.state(), State::Idle) && before.1.last().is_none(),
+        "the replacement's core assigned no incarnation: {:?}",
+        before.1.state()
+    );
+    assert_eq!(
+        before.2, None,
+        "the replacement's supervisor holds no child"
+    );
+    assert_eq!(
+        after, before,
+        "the sample left the supervision log and the replacement's core as they stood"
+    );
+}
+
+/// The sample the agent takes of a deposed tenure leaves a queued incarnation its start. On the host-loss layout
+/// with no fault scripted, s3's record comes to name its standby owner and H3 standby, and s3's boot tenure on H3
+/// moves to a deposed slot, as that takeover deposes it. H3's wait runs under the child that ran the tenure, and
+/// its next period, which carries a witness, ends `Rerun(Records)` at its role read: the child ended there, and
+/// the process's next incarnation is queued. H3's agent then takes its turn ahead of that incarnation's. Its
+/// sample of the deposed tenure carries the run and the label the slot kept, and the shard's supervision log and
+/// the core and child of H3's supervisor stand as they stood: the sample read no end and took no start. The queued
+/// incarnation then reads the child's one end and takes the one start behind it, both under the label `Rerun`.
+#[test]
+fn the_sample_of_a_deposed_tenure_ahead_of_a_queued_retry_leaves_the_retry_its_one_labelled_start()
+{
+    use super::super::host_tests::commit_shard;
+    use crate::failover::detect::host::Revalidated;
+    use crate::storage::store::sim::Arm;
+    let config = Config::host_loss(1);
+    let (fleet, draws) = unscripted(&config);
+    let _inline = Inline::set();
+    let at = hosts::FAULTED;
+    let mut read = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let member = fleet.cells[at].holder;
+        let host = fleet.topology.members[member].host;
+        let volume = fleet.cells[at].placement.volume;
+        let boot = fleet.run_or_start(member, at);
+        let record = fleet.record_now(at);
+        let taker = record.standby.expect("s3's standby");
+        let taken = ShardRecord {
+            owner: taker,
+            standby: Some(host),
+            attempts: record.attempts + 1,
+            ..record
+        };
+        commit_shard(fleet, &taken);
+        // The takeover that writes such a record holds the cell from its commit and deposes the tenure it
+        // found, and the hosts of the zone read the record.
+        fleet.cells[at].holder = fleet.member_of(taker).expect("the taker's member");
+        let moved = live[at].take().expect("the boot tenure");
+        live.push(Some(moved));
+        fleet.depose(at, member);
+        fleet.reread_hosts(at);
+        fleet.standby_waits();
+        // The period's volume read passes and its shard read returns the version before the move.
+        for arm in [Arm::Pass, Arm::StaleRead] {
+            fleet.faults.store.borrow_mut().arm(member as u32, arm);
+        }
+        let witness = Revalidated {
+            shard: taken.shard,
+            target: crate::failover::retire::Target::of(&taken),
+            until_us: u64::MAX,
+        };
+        fleet.take_over(live, slots, member, (taken.active, witness, 0))?;
+        let refused = fleet.log.takeovers.last().and_then(|of| of.refused.clone());
+        assert_eq!(refused.as_deref(), Some("Rerun(Records)"));
+        assert!(
+            fleet.awaits_rerun(member, at),
+            "the child ended at its role read and its next incarnation is queued"
+        );
+        let before = stood(fleet, member, at);
+        let sample = sampled(fleet, live, (member, at));
+        let after = stood(fleet, member, at);
+        let (_, after_loss) =
+            (fleet.refused.remove(&(at, member))).expect("the queued incarnation");
+        fleet.rerun_refused(live, slots, (at, member, after_loss))?;
+        let retried = fleet.cells[at].supervised.borrow().clone();
+        read = Some((host, (volume, boot), sample, before, after, retried));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    let (host, (volume, boot), sample, before, after, retried) = read.expect("the script ran");
+    assert_eq!(
+        sample,
+        [(volume, boot, None)],
+        "the sample carries what the slot kept at the deposition"
+    );
+    assert_eq!(before.2, Some(boot.1), "the child that ran the tenure");
+    assert_eq!(
+        after, before,
+        "the sample left the supervision log, the core and its child as they stood"
+    );
+    let end = Supervised::End {
+        host,
+        incarnation: boot.1,
+        label: Some(Ended::Rerun),
+        unpublished: false,
+    };
+    let own: Vec<Supervised> = (retried[before.0.len()..].iter())
+        .filter(|entry| entry.host() == host)
+        .copied()
+        .collect();
+    let [
+        read,
+        Supervised::Start {
+            incarnation: next,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Starting {
+            run: announced,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Recovered { .. },
+    ] = own[..]
+    else {
+        panic!("the child's one end and the retry's one start, each under `Rerun`: {own:?}");
+    };
+    assert_eq!(read, end, "the queued incarnation reads the child's end");
+    assert!(next > boot.1, "{next:?} follows {boot:?}");
+    assert_eq!(announced.1, next);
 }
 
 /// ONE-CORE-A-VOLUME across a replacement. On a seeded fleet H0's supervisors start a child for s1 and for s2,

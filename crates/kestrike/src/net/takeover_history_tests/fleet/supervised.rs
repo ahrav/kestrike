@@ -86,7 +86,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::failover::records::Host;
+use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{Ended, Phase};
 use crate::host::Exit;
 use crate::host::link::{Incarnation, Link, Run, Status};
@@ -311,6 +311,22 @@ impl Supervisor {
 
 /// The supervisors of a fleet's hosts, by member and cell (ONE-CORE-A-VOLUME).
 pub(super) type Supervisors = std::cell::RefCell<BTreeMap<(usize, usize), Supervisor>>;
+
+/// What a deposed tenure's slot keeps of the child that runs the tenure, as the child stood when a takeover
+/// deposed it ([`Fleet::depose`]). The tenure steps on under its host until it withdraws, and the cell's
+/// supervisor may start other children meanwhile, or start again for a replacement volume: the tenure's
+/// withdrawal and its samples read the slot and not the supervisor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Deposed {
+    /// The handle of the child: the incarnation its supervisor's core gave it.
+    pub(super) child: Incarnation,
+    /// The volume the tenure serves, the cell's at the deposition.
+    pub(super) volume: VolumeId,
+    /// The run the child's statuses carry.
+    pub(super) run: Run,
+    /// The exit label those statuses carry, the one the child's start carried ([`Fleet::behind`]).
+    pub(super) behind: Option<Ended>,
+}
 
 impl Fleet<'_> {
     /// The process id of `member`'s owner process for cell `at`, which the process keeps across its reruns.
@@ -573,21 +589,38 @@ impl Fleet<'_> {
     }
 
     /// Lists the tenure of cell `at` that a takeover deposes on `holder`'s host in the deposed slots, and keeps
-    /// the handle of the child that runs it with the slot ([`Fleet::held_child`]). The tenure's withdrawal
-    /// ends that child and no other ([`Fleet::end_deposed`]).
+    /// with the slot what the child that runs it publishes as ([`Deposed`]): the child's handle, the volume the
+    /// tenure serves, the run its statuses carry and the exit label its start carried. The tenure's withdrawal
+    /// ends that child and no other ([`Fleet::end_deposed`]), and the samples the host's agent takes of the
+    /// tenure carry what the slot kept, whatever the supervisor of the cell starts or ends behind the
+    /// deposition ([`Fleet::deposed_status`]). A supervisor that holds no child keeps nothing with the slot.
     pub(super) fn depose(&mut self, at: usize, holder: usize) {
         let slot = self.deposed.len();
         self.deposed.push((at, holder));
-        if let Some(child) = self.held_child(holder, at) {
-            self.deposed_children.insert(slot, child);
+        let held = {
+            let supervisors = self.supervisors.borrow();
+            let child = supervisors
+                .get(&(holder, at))
+                .and_then(|of| of.child.as_ref());
+            child.map(|child| (child.incarnation, child.stamp))
+        };
+        if let Some((child, stamp)) = held {
+            let kept = Deposed {
+                child,
+                volume: self.cells[at].placement.volume,
+                run: (Self::pid(holder, at), stamp),
+                behind: self.behind(holder, at, stamp),
+            };
+            self.deposed_children.insert(slot, kept);
         }
     }
 
     /// The handle of the child `member`'s supervisor for cell `at` holds: the incarnation its core's start gave
     /// it, and none where the supervisor holds no child. The fleet keeps it with what owns that child's end
-    /// behind a later start of the supervisor: the deposed slot of a tenure a takeover deposes, which steps on
-    /// under its host until it withdraws, and the queued rerun of a tenure that ended at a rerun exit. So
-    /// [`Fleet::end_deposed`] and [`Fleet::end_dropped`] end this child and no other.
+    /// behind a later start of the supervisor: the deposed slot of a tenure a takeover deposes
+    /// ([`Fleet::depose`]), which steps on under its host until it withdraws, and the queued rerun of a tenure
+    /// that ended at a rerun exit. So [`Fleet::end_deposed`] and [`Fleet::end_dropped`] end this child and no
+    /// other.
     pub(super) fn held_child(&self, member: usize, at: usize) -> Option<Incarnation> {
         let supervisors = self.supervisors.borrow();
         let child = supervisors.get(&(member, at))?.child.as_ref()?;
