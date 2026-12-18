@@ -254,11 +254,15 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     let unit = world.unit(held);
     let payload = content(written, first(written));
     let named = crate::storage::record::framing(&unit).map(|(key, writer, ..)| (key, writer));
+    assert_eq!(
+        named,
+        Some((object_key(written), session)),
+        "{arm:?}: the record header on unit {held}, object {asked}'s payload unit, names object {written}'s key \
+         and its writer's session"
+    );
     assert!(
-        named == Some((object_key(written), session))
-            && unit.windows(payload.len()).any(|bytes| bytes == payload),
-        "{arm:?}: unit {held}, object {asked}'s payload unit, holds the record of object {written}: its header \
-         names that key and its writer's session, and the unit holds the object's bytes: {named:?}"
+        unit.windows(payload.len()).any(|bytes| bytes == payload),
+        "{arm:?}: unit {held}, object {asked}'s payload unit, holds object {written}'s bytes"
     );
     let whole: Vec<Vec<SuffixRecord>> = (suffix.start..suffix.end)
         .filter_map(|lsn| whole_block_records(&world.unit(block_unit(lsn)), suffix.session, lsn))
