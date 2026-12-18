@@ -102,6 +102,7 @@ const ASSUMES_NONE: &str = "e-assumes-no-record";
 const ASSUMES_PROVED: &str = "e-assumes-while-proved";
 const ASSUMES_TEXT: &str = "e-assumes-in-a-text";
 const ASSUMES_ENTRIES: &str = "e-assumes-an-id-of-two-entries";
+const ASSUMES_ROOTED: &str = "e-assumes-an-id-that-opens-with-a-slash";
 const NO_PROJECT: &str = "e-names-a-project-no-commit-holds";
 const NO_MUTANT: &str = "e-holds-no-mutant";
 const NAMED: &str = "e-names-its-project";
@@ -121,6 +122,14 @@ const DASHED: &str = "e-names-a-target-with-a-dash";
 /// A statement file that the checkout holds behind its commit, in no commit.
 const LATER: &str = "verification/e/later.md";
 const ASSUMED: &str = r#"["one caller", "verification/obligations.json, record ledger-one"]"#;
+/// An assumption whose id opens with `/`, which a detail would hold as an absolute path, and
+/// the catalog with the record of another job under that id.
+const ROOTED: &str = r#"["verification/obligations.json, record /ledger-one"]"#;
+const ROOTED_ID: &[Edit] = &[(
+    "verification/obligations.json",
+    "\"id\": \"ledger-one\"",
+    "\"id\": \"/ledger-one\"",
+)];
 const UNRESOLVED: &str = r#"["verification/obligations.json, record no-such-record"]"#;
 /// An assumption whose id holds the mark that parts a detail's entries, behind which it spells
 /// an entry of a test.
@@ -151,8 +160,8 @@ const PROJECTS: [(&str, &str); 4] = [
 
 /// `ledger` is the fixture's ledger with `mutant` as each row's old and new text: two rows on
 /// records of the workspace lane, two on exact tests of the library target, one on a record of
-/// another job, three that assume a record, one whose assumptions are a text and one that
-/// assumes an id of two entries, one whose
+/// another job, three that assume a record, one whose assumptions are a text, one that
+/// assumes an id of two entries and one that assumes an id that opens with `/`, one whose
 /// mutant holds no expected text, two whose judge names its project file and one that names a
 /// project file no commit holds, one whose statement file no commit holds, one of a lane no
 /// arm serves, one whose judge holds a word that is none of the form, one whose project file
@@ -188,6 +197,7 @@ fn ledger(mutant: [&str; 2]) -> String {
         assumes(ASSUMES_PROVED, "proved", ASSUMED),
         assumes(ASSUMES_TEXT, "sampled", r#""one caller""#),
         assumes(ASSUMES_ENTRIES, "sampled", TWO_ENTRIES),
+        assumes(ASSUMES_ROOTED, "sampled", ROOTED),
         plain(NO_PROJECT, project(NO_PROJECT, "verification/none.yaml")),
         plain(NO_MUTANT, record(NO_MUTANT, "unit-one"))
             .replace(r#""expect": "the counter moved by 2""#, r#""expect": """#),
@@ -1254,6 +1264,14 @@ const CASES: &[Case] = &[
     Case { name: "an assumed record whose id holds the mark that parts a detail's entries",
         shows: "an assumed record: an id that a detail would hold as two entries, one of them a test's, is refused by its form ahead of the catalog; exit 2",
         row: ASSUMES_ENTRIES, said: "assumes a record whose id is no word of [A-Za-z0-9_./:-], which a detail holds as one entry", ..REFUSED },
+    Case { name: "an assumed record whose id opens with a slash",
+        shows: "RW2: a detail with an absolute path: the credited detail ends with the assumed id, which opens with / and resolves in the catalog; exit 2 at the key",
+        committed: ROOTED_ID, judged: true, row: ASSUMES_ROOTED,
+        said: "no receipt's key holds an absolute path", ..REFUSED },
+    Case { name: "an assumed record whose id opens with a slash, under --mutant",
+        shows: "RW2: a mutant's receipt behind a live judgment that no key holds: the live verdict's detail is keyed ahead of the mutant's run, whose own detail names no assumed record; exit 2, and no rerun is built, which would leave its trace",
+        committed: ROOTED_ID, judged: true, row: ASSUMES_ROOTED, standin: "trace",
+        said: "no receipt's key holds an absolute path", ..UNJUDGED },
     Case { name: "an assumed record on a row that is not sampled",
         shows: "an assumed record: a row of strength sampled alone may name one",
         row: ASSUMES_PROVED, said: "which a row of strength sampled alone may", ..REFUSED },

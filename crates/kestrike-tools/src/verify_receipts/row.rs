@@ -683,7 +683,9 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// that makes a scratch copy installs the signal handlers ahead of it, a mutant run and a run
 /// of exact tests ahead of
 /// its plan, which may read the commit in a copy. Under `--mutant` a live
-/// mismatch is a tool failure, and a live tool failure or incomplete run stands as it is. A
+/// mismatch is a tool failure, and a live tool failure or incomplete run stands as it is; the
+/// credited live verdict's detail is held to [`keyed`] ahead of the mutant's run, whose own
+/// detail takes its place. A
 /// signal recorded by the end of a judgment that credited or rejected ends the run as
 /// incomplete, ahead of the mutant's copy and ahead of the verdict. A mutant run writes its
 /// receipt only behind the arm's run of the mutant, so none stands for a line that was never
@@ -823,6 +825,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     if mutated {
         judged = match (judged.outcome, INTERRUPT.recorded()) {
             (Outcome::Credited, None) => {
+                keyed(id, &one_line(&judged.detail))?;
                 applied = true;
                 arm.mutant(&run)?
             }
