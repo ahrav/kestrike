@@ -452,16 +452,18 @@ prints `not staged`; a value that names another shard, volume or zone than the
 key exits 1 and names both keys; a value that does not decode as the key's
 kind exits 1 and names the decoder's refusal. None of them prints a field. A
 reply that holds no item prints `no item`: the strongly consistent read shows
-that no item stands under the key as written. The read ignores the endpoint
-URLs that the shell's environment and the profile's configuration set, so it
-goes to the own endpoint of `{region}`; that selects the endpoint and
-authenticates no table. The commands check the item's `ver` and `val` alone,
-and the store client also refuses an item whose `wid` is not 16 bytes, so a
-decoded value shows what the item holds and not what the reconciler accepts.
-The value's bytes pass through a file that `mktemp` makes under `TMPDIR`, a
-directory where no other user can rename or replace the operator's files. A step that states a rule for that
-absence follows it, and every other step takes the reply as it takes a record
-that cannot be read. Build the decoder in a
+that no item stands under the key as written. A step that states a rule for
+that absence follows it, and every other step takes the reply as it takes a
+record that cannot be read. The read ignores the endpoint URLs that the
+shell's environment and the profile's configuration set, so it goes to the own
+endpoint of `{region}`; that selects the endpoint and authenticates no table.
+The commands check the item's `ver` and `val` alone, and the store client also
+refuses an item whose `wid` is not 16 bytes, so a decoded value shows what the
+item holds and not what the reconciler accepts. The value's bytes pass through
+a file that `mktemp` makes under `TMPDIR`, which must name a directory where no
+other user can rename or replace the operator's files, as a sticky `/tmp` is:
+`mktemp` makes the file's name exclusive and relies on the directory's
+permissions to keep the file from replacement. Build the decoder in a
 clean checkout of `main`'s head with
 `cargo build --release -p kestrike --bin kestrike-record`, record that
 checkout's commit (`git rev-parse HEAD`) when it builds, run the binary as
