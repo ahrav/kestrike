@@ -1,8 +1,13 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::tools::starting_fixtures::{RECIPE_SEED, RECIPES, SEEDS, STEPS};
+
+use crate::pre_push_checks::push::fresh;
+use crate::scratch_support::scratch_root;
 
 const STATE: &str = "startingCase::starting::st";
 const COMMITTED: &str = "crates/kestrike/src/host/starting_replay_fixtures";
@@ -150,24 +155,35 @@ fn refusal(directory: &Path) -> String {
     }
 }
 
+/// Creates the empty file `path` anew.
+///
+/// # Errors
+///
+/// `leaf` fails where an entry stands at `path` already, a link among them: it writes through no entry
+/// that stands, so it follows no link and empties no file.
+fn leaf(path: &Path) -> io::Result<()> {
+    let created = OpenOptions::new().write(true).create_new(true).open(path);
+    created.map(drop)
+}
+
+/// A new directory of the crate's scratch root with an empty file, each a [`leaf`], for each of `files` but
+/// `linked`.
+fn scratch(files: &[String], linked: Option<&str>) -> PathBuf {
+    let scratch = fresh(scratch_root(), "starting-fixtures-");
+    for file in files.iter().filter(|file| Some(file.as_str()) != linked) {
+        leaf(&scratch.join(file)).expect("a scratch entry is created");
+    }
+    scratch
+}
+
 /// Parsing an empty fixture would fail; opening the dangling stray link would also fail. The
 /// name-mismatch panic distinguishes name validation from both failures. Following the declared link
 /// would read its committed trace, and the reader would then fail on the next entry, an empty fixture.
 #[cfg(unix)]
 #[test]
 fn an_undeclared_entry_and_a_declared_link_are_refused_ahead_of_every_open() {
-    use std::os::unix::fs::symlink;
-
-    use crate::pre_push_checks::push::fresh;
-
     let declared = declared();
-    let scratch = |linked: Option<&str>| {
-        let scratch = fresh(&std::env::temp_dir(), "starting-fixtures-");
-        for file in declared.iter().filter(|file| Some(file.as_str()) != linked) {
-            fs::write(scratch.join(file), "").expect("a scratch entry is written");
-        }
-        scratch
-    };
+    let scratch = |linked: Option<&str>| scratch(&declared, linked);
     let extra = scratch(None);
     symlink("absent", extra.join("stray.itf.json")).expect("the stray link is made");
     let names = refusal(&extra);
@@ -184,4 +200,29 @@ fn an_undeclared_entry_and_a_declared_link_are_refused_ahead_of_every_open() {
     );
     assert!(names.contains("stray.itf.json"), "{names}");
     assert_eq!(kind, format!("{first} is a regular file"));
+}
+
+/// A scratch directory is an entry of the crate's scratch root, and [`leaf`] makes no file through an entry
+/// that stands: a file at the leaf's path keeps its bytes, and a dangling link there gains no target.
+#[test]
+fn a_scratch_leaf_is_created_anew_in_a_directory_of_the_crate_s_scratch_root() {
+    let scratch = scratch(&[], None);
+    assert_eq!(scratch.parent(), Some(scratch_root()));
+    let (held, link) = (scratch.join("held"), scratch.join("link"));
+    let target = scratch.join("target");
+    fs::write(&held, "held").expect("the held file is written");
+    symlink(&target, &link).expect("the dangling link is made");
+    for path in [&held, &link] {
+        let refused = leaf(path).expect_err("an entry that stands is not created again");
+        let kind = refused.kind();
+        assert_eq!(kind, io::ErrorKind::AlreadyExists, "{}", path.display());
+    }
+    let kept = fs::read_to_string(&held).expect("the held file reads");
+    assert_eq!(kept, "held");
+    let absent = fs::symlink_metadata(&target).expect_err("the link's target is not made");
+    assert_eq!(absent.kind(), io::ErrorKind::NotFound);
+    for made in [&held, &link] {
+        fs::remove_file(made).expect("an entry the case made is removed");
+    }
+    fs::remove_dir(&scratch).expect("the scratch directory is removed");
 }
