@@ -75,7 +75,10 @@ module=<name>:<file>:<sha256>:<srcversion>
 `kernel` is the running kernel's release as `uname -r` prints it,
 `config_sha256` the SHA-256 of `/boot/config-<release>` in lowercase
 hexadecimal, and `patch` the patch revision; each of the three stands on one
-line, with a value that is not empty and holds no `=`. One `module=` line
+line, with a value that is not empty and holds no `=`. The tool compares
+`patch` with nothing on the host: a bind records it in the mappings file,
+the dataplane's startup report prints it on its `wc` line, and the
+deployment that approves the modules names it. One `module=` line
 stands for each approved module: its name as `/sys/module` lists it, of
 ASCII letters, digits and `_`; its uncompressed file by an absolute path;
 that file's SHA-256 in lowercase hexadecimal; and the `srcversion` the file
@@ -94,7 +97,11 @@ them: a bind refuses with `Wc(Loaded("<name>"))` where one of the two is
 loaded, or its load state cannot be read, and the manifest holds no line
 for it. Each module the manifest lists must be loaded and report the
 `srcversion` of its line, and a bind refuses with `Wc(Loaded("<name>"))`
-the first that does not.
+the first that does not. The tool judges presence without a line for
+`vfio`, `vfio_pci_core` and `vfio_pci` alone: another loaded module,
+`vfio_iommu_type1` for one, needs no line, and a module the manifest
+lists is held, as the three are, to its line's `srcversion` and, at a
+bind, to its file's digest.
 
 Run as root in the host's PID namespace. The state directory and every
 directory above it, the manifest and each approved module file must be
@@ -484,6 +491,9 @@ a failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits
 0 whether or not standard output takes its `bound` or `released` line.
+Where standard output loses the `bound` line, the state directory's
+mappings file holds the mappings that line prints: the bind writes it
+before its first driver write and keeps it once the bind completes.
 
 A refusal's first line on standard error names its code, as
 `kestrike-bind: Wc(Kernel)` does. Behind the first line of a refusal that
