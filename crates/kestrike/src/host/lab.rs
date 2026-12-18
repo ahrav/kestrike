@@ -10,7 +10,8 @@
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
 //!   as its stop request. Its caller installs it ahead of its first custody of a device and keeps it until its
-//!   last release has ended, since the drop puts back the action the install replaced.
+//!   last release has ended: the drop tries to put back the action the install replaced and reports no
+//!   failure, and where that took effect a SIGTERM sets no flag and can end the process where it stands.
 //! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.
 //!
 //! In the tree as it stands the door is the one path to the client, the stop guard and the lab clock, whose

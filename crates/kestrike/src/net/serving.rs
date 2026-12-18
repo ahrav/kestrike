@@ -250,16 +250,19 @@ impl Drop for Serving {
 /// The stop request of a lab owner process: the guard of the process's SIGTERM and the flag its handler sets.
 /// While the value lives, SIGTERM's action is the close handler and the signal is open on the thread that
 /// installed it. The value is neither `Send` nor `Sync`: its drop runs on the installing thread, where it
-/// blocks the signal again if that thread had it blocked and then puts back the action the install replaced.
-/// The drop reports no failure of either call, so a refused one leaves the mask or the action as the guard
-/// had it. At most one guard of the process holds the disposition, the crate's own serving guard among them.
+/// blocks the signal again if that thread had it blocked and then tries to put back the action the install
+/// replaced. The drop reports no failure of either call, so a refused one leaves the mask or the action as
+/// the guard had it. At most one guard of the process holds the disposition, the crate's own serving guard
+/// among them.
 ///
-/// Behind the drop the replaced action stands again, the default one in a process that set none, under which
-/// a SIGTERM ends the process where it stands. A caller that takes custody of a device installs the guard
+/// What stands behind the drop follows from those two calls. Where the restore took effect, a later SIGTERM
+/// meets the action the install replaced, whatever it was: it ends the process only where that action is the
+/// default one and a thread has the signal open. Where the restore was refused, the close handler stays the
+/// signal's action with no guard to read its flag. A caller that takes custody of a device installs the guard
 /// ahead of that custody and keeps it until its last release has ended.
 #[cfg(kestrike_lab)]
 pub struct LabStop {
-    /// Puts back the action the install replaced when the value drops.
+    /// Its drop tries to put back the action the install replaced.
     _serving: Serving,
 }
 
@@ -280,8 +283,10 @@ impl LabStop {
     }
 
     /// The flag the handler sets: it reads `true` once a SIGTERM reached the handler since the install. The
-    /// borrow ends with the guard, so no caller reads the flag behind the drop that puts back the replaced
-    /// action, where no handler sets it. The word itself is the process's one request word, which the next
+    /// borrow ends with the guard, so no caller reads the flag through it behind the drop. The end of the
+    /// borrow says nothing of the handler: one that a SIGTERM started ahead of the drop's restore can set the
+    /// word behind the drop, and so can a later SIGTERM where that restore was refused. The word itself is
+    /// the process's one request word, which the next
     /// install clears. A handler that a SIGTERM of an earlier guard's life started on another thread can set
     /// the word behind that clear, so the flag of a later guard of one process can read a request sent ahead
     /// of its install: a process that takes its stop from a SIGTERM of one guard's life alone installs one
