@@ -785,6 +785,20 @@ fn covered_every_slot(served: Result<ServiceReport, ServiceError>, slots: usize)
     );
 }
 
+/// Judges the rise of the volume's written and failed counts, in that
+/// order, across the end of a fill's last `ended` writes: the written count
+/// rose by `ended` and the failed count by none, or the reverse where
+/// `fails`. A write that reached no terminal leaves its count short, and a
+/// terminal in the other status raises the other count, so either fails
+/// the comparison.
+fn ended_in_scripted_status(rise: (u64, u64), ended: u64, fails: bool) {
+    let scripted = if fails { (0, ended) } else { (ended, 0) };
+    assert_eq!(
+        rise, scripted,
+        "the fill's last terminal ended in its scripted status"
+    );
+}
+
 /// The churn's storage over `geometry`, hashing through a fixed seam so a
 /// seed replays exactly; with `collide`, the seam fingerprints a key by
 /// bits 4 to 7 of its number, so key numbers agreeing in those bits share
@@ -1679,11 +1693,11 @@ impl Churn {
     /// Ends the writes of a fill that are still held, its last ones: gives
     /// each the failed status where `fails`, releases it and settles the
     /// device. Each then reached its terminal in the scripted status, which
-    /// both of the volume's counters show: the written count rose by the
-    /// writes ended and the failed count by none, or the reverse. The
-    /// caller hands in every write the device holds, which the helper
-    /// asserts at its entry under a text of its own: the counters take each
-    /// write terminal of the settle as one of `held`.
+    /// both of the volume's counters show and [`ended_in_scripted_status`]
+    /// judges across the release and the settle. The caller hands in every
+    /// write the device holds, which the helper asserts at its entry under
+    /// a text of its own: the counters take each write terminal of the
+    /// settle as one of `held`.
     fn end_last_writes(&mut self, held: Vec<CommandToken>, fails: bool) {
         let at_device = self.dev.control.held();
         let writes = at_device
@@ -1705,14 +1719,13 @@ impl Churn {
         }
         settle(&mut self.dev.volume, &self.dev.control);
         let after = self.dev.volume.report();
-        let (written, failed) = if fails { (0, ended) } else { (ended, 0) };
-        assert_eq!(
+        ended_in_scripted_status(
             (
                 after.writes_done - before.writes_done,
-                after.writes_failed - before.writes_failed
+                after.writes_failed - before.writes_failed,
             ),
-            (written, failed),
-            "the fill's last terminal ended in its scripted status"
+            ended,
+            fails,
         );
     }
 
@@ -3383,6 +3396,21 @@ fn custody_passes_unplanted(churn: &Churn, slot: usize) {
     );
 }
 
+/// The text by which `judge` panics, or `None` where it returns: what a
+/// control compares with a reading's own text, so that a plant the reading
+/// passes, or refuses by another text, fails the control.
+fn refusal_of(judge: impl FnOnce() + std::panic::UnwindSafe) -> Option<String> {
+    catch_unwind(judge).err().map(|payload| {
+        let text = payload.downcast_ref::<String>().cloned();
+        text.or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .expect("the reading's panic carries a text")
+    })
+}
+
 /// The history the controls plant into, with no plant: one write of an
 /// aborted fill fails beside its two held siblings, one sibling then ends
 /// alone, and the custody reading passes behind each of the two terminals
@@ -3565,6 +3593,60 @@ fn a_write_of_another_fill_at_the_device_fails_the_end_of_the_last_writes() {
     let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
     let bytes = super::writable_tests::bytes(BODY_CAP, 2);
     let (_id, held) = churn.abort_holding_writes(fill, &bytes);
+    churn.end_last_writes(held, false);
+}
+
+/// The comparison behind the end of a fill's last writes refuses each rise
+/// of the two counters other than the scripted one. It passes the scripted
+/// rise of two writes, written and failed in turn, which the control holds
+/// to pass under a text of its own, and refuses by its own text each rise
+/// that differs from the scripted one in one count alone: the written
+/// count one short, a failed terminal beside the written ones, the failed
+/// count one short and a written terminal beside the failed ones. Last it
+/// is handed two failed terminals where written ones are scripted.
+#[test]
+#[should_panic(expected = "the fill's last terminal ended in its scripted status")]
+fn a_rise_of_the_counters_out_of_the_scripted_status_fails_the_end_of_the_last_writes() {
+    const ENDED: u64 = 2;
+    // The text by which the comparison refuses a rise, or `None` where it
+    // passes the rise.
+    let refusal = |rise, fails| refusal_of(move || ended_in_scripted_status(rise, ENDED, fails));
+    assert!(
+        refusal((ENDED, 0), false).is_none() && refusal((0, ENDED), true).is_none(),
+        "each scripted rise must pass the comparison ahead of every plant"
+    );
+    let planted = [
+        ((ENDED - 1, 0), false),
+        ((ENDED, 1), false),
+        ((0, ENDED - 1), true),
+        ((1, ENDED), true),
+    ];
+    for (rise, fails) in planted {
+        let refused = refusal(rise, fails);
+        assert!(
+            refused.is_some_and(
+                |text| text.contains("the fill's last terminal ended in its scripted status")
+            ),
+            "the comparison did not refuse a rise by its own text: {rise:?}, fails {fails}"
+        );
+    }
+    ended_in_scripted_status((0, ENDED), ENDED, false);
+}
+
+/// The helper that ends a fill's last writes judges the counters of its
+/// own release and settle. One of the two last held writes is scripted to
+/// move its bytes and never report, a lost completion: it leaves the
+/// device with no terminal, the other ends written, and the device
+/// settles. The helper's entry holds, since the device holds the two
+/// writes alone, and the written count rose by one where two written
+/// terminals are scripted, so the helper fails by the comparison's text on
+/// the written count alone.
+#[test]
+#[should_panic(expected = "the fill's last terminal ended in its scripted status")]
+fn a_last_write_that_reaches_no_terminal_fails_the_end_of_the_last_writes() {
+    let (mut churn, _id, held) = failed_beside_held_writes();
+    assert_eq!(held.len(), 2, "two writes stay held");
+    churn.dev.control.fault(held[0], Fault::DropCompletion);
     churn.end_last_writes(held, false);
 }
 
@@ -3772,19 +3854,7 @@ fn a_service_call_that_stopped_short_fails_the_service_reading() {
     };
     // The text by which the reading refuses a report, or `None` where it
     // passes the report.
-    let refusal = |report| {
-        catch_unwind(|| covered_every_slot(Ok(report), SLOTS))
-            .err()
-            .map(|payload| {
-                let text = payload.downcast_ref::<String>().cloned();
-                text.or_else(|| {
-                    payload
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .expect("the reading's panic carries a text")
-            })
-    };
+    let refusal = |report| refusal_of(move || covered_every_slot(Ok(report), SLOTS));
     assert!(
         refusal(full).is_none(),
         "the full report must pass the reading ahead of every plant"
