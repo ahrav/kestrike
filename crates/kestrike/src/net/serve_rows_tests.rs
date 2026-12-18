@@ -1,11 +1,12 @@
 //! A core holds one checksum row and one digest row for each backing buffer a request may hold: `BUFFERS_PER_READ` plus the read commands its volume reads ahead.
 
-use crate::net::frame::DATA_DIGEST_LEN;
+use crate::net::frame::{DATA_DIGEST_LEN, Header, Kind, Status};
 use crate::net::geometry::{BUFFERS_PER_READ, FRAGMENT_LEN};
 use crate::net::owner_tests::{OWNER, TestOwner};
 use crate::net::requests::{RequestId, RequestTable};
 use crate::net::serve_tests::{CONFIG, Core, get, payload, session};
 use crate::net::served::{Request, Requests};
+use crate::net::session::Admitted;
 use crate::storage::owner_fixture::{Device, arena, storage_reading_ahead_by};
 use crate::storage::{EngineBudget, EngineBudgetExceeded, MAX_READ_AHEAD};
 
@@ -246,16 +247,56 @@ fn a_core_refuses_a_reply_geometry_past_its_bounds_under_an_unlimited_budget() {
     }
 }
 
-/// A PARKED answer queued under one session answers no GET frame of another: the same request and key under a later session queue an answer of their own.
+/// A PARKED answer queued under one session answers no GET frame of another: the same request and key under a later session queue an answer of their own. A CANCEL empties the queued answer of its own session alone. Behind the later session's CANCEL the earlier session's next frame still shares its answer and the later session's queues a new one; behind the earlier session's CANCEL, which ends the request, that session's next frame queues a new one and the later session's shares its own.
 #[test]
 fn a_queued_answer_of_another_session_answers_no_frame() {
     let (mut core, _) = built(0);
-    let mut queue =
-        |epoch| (core.serve).queue_parked(crate::net::datagram::PeerId(0), epoch, 7, [1; 32]);
+    let request = get(0, 7, 1);
+    let later = Admitted {
+        epoch: 5,
+        ..session(1)
+    };
+    assert!(
+        matches!(core.get(session(1), &request, 0), GetOutcome::Read { .. }),
+        "premise: the request is live under the earlier session, so a CANCEL of its identity reaches the peer's queued replies"
+    );
+    let queue = |core: &mut Core<Chunk>, epoch| {
+        (core.serve).queue_parked(
+            crate::net::datagram::PeerId(0),
+            epoch,
+            request.request,
+            request.key,
+        )
+    };
     assert_eq!(
-        [queue(4), queue(4), queue(5)],
+        [
+            queue(&mut core, 4),
+            queue(&mut core, 4),
+            queue(&mut core, 5)
+        ],
         [Answer::Queued, Answer::Shared, Answer::Queued],
         "a session's first frame queues its answer, its next shares it, and another session's frame queues its own"
+    );
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        metadata_len: 0,
+        body_len: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..request
+    };
+    core.cancel(later, &cancel, 0);
+    assert_eq!(
+        [queue(&mut core, 4), queue(&mut core, 5)],
+        [Answer::Shared, Answer::Queued],
+        "the later session's CANCEL leaves the earlier session's answer queued and empties its own"
+    );
+    core.cancel(session(1), &cancel, 0);
+    assert_eq!(
+        [queue(&mut core, 4), queue(&mut core, 5)],
+        [Answer::Queued, Answer::Shared],
+        "the earlier session's CANCEL empties its own answer and leaves the later session's queued"
     );
 }
 

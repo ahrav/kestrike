@@ -1141,7 +1141,7 @@ impl ServeCore {
         self.put_results += u32::from(queued);
     }
 
-    /// Answers a GET frame of wire request `request` for `key` under session `epoch` with PARKED on `peer`'s ring, which holds one queued answer at most for a request: a frame that finds its request's answer still queued is answered by it, and any other frame queues one unless the ring is full. The answer names no record and changes no request, whether it is sent, dropped by a full ring with the count, or emptied by a CANCEL of the same request and key, by the request's end or wake, or by the session's retirement.
+    /// Answers a GET frame of wire request `request` for `key` under session `epoch` with PARKED on `peer`'s ring, which holds one queued answer at most for a request: a frame that finds its request's answer still queued is answered by it, and any other frame queues one unless the ring is full. The answer names no record and changes no request, whether it is sent, dropped by a full ring with the count, or emptied by a CANCEL of the same session, request and key, by the request's end or wake, or by the session's retirement.
     #[inline]
     pub(super) fn queue_parked(
         &mut self,
@@ -1614,7 +1614,7 @@ impl ServeCore {
     }
 
     /// A CANCEL with a matching key ends the session's live request, caches the CANCEL's status, and drops the request's pending ERROR.
-    /// The CANCEL also clears the peer's queued replies for its wire ID and key. A CANCEL with a different key leaves the live request running.
+    /// The CANCEL also clears the queued replies of its session on the peer's ring for its wire ID and key. A CANCEL with a different key leaves the live request running.
     /// A CANCEL on a fresh identity settles the identity, so a later GET for it is dropped. On a wire slot another request still binds, that GET is refused while the binding lasts and dropped once it frees.
     pub fn cancel<C: Chunk, F>(
         &mut self,
@@ -1640,16 +1640,18 @@ impl ServeCore {
             let status = Status::from_wire(header.status).unwrap_or(Status::Cancelled);
             self.end_silently(requests, table, Terminal::Error(status), now_us);
         }
-        self.clear_replies(session.peer, header.request, &header.key);
+        self.clear_replies(session.peer, session.epoch, header.request, &header.key);
     }
 
-    fn clear_replies(&mut self, peer: PeerId, request: u64, key: &[u8; 32]) {
+    /// Empties the replies `peer`'s ring queues under session `epoch` for wire request `request` and `key`, an INVALIDATED excepted; a reply queued under another session stays.
+    fn clear_replies(&mut self, peer: PeerId, epoch: u64, request: u64, key: &[u8; 32]) {
         let Some(ring) = Self::of_peer(&mut self.replies, peer, self.config.replies) else {
             return;
         };
         for entry in ring {
             if let Some(reply) = entry.filter(|reply| {
-                reply.request == request
+                reply.epoch == epoch
+                    && reply.request == request
                     && reply.key == *key
                     && !matches!(reply.terminal, Terminal::Invalidated(..))
             }) {
