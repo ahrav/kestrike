@@ -52,7 +52,12 @@ fn judge(inputs: &Inputs, status: i32) {
 
 /// The stand-in for the tools of `measure_tests`, with `none` as the arm "none"'s lines.
 fn judge_with(inputs: &Inputs, none: &[&str], status: i32) {
-    stand_in(inputs, &CAPTURE_LINES, status);
+    judge_of(inputs, none, &CAPTURE_LINES, status);
+}
+
+/// The stand-in for the tools of `measure_tests`, with `none` as the arm "none"'s lines and `capture` as the capture judge's.
+fn judge_of(inputs: &Inputs, none: &[&str], capture: &[&str], status: i32) {
+    stand_in(inputs, capture, status);
     let lines: String = none.iter().map(|line| format!("{line}\n")).collect();
     std::fs::write(inputs.state.join("none.out"), lines).unwrap();
 }
@@ -303,7 +308,7 @@ fn a_record_with_no_targets_file_owes_the_rows_of_its_kind_whatever_owed_it_stat
     }
 }
 
-/// With a targets file an arm owes the ids of the rows its copy of the file holds. The arm "none"'s copy of this file holds two rows and the capture arm's two: a run whose arm "none" relayed both reads `ok`, though it relayed none of its three other measures, and a run whose arm "none" relayed one of the two reads `judged:lines`.
+/// With a targets file an arm owes the ids of the rows its copy of the file holds. The arm "none"'s copy of this file holds two rows and the capture arm's two, and each stand-in judge prints the lines of the rows it is asked, as the judge does: a run whose arm "none" relayed both reads `ok`, though it relayed none of its three other measures, and a run whose arm "none" relayed one of the two reads `judged:lines`. An arm's owed list is held to the rows that arm can owe: a record whose capture arm owes a row of the arm with no pass, whose arm "none" owes a row under the capture suffix, or that states one row twice is refused.
 #[test]
 fn a_run_with_a_targets_file_owes_the_rows_of_each_arm_s_copy() {
     const ROWS: &str = r#"{"kind": "made", "targets": [
@@ -319,14 +324,16 @@ fn a_run_with_a_targets_file_owes_the_rows_of_each_arm_s_copy() {
         [OWED_NONE[0], OWED_NONE[2]],
         [OWED_CAPTURE[0], OWED_CAPTURE[2]],
     );
+    let asked = [CAPTURE_LINES[0], CAPTURE_LINES[4]];
 
-    judge_with(&inputs, &[NONE[0], NONE[2]], 0);
+    judge_of(&inputs, &[NONE[0], NONE[2]], &asked, 0);
     let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
     let arms = json!({
         "none": arm_stated(None, &owed.0, Some(&owed.0)),
-        "capture": arm_stated(None, &OWED_CAPTURE, Some(&owed.1)),
+        "capture": arm_stated(None, &owed.1, Some(&owed.1)),
     });
     assert_eq!(record["arms"], arms);
+    assert_eq!(record["measures"], 4, "a line of each row asked");
     let (exit, result) = checked(run.state.path());
     let result = result.expect("a RESULT line");
     assert_eq!((exit, &result["ok"]), (0, &json!(true)), "both rows");
@@ -340,8 +347,28 @@ fn a_run_with_a_targets_file_owes_the_rows_of_each_arm_s_copy() {
     }
     std::fs::write(&name, format!("{record}\n")).unwrap();
     assert_eq!(checked(run.state.path()).0, 0, "the record as published");
+    let owing = |arm: &str, ids: &[&str]| {
+        let mut other = record.clone();
+        other["arms"][arm]["owed"] = json!(ids);
+        std::fs::write(&name, format!("{other}\n")).unwrap();
+        checked(run.state.path()).0
+    };
+    let (none, capture) = (owed.0, owed.1);
+    assert_eq!(owing("capture", &capture), 0, "the rows of its copy");
+    let fill = [capture[0], capture[1], "made.fill-throughput"];
+    assert_eq!(owing("capture", &fill), 1, "a row of the arm with no pass");
+    let suffixed = [none[0], none[1], capture[0]];
+    assert_eq!(
+        owing("none", &suffixed),
+        1,
+        "a row under the capture suffix"
+    );
+    let twice = [capture[0], capture[1], capture[0]];
+    assert_eq!(owing("capture", &twice), 1, "one row twice");
+    assert_eq!(owing("none", &[none[0], "made.refill-time"]), 1);
+    std::fs::write(&name, format!("{record}\n")).unwrap();
 
-    judge_with(&inputs, &[NONE[2]], 0);
+    judge_of(&inputs, &[NONE[2]], &asked, 0);
     let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
     assert_eq!(
         record["arms"]["none"],

@@ -81,8 +81,10 @@ of another form, run, cycle or kind, or where its text is not, byte for byte, th
 for the value the record parses to, with at most one line feed behind it. That rule refuses a record that
 states a member twice, at any depth, and one with a space between its members or a second line feed. Exit 1 as
 well for a record whose targets_sha256 is neither null nor a text, for one that states the class candidate
-beside a targets_sha256 of null or another class beside a text there, and for one that states a targets_sha256
-of null and, for either arm, another owed than the rows a run with no targets file owes. Exit 1 as
+beside a targets_sha256 of null or another class beside a text there, for one that states a targets_sha256
+of null and, for either arm, another owed than the rows a run with no targets file owes, and for one that
+states a text there and, for either arm, an owed row that is none of the rows that arm owes with no targets
+file, or one row twice. Exit 1 as
 well for a record whose own members contradict its exit 0: a teardown, unstopped, release, judge, limit,
 undelivered or unsynced that is not null, where an absent unsynced reads as null; a measures, the record's
 count of lines,
@@ -165,7 +167,7 @@ struct Arm<'r> {
     relayed: u64,
 }
 
-/// A `candidate` record uses a string `targets_sha256` for the sealed targets file's digest and reports each arm's `owed` ids or null. Every other class uses null for `targets_sha256` and reports both arms' `owed` ids in the order [`Owed::plain`](super::relay::Owed::plain) defines for `kind`.
+/// A `candidate` record uses a string `targets_sha256` for the sealed targets file's digest and reports each arm's `owed` ids or null. Each list is held to the rows its arm can owe: every id is one of the arm's ids of [`Owed::plain`](super::relay::Owed::plain) for `kind`, and none stands twice, since a targets file's copy for an arm holds rows of that arm's measures alone and no id twice. Every other class uses null for `targets_sha256` and reports both arms' `owed` ids in the order [`Owed::plain`](super::relay::Owed::plain) defines for `kind`.
 fn owing(record: &Value, kind: &str, none: &Arm, capture: &Arm) -> Result<(), String> {
     let sealed = match stated(record, "targets_sha256")? {
         Value::Null => false,
@@ -175,10 +177,25 @@ fn owing(record: &Value, kind: &str, none: &Arm, capture: &Arm) -> Result<(), St
     if sealed != (stated(record, "class")? == "candidate") {
         return Err("the record's class and its targets_sha256 are not of one run".to_owned());
     }
-    if sealed {
-        return Ok(());
-    }
     let plain = super::relay::Owed::plain(kind);
+    if sealed {
+        let own = |arm: &Arm, plain: Option<Vec<String>>| {
+            let (Some(owed), Some(plain)) = (&arm.owed, plain) else {
+                return arm.owed.is_none();
+            };
+            let once = |(at, id): (usize, &&str)| {
+                plain.iter().any(|own| own == id) && !owed[..at].contains(id)
+            };
+            owed.iter().enumerate().all(once)
+        };
+        return match own(none, plain.none) && own(capture, plain.capture) {
+            true => Ok(()),
+            false => Err(
+                "the record states a targets file and, for an arm, an owed row that is none of that arm's or stands twice"
+                    .to_owned(),
+            ),
+        };
+    }
     let fixed = |arm: &Arm, fixed: Option<Vec<String>>| match (&arm.owed, fixed) {
         (Some(stated), Some(fixed)) => *stated == fixed,
         _ => false,
