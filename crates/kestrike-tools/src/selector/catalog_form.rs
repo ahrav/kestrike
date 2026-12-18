@@ -56,8 +56,9 @@ const SHOWN: usize = 48;
 const NUMBER: &str = "a number, which `jq` 1.8.1 keeps as the file spells it where the layout \
                       writes its shortest spelling: the form holds texts, lists, maps, true, \
                       false and null";
-const SURROGATE: &str = "a lone surrogate in a text or in a member's name: `jq` 1.8.1 refuses the file for a lone high \
-     surrogate that ends a text, and writes U+FFFD in the place of a lone low one";
+const SURROGATE: &str = "a lone surrogate in a text or in a member's name: `jq` 1.8.1 refuses \
+                         the file for a lone high surrogate that ends a text, and writes U+FFFD \
+                         in the place of a lone low one";
 
 /// The refusal of a text that is not the text the judged document was read from: the catalog
 /// changed behind the check's load. It holds no line of [`REWRITE`], since no value of that text
