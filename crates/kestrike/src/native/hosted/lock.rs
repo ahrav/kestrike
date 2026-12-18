@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it.
-//! - NO LOST WAKE: a call that queues a request, cancels one or closes admission signals the polling condition, and a call that writes, takes or discards a request's terminal signals every waiter of its entry. Each waiter checks its condition under the lock ahead of each wait.
+//! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition, and a call that writes, takes or discards a request's terminal signals every waiter of its entry. Each waiter checks its condition under the lock ahead of each wait.
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
 //! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
 
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use loom::sync::{Condvar, Mutex, MutexGuard};
 
 use crate::net::driver::table::{Counters, Done, Lent, Started, Table, Taken, Ticket, Work};
-use crate::net::driver::{Refusal, Request, Terminal};
+use crate::net::driver::{Refusal, Request, Submit, Terminal};
 
 #[cfg(all(test, loom))]
 mod hosted_model;
@@ -297,6 +297,19 @@ impl<T: Timer> Shared<T> {
             }
         }
         refused
+    }
+
+    /// Hands back a start the polling thread's driver did not take, as [`Table::unstarted`] does, and signals the polling condition: a request that is still pending waits in its entry again and is work for the next turn.
+    ///
+    /// # Errors
+    ///
+    /// `submit` itself, whole, where the table refuses it: nothing changed, and the start stays with the polling thread.
+    pub(crate) fn unstarted(&self, started: Started, submit: Submit) -> Result<(), Submit> {
+        let returned = self.lock().unstarted(started, submit);
+        if returned.is_ok() {
+            self.polling.notify_one();
+        }
+        returned
     }
 
     /// The polling thread's sleep between turns: returns at once while work waits or admission is closed, else at a signal or at `until_us` on the timer's clock, whichever comes first.
