@@ -11,7 +11,9 @@
 //! document the check loaded. A text out of order or off the layout is refused at the first record
 //! that stands behind a record of a larger id, or at the first line that differs from the writing,
 //! and that refusal holds [`REWRITE`], the line that writes the file in its form, so its reader
-//! needs no other text to cure it. The rule gives the line only for a file whose text still reads
+//! needs no other text to cure it. The line names the catalog by a path relative to the directory
+//! it runs in, so the rule's refusal names the top whose catalog it read: the line is run in that
+//! tree and in no other. The rule gives the line only for a file whose text still reads
 //! as the document the check loaded: a catalog that changed since the load is refused with no line
 //! and is checked again, since no value of the text that took its place has been judged.
 //!
@@ -21,6 +23,8 @@
 //! writer repairs the value first. Past [`MAX_REGISTRY_DEPTH`] levels of lists and maps, the depth
 //! to which the check loads a catalog, a build of `jq` writes a marker in a value's place and
 //! exits 0, so a text out of the form that nests deeper is refused for its depth, with no line.
+
+use std::path::Path;
 
 use super::check::{at, fault};
 use super::registry::{MAX_REGISTRY_DEPTH, depth};
@@ -56,7 +60,7 @@ const CHANGED: &str = "the catalog changed since `check` loaded it; run `check` 
 /// replaced since the load included. The refusal holds the line of [`REWRITE`] only where the
 /// file's text still reads as that document, as a file with other line endings does; a text that
 /// reads as another document, or as no JSON, is refused as a catalog that changed since the load,
-/// with no line.
+/// with no line. A refusal that holds the line names the top, the tree the line is run in.
 ///
 /// # Errors
 ///
@@ -65,7 +69,9 @@ const CHANGED: &str = "the catalog changed since `check` loaded it; run `check` 
 /// fault of [`form_problem`] for a layout that finds no room.
 pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, Error> {
     let text = super::check::read(&loaded.top.join(CATALOG))?;
-    Ok(judged(&text, &loaded.catalog)?.into_iter().collect())
+    Ok(judged(&text, &loaded.catalog, Some(loaded.top))?
+        .into_iter()
+        .collect())
 }
 
 /// `form_problem` returns `None` for a text that stands in the catalog's form, and otherwise the
@@ -75,7 +81,8 @@ pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, E
 /// maps; an object repeats a member's name; a record stands behind a record whose id sorts after
 /// its own; a line differs from the line the layout writes there. The last two hold the line of
 /// `jq` that writes the catalog in its form, and the others hold no line, since the line would
-/// change their value or leave it refused.
+/// change their value or leave it refused. `form_problem` knows no tree that holds `text`, so a
+/// refusal that holds the line says that the line is run on the text that was judged.
 ///
 /// The line is given for a text of at most [`MAX_REGISTRY_DEPTH`] levels, the depth to which the
 /// check loads a catalog: a build of `jq` writes a marker in the place of a value nested deeper
@@ -92,7 +99,7 @@ pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, E
 /// finds no room in memory.
 pub fn form_problem(text: &str) -> Result<Option<Text>, Error> {
     match json::try_parse(text).map_err(unfit)? {
-        Ok(document) => judged(text, &document),
+        Ok(document) => judged(text, &document, None),
         Err(error) => Ok(Some(text!(
             "the catalog is no JSON at byte ",
             error.offset(),
@@ -108,7 +115,8 @@ pub fn form_problem(text: &str) -> Result<Option<Text>, Error> {
 /// holds the line only where `text` nests at most [`MAX_REGISTRY_DEPTH`] levels and a second
 /// reading of `text` gives `document`, members in their order. Where it gives another document
 /// or no JSON, `text` is not the text `document` was read from, and the refusal is [`CHANGED`].
-fn judged(text: &str, document: &Value) -> Result<Option<Text>, Error> {
+/// `tree` is the top whose catalog `text` is, where the caller read it from one.
+fn judged(text: &str, document: &Value, tree: Option<&Path>) -> Result<Option<Text>, Error> {
     let Some(Value::Array(records)) = at(document, &["records"]) else {
         return Ok(Some(Text::from("the catalog holds no list of records")));
     };
@@ -147,7 +155,7 @@ fn judged(text: &str, document: &Value) -> Result<Option<Text>, Error> {
             " of one object; keep one of them by hand, since `jq` keeps the last and drops the \
              others"
         ),
-        Ok(reread) if reread == *document => cured(found),
+        Ok(reread) if reread == *document => cured(found, tree),
         Ok(_) | Err(json::UniqueError::Syntax(_)) => Text::from(CHANGED),
     }))
 }
@@ -267,9 +275,12 @@ fn shown(line: &str, skipped: usize) -> String {
     out
 }
 
-/// `cured` puts the form's rule and the line that restores it behind `found`.
-fn cured(found: Text) -> Text {
-    text!(
+/// `cured` puts the form's rule and the line that restores it behind `found`, and then where the
+/// line is run: in `tree`, the top whose catalog the check read, or on the text that was judged
+/// where the caller named no tree. The line names the catalog by a path relative to the directory
+/// it runs in, so in another tree it reads that tree's catalog, which no check has judged.
+fn cured(found: Text, tree: Option<&Path>) -> Text {
+    let cured = text!(
         found,
         "; ",
         CATALOG,
@@ -278,7 +289,20 @@ fn cured(found: Text) -> Text {
         REWRITE,
         "` to a separate new file, never onto its own input and with no option that sorts keys, \
          and move that file into the catalog's place once `jq` has exited 0"
-    )
+    );
+    match tree {
+        Some(tree) => text!(
+            cured,
+            "; this check read the tree ",
+            tree,
+            ": run the line there and in no other tree, and where your own tree is another one, \
+             run `check` in it first"
+        ),
+        None => text!(
+            cured,
+            "; run the line on the text that was judged and on no other"
+        ),
+    }
 }
 
 #[cfg(test)]

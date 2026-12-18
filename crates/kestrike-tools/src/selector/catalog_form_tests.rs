@@ -44,13 +44,14 @@ fn formed() -> String {
     catalog(&[FIRST, SECOND, THIRD, FOURTH])
 }
 
-/// The words of a refusal of the order or of the layout behind what it found.
+/// The words of a refusal of the order or of the layout behind what it found. `form_problem` is
+/// given no tree, so they end with the text the line is run on.
 fn cure() -> String {
     format!(
         "; {CATALOG} holds its records in the order of their ids, each member and each item on a \
          line of its own: write the output of `{REWRITE}` to a separate new file, never onto its \
          own input and with no option that sorts keys, and move that file into the catalog's \
-         place once `jq` has exited 0"
+         place once `jq` has exited 0; run the line on the text that was judged and on no other"
     )
 }
 
