@@ -866,7 +866,11 @@ fn of_host(log: &[Supervised], host: Host) -> impl Iterator<Item = &Supervised> 
 /// - [`STARTING_FIRST`]: the first status of an incarnation is a `Starting` one, published with no request
 ///   for the shard's record or the volume's and no reservation command of the incarnation ahead of it, and the
 ///   role read and sequence of an incarnation follow that status of its own run (P4). A status in another
-///   phase, or behind a request or a command, fails where the log holds it, whatever follows it.
+///   phase, or behind a request or a command, fails where the log holds it, whatever follows it. A `Starting`
+///   status and a recovery are the active child's, the one the supervisor's last start gave while no end
+///   follows that start. Every end, the one that opens a hand-over too, ends the active child and its
+///   announcement, and a new start ends the announcement of the child ahead of it: a `Starting` status behind
+///   its child's end fails, and so does a recovery behind the end of its child or behind a later start.
 ///
 /// `None` for a report whose logs keep all three.
 pub(crate) fn starting_order(report: &Report) -> Option<Verdict> {
@@ -893,8 +897,12 @@ pub(crate) fn starting_order(report: &Report) -> Option<Verdict> {
 /// broke it.
 fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'static str, String)> {
     // The incarnation whose hand-over is open, the greatest `Starting` incarnation so far, the `Starting`
-    // status no recovery has followed yet, and the incarnation of the supervisor's last start.
+    // status no recovery has followed yet, and the incarnation of the supervisor's last start, which only rises.
     let (mut open, mut greatest, mut announced, mut started) = (None, None, None, None);
+    // The active child: the incarnation of the supervisor's last start while no end follows that start. A
+    // `Starting` status and a recovery are the active child's, so an end leaves the host with neither until
+    // its next start.
+    let mut active = None;
     for entry in entries {
         let inside = open.map_or(0, Incarnation::get);
         match *entry {
@@ -909,11 +917,18 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
                 );
                 return Some((HAND_OVER_FIRST, what));
             }
+            // Every end ends the active child and the announcement no recovery followed, the end that opens a
+            // hand-over too.
             Supervised::End {
                 incarnation,
-                unpublished: true,
+                unpublished,
                 ..
-            } => open = Some(incarnation),
+            } => {
+                (active, announced) = (None, None);
+                if unpublished {
+                    open = Some(incarnation);
+                }
+            }
             Supervised::HandedOver { incarnation, .. } if open == Some(incarnation) => open = None,
             Supervised::Start { incarnation, .. } if open.is_some() => {
                 let what = format!(
@@ -945,6 +960,13 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
                 );
                 return Some((INCARNATIONS_INCREASE, what));
             }
+            Supervised::Starting { run, .. } if active != Some(run.1) => {
+                let what = format!(
+                    "incarnation {} published Starting behind an end with no start between them",
+                    run.1.get()
+                );
+                return Some((STARTING_FIRST, what));
+            }
             Supervised::Starting {
                 run,
                 phase,
@@ -966,7 +988,9 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
                 announced = Some(run);
             }
             Supervised::Recovered { run, .. } => {
-                if announced.take() != Some(run) {
+                // The recovery is the active child's, behind that child's own `Starting` status: a new start
+                // and every end dropped the announcement of the child ahead of them.
+                if active != Some(run.1) || announced.take() != Some(run) {
                     let what = format!("incarnation {} recovered", run.1.get());
                     return Some((STARTING_FIRST, what));
                 }
@@ -979,8 +1003,10 @@ fn host_order<'l>(entries: impl Iterator<Item = &'l Supervised>) -> Option<(&'st
                 );
                 return Some((INCARNATIONS_INCREASE, what));
             }
-            Supervised::Start { incarnation, .. } => started = Some(incarnation),
-            Supervised::End { .. } | Supervised::HandedOver { .. } => {}
+            Supervised::Start { incarnation, .. } => {
+                (started, active, announced) = (Some(incarnation), Some(incarnation), None);
+            }
+            Supervised::HandedOver { .. } => {}
         }
     }
     None

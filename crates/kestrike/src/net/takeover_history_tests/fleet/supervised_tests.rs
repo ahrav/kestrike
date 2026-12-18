@@ -372,6 +372,11 @@ fn failed(
 /// the entry the oracle names: a second start under one number, a second `Starting` status of one start, and a
 /// `Starting` status above the number its start gave. A log of starts alone, as a host's waits leave one, passes
 /// under increasing numbers and fails under a repeated or a lower one.
+///
+/// A `Starting` status and a recovery are the active child's. A recovery under the boot run behind the boot
+/// child's end and the successor's start fails "Starting precedes recovery" at that recovery, where the end left
+/// no final status and where it opened the kill's hand-over; and the boot child's `Starting` status behind that
+/// child's end fails the rule at the status. Each of the three edits keeps the counts its legal entries carry.
 #[test]
 fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
     let report = passing(&Config::supervised_kill(1));
@@ -571,6 +576,71 @@ fn the_starting_order_oracle_fails_a_log_that_breaks_one_of_its_three_rules() {
         *run = boot;
     });
     assert_eq!(another, Some(STARTING_FIRST));
+    // A recovery under a child whose end the supervisor read, behind the start of the next child: the boot
+    // child's `Starting` status, its end, the successor's start and a recovery under the boot run, with the
+    // counts the legal entries carry. It fails at that recovery whether the end left no final status or opened
+    // the kill's hand-over, which closed ahead of the successor's start.
+    let announced = killed_log(&report)
+        .into_iter()
+        .find_map(|entry| match entry {
+            Supervised::Starting { run, .. } => Some(run),
+            _ => None,
+        });
+    let boot = announced.expect("the boot child's Starting status");
+    for opens in [false, true] {
+        let ended_child = failed(&report, |log| {
+            log.remove(place(log, 0, recovered));
+            if !opens {
+                log.remove(place(log, 0, closed));
+                let at = place(log, 0, ended);
+                let Supervised::End { unpublished, .. } = &mut log[at] else {
+                    unreachable!("an End entry");
+                };
+                *unpublished = false;
+            }
+            log.remove(place(log, 1, starting));
+            let at = place(log, 0, recovered);
+            let Supervised::Recovered { run, .. } = &mut log[at] else {
+                unreachable!("a Recovered entry");
+            };
+            *run = boot;
+        });
+        let (rule, what) = ended_child.expect("a recovery under an ended child fails");
+        assert_eq!(rule, STARTING_FIRST, "opens {opens}: {what}");
+        let recovery = format!("incarnation {} recovered", boot.1.get());
+        assert!(what.ends_with(&recovery), "opens {opens}: {what}");
+    }
+    // A `Starting` status and its recovery behind the end of their own child, which no start follows: the boot
+    // child's end stands ahead of its `Starting` status. It fails at that status, and the successor's legal
+    // entries behind it change nothing.
+    let behind_end = failed(&report, |log| {
+        log.remove(place(log, 0, closed));
+        let at = place(log, 0, ended);
+        let Supervised::End {
+            host,
+            incarnation,
+            label,
+            ..
+        } = log.remove(at)
+        else {
+            unreachable!("an End entry");
+        };
+        let end = Supervised::End {
+            host,
+            incarnation,
+            label,
+            unpublished: false,
+        };
+        let at = place(log, 0, starting);
+        log.insert(at, end);
+    });
+    let (rule, what) = behind_end.expect("a Starting status behind its child's end fails");
+    assert_eq!(rule, STARTING_FIRST, "{what}");
+    let status = format!(
+        "incarnation {} published Starting behind an end with no start between them",
+        boot.1.get()
+    );
+    assert!(what.ends_with(&status), "{what}");
     // A `Starting` status and its recovery under a greater number than the start ahead of them gave break the
     // second clause alone, and a second start under the number of the start ahead of it, with no status of
     // its own, the third alone.
