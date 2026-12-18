@@ -3060,12 +3060,20 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
             stated(Instant::SuffixWrite, 2 * UNIT, UNIT),
         ),
         (
+            "a landed suffix block inside the root area",
+            stated(Instant::SuffixLanded, 7 * UNIT, UNIT),
+        ),
+        (
             "a landed suffix block at the activation record's unit",
             stated(Instant::SuffixLanded, 8 * UNIT, UNIT),
         ),
         (
             "a segment inside the root area",
             stated(Instant::SegmentWrite, 2 * UNIT, 4 * UNIT),
+        ),
+        (
+            "a landed segment inside the root area",
+            stated(Instant::SegmentLanded, 4 * UNIT, UNIT),
         ),
         (
             "a landed segment at the activation record's unit",
