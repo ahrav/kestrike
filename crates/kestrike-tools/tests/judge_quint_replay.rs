@@ -1620,6 +1620,86 @@ fn without(raw: &str, mark: &str, gone: &[String]) -> Result<String, String> {
     Ok(format!("{}\n", kept.join(mark)))
 }
 
+/// The first name of `names` that does not sort behind the name ahead of it, with that name ahead.
+fn unordered<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<(&'a str, &'a str)> {
+    let mut ahead: Option<&str> = None;
+    for name in names {
+        if let Some(ahead) = ahead.filter(|ahead| *ahead >= name) {
+            return Some((ahead, name));
+        }
+        ahead = Some(name);
+    }
+    None
+}
+
+/// `in_name_order` holds one raw output of a start to the name order the tool writes its cases in, over
+/// each whole sequence that [`Completed::taken_out`] or [`historical`] removes a name from by its place
+/// beside two neighbors or by membership alone: the lines of a shard's listing, the entries of the
+/// output of `pins`, and every `executed` list of a JSON document. The take-out asserts a made case's
+/// place against the two names beside it, and the mapping removes a listed name wherever it stands, so
+/// without this read a made case that stood out of its place beside a listed one, or a listed name
+/// anywhere, would leave the recorded text behind both. A `cases` object needs no such read: the
+/// mapping refuses a document whose members its writer orders otherwise.
+///
+/// # Errors
+///
+/// `in_name_order` names, with `part` and the sequence, the first name that does not sort behind the
+/// one ahead of it. It refuses an output of `pins` that ends in a line feed and is no list of
+/// entries, and an `executed` list that holds an item other than a name.
+fn in_name_order(row: &Row, part: &str, succeeded: bool, raw: &str) -> Result<(), String> {
+    let fault = |of: &str, (ahead, name): (&str, &str)| {
+        format!("{part} holds {name} behind {ahead} in {of}, out of name order")
+    };
+    let listing = (part == "stdout" && succeeded)
+        .then(|| raw.strip_suffix('\n'))
+        .flatten();
+    match (row.word.as_str(), listing) {
+        ("shard", Some(lines)) => {
+            if let Some(pair) = unordered(lines.split('\n')) {
+                return Err(fault("the shard's listing", pair));
+            }
+        }
+        ("pins", Some(_)) => {
+            let entries = spans(&format!("{{{raw}}}"), 0)
+                .ok_or_else(|| format!("{part} of pins is no list of entries"))?;
+            if let Some(pair) = unordered(entries.iter().map(|(name, _)| name.as_str())) {
+                return Err(fault("the output of pins", pair));
+            }
+        }
+        _ => {}
+    }
+    let Ok(document @ Value::Object(_)) = json::parse(raw) else {
+        return Ok(());
+    };
+    let mut open = vec![&document];
+    while let Some(value) = open.pop() {
+        let members = match value {
+            Value::Object(members) => members,
+            Value::Array(items) => {
+                open.extend(items);
+                continue;
+            }
+            _ => continue,
+        };
+        for (name, member) in members.iter() {
+            open.push(member);
+            let (Some("executed"), Value::Array(items)) = (name.to_str(), member) else {
+                continue;
+            };
+            let names = items.iter().map(|item| match item {
+                Value::String(name) => name.to_str(),
+                _ => None,
+            });
+            let names: Option<Vec<&str>> = names.collect();
+            let names = names.ok_or_else(|| format!("{part} lists an executed case of no name"))?;
+            if let Some(pair) = unordered(names) {
+                return Err(fault("an executed list", pair));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `historical` maps one output of a start on enlarged evidence back to the recorded form. It refuses
 /// an output that still names a listed case.
 fn historical(
@@ -2644,7 +2724,8 @@ impl Completed<'_> {
 
 /// Runs `judge-quint` with the row's files, arguments and environment.
 ///
-/// `started` builds the row's files from the fixture returned by [`completed`].
+/// `started` builds the row's files from the fixture returned by [`completed`]. It holds each raw output
+/// to name order ([`in_name_order`]) ahead of the two removals, and records a fault of that read.
 /// If [`historical`] returns a fault, `started` records it and normalizes the output of
 /// [`Completed::taken_out`].
 fn started(row: &Row, document: &Document, prepared: &Prepared) -> Given {
@@ -2691,6 +2772,7 @@ fn started(row: &Row, document: &Document, prepared: &Prepared) -> Given {
     let mut faults = Vec::new();
     let mut text = |bytes: &[u8], part: &str| {
         let raw = String::from_utf8_lossy(bytes);
+        faults.extend(in_name_order(row, part, succeeded, &raw).err());
         let enlarged = completed.taken_out(&raw);
         let mapped = historical(row, part, succeeded, &enlarged, added).unwrap_or_else(|fault| {
             faults.push(fault);
@@ -3816,6 +3898,151 @@ fn the_mapping_to_the_recorded_form_refuses_each_planted_fault() {
     let mut whole = receipt(&names, names.len() + 1);
     assert_eq!(settled_in(&mut whole, &added), Ok(()));
     assert_eq!(whole, receipt(&[], 1));
+}
+
+/// `names`, a sorted list, with the names of `front` moved behind its first name, which sorts ahead of
+/// them: the name that follows them then stands out of name order.
+fn at_front<'a>(names: &[&'a str], front: &[&'a str]) -> Vec<&'a str> {
+    assert!(names[0] < front[0] && !front.contains(&names[1]));
+    let rest = names[1..].iter().filter(|name| !front.contains(name));
+    let moved = [&names[..1], front].concat().into_iter();
+    moved.chain(rest.copied()).collect()
+}
+
+/// The take-out holds a made case to the two names beside it, and the mapping removes a listed name
+/// wherever it stands. A made case that stands out of its place together with the listed name behind
+/// it therefore leaves the two removals the text of the ordered output, in the output of `pins` and
+/// in a receipt's executed list, and a listed name that stands first leaves the mapping a shard's
+/// ordered listing. [`in_name_order`] reads each raw output ahead of both and refuses the moved one
+/// by the first name out of order.
+#[test]
+fn an_output_that_holds_a_made_or_a_listed_case_out_of_name_order_is_refused_ahead_of_both_removals()
+ {
+    let document = recorded();
+    let shared = prepared(&document.fixture);
+    let added = &shared.added;
+    let [made] = made_cases() else {
+        panic!("the replay completes one case: {:?}", made_cases());
+    };
+    let made = made.as_str();
+    let mut names: Vec<&str> = shared
+        .fixture
+        .cases
+        .iter()
+        .map(|case| &*case.name)
+        .collect();
+    names.push(made);
+    names.sort_unstable();
+    let listed = |name: &&str| born().made(name).is_some();
+    let beside = names
+        .iter()
+        .copied()
+        .filter(listed)
+        .find(|name| *name > made);
+    let beside = beside.expect("a listed case sorts behind the made one");
+    let out_of_order = |part: &str, ahead: &str, name: &str| {
+        Err(format!(
+            "stdout holds {name} behind {ahead} in {part}, out of name order"
+        ))
+    };
+    let row = |word: &str| {
+        let listing = |row: &&Row| {
+            row.word == word && row.status == 0 && matches!(row.stdout, Held::Digest { .. })
+        };
+        document
+            .rows
+            .iter()
+            .find(listing)
+            .expect("a row of the word that succeeds")
+    };
+
+    let pins = &declared().pins;
+    let entries = |names: &[&str]| {
+        let entry = |name: &&str| {
+            let pin = pins.get(name).expect("the registry pins the case");
+            format!(
+                "    {}: {}",
+                json::line(&Value::String((*name).into())),
+                json::line(pin)
+            )
+        };
+        format!(
+            "{}\n",
+            names.iter().map(entry).collect::<Vec<_>>().join(",\n")
+        )
+    };
+    let pins_row = row("pins");
+    let completed_pins = completed(&shared.fixture, pins_row, &document);
+    let mapped = |raw: &str| {
+        historical(
+            pins_row,
+            "stdout",
+            true,
+            &completed_pins.taken_out(raw),
+            added,
+        )
+    };
+    let moved = at_front(&names, &[made, beside]);
+    let (ordered, moved) = (entries(&names), entries(&moved));
+    assert_eq!(in_name_order(pins_row, "stdout", true, &ordered), Ok(()));
+    let recorded = mapped(&ordered).expect("the ordered output maps");
+    assert!(!recorded.contains(made) && !recorded.contains(beside));
+    assert_eq!(mapped(&moved).as_ref(), Ok(&recorded));
+    assert_eq!(
+        in_name_order(pins_row, "stdout", true, &moved),
+        out_of_order("the output of pins", beside, names[1])
+    );
+
+    let receipt = |names: &[&str]| {
+        let executed = names.iter().map(|name| Value::String((*name).into()));
+        let mut receipt = Object::new();
+        receipt.insert("executed", Value::Array(executed.collect()));
+        receipt.insert("executions", Value::Integer(names.len().into()));
+        format!("{}\n", json::line_sorted(&Value::Object(receipt)))
+    };
+    let judge_row = row("judge");
+    let completed_judge = completed(&shared.fixture, judge_row, &document);
+    let mapped = |raw: &str| {
+        historical(
+            judge_row,
+            "stdout",
+            true,
+            &completed_judge.taken_out(raw),
+            added,
+        )
+    };
+    let moved = at_front(&names, &[made, beside]);
+    let (ordered, moved) = (receipt(&names), receipt(&moved));
+    assert_eq!(in_name_order(judge_row, "stdout", true, &ordered), Ok(()));
+    let recorded = mapped(&ordered).expect("the ordered receipt maps");
+    assert!(!recorded.contains(made) && !recorded.contains(beside));
+    assert_eq!(mapped(&moved).as_ref(), Ok(&recorded));
+    assert_eq!(
+        in_name_order(judge_row, "stdout", true, &moved),
+        out_of_order("an executed list", beside, names[1])
+    );
+
+    let shard_row = row("shard");
+    assert_eq!(shard_row.arguments.last().map(String::as_str), Some("0"));
+    let own: Vec<&str> = (shared.fixture.cases.iter())
+        .filter(|case| case.shard == 0)
+        .map(|case| &*case.name)
+        .collect();
+    let mut own = own;
+    own.sort_unstable();
+    let first = own.iter().copied().find(listed);
+    let first = first.expect("shard 0 holds a listed case");
+    let lines = |names: &[&str]| format!("{}\n", names.join("\n"));
+    let mapped = |raw: &str| historical(shard_row, "stdout", true, raw, added);
+    let moved = at_front(&own, &[first]);
+    let (ordered, moved) = (lines(&own), lines(&moved));
+    assert_eq!(in_name_order(shard_row, "stdout", true, &ordered), Ok(()));
+    let recorded = mapped(&ordered).expect("the ordered listing maps");
+    assert_eq!(mapped(&moved).as_ref(), Ok(&recorded));
+    assert_eq!(
+        in_name_order(shard_row, "stdout", true, &moved),
+        out_of_order("the shard's listing", first, own[1])
+    );
 }
 
 #[test]
