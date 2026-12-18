@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-recovery-ancestry-codec-verified",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of the obligation record recovery-ancestry-codec-verified, and its list of covers. The clause on the tail said a nonzero entry past the count refuses Flag. It now says a nonzero unused wire byte, any byte of a slot past the count, refuses Flag. The clause on the round trip said every admitted chain re-encodes to its count byte and suffix fields. It now says every admitted chain re-encodes to its 129 input bytes. The list of covers names a fourth, the refusal of a nonzero unused byte, beside the full-chain, over-cap and invalid two-suffix covers, so the harness's cover count in verification/kani/expected.json is 4 where it was 3. The Kani harness ancestry_codec_admits_exactly_ordered_bounded_chains of crates/kestrike/src/failover/records.rs judged the tail and the round trip through the equality that Suffix derives, which the decoder's own check of the unused slots calls, so both judgments rested on the equality they were to check. The harness now calls no equality of Suffix: it reads the unused bytes as the four words of each slot past the count, compares the decoded chain with its own parse word by word, and compares the encoder's output with the input at one symbolic index below the wire length. The codec, Suffix and its derived equality are unchanged, and the record's transition, job, module, tests and empty controls list stay as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "recovery-ancestry-codec-verified",
+    "reason": "The record's invariant states the comparison over wire bytes, and its one test, the harness, asserts it over every 129-byte image inside the harness's bounds: a symbolic g, E at most ATTEMPTS_MAX and cut, under the unwind bound of ten. The record's reference states how the comparison stays inside that bound."
+  }
+}
