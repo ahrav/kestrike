@@ -82,7 +82,8 @@ recorded as unread.
   a separate observation, recorded apart under its own writer boot and sequence: it gives no field of the firing
   entry.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the field and the record's writer boot and sequence; for a `load-refused` or `load-refused-clock`
+- **Evidence:** the field and the source that was read, a report with its writer boot and sequence or a
+  `status.json` with its `tick` and `observed_at_us`; for a `load-refused` or `load-refused-clock`
   alarm, the word uncorrelated, or the field and the value its firing names with the writer host, writer boot and
   sequence of the firing report and, beside them, one of three: the four fields read from that report's entry; the
   words that the report is unread; or the words that the report read is not shown to be the firing report, with
