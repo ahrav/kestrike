@@ -1681,6 +1681,9 @@ mod lapse_tests;
 #[path = "duties_loss_grant_tests.rs"]
 mod loss_grant_tests;
 #[cfg(test)]
+#[path = "duties_lsn_edge_tests.rs"]
+mod lsn_edge_tests;
+#[cfg(test)]
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;
 #[cfg(test)]

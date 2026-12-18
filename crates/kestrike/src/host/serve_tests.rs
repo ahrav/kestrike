@@ -80,7 +80,7 @@ pub(crate) fn warm_volume_holding(
     } else {
         suffix_block
     };
-    warm_volume_encoded((certified, end), records, &[encode])
+    warm_volume_encoded((region(), (certified, end)), records, &[encode])
 }
 
 /// Encodes a suffix block from its session, its LSN and the records it stores.
@@ -93,7 +93,11 @@ pub(crate) fn warm_volume_from(certified: u64, blocks: &[SuffixEncoder]) -> (Sha
         "the suffix holds one block or more, within one lap"
     );
     assert!(certified <= end, "the certified end lies within the suffix");
-    warm_volume_encoded((certified, end), |replace, _| vec![replace], blocks)
+    warm_volume_encoded(
+        (region(), (certified, end)),
+        |replace, _| vec![replace],
+        blocks,
+    )
 }
 
 #[test]
@@ -121,8 +125,16 @@ fn warm_volume_from_refuses_a_certified_end_past_the_suffix() {
     warm_volume_from(2, &[suffix_block as SuffixEncoder]);
 }
 
+/// `base` supplies the lap for a fully certified one-block suffix.
+pub(crate) fn warm_volume_at(base: u64) -> (Shared, Media) {
+    let blocks = [suffix_block as SuffixEncoder];
+    let (store, media, _) =
+        warm_volume_encoded((base, (1, 1)), |replace, _| vec![replace], &blocks);
+    (store, media)
+}
+
 fn warm_volume_encoded(
-    (certified, end): (u64, u64),
+    (lap, (certified, end)): (u64, (u64, u64)),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
     blocks: &[SuffixEncoder],
 ) -> (Shared, Media, u32) {
@@ -132,7 +144,6 @@ fn warm_volume_encoded(
         tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
     let replace = replace.expect("the replacement's record");
     let new_unit = replacement_unit(&replace);
-    let lap = region();
     let recorded = [Suffix {
         session: before,
         start: lap,

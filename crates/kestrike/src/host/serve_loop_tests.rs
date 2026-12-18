@@ -596,7 +596,7 @@ impl<'w> Stage<'w> {
 
 /// C's takeover of the volume on `media` through a fencer on the shared reservation table `registry`: it commits
 /// in `store` and preempts.
-fn take_over(registry: &Control, media: &Media, store: &Shared) {
+pub(crate) fn take_over(registry: &Control, media: &Media, store: &Shared) {
     let (disk, _control) = host_over(registry, media, c_pair());
     let arena = arena_with(16, 9);
     let clock = Ticking::default();
