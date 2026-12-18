@@ -26,7 +26,7 @@ use super::super::cell::tools::{
 use super::admission::admitted;
 use super::measure::{
     AdmittedDir, GUARDED_ELSEWHERE, aliased_input, colliding_input, load, reread, reserved,
-    reserved_input, stepped,
+    reserved_input, stepped, unmarked,
 };
 use super::relay::{CAPTURED, SUFFIX, clipped, renamed};
 use super::tenure::identity;
@@ -1151,9 +1151,9 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
     fio_placed(&held_inputs.state, &fio)?;
     // After the checks by path, `aliased` compares the shared inputs and fio's program by device and inode under the owner lock, which catches a hard link of a reserved entry in the held directory.
     aliased(var, &inputs, &binding::held_state(&lock), &fio)?;
-    // The cell's own probe reads the volume under the lock: its node, its serial and what the state directory records of a binding.
-    let device = device(&inputs.base(), &binder, &lock)
-        .map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
+    // The cell's own probe reads the volume under the lock: its node, its serial and what the state directory records of a binding. The stop mark is read through the lock's descriptor ahead of it, as the case `measure` reads it: over the start commit's cell the probe takes the mark at the path the lock resolved, which can lead to another directory by then.
+    let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock));
+    let device = read(&lock).map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"))?;
     volume_admitted((device.step, device.size), inputs.bytes)?;
     // The node that `fio-run` is handed by its name is held to the probed volume ahead of every tool, and its number is kept for the receipt's device and for the check behind `fio-run`.
     let host = binder.host().clone();

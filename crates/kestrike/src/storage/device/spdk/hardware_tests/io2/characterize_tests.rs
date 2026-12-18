@@ -2306,7 +2306,7 @@ fn a_guarded_directory_that_the_rule_refuses_gets_no_lock_file() {
     assert_eq!(named(state.path()), [PathBuf::from("bind.lock")]);
 }
 
-/// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable, the limit's floor, the sums, the second read of the workload and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory by their paths and then by device and inode, the cell's probe, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
+/// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable, the limit's floor, the sums, the second read of the workload and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory by their paths and then by device and inode, the stop mark through the lock's descriptor and the cell's probe inside that read, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
 #[test]
 fn the_admission_holds_each_refusal_once_and_in_its_order() {
     let source = include_str!("characterize.rs");
@@ -2335,7 +2335,8 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "reserved_input(var, &held_inputs).or_else(|| colliding_input(var, &held_inputs));",
         "fio_placed(&held_inputs.state, &fio)?;",
         "aliased(var, &inputs, &binding::held_state(&lock), &fio)?;",
-        "device(&inputs.base(), &binder, &lock)",
+        "let read = unmarked(binder.host(), |lock| device(&inputs.base(), &binder, lock));",
+        "read(&lock).map_err(|why| format!(\"KESTRIKE_CELL_DEVICE: {why}\"))?;",
         "volume_admitted((device.step, device.size), inputs.bytes)?;",
         "node_of(&host, (&device.serial, &device.namespace), &node_opened)?;",
     ];
