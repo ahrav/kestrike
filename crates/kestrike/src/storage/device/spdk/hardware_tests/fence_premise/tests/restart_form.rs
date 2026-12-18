@@ -1,9 +1,13 @@
 //! The restart's form without hardware: which of the earlier incarnation's writes count as in flight at its
-//! disable. Each case's writer is of the restart's form, whose meeting is the disable: the writes the stop ended,
-//! which have no status, are what that meeting holds.
+//! disable, and what its record's header states the form does not show. Each writing case's writer is of the
+//! restart's form, whose meeting is the disable: the writes the stop ended, which have no status, are what that
+//! meeting holds.
+
+use serde_json::{Value, json};
 
 use super::super::reading::{Trial, Word};
-use super::super::session::{pair, take};
+use super::super::reserve::Steps;
+use super::super::session::{Side, limits, pair, take};
 use super::super::stamp::Form;
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
@@ -184,6 +188,48 @@ fn a_refusal_in_a_round_ahead_of_the_stop_sets_up_no_replacement_and_fails_the_r
     trial.writes = Some(writer);
     trial.fault = Some(fault);
     assert_eq!((served, trial.word()), (None, Word::Failure));
+}
+
+/// The restart form's record states in its header what that form does not show. Behind the four limits that
+/// every record states, and that the other keys' form states alone, it holds two more: what the form shows,
+/// with what stands between the disable and the self-preempt, and that it shows no abrupt death, with the three
+/// things an abrupt death holds and this form does not.
+#[test]
+fn the_restart_forms_record_states_that_it_shows_no_abrupt_death() {
+    let (rig, _) = Rig::new();
+    let other = rig.side(1, 9, PLAN);
+    let steps = Steps::new(pair(1), limits(), &rig.pace);
+    let (inputs, about) = (other.inputs.clone(), ("boot", &[("own", pair(1))][..]));
+    let lines = Box::new(rig.lines.clone());
+    let _restart = Side::open((Form::Restart, "restart"), inputs, steps, about, lines);
+    let stated = |side: &str| -> Vec<String> {
+        let header = &rig.record(side).1[0];
+        let limits = header["limits"].as_array().expect("the stated limits");
+        let limits = limits.iter().filter_map(Value::as_str);
+        limits.map(str::to_owned).collect()
+    };
+    let (every, restart) = (stated("holder"), stated("restart"));
+    assert_eq!(rig.record("restart").1[0]["form"], json!("restart"));
+    assert_eq!((every.len(), restart.len()), (4, 6));
+    assert_eq!(restart[..4], every[..]);
+    let shown = "the restart's form shows what the device does with writes outstanding at a controller \
+                 disable, a successor's connect and a completed self Preempt-and-Abort; between the disable \
+                 and the self-preempt stand the reset the disable is, the detach, the connect, the ready \
+                 check, the first Report and the epoch's bump";
+    assert_eq!(restart[4], shown);
+    let unshown = &restart[5];
+    assert!(
+        unshown.starts_with("the restart's form shows no abrupt death: "),
+        "{unshown}"
+    );
+    let held = [
+        "the time from a process's death to the reset the kernel makes for it",
+        "a successor in a new process with a new attach",
+        "a transfer into memory the dead process held",
+    ];
+    for part in held {
+        assert!(unshown.contains(part), "{unshown}");
+    }
 }
 
 /// The stop of an earlier incarnation with writes outstanding keeps its failure as a value where standard error

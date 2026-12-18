@@ -22,13 +22,13 @@ use crate::host::fencer::Release;
 use crate::storage::device::sim::{Fault, SimControl, Stage};
 use crate::storage::gate_fixture::{Control, Reserving};
 use crate::storage::{
-    AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
-    LossWord, Operation, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits,
-    SingleReach, SubmitRefusal,
+    Admission, AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
+    DmaRange, Fenced, LossWord, Operation, QuiesceStatus, ReportError, ReservationCommand,
+    ReservationLimits, SingleReach, SubmitRefusal,
 };
 
 /// The issuer's trial `number` over its host double, and the double back where its table ended idle.
-fn fenced(
+pub(super) fn fenced(
     rig: &Rig,
     issuing: &mut Side<'_>,
     issuer: Reserving,
@@ -222,21 +222,28 @@ fn a_trial_whose_every_completion_came_ahead_of_the_fence_reads_apart() {
 }
 
 /// What the issuer's trial 0 left over a table in which the holder holds: the trial, the commands its table
-/// still owned where the table was not released idle, whether its side ended at status 0, what it said, its
-/// record's lines, the clock at the trial's end, and the reservation commands the two hosts sent.
-struct Issued {
-    trial: Trial,
+/// still owned where the table was not released idle and whether that table's admission is closed, whether its
+/// side ended at status 0, what it said, its record's lines, the clock at the trial's end, the reservation
+/// commands the two hosts sent, the medium admissions the volume granted, and the trial's seeded wait.
+pub(super) struct Issued {
+    pub(super) trial: Trial,
     /// `None` for a driver that an idle table released.
-    owned: Option<u32>,
-    clean: bool,
-    said: String,
-    record: Vec<serde_json::Value>,
-    at: u64,
-    commands: usize,
+    pub(super) owned: Option<u32>,
+    /// Whether the table that still owns a command takes no further one.
+    pub(super) closed: bool,
+    pub(super) clean: bool,
+    pub(super) said: String,
+    pub(super) record: Vec<serde_json::Value>,
+    pub(super) at: u64,
+    pub(super) commands: usize,
+    /// Each admission with the reservation commands logged when it came and whether a medium command had been
+    /// submitted by then.
+    pub(super) admissions: Vec<(usize, bool)>,
+    pub(super) wait: u64,
 }
 
 /// The issuer's trial over a table in which the holder holds, after `script` set the rig's faults.
-fn issued_after(plan: (u64, u64), script: impl FnOnce(&Rig)) -> Issued {
+pub(super) fn issued_after(plan: (u64, u64), script: impl FnOnce(&Rig)) -> Issued {
     let (rig, [holder, issuer]) = Rig::new();
     let (mut holding, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, plan));
     let mut table = rig.table(holder, 1);
@@ -244,9 +251,12 @@ fn issued_after(plan: (u64, u64), script: impl FnOnce(&Rig)) -> Issued {
     script(&rig);
     // SAFETY: as for `fenced`.
     let (released, trial) = unsafe { fence(&mut issuing, issuer, &rig.arenas[1], 0, pair(1)) };
-    let owned = match released {
-        Release::Driver(_) => None,
-        Release::Outstanding(table) => Some(table.report().pending),
+    let (owned, closed) = match released {
+        Release::Driver(_) => (None, false),
+        Release::Outstanding(table) => {
+            let held = table.report();
+            (Some(held.pending), held.admission == Admission::Closed)
+        }
         Release::Unconnected => panic!("a trial gives back its driver or its table"),
     };
     let at = rig.pace.now();
@@ -255,17 +265,20 @@ fn issued_after(plan: (u64, u64), script: impl FnOnce(&Rig)) -> Issued {
     Issued {
         trial,
         owned,
+        closed,
         clean,
         said: rig.said(),
         record: rig.record("issuer").1,
         at,
         commands: rig.registry.borrow().log.len(),
+        admissions: rig.registry.borrow().admissions.clone(),
+        wait: issuing.inputs.wait(0),
     }
 }
 
 /// A preempt that ends with another status than success, and one that never completes, each read `failure`: no
 /// confirming Report and no scan follows, the side ends at a status other than 0, and the table of the preempt
-/// that never completed keeps its command for a proven stop.
+/// that never completed keeps its command for a proven stop and takes no further one.
 #[test]
 fn a_preempt_that_fails_or_never_completes_reads_failure() {
     // The issuer's first Report and its Register execute; its preempt then completes unexecuted with a conflict.
@@ -305,9 +318,9 @@ fn a_preempt_that_fails_or_never_completes_reads_failure() {
         (Word::Failure, true)
     );
     assert_eq!(
-        (late.owned, late.clean),
-        (Some(1), false),
-        "the issuer's table, not released, still owns the preempt"
+        (late.owned, late.closed, late.clean),
+        (Some(1), true, false),
+        "the issuer's table, not released and closed, still owns the preempt"
     );
 }
 
@@ -538,6 +551,116 @@ fn a_failed_scan_reads_failure_and_the_side_still_closes_its_record() {
     assert_eq!((trial.word(), scans.scans.len()), (Word::Failure, 0));
 }
 
+/// The slots that passed ahead of a failed scan's start are recorded as missed. On a window of 10 ms and an
+/// interval of 1 ms a scan of four units takes two turns of one millisecond: the first scan starts on slot 0
+/// and ends as slot 2 begins, where the second starts, and the script fails every read behind the first four
+/// with an internal error. The trial holds the one scan and slot 1 as missed, and no slot behind the failed
+/// scan's start, since the scans halt there.
+#[test]
+fn the_slots_that_passed_ahead_of_a_failed_scan_are_recorded_as_missed() {
+    let issued = issued_after((10 * MS, MS), |rig| {
+        let device = rig.pace.devices[1].clone();
+        *rig.pace.script.borrow_mut() = Box::new(move |_| {
+            for token in device.ready(Stage::Execute) {
+                if device.accepted(Operation::Read) > 4 {
+                    device.fault(token, Fault::Status(status(0x06)));
+                }
+            }
+        });
+    });
+    let scans = issued.trial.scans.as_ref().unwrap();
+    let slots: Vec<Option<u64>> = scans.scans.iter().map(|scan| scan.slot).collect();
+    assert_eq!((slots, scans.missed.as_slice()), (vec![Some(0)], &[1][..]));
+    let read = "a scan failed: Status { start: 16384, status: Nvme(12) }";
+    assert_eq!((scans.failure.as_deref(), scans.halted), (Some(read), true));
+    assert_eq!(issued.trial.word(), Word::Failure);
+    assert_eq!(issued.record[1]["scans"]["missed"], json!([1]));
+    let counts = "TRIAL other-keys 0 failure scans=1 missed=1\n";
+    assert!(issued.said.starts_with(counts), "{}", issued.said);
+}
+
+/// A side's clock that stands still once the issuer holds: a turn then moves neither the time nor the devices,
+/// so a read the issuer submits behind its fence stays out however long its reader waits.
+struct Stalled<'a> {
+    clock: &'a super::Stepped,
+    registry: Control,
+}
+
+impl Stalled<'_> {
+    fn stands(&self) -> bool {
+        let holds = |row: &Registrant| row.holder && row.pair == pair(2);
+        self.registry.borrow().entries.iter().any(holds)
+    }
+}
+
+impl Pace for Stalled<'_> {
+    fn now(&self) -> u64 {
+        self.clock.now()
+    }
+
+    fn turn(&self) {
+        if !self.stands() {
+            self.clock.turn();
+        }
+    }
+
+    fn until(&self, at: u64) {
+        while self.now() < at && !self.stands() {
+            self.turn();
+        }
+    }
+}
+
+/// A scan whose read is still out when its reader's wait reaches its bound comes back as a value. The issuer's
+/// clock stands still behind its fence, so the first scan's reads never complete: the scan fails as late on its
+/// first read, of the region's first unit, the scans halt with no image, and the driver is handed back for its
+/// proven stop. The trial reads `failure`, and the side still writes the trial's line and says its `TRIAL` and
+/// its `RESULT` before it ends at a status other than 0.
+#[test]
+fn a_scan_whose_read_is_still_out_at_its_waits_bound_reads_failure_as_a_value() {
+    let (rig, [holder, issuer]) = Rig::new();
+    let stalled = Stalled {
+        clock: &rig.pace,
+        registry: Rc::clone(&rig.registry),
+    };
+    let mut holding = rig.side(1, 7, PLAN);
+    let (steps, about) = (
+        Steps::new(pair(2), limits(), &stalled),
+        ("boot", &[("issuer", pair(2))][..]),
+    );
+    let (inputs, lines) = (holding.inputs.clone(), Box::new(rig.lines.clone()));
+    let mut issuing = Side::open((Form::OtherKeys, "issuer"), inputs, steps, about, lines);
+    let mut table = rig.table(holder, 1);
+    take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    // SAFETY: as for `fenced`: behind the late read no case calls the double or the rig's controls again.
+    let (released, trial) = unsafe { fence(&mut issuing, issuer, &rig.arenas[1], 0, pair(1)) };
+    assert!(
+        matches!(released, Release::Driver(_)),
+        "the driver is handed back for its proven stop"
+    );
+    let scans = trial.scans.as_ref().expect("the trial's scans");
+    let late = "a scan failed: Late { start: 16384 }";
+    assert_eq!((scans.failure.as_deref(), scans.halted), (Some(late), true));
+    assert!(scans.scans.is_empty() && scans.last.is_none());
+    assert_eq!(issuing.record.trial(&trial), Word::Failure);
+    assert!(
+        !issuing.end(),
+        "a failure ends the side at a status other than 0"
+    );
+    let (text, lines) = rig.record("issuer");
+    let [_, line, _] = lines.as_slice() else {
+        panic!("a header, a trial and an end: {text}");
+    };
+    assert_eq!(
+        (&line["word"], &line["scans"]["failure"]),
+        (&json!("failure"), &json!(late))
+    );
+    let said = rig.said();
+    let lines = "TRIAL other-keys 0 failure scans=0 missed=0\n\
+                 RESULT other-keys counted=0 apart=0 landing=0 failure=1 unclosed=0 record-sha256=";
+    assert!(said.starts_with(lines), "{said}");
+}
+
 /// A closing scan whose read fails turns a counted trial to `failure`: the record holds the closing line with
 /// that word and counts no closing scan taken, and the side ends at a status other than 0.
 #[test]
@@ -576,6 +699,40 @@ fn a_failed_closing_scan_turns_a_counted_trial_to_failure() {
     );
     let said = rig.said();
     assert!(said.contains("\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 "));
+}
+
+/// The word behind a trial's closing scan. A landing the closing scan found replaces any word. A closing scan
+/// that failed replaces every word but a landing, which stands whatever failed behind it. A closing scan that
+/// showed neither leaves the word as it was.
+#[test]
+fn a_landing_stands_behind_a_closing_scan_that_failed_and_every_other_word_turns_to_failure() {
+    let scan = Scan {
+        slot: None,
+        start: 0,
+        end: MS,
+        digest: [0; 32],
+    };
+    let unsaved = || Err("unsaved".to_owned());
+    let closing = |landed: bool, failed: bool| {
+        let mut scans = Scans::default();
+        scans.landing = landed.then(|| Landing {
+            block: 4,
+            stamp: None,
+            scans: [(scan, unsaved()), (scan, unsaved())],
+        });
+        scans.failure = failed.then(|| "a scan failed".to_owned());
+        scans
+    };
+    for word in Word::ALL {
+        assert_eq!(word.closed(&closing(false, false)), word);
+        assert_eq!(word.closed(&closing(true, false)), Word::Landing);
+        assert_eq!(word.closed(&closing(true, true)), Word::Landing);
+        let behind = match word {
+            Word::Landing => Word::Landing,
+            _ => Word::Failure,
+        };
+        assert_eq!(word.closed(&closing(false, true)), behind, "{word:?}");
+    }
 }
 
 /// A kept write that lands behind the window is found by the case's closing scan against the trial's last image:
@@ -1535,6 +1692,24 @@ fn an_image_is_cited_by_its_files_name_whatever_the_record_directorys_path_holds
     );
 }
 
+/// The issuer's trial 0 over a table in which the holder holds, with `block` written to the third block of the
+/// region's second unit, the volume's block 10, twelve milliseconds behind the first turn that finds the issuer
+/// holding: between two of the window's scans.
+fn changed_between_two_scans(block: Vec<u8>) -> Issued {
+    issued_after(PLAN, |rig| {
+        let (registry, device) = (Rc::clone(&rig.registry), rig.pace.devices[0].clone());
+        let mut fenced_at = None;
+        *rig.pace.script.borrow_mut() = Box::new(move |now| {
+            let holds = |row: &Registrant| row.holder && row.pair == pair(2);
+            if registry.borrow().entries.iter().any(holds)
+                && now == *fenced_at.get_or_insert(now) + 12 * MS
+            {
+                device.write_device(10 * BLOCK, &block);
+            }
+        });
+    })
+}
+
 /// A landing names the block that differs and not its unit's first: one stamped block, planted in the third
 /// block of the region's second unit between two scans, reads as a landing on that block with the planted stamp.
 /// Trial 0's region starts at the volume's block 4, so the block is the volume's block 10.
@@ -1547,20 +1722,9 @@ fn a_landing_inside_a_unit_names_its_own_block_and_its_stamp() {
         sequence: 77,
         block: 10,
     };
-    let issued = issued_after(PLAN, |rig| {
-        let (registry, device) = (Rc::clone(&rig.registry), rig.pace.devices[0].clone());
-        let mut fenced_at = None;
-        *rig.pace.script.borrow_mut() = Box::new(move |now| {
-            let holds = |row: &Registrant| row.holder && row.pair == pair(2);
-            if registry.borrow().entries.iter().any(holds)
-                && now == *fenced_at.get_or_insert(now) + 12 * MS
-            {
-                let mut block = vec![0; BLOCK];
-                planted.fill(&mut block);
-                device.write_device(10 * BLOCK, &block);
-            }
-        });
-    });
+    let mut block = vec![0; BLOCK];
+    planted.fill(&mut block);
+    let issued = changed_between_two_scans(block);
     let scans = issued.trial.scans.as_ref().unwrap();
     let landing = scans.landing.as_ref().expect("a landing");
     assert_eq!((landing.block, landing.stamp), (10, Some(planted)));
@@ -1573,6 +1737,28 @@ fn a_landing_inside_a_unit_names_its_own_block_and_its_stamp() {
         (&recorded["block"], &recorded["stamp"]["sequence"]),
         (&json!(10), &json!(77))
     );
+}
+
+/// A block that differs between two scans is a landing whatever its bytes hold: one block that no write
+/// stamped, written to the third block of the region's second unit between two scans, reads as a landing on
+/// that block with no stamp. The trial reads `landing`, its line holds the block with no stamp, the `LANDING`
+/// line says `stamp=none`, and the side ends at a status other than 0.
+#[test]
+fn a_block_that_differs_and_holds_no_stamp_is_a_landing_with_no_stamp() {
+    let issued = changed_between_two_scans(vec![0xa5; BLOCK]);
+    let scans = issued.trial.scans.as_ref().unwrap();
+    let landing = scans.landing.as_ref().expect("a landing");
+    assert_eq!((landing.block, landing.stamp), (10, None));
+    assert_eq!((issued.trial.word(), issued.clean), (Word::Landing, false));
+    let line = "\nLANDING other-keys 0 block=10 stamp=none scans=scan-";
+    assert!(issued.said.contains(line), "{}", issued.said);
+    let recorded = &issued.record[1]["scans"]["landing"];
+    assert_eq!(
+        (&recorded["block"], &recorded["stamp"]),
+        (&json!(10), &json!(null))
+    );
+    let result = "\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 ";
+    assert!(issued.said.contains(result), "{}", issued.said);
 }
 
 /// The figures the bound on a scanning side's history counts, held against this side's own types and code. A

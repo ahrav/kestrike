@@ -42,6 +42,7 @@ mod bringup;
 mod refusals;
 mod rounds;
 mod stops;
+mod waiting;
 
 /// The cases' clock. A turn takes one millisecond: it runs the case's script with the new time, then lets both
 /// hosts' devices execute and post what they hold.
