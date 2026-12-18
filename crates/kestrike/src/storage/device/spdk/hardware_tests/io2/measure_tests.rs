@@ -4103,6 +4103,39 @@ fn a_run_publishes_only_where_the_claim_stands_as_its_admission_left_it() {
     assert!(publishes(&claimed(), true), "a claim read since");
 }
 
+/// The driver's name of the claim mark is the cell's. The cell keeps its constant private, so the driver spells the mark as the identity record's name with the staging suffix and reads the claim's second entry there. Where the cell's source states a claim mark, as this tree's does, the name it states is that spelling, and the cell's admission removes an entry of one link at the spelling as a cut claim's mark; the start commit's cell states no mark and leaves the entry. An entry at the spelling is the claim's mark to the driver in both: a claim read ahead of it does not stand behind it.
+#[test]
+fn the_driver_s_name_of_the_claim_mark_is_the_cell_s() {
+    use super::super::cell::record::IDENTITY;
+    use super::measure::Claim;
+    let spelled = format!("{IDENTITY}.tmp");
+    let cell = include_str!("../cell/measure.rs");
+    let marks = cell.matches("const CLAIM_MARK: &str = ").count();
+    assert!(marks <= 1, "one claim mark at the most");
+    let stated = format!("const CLAIM_MARK: &str = \"{spelled}\";");
+    assert_eq!(cell.matches(stated.as_str()).count(), marks, "{stated}");
+    let driver = include_str!("measure.rs");
+    let read = "mark: entry_at(held, &format!(\"{}.tmp\", record::IDENTITY))?,";
+    assert_eq!(driver.matches(read).count(), 1, "the claim's second entry");
+
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let mark = state.path().join(&spelled);
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let free = Claim::under(&lock).expect("the claim is read");
+    std::fs::write(&mark, "a cut claim's\n").unwrap();
+    assert!(!free.stands(&lock), "an entry at the spelling is the mark");
+    drop((free, lock));
+    let refused = Cell::new(None);
+    let admitted = probing_once_free(&inputs, &refused, |_| Ok(probed(&inputs)));
+    assert!(admitted.is_ok(), "{:?}", admitted.err());
+    assert_eq!(
+        mark.exists(),
+        marks == 0,
+        "the cell's admission and its mark"
+    );
+}
+
 /// A claim keeps each entry it read open while it lives. With a record and a mark in the locked directory, no descriptor of this process stands on either entry ahead of the claim's read, and one stands on each behind it. Behind the removal of both entries the two descriptors still stand on them, so the file system hands their numbers to no other file: a record and a mark made at the names since have other numbers, and the claim does not stand. Behind the claim's drop no descriptor stands on either. A claim that held the numbers alone would let a file made at the name take them.
 #[test]
 fn a_claim_keeps_the_entries_it_read_open_while_it_lives() {
