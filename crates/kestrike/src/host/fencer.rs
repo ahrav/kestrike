@@ -73,6 +73,8 @@ thread_local! {
     /// Whether the next [`Fencer::release`] of a fencer whose table is built submits one Report before it releases,
     /// so the table it returns still owns that command. The release takes the flag.
     pub(crate) static KEEPS_COMMAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests set `ACQUIRES_UNHELD` to model a fencer that acquires an unheld reservation during restart.
+    pub(crate) static ACQUIRES_UNHELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// `table` with one Report submitted at `ordinal` when [`KEEPS_COMMAND`] is set. The flag clears once the table
@@ -616,6 +618,17 @@ impl<P: Platform, D: Disk, C: Connect<D>> restart::Device for Fencer<'_, P, D, C
 
     fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
         self.reservation(preempt.pair(), ReservationCommand::PreemptLineage(preempt))
+    }
+
+    fn reacquires(&self) -> bool {
+        #[cfg(test)]
+        return ACQUIRES_UNHELD.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        true
+    }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.reservation(own, ReservationCommand::Acquire { current: own.key })
     }
 }
 

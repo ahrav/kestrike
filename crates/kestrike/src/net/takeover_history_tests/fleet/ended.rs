@@ -49,6 +49,8 @@ pub(crate) struct Case {
     pub(crate) member: Option<usize>,
     /// The restart scenario runs with no store fault.
     pub(crate) plain: bool,
+    /// When `acquires` is `true`, each restart's fencer offers the unheld arm's `Acquire`.
+    pub(crate) acquires: bool,
     /// The members whose crash the case saw.
     pub(crate) crashed: Vec<usize>,
     /// `(round, member)` of each boot that ended registrations.
