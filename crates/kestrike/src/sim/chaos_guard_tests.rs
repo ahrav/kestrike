@@ -1159,6 +1159,8 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         "feature = \"\\u{6d}easure\"",
         "feature /* a */ = /* b */ \"measure\"",
         "any(test, feature = r\"measure\")",
+        "any(test, feature = \"meas\\x75re\")",
+        "any(test, feature /* a */ = \"measure\")",
     ] {
         assert_eq!(skipped(predicate), 1, "{predicate}");
     }
@@ -1167,6 +1169,7 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         "any(test, feature = \"other\")",
         "any(test, feature = \"measured\")",
         "feature = r\"measured\"",
+        "feature = \"\\u{000006d}easure\"",
         "not(feature = \"measure\")",
         "unix",
     ] {

@@ -1889,6 +1889,11 @@ fn pinned<'r>(recipe: &'r str, file: &str) -> &'r str {
 
 fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
     let mut git = std::process::Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            git.env_remove(name);
+        }
+    }
     git.arg("-C")
         .arg(root)
         .args(words)
@@ -1965,8 +1970,9 @@ fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
         .find_map(|line| line.strip_prefix("start="))
         .expect("the recipe names its start");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if shallow(&root) {
-        eprintln!("the clone is shallow and holds no start commit {start}");
+    let held = git_in(&root, &["cat-file", "-e", &format!("{start}^{{commit}}")]);
+    if !held.status.success() && shallow(&root) {
+        eprintln!("the shallow clone holds no start commit {start}");
         return;
     }
     let blob = |path: &str| {

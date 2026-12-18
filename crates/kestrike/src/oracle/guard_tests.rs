@@ -327,9 +327,11 @@ fn decoded(literal: &str) -> Option<String> {
                         digit => digits.push(digit),
                     }
                 }
+                (1..=6).contains(&digits.len()).then_some(())?;
                 out.push(char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?);
             }
-            '\n' => {
+            '\r' if chars.next_if_eq(&'\n').is_none() => return None,
+            '\n' | '\r' => {
                 while chars
                     .next_if(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
                     .is_some()
