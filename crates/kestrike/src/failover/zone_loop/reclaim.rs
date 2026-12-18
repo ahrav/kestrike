@@ -114,6 +114,18 @@ impl Fencing {
         self.witness == *witness
     }
 
+    fn renewed(&self, witness: &Displacement) -> Self {
+        let attempt = |held: &Displacement| (held.request(), held.attempt(), held.volume());
+        match attempt(&self.witness) == attempt(witness) {
+            true => Self {
+                witness: witness.clone(),
+                kept: None,
+                ..self.clone()
+            },
+            false => Self::of(witness),
+        }
+    }
+
     fn overdue(&self, floor: u64, settle_us: u64, at: u64) -> bool {
         let bound = settle_us.saturating_mul(FENCE_PERIODS);
         let from = self.from_us.map(|from| from.max(floor));
@@ -481,7 +493,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .entry(shard)
             .or_insert_with(|| Fencing::of(witness));
         if !fencing.fences(witness) {
-            *fencing = Fencing::of(witness);
+            *fencing = fencing.renewed(witness);
         }
         let overdue = fencing.overdue(floor, settle_us, at);
         let reached = at.max(floor);

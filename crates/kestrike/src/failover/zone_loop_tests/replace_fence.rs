@@ -1187,6 +1187,38 @@ fn moved_attempt(store: Shared) -> Box<dyn FnOnce()> {
 }
 
 #[test]
+fn a_binding_the_displaced_record_gains_during_the_fence_keeps_the_bound_s_start() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let world = &mut cell.fixture.world;
+    world.faults.detach.extend([DetachFault::Lingers; 64]);
+    let first = turn(&mut cell);
+    let limit = first.at + TICK_US + 3 * SETTLE_US;
+    let mut gained = false;
+    while cell.now_us < limit + 2 * TICK_US {
+        if !gained && cell.now_us >= first.at + SETTLE_US {
+            plant_record(&cell, lost.active, |held| {
+                let attach = held.events.iter().find(|e| e.kind == EventKind::Attach);
+                let mut event = attach.unwrap().clone();
+                event.seq = held.next;
+                held.next += 1;
+                event.host = crate::failover::sim::host(9);
+                event.instance = Some(instance(9));
+                held.events.push(event);
+            });
+            gained = true;
+        }
+        let waited = turn(&mut cell);
+        let expected = match waited.at >= limit {
+            true => Verdict::Alarm(Reason::Fence),
+            false => Verdict::Wait(Reason::Settling),
+        };
+        assert_eq!(verdict(&waited), Some(expected), "{}", waited.at);
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+    }
+    assert!(gained);
+}
+
+#[test]
 fn a_receipt_that_moves_to_another_attempt_inside_the_writing_step_writes_no_flip() {
     let (mut cell, _) = flip_tick();
     let key = Key::Replacement(shard(1));
