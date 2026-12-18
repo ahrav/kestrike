@@ -48,7 +48,7 @@ source as test builds compose it, since the owner composition runs behind gates 
   "HOST-LOSS-KEEPS-VOLUME: no exit authorizes a replacement. [`Exit::Retire`] alone carries a flip request,"
   "which no automatic step serves"). The shard's active volume changes by a flip of the reconciler, and the
   reconciler has two (`crates/kestrike/src/failover/reconcile.rs`, the module's documentation:
-  "removal; the gated generation flips: the flip to a replacement after actual volume loss (`Reconciler::flip`)"
+  "removal; the gated generation flips: the flip to a replacement after actual volume loss ([`Reconciler::flip`])"
   "and the flip that serves a host's retirement request under an operator's release ([`Reconciler::flip_for`]);").
   The first is the loss route. The reconciler names a replacement volume only on the control plane's evidence
   of the loss (`crates/kestrike/src/failover/loss.rs`, the module's documentation:
@@ -57,7 +57,7 @@ source as test builds compose it, since the owner composition runs behind gates 
   `docs/storage-assumptions.md`. That evidence is the condition of the automatic decision to provision and
   performs no flip: the flip is a later gated step, which its caller invokes only under the receipt that the
   loss started (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
-  "`Reconciler::flip` activates a replacement after actual volume loss. Its caller invokes it only under the"
+  "[`Reconciler::flip`] activates a replacement after actual volume loss. Its caller invokes it only under the"
   "replacement receipt started on that loss: the gate authorizes the step, and the receipt records the loss"
   decision). The second flip needs no evidence of a loss. It serves a retirement request that a host raised
   for the active volume, and only under an operator's release; the request alone moves nothing (the same
