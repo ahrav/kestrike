@@ -1260,9 +1260,10 @@ fn the_git_stand_in_records_each_value_whole() {
     whole_values_under(scratch_root());
 }
 
-/// `whole_values_under` runs the case of the stand-in's record with its scratch trees under `root`.
+/// `whole_values_under` runs the case of the stand-in's record with its scratch trees under `root`
+/// and returns the tree of each run.
 #[cfg(target_os = "linux")]
-fn whole_values_under(root: &Path) {
+fn whole_values_under(root: &Path) -> Vec<PathBuf> {
     use children::{Call, fetch_under};
     let mark = "rev-parse printed the info directory and one line feed";
     let probe = |program: &str| {
@@ -1315,18 +1316,21 @@ fn whole_values_under(root: &Path) {
             },
         ]
     );
+    let mut trees = vec![transcript.tree];
     for (status, code, stdout) in [(0, 0, format!("{mark}\n")), (1, 1, String::new())] {
         let planted = format!(
             "printf '%s\\n' 'printf \"%s\\n\" \"$GIT_INFO\"' 'exit {status}' > planted\n{}",
             probe("planted")
         );
-        let (run, _) = fetch_under(root, &planted, "token");
+        let (run, transcript) = fetch_under(root, &planted, "token");
         assert_eq!(
             (run.code, run.stdout.as_str()),
             (Some(code), stdout.as_str()),
             "a program that prints the info directory and exits {status}: {run:?}"
         );
+        trees.push(transcript.tree);
     }
+    trees
 }
 
 #[cfg(target_os = "linux")]
@@ -1364,15 +1368,16 @@ fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
 }
 
 /// `unread_environment_under` runs the case of the withheld programs with each scratch tree under
-/// `root`.
+/// `root` and returns the tree of each row.
 #[cfg(target_os = "linux")]
-fn unread_environment_under(root: &Path) {
+fn unread_environment_under(root: &Path) -> Vec<PathBuf> {
     let rows = [
         ("grep", "", 1),
         ("grep", " || true", 0),
         ("od", "", 1),
         ("od", " || true", 0),
     ];
+    let mut trees = Vec::new();
     let failed: Vec<_> = rows
         .into_iter()
         .filter(|&(withheld, tail, code)| {
@@ -1383,6 +1388,7 @@ fn unread_environment_under(root: &Path) {
                  PATH=\"${{PATH%%:*}}:$PWD/tools\" git second 2> /dev/null{tail}\n"
             );
             let (run, transcript) = children::fetch_under(root, &body, "token");
+            trees.push(transcript.tree.clone());
             let record = transcript.record.as_deref().unwrap_or_default();
             let argv: Vec<Vec<Vec<u8>>> = children::calls(record)
                 .into_iter()
@@ -1394,6 +1400,7 @@ fn unread_environment_under(root: &Path) {
         })
         .collect();
     assert!(failed.is_empty(), "the rows {failed:?} failed");
+    trees
 }
 
 #[cfg(target_os = "linux")]
@@ -1453,20 +1460,42 @@ fn outside_utf8(own: &Path) -> PathBuf {
 /// resolved path. Through such a link the case on real git, the two cases of the `git` stand-in that
 /// meet a path of their tree and the case of the render's environment run to their assertions: a
 /// path of the tree reaches git and each child as the file system holds it, and no case reads one as
-/// text.
+/// text. Each of the four returns the directories it made, and the case holds that each one stands
+/// directly under the resolved root, which is no text: a helper that made a tree under another root
+/// fails here.
 #[cfg(target_os = "linux")]
 #[test]
 fn no_case_reads_a_path_under_a_root_named_outside_utf8_as_text() {
     let own = Scratch::new();
     let link = outside_utf8(own.path());
+    let root = checked(&link);
     assert!(
-        checked(&link).to_str().is_none(),
+        root.to_str().is_none(),
         "the root that the link resolves to is no text"
     );
-    own_change::own_change_under(&link);
-    whole_values_under(&link);
-    unread_environment_under(&link);
-    render_environment_under(&link);
+    let made = [
+        ("the case on real git", own_change::own_change_under(&link)),
+        (
+            "the case of the stand-in's record",
+            whole_values_under(&link),
+        ),
+        (
+            "the case of the withheld programs",
+            unread_environment_under(&link),
+        ),
+        (
+            "the case of the render's environment",
+            render_environment_under(&link),
+        ),
+    ];
+    for (case, made) in &made {
+        let roots: HashSet<Option<&Path>> = made.iter().map(|made| made.parent()).collect();
+        assert_eq!(
+            roots,
+            HashSet::from([Some(root.as_path())]),
+            "the roots of the directories that {case} made"
+        );
+    }
 }
 
 /// GitHub returns 30 comments a page, so a finding past the first page would be posted again on a later
@@ -2092,15 +2121,18 @@ fn variable(entry: &[u8]) -> (&[u8], &[u8]) {
     (&entry[..name], entry.get(name + 1..).unwrap_or_default())
 }
 
-/// `render_environment_under` runs the case of the render's environment with its trees under `root`.
+/// `render_environment_under` runs the case of the render's environment with its trees under `root`
+/// and returns the tree of each row.
 #[cfg(target_os = "linux")]
-fn render_environment_under(root: &Path) {
+fn render_environment_under(root: &Path) -> Vec<PathBuf> {
     use children::{Claim, ahead_of, render_from, tree_under};
     let own = std::env::var_os("PATH").expect("the test process has a PATH");
     let mut fed = own.clone();
     fed.push(":/a line\nfeed");
+    let mut trees = Vec::new();
     for (caller, fail, value) in [(&own, true, "1"), (&fed, false, "0")] {
         let scratch = tree_under(root, Claim::Plain);
+        trees.push(scratch.path().to_path_buf());
         let script = "exec 3< /proc/self/environ\ncat <&3 > started";
         let done = render_from(&scratch, script, fail, caller);
         assert_eq!(done.code, Some(0), "{}", done.stderr);
@@ -2120,6 +2152,7 @@ fn render_environment_under(root: &Path) {
         ];
         assert_eq!(started, held, "the child's values");
     }
+    trees
 }
 
 #[test]

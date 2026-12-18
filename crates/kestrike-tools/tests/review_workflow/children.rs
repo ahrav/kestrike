@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -234,6 +234,9 @@ pub struct Transcript {
     pub started: usize,
     /// The lines the `gh` stand-in appended to its record, one for each of its starts, in their order.
     pub requests: Vec<String>,
+    /// The scratch tree that the run made, started its child in and read both records from. The run
+    /// removes it at its end.
+    pub tree: PathBuf,
 }
 
 impl Transcript {
@@ -342,6 +345,7 @@ pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
         record: recorded,
         started,
         requests,
+        tree: root.to_path_buf(),
     };
     (run, transcript)
 }

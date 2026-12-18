@@ -6,7 +6,7 @@
 //! scratch history. The child carries the event's base commit and the base ref's name, as an event
 //! does, so a body that reads either gets the event's value.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::pre_push_checks::repository::Repository;
@@ -225,10 +225,16 @@ fn the_diff_holds_the_heads_own_change_whatever_commit_the_event_names_as_its_ba
 }
 
 /// `own_change_under` runs both arms of the case on real git with the history and each checkout
-/// under `root`.
-pub fn own_change_under(root: &Path) {
+/// under `root`, and returns the directories it made there: the one that holds the history's
+/// repository and the scratch directory of each arm.
+pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
     let history = history(root);
     let repository = &history.repository;
+    let held = repository.top.parent();
+    let mut made = vec![
+        held.expect("the repository stands in a directory")
+            .to_path_buf(),
+    ];
     let own = || vec!["head.txt".to_owned()];
     let event_merge_base = repository.git(&["merge-base", &history.event_base, &history.alone]);
     let arms = [
@@ -245,6 +251,7 @@ pub fn own_change_under(root: &Path) {
     ];
     for (head, base, arm) in arms {
         let review = reviewed(root, &history, head);
+        made.push(review.0.path().to_path_buf());
         assert_eq!(
             review.files(),
             [own(), own()],
@@ -267,4 +274,5 @@ pub fn own_change_under(root: &Path) {
             "the tip of the base branch and the merge base, for {arm}"
         );
     }
+    made
 }
