@@ -13,7 +13,9 @@ use crate::storage::device::spdk::attach_tests::{configure, script};
 use crate::storage::device::spdk::connect;
 use crate::storage::device::spdk::disk::{SpdkAttachError, SpdkDisk, attached};
 use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted};
-use crate::storage::device::spdk::hardware_tests::{Refused, masks, readied};
+use crate::storage::device::spdk::hardware_tests::{Refused, arena_on, masks, readied};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{Disk, PoolKind};
 
 /// The patience of a stop that is to be proven.
 const WITHIN: Duration = Duration::from_secs(5);
@@ -322,27 +324,49 @@ fn a_stop_that_stays_unproven_parks_the_failed_bring_up_with_its_controller() {
 }
 
 /// An attach whose grant leaves no write beside the reservation commands ends through the table's refusal and
-/// the proven stop, and no writer starts over it: four commands granted beside four of the reservation steps
-/// are refused by the table for its reservation share, the table hands its driver back, and the controller is
-/// detached behind its proven disable.
+/// the proven stop, and no writer starts over it. The scripted driver's reservation share is two commands, and
+/// the arena's reservation pool holds the share's two buffers, each as long as a Report of the driver's limits,
+/// so the pool refuses no table here. A grant of two is then refused by the table for its depth: the table
+/// hands its driver back, and the controller is detached behind its proven disable. The control is a grant of
+/// three, which is a table three deep that keeps one write in flight and then stops clean.
 #[test]
 fn a_grant_that_leaves_no_write_is_the_tables_refusal_and_ends_through_the_proven_stop() {
     in_child(
         "a_grant_that_leaves_no_write_is_the_tables_refusal_and_ends_through_the_proven_stop",
         || {
-            const BDF: &str = "0000:ab:0f.0";
-            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            const REFUSED: &str = "0000:ab:0f.0";
+            const TAKEN: &str = "0000:ab:14.0";
+            let env = Environment::detached();
+            let arena = arena_on(TestPlatform::heap(4096), 16, 5);
             let mut registration = registration_tests::ready(&env, &arena);
-            let disk = scripted(BDF)(&mut registration).unwrap();
+            let disk = scripted(REFUSED)(&mut registration).unwrap();
+            let limits = disk.reservation_limits();
+            let limits = limits.expect("the scripted driver runs reservation commands");
+            let pool = arena.report(PoolKind::Reservation);
+            assert_eq!(limits.commands(), 2);
+            assert!(
+                pool.free >= 2 && pool.buffer_len >= limits.report_bytes(),
+                "the premise: the pool holds the share's buffers, {pool:?}"
+            );
             let held = (registration, disk);
-            let Err(reason) = tabled(held, &arena, (4, 4), Refused::Stops(WITHIN)) else {
+            let Err(reason) = tabled(held, &arena, (2, 2), Refused::Stops(WITHIN)) else {
                 panic!("a grant that leaves no write is refused");
             };
             assert_eq!(reason, "the table: ReservationReserve");
             assert!(
-                !attached().contains(BDF),
+                !attached().contains(REFUSED),
                 "the proven stop detached the controller"
             );
+            let mut registration = registration_tests::ready(&env, &arena);
+            let disk = scripted(TAKEN)(&mut registration).unwrap();
+            let granted = tabled((registration, disk), &arena, (3, 2), Refused::Stops(WITHIN));
+            let (registration, table, in_flight) = match granted {
+                Ok(tabled) => tabled,
+                Err(reason) => panic!("a grant of three beside two commands is taken: {reason}"),
+            };
+            assert_eq!((table.report().depth, in_flight), (3, 1));
+            assert!(connect::stop_table(table, registration, WITHIN).is_ok());
+            assert!(!attached().contains(TAKEN));
         },
     );
 }
