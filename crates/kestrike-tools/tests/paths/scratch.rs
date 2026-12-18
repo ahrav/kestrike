@@ -251,7 +251,8 @@ impl Scratch {
         let parent = parent
             .canonicalize()
             .unwrap_or_else(|error| panic!("{named} {}: {error}", parent.display()));
-        if let Some(member) = exposed(&parent, real_uid(), root_id()) {
+        let uid = real_uid();
+        if let Some(member) = exposed(&parent, uid, root_id()) {
             panic!(
                 "{named} {} lies in {}, which another account owns or which group or others can \
                  write without the sticky bit; {advice} a private directory, one that you own and \
@@ -267,15 +268,16 @@ impl Scratch {
                 parent.display()
             );
         }
-        Self::unchecked(&parent, label).unwrap_or_else(|error| panic!("{error}"))
+        Self::unchecked(&parent, label, uid).unwrap_or_else(|error| panic!("{error}"))
     }
 
     /// `unchecked` makes the directory in `parent` as [`private_dir`] does and checks nothing of
     /// `parent` but that its path is absolute. Behind the making and the mode step it reads the
     /// made directory's own status, following no link, and has [`foreign`] judge its owner against
-    /// the real user id, the id for which the checking entries check a lineage. It passes over a
-    /// taken name for the next. The checking entries call it behind their checks, and the
-    /// library's unit tests give it to their callers as `Scratch::made` and `Scratch::under`.
+    /// `uid`, which each entry passes as the real user id: the id for which the checking entries
+    /// check a lineage. It passes over a taken name for the next. The checking entries call it
+    /// behind their checks, and the library's unit tests give it to their callers as
+    /// `Scratch::made` and `Scratch::under`.
     ///
     /// # Errors
     ///
@@ -289,7 +291,7 @@ impl Scratch {
     /// `unchecked` panics, before any `mkdir`, if `parent` is relative, since the drop and the
     /// entry `removed` remove by the spelling of the path the scratch was made at, and if `label`
     /// holds `/`: the directory would then lie below another one than `parent`.
-    pub(super) fn unchecked(parent: &Path, label: &str) -> io::Result<Self> {
+    pub(super) fn unchecked(parent: &Path, label: &str, uid: u32) -> io::Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         assert!(
             parent.is_absolute(),
@@ -303,7 +305,6 @@ impl Scratch {
              pass one fragment of a file's name",
             parent.display()
         );
-        let uid = rustix::process::getuid().as_raw();
         let owned = |path: &Path| {
             owner_only(path)?;
             foreign(fs::symlink_metadata(path)?.uid(), uid)

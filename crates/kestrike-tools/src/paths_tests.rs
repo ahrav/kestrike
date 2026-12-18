@@ -77,7 +77,7 @@ impl Scratch {
     /// `made` panics as `unchecked` of the helper's text does: before any `mkdir`, for a relative
     /// `parent` and for a label that holds `/`.
     pub(crate) fn made(parent: &Path, label: &str) -> io::Result<Self> {
-        Self::unchecked(parent, label)
+        Self::unchecked(parent, label, real_uid())
     }
 
     /// `under` is [`Scratch::made`] for a caller that takes no error.
@@ -1225,7 +1225,7 @@ fn a_relative_parent_is_refused_by_the_entries_that_check_no_lineage() {
     let sentence = "the scratch parent absent/parent is relative; pass an absolute path: the drop \
                     removes the directory by the spelling it was made at";
     assert_eq!(said, sentence);
-    let said = refusal(parent, || Scratch::unchecked(parent, "paths"));
+    let said = refusal(parent, || Scratch::unchecked(parent, "paths", real_uid()));
     assert_eq!(said, sentence, "the entry that holds the refusal");
 }
 
@@ -1544,6 +1544,31 @@ fn a_made_directory_that_belongs_to_another_user_id_is_refused_and_removed() {
     assert_eq!(refused.to_string(), sentence);
     assert_eq!(names_in(&scratch.0), Vec::<String>::new());
     assert!(foreign(7, 7).is_ok());
+}
+
+/// The making compares the owner of the directory it made with the id it is handed, which each
+/// entry passes as the real user id. Handed the simulated other user's id, it refuses the
+/// directory it made, which is this user's: the error reads as the path it tried, a colon and the
+/// sentence with both ids, and the directory is gone. A making whose check left the comparison
+/// out, swapped its ids or read another id than the one it is handed fails the case.
+#[test]
+fn a_making_handed_another_user_s_id_refuses_the_directory_it_made_and_removes_it() {
+    let scratch = Scratch::new("paths-handed");
+    let (uid, other) = (real_uid(), stranger());
+    let refused = Scratch::unchecked(&scratch.0, "made", other);
+    let error = refused.err().expect("the making is refused");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    let said = error.to_string();
+    let stem = format!("{}/kestrike-tools-made-", scratch.0.display());
+    let sentence = format!(
+        ": the directory that was made belongs to the user id {uid} and not to this process's \
+         real user id {other}, the one a lineage is checked for"
+    );
+    assert!(
+        said.starts_with(&stem) && said.ends_with(&sentence),
+        "{said}"
+    );
+    assert_eq!(names_in(&scratch.0), Vec::<String>::new());
 }
 
 #[test]
