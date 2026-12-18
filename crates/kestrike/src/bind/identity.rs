@@ -361,8 +361,15 @@ impl Host {
     /// scan with no match the listing's path must still name the opened
     /// directory, by device and inode. Matching device and inode
     /// establishes directory identity; the completeness of the kernel scan
-    /// remains uncertain. The scan accepts a controller match whether or not
-    /// `sys` has a `sysfs` mount record.
+    /// remains uncertain.
+    ///
+    /// A controller match has a requirement of its own: the controller
+    /// listing and each attribute the match reads pass
+    /// [`shown`](Self::shown). Where the table holds no record at or below
+    /// the canonical name of `sys`, that requires `sys` as spelled to be
+    /// the root of a mount that one record of the table names by its ID as
+    /// a whole `sysfs`, under whatever spelling the table prints for its
+    /// place.
     ///
     /// # Errors
     ///
@@ -2168,13 +2175,14 @@ impl Host {
     /// [`Host::system`] stand apart, so no entry lies under both of them.
     ///
     /// The answer assumes of its caller a base spelled as [`Host::system`]
-    /// spells it and an entry that is absolute, names no `..` and passes no
-    /// descriptor link on its lookup: the rule walks the entry from its
-    /// base's canonical name and a link by its text, where the kernel
-    /// starts an entry that is not absolute at the working directory, steps
-    /// up at a `..` into a mount on the thread's root directory, and
-    /// follows a descriptor link to the open file, not along the path it
-    /// prints for that file.
+    /// spells it and an entry that is absolute, names no `..` and passes on
+    /// its lookup no link of `proc` that leads to a held place and not
+    /// along a path, as a descriptor link and a process's `cwd`, `root` and
+    /// `exe` links do. The rule walks the entry from its base's canonical
+    /// name and a link by its text, where the kernel starts an entry that
+    /// is not absolute at the working directory, steps up at a `..` into a
+    /// mount on the thread's root directory, and follows such a link to the
+    /// place it holds, not along the path it prints for that place.
     ///
     /// # Errors
     ///
@@ -2385,11 +2393,12 @@ impl Host {
 
     /// [`covered`](Self::covered) with the table's places held against
     /// `named`, a place of `base` relative to the root. `inside` is the
-    /// entry's resolved path below `base`, and `lookups` holds each place
-    /// below `base` where a name is looked up on the way to it. `None`
-    /// where no rule refuses the entry and no record of the table, reached
-    /// or hidden, stands at or below `named` on that way, so that no mount
-    /// there answers for it.
+    /// entry's resolved path below `base`. `lookups` holds the end of each
+    /// descent below `base` on the way to it, and a prefix of one stands
+    /// for an earlier place where a name is looked up in that descent.
+    /// `None` where no rule refuses the entry and no record of the table,
+    /// reached or hidden, stands at or below `named` on that way, so that
+    /// no mount there answers for it.
     #[expect(clippy::too_many_arguments)]
     fn covered_at(
         &self,
@@ -2486,6 +2495,11 @@ impl Host {
     /// ID, and where the record that carries it is no mount of `own` with
     /// root `/`: `base` is then the root of a mount of another kind or of
     /// a bind of a subtree.
+    ///
+    /// The mount's ID is read now and held against a record of a table
+    /// read earlier, with no handle kept on the mount between the two
+    /// reads. The comparison therefore assumes that no mount was released
+    /// and another placed at its ID in between.
     fn mounted_at(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> Option<PathBuf> {
         let id = self.base_mount(base)?;
         let mut carrying = mounts.table.iter().filter(|mount| mount.id == id);
@@ -3604,12 +3618,12 @@ impl<'a> Mounts<'a> {
 
     /// Whether the one mount an entry's lookup reaches below a base is the
     /// bind of the base's `sys` directory on itself, the layout
-    /// [`Host::procfs_covered`] admits. [`Host::covered`], its one caller,
-    /// asks it for the `proc` base alone, with `own` the `proc` kind, where
-    /// `sys` is one entry of the file system's root. `candidates` holds
-    /// each mount that path lookup reaches at or below the base on the way
-    /// to the entry, marked where its mount point is the base; `top`, the
-    /// one on top among them, stands below the base.
+    /// [`Host::procfs_covered`] admits. [`Host::covered_at`], its one
+    /// caller, asks it for the `proc` base alone, with `own` the `proc`
+    /// kind, where `sys` is one entry of the file system's root.
+    /// `candidates` holds each mount that path lookup reaches at or below
+    /// the base on the way to the entry, marked where its mount point is
+    /// the base; `top`, the one on top among them, stands below the base.
     ///
     /// The mount at the base is the candidate there that `top` names as its
     /// parent. Parent links alone place it on top there: each other

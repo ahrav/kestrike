@@ -8620,7 +8620,10 @@ fn an_entry_under_both_bases_is_refused_with_the_admitted_bind_and_without_it() 
 /// record at or below `sys` because the fixture plants no mount ID at that base: a fixture's base is a plain
 /// directory and its table names no mount by an ID of the kernel's, so such a case states nothing of the mount the
 /// base stands on, and a test host over a fixture shows the entry to it. With the root file system's ID planted
-/// at the base, the rule refuses the tag under the same table: the base is then a plain directory of that mount.
+/// at the base, the rule refuses the tag under the same table: a plant states that the base is the root of the
+/// mount it names, here a mount of another kind, and that mount's record is no whole `sysfs`. A base that is a
+/// plain directory inside a mount is held on the real `statx` by
+/// [`a_base_outside_a_fixture_with_no_record_at_its_name_shows_an_entry_only_as_a_mount_s_root`].
 #[test]
 fn an_entry_that_names_a_parent_step_is_covered_where_a_mount_stands_on_the_thread_s_root() {
     let fixture = Fixture::new(4096);
