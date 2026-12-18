@@ -2199,15 +2199,24 @@ fn a_get_the_owner_refuses_under_pressure_shows_the_policy_nothing() {
     let stored = payload(30_000, 7);
     scene_built(0x4E, slot_zero, &[(key(1), 0, &stored)], 0, |mut scene| {
         scene.open(1);
+        let deadline_us = scene.now() + 400_000;
         let ids: Vec<_> = (0..super::ENTRIES)
             .map(|_| scene.submit(key(1), Request::Get, &[], 400_000))
             .collect();
         let mut ended = Vec::new();
         for id in ids {
             let terminal = loop {
-                if let Taken::Done(terminal) = scene.take(id) {
-                    break terminal;
+                match scene.take(id) {
+                    Taken::Done(terminal) => break terminal,
+                    Taken::Pending => {}
+                    Taken::Gone => {
+                        panic!("premise: a get's handle names it until its terminal is taken")
+                    }
                 }
+                assert!(
+                    scene.now() <= deadline_us,
+                    "premise: each get has its terminal by its deadline"
+                );
                 scene.round();
                 assert_eq!(
                     reads(&scene),
