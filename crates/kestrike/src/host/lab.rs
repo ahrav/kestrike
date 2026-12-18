@@ -29,6 +29,18 @@
 //! outside the lab. No such run is evidence for a trusted clock on aarch64, for expiry across a restart or a
 //! takeover, or for a control plane that reports the loss of an attachment.
 //!
+//! The wipe holds inside the lab as well, wherever the provider changes. A lab build still compiles
+//! `SegmentV2`, which the soak's bound run reads, and no record names the provider that wrote a deadline:
+//! every writer's stored clock contract names `SegmentV2`, and a load compares the contract's scale alone. So
+//! every tenure that loads a retained checkpoint and its suffixes, a restart's, a takeover's or another
+//! program's over the same state directory, reads the lab clock, and that covers a deadline a newer
+//! checkpoint carries over from an older one. A `SegmentV2` reader holds the fixture's deadlines, which lie
+//! within one lifetime of the fixture's fixed instant, against the true time and omits each such entry from
+//! its warm load as expired, with no refusal. The lab clock, whose reading lies before every instant a trusted
+//! provider wrote at, refuses a deadline `SegmentV2` wrote as a backward step. Neither direction extends an
+//! entry's life, and no load detects the change: a change of provider, and a volume whose history is not
+//! known, start on a wiped volume and an emptied store.
+//!
 //! The file store is the soak's, and a run's record states its three limits, which [`lab_client`] states
 //! with their reasons:
 //!

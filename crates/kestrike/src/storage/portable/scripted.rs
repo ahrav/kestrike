@@ -10,8 +10,11 @@
 //! observer, no untrusted form and no runtime override. A process that reads it does not advance its portable
 //! deadlines across a restart, a warm restart under it counts only with the filled keys covered by a published
 //! checkpoint, and a volume written under it is wiped before any use outside the lab: no run under it is
-//! evidence for a trusted clock or for expiry across a restart or a takeover. The lab door, `host::lab`, holds
-//! the whole list of the limits a run's record states.
+//! evidence for a trusted clock or for expiry across a restart or a takeover. Every tenure that loads a
+//! checkpoint or a suffix written under it reads it as well: no record names the provider that wrote a
+//! deadline, so a change of provider, inside the lab too, starts on a wiped volume and an emptied store. The
+//! lab door, `host::lab`, states both directions of that mismatch and holds the whole list of the limits a
+//! run's record states.
 
 #[cfg(test)]
 use std::collections::VecDeque;
