@@ -25,9 +25,9 @@ const TICKS: usize = 400;
 
 const VERSION: CacheVersion = CacheVersion(1);
 
-struct Table {
-    entries: Vec<Registrant>,
-    rtype: u8,
+pub(super) struct Table {
+    pub(super) entries: Vec<Registrant>,
+    pub(super) rtype: u8,
 }
 
 fn lists(cell: &Cell, volume: VolumeId, host: Host) -> bool {
@@ -115,7 +115,7 @@ impl takeover::Device for Plane<'_> {
     }
 }
 
-fn local_of(host: Host, volume: VolumeId, pair: Pair) -> Stored {
+pub(super) fn local_of(host: Host, volume: VolumeId, pair: Pair) -> Stored {
     let bound = instance(host.get());
     let binding = Binding {
         instance: bound.as_str().to_owned(),
@@ -126,7 +126,7 @@ fn local_of(host: Host, volume: VolumeId, pair: Pair) -> Stored {
     Stored(Ok(record.unwrap()))
 }
 
-fn take_over(
+pub(super) fn take_over(
     cell: &Cell,
     table: &RefCell<Table>,
     (host, own): (Host, Pair),

@@ -3,8 +3,13 @@ use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::config::FENCE_PERIODS;
 use crate::failover::zone_loop::plan::Step;
 
+use crate::failover::report::{Phase as OwnerPhase, VolumeEntry};
+use crate::failover::zone_loop::plan::HOLD_GRACE_US;
+
 use super::actuate::{Cell, plant_volume, take_over};
 use super::directory::instance;
+use super::observe::entry;
+use super::takeover_detach::{Table, local_of, take_over as run_takeover};
 use super::world::{DetachFault, Event};
 
 const TICKS: usize = 400;
@@ -226,7 +231,79 @@ fn reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop() {
     assert_eq!(
         latest,
         Some(EventKind::Detach),
-        "the mark closes the host's attach"
+        "the mark stays the host's latest event"
     );
+    let closed = crate::failover::standbys::own_entry_closed(&held, owner);
+    assert!(!closed, "the host may attach again once its fenced entry is gone");
+    cell.clean();
+}
+
+fn held_entry(cell: &Cell) -> VolumeEntry {
+    let record = cell.shard(1);
+    let mut held = entry("vol-0a", 1, record.generation.get(), record.attempts);
+    held.volume = record.active;
+    held.phase = Some(OwnerPhase::Held);
+    held
+}
+
+fn held_tick(cell: &mut Cell, owner: Host, held: bool) -> Vec<Outcome> {
+    let entry = held_entry(cell);
+    let survey = cell.survey_of(|number| match number == owner.get() && held {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    outcomes
+}
+
+#[test]
+fn a_holding_live_owner_is_fenced_past_the_hold_grace_and_taken_over() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let held_from = cell.now_us;
+    let mut ended = None;
+    for _ in 0..TICKS {
+        let at = cell.now_us;
+        let outcomes = held_tick(&mut cell, owner, true);
+        if outcomes.iter().any(advanced_end(owner)) {
+            ended.get_or_insert(at);
+        }
+        if marked(&cell.volume(1), owner) {
+            break;
+        }
+    }
+    let ended = ended.expect("the loop ended the holding owner's attach");
+    assert!(ended >= held_from + HOLD_GRACE_US, "the end at {ended}, the hold from {held_from}");
+    assert!(marked(&cell.volume(1), owner), "no mark within {TICKS} ticks");
+    assert!(!listed(&cell, owner));
+    let held = cell.volume(1);
+    let (a_pair, c_pair) = (held.pinned(owner, held.deposed(owner).unwrap().0).unwrap(), held.enrolled(standby).unwrap());
+    let registrant = crate::failover::fresh::tests::registrant;
+    let table = core::cell::RefCell::new(Table {
+        entries: vec![registrant(a_pair, 1, true), registrant(c_pair, 2, false)],
+        rtype: 2,
+    });
+    let local = local_of(standby, cell.shard(1).active, c_pair);
+    let taken = run_takeover(&cell, &table, (standby, c_pair), &local);
+    assert!(taken.is_ok(), "{:?}", taken.err());
+    assert_eq!(cell.shard(1).owner, standby);
+    cell.clean();
+}
+
+#[test]
+fn an_owner_hold_that_ends_inside_the_grace_is_not_fenced() {
+    let (mut cell, owner) = fenced_cell();
+    let tick = cell.bounds.config().tick_us;
+    let inside = (HOLD_GRACE_US / tick).saturating_sub(1) as usize;
+    let mut outcomes = Vec::new();
+    for _ in 0..inside {
+        outcomes.extend(held_tick(&mut cell, owner, true));
+    }
+    for _ in 0..40 {
+        outcomes.extend(cell.tick().1);
+    }
+    assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
+    assert!(cell.volume(1).live(owner).is_some(), "the owner's attach stays live");
     cell.clean();
 }
