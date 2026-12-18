@@ -220,12 +220,13 @@ statements, and what does not:
   as root and 0 times ahead of a bind.
 - Step 1's two blocks, step 2's `namei` read and command, and the timeout's reads, as revision 17 writes
   them: they ran on one aarch64 host (Linux 6.12) as an unprivileged user, under bash and, for step 1's
-  blocks, under dash. The first block, for the volume of that host's own controller, printed the controller's
-  line and five device lines, whose names, kinds and hexadecimal numbers equal those of step 2's two headings
-  for that controller as the script's heading code prints them; for an absent serial, an empty ID, the
-  placeholder as written, an ID of another form and an ID of two lines it printed its `stop:` line, and with
-  its paths moved to fixture trees, its `stop:` lines for two controllers of one serial and for a controller
-  of two namespaces. The second block, on a host with no guest IOMMU and no VFIO module loaded, printed an
+  blocks and the timeout's reads, under dash. The first block, for the volume of that host's own controller,
+  printed the controller's line and five device lines, whose names, kinds and hexadecimal numbers equal those
+  of step 2's two headings for that controller as the script's heading code prints them; for an absent serial,
+  an empty ID, the placeholder as written, an ID of another form and an ID of two lines it printed its `stop:`
+  line, and with its paths moved to fixture trees, its `stop:` lines for two controllers of one serial and for
+  a controller of two namespaces. The second block, on a host with no guest IOMMU and no VFIO module loaded,
+  printed an
   empty class, no parameter, no `vfio-pci` driver and `No such file or directory` for each module's two
   files, under a German locale as well; in a user namespace that maps the user to root, for a manifest that
   approves a loaded module, that module's line, `initstate` and `srcversion`, and for a `module=` line
@@ -235,10 +236,16 @@ statements, and what does not:
   planted entry and `srcversion` those mounts show. `namei -l` printed a line of the user's own for each
   directory of a checkout under that user's home. Step 2's command with `{bind_checkout}` at a path that
   holds no checkout printed `sh: <path>: No such file or directory` and exited 127 under bash. The timeout's
-  reads printed a controller's `driver` link and `(null)` override for a record that names it, and the lines
-  of `cat:` and `sed:` where no record stands. The blocks ran 0 times as root, 0 times with a guest IOMMU, a
-  VFIO module loaded or an unreadable mount table, and 0 times ahead of a bind; the timeout's reads ran 0
-  times beside a running bind, so no run shows an override read held by a driver write.
+  reads printed, for an absent record, the line of `ls` that ends `No such file or directory`, and for a
+  record of the user's own, a FIFO, a link and a directory at the record's path, the entry's own line, with
+  no open of the FIFO; with the owner test set to the user's own ID, for a record that names the host's own
+  controller, its lines and that controller's `driver` link and `(null)` override, for a record that also
+  names an ENI address of no device, that address's two `No such file or directory` lines, and for a key of
+  two lines and for values outside the address form, a `not one PCI address` line and no read. The blocks ran
+  0 times as root, 0 times with a guest IOMMU, a VFIO module loaded or an unreadable mount table, and 0 times
+  ahead of a bind; the timeout's reads ran 0 times beside a running bind, so no run shows an override read
+  held by a driver write. The timeout's reads ran 0 times as root, on a record root owns, and for a device on
+  no driver, on `vfio-pci` or with an override written.
 - The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
   unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
   by a descriptor it printed that descriptor's line and no other, alone and at the head of a pipeline; with
@@ -264,7 +271,7 @@ statements, and what does not:
   Then, as root on `{bind_host}`, run the block under these fields. Run steps 1 to 3 in one root shell of a
   terminal session that outlives the operator's connection, such as a window of a terminal multiplexer: the
   blocks keep their names in that shell for steps 2 and 3, and a hangup ends the tool of step 3, which sets
-  no handler for it, between its device writes. It finds the controller whose serial
+  no handler for it, between its device writes. The first block finds the controller whose serial
   is `{volume_id}` without its hyphen, as the tool does (`Host::resolve` in `bind/identity.rs`), and keeps its
   name, its namespace's name and its PCI address in `ctrl`, `ns` and `bdf` for steps 2 and 3. Behind the
   controller's line it prints one line for the namespace, each of its partitions and each of the two
@@ -284,7 +291,9 @@ statements, and what does not:
   tool requires, and prints a `manifest:` line otherwise. Each read of a file prints its path and its text,
   or the error of its read behind the path, in the C locale. These are the reads of the posture and the
   modules that the tool's checks take (`Host::check_wc` and `Host::check_wc_loaded` in `bind/wc.rs`, which
-  refuse with `Wc(...)`, and `Binder::vfio_ready` in `bind/binder.rs`, which refuses with `Posture`).
+  refuse with `Wc(...)`, and `Binder::vfio_ready` in `bind/binder.rs`, which refuses with `Posture`). The
+  controller's IOMMU group, which `Binder::vfio_ready` reads as well and refuses with `Group`, the block
+  leaves to the tool, and step 3 escalates that refusal.
 - **Expected invariant:** the read prints one line: `io2`, a tab and `True`. The block prints one controller
   name, one namespace name, one PCI address and a driver link that ends in `/nvme`, then one line for the
   namespace, one for each of its partitions and one for each of the two character devices, each with its
@@ -299,7 +308,8 @@ statements, and what does not:
     line the line `/sys/module/<name>/srcversion: <srcversion>` with that line's last field. The tool judges
     an approved module by its `srcversion` alone: its `initstate` line judges nothing;
   - for each of `vfio`, `vfio_pci_core` and `vfio_pci` with no `module=` line, the line
-    `/sys/module/<name>/initstate: No such file or directory`: the module is not loaded.
+    `/sys/module/<name>/initstate: No such file or directory`: the module is not loaded, and its `srcversion`
+    line judges nothing.
 - **Timeout:** none; the two blocks' reads return at once. No wait stands in for the line of the volume's
   read: while that line is not printed, the Deviation holds.
 - **Deviation:** the read printed anything but that one line (another type, `False`, an error line, an empty
@@ -311,9 +321,10 @@ statements, and what does not:
   or of another form, take `{volume_id}` from the planned bind and run this step again from its first read,
   since the provider's read named the same ID. Where no controller carries the serial, the volume is not
   attached to `{bind_host}`, or its controller has left `nvme`, as it does in a bind, and where
-  `{bind_state_dir}/mappings` records `{volume_id}` in its `vol-` form, escalate to `{escalation_owner}` with
-  that file. Where two or more carry it, the tool refuses with
-  `identity: duplicate`. A name missing, more than one of a kind, or another driver: stop. In those cases
+  `{bind_state_dir}/mappings`, read as step 3's Timeout reads the record, which opens it only where `find`
+  names it a regular file root owns and alone can write and lists the entry's own line otherwise, records
+  `{volume_id}` in its `vol-` form, or lists the entry's own line, escalate to `{escalation_owner}` with
+  that read's output. Where two or more carry it, the tool refuses with `identity: duplicate`. A name missing, more than one of a kind, or another driver: stop. In those cases
   the tool refuses the volume as well.
   The second block: any other output than its Expected invariant: stop ahead of step 2, make no bind, and
   escalate to `{escalation_owner}` with the block's output. The host's provisioning loads the approved
@@ -423,7 +434,7 @@ done
   `major:minor`, as many as step 1 printed device lines; the two lists can stand in another order.
 - **Action:** as root, in the host's PID namespace, from any directory, first read the owners of the script
   and of each directory on the way to it, `LC_ALL=C namei -l {bind_checkout}/scripts/bind-holders.sh`, and run the
-  command under these fields where that read holds no owner but `root` and no write for a group or others.
+  command under these fields where that read holds what the Expected invariant states of it.
   It runs the script of the checkout `{bind_checkout}`, which the operator file names: the checkout on
   `{bind_host}` of the revision `kestrike-bind` was built from. `scripts/bind-holders.sh` is the read. It
   takes the controller's name, refuses a controller that does not list exactly one namespace, and prints
@@ -466,11 +477,15 @@ done
   others' places of its mode. The script prints no line behind the two headings: 0 processes hold the
   namespace open. The script exits 0.
 - **Timeout:** none; the read ends by itself, in seconds on a host with many processes.
-- **Deviation:** a line: a holder stands, or a scan could not read. Do not bind. A holder's line names the
-  process by its path (`/proc/PID/task/TID/...`). Stop that process by the procedure of the service it belongs
-  to, or wait for it to end, then run this step again from its start. A holder that looks idle is no exception:
-  what a miss costs falls on writes the holder has already made. A holder that cannot be stopped: escalate to
-  `{escalation_owner}`.
+- **Deviation:** headings whose names or numbers differ from step 1's device lines, at exit 0 or 1: the read
+  looked for other devices than step 1 named, and no line behind them shows a holder of step 1's namespace
+  or its absence. Do not bind, and stop no process on such a read; run step 1 and this step again, and where
+  the headings still differ, escalate to `{escalation_owner}` with both outputs. Behind headings that hold
+  step 1's device lines, a line: a holder stands, or a scan could not read. Do not bind. A holder's line
+  names the process by its path (`/proc/PID/task/TID/...`). Stop that process by the procedure of the service
+  it belongs to, or wait for it to end, then run this step again from its start. A holder that looks idle is
+  no exception: what a miss costs falls on writes the holder has already made. A holder that cannot be
+  stopped: escalate to `{escalation_owner}`.
   An error's line names what a scan could not read, and the read shows nothing for it: a process the read
   could not see into is not shown to hold nothing. Check the required access, root in the host's PID namespace
   with the host's own `/proc`, and run this step again from its start; where the line stays, escalate to
@@ -492,9 +507,6 @@ done
   `{escalation_owner}` with the line. Where `sh` is another shell, its line for a missing file differs, and
   its exit status can be 2: a line that names the script's path as missing is this case, whatever the exit
   status.
-  Headings whose names or numbers differ from step 1's device lines, with exit 0: the read looked for other
-  devices than step 1 named. Do not bind; run step 1 and this step again, and where the headings still
-  differ, escalate to `{escalation_owner}` with both outputs.
   Exit 2: the script read nothing, and its one line says why. For a line on the name or on the count of
   namespaces, return to step 1. For `must run as root`, `must run in the host's PID namespace`,
   `must run in the host's user namespace`, `must hold CAP_SYS_PTRACE` or
@@ -576,19 +588,27 @@ What the read does not see:
   beside another open file is read through by each later open and left (What has been run); with no other
   open file, the next open sets the size again, so no read shows what the tool left. From a second root shell
   on `{bind_host}`, over a connection of its own or in another window of that session, with no key sent to
-  the tool's window, read the record the tool writes ahead of its count and of its first driver write,
-  `LC_ALL=C cat {bind_state_dir}/mappings`: where it reads `No such file or directory`, the path held no
-  record at that read, and the read shows no device's state: a bind refused behind its count removes its
-  record, and a block size it set can stand behind such a refusal (What the code does). Then read the
-  driver link and the override at each address the record names, `nvme.bdf=` for the controller and, where
-  the bind takes the ENI, `eni.bdf=` for the ENI:
-  `for key in nvme eni; do dev=$(LC_ALL=C sed -n "s/^$key\.bdf=//p" {bind_state_dir}/mappings); [ -n "$dev" ] || continue; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
-  Each override is read in a job of its own, since the kernel takes the device's lock to print it and a
-  driver write in progress holds that lock: an override line that has not printed a few seconds behind the
-  prompt's return shows such a write, and no key ends its read. A driver line that ends in
-  `No such file or directory` beside an override line that reads a value shows the device on no driver, one
-  that ends in `/vfio-pci` or in the original driver shows it there, and an override of `(null)` shows none
-  written.
+  the tool's window, read the record the tool writes ahead of its count and of its first driver write, in
+  the `--state-dir` of the command as run (`{bind_state_dir}` as the Action writes it, `/run/kestrike` where
+  the command names none; name another directory than `{bind_state_dir}` in the escalation). Open it once,
+  where `find` names it a regular file root owns and alone can write, and list the entry's own line otherwise:
+  `rec={bind_state_dir}/mappings; if [ -n "$(find "$rec" -maxdepth 0 -type f -user 0 ! -perm /022 2>/dev/null)" ]; then r=$(LC_ALL=C cat "$rec" 2>&1); printf '%s\n' "$r"; else r=; LC_ALL=C ls -lnd "$rec" 2>&1; fi`.
+  Where `ls` prints `No such file or directory`, the path held no record at that read, and the read shows no
+  device's state: a bind refused behind its count removes its record, and a block size it set can stand
+  behind such a refusal (What the code does). Where `ls` prints the entry's line, the entry is no record the
+  tool wrote, the read opened it not, and it shows no device's state. Then read the driver link and the
+  override at each address the captured record names once, in the form the tool's record holds an address
+  in (`canonical_bdf`), `nvme.bdf=` for the controller and, where the bind takes the ENI, `eni.bdf=`
+  for the ENI; a key that stands twice or holds another value prints its `not one PCI address` line and no
+  read:
+  `h='[0123456789abcdef]'; for key in nvme eni; do dev=$(printf '%s\n' "$r" | LC_ALL=C sed -n "s/^$key\.bdf=//p"); case $dev in '') continue ;; $h$h$h$h:$h$h:[01]$h.[01234567]) ;; *) echo "$key.bdf: not one PCI address"; continue ;; esac; printf '%s driver: %s\n' "$dev" "$(LC_ALL=C readlink -v "/sys/bus/pci/devices/$dev/driver" 2>&1)"; ( printf '%s override: %s\n' "$dev" "$(LC_ALL=C cat "/sys/bus/pci/devices/$dev/driver_override" 2>&1)" ) & done`.
+  Each override is read in a job of its own, since the kernel takes the device's lock to print it: an
+  override line that has not printed a few seconds behind the prompt's return shows the lock held, as a
+  driver write in progress holds it, and no key ends its read. Each line is a read of its own moment, and
+  the tool can write between two of them: a driver line that ends in `No such file or directory` shows the
+  device on no driver at its read, unless its override line ends in `No such file or directory` as well, which
+  shows no device at that address; one that ends in `/vfio-pci` or in the original driver shows it there, and
+  an override of `(null)` shows none written at its read.
   Escalate to `{escalation_owner}` with those reads and the tool's output. Where the tool returns behind the
   escalation, give its output and exit status to `{escalation_owner}`, who rules on the branch that follows.
   Each confirmation the Deviation and the Rollback wait for within `{bind_wait}`, another owner's operator's
@@ -723,16 +743,20 @@ What the read does not see:
   where `Posture`, `Wc(Loaded("<name>"))`, `Eni(NotFound)` and `Eni(Primary)` can come from the ENI's second
   check behind the controller's move to `vfio-pci` and its return to `nvme`: there run step 1 again ahead of
   step 2, since the controller's name can change. Make the fix, then run step 2 and this step again, with
-  step 1's second block ahead of them where the fix changed `--wc-manifest`. Where the same refusal returns
-  behind its fix, or the fix needs a value the operator file does not hold, stop, keep the services stopped,
+  step 1's second block ahead of them where the fix changed `--wc-manifest`. Where the fix takes another
+  shell, as a root shell of the host's own namespaces does, run step 1 again in that shell, in a session that
+  outlives the connection, ahead of step 2, and take no name from the earlier shell. Where the same refusal
+  returns behind its fix, or the fix needs a value the operator file does not hold, stop, keep the services
+  stopped,
   and escalate to `{escalation_owner}` with both outputs.
   - A usage line, `kestrike-bind: <slip>; give --wc-manifest <file> with --volume <id> ...`, with exit 2: an
     argument is unknown, outside its grammar, given twice, without its value or missing, as
     `--wc-manifest is required` says, and nothing was read. Give the command as the Action writes it.
-  - `kestrike-bind: choose one action; give ...`, with exit 2: the cause names `--eni` with no `--peer`, or
-    `--peer` with no `--eni`. Give the command as the planned bind writes it: `--eni` with a `--peer` for each
-    peer it reaches, as the operator file gives them, where the bind takes the ENI, and no ENI option where
-    it does not.
+  - `kestrike-bind: choose one action; give ...`, with exit 2: the cause names `--eni` with no `--peer`,
+    `--peer` with no `--eni`, a command that gives none of `--release`, `--volume` and `--eni`, or
+    `--release` with an option of a bind, one of them or more. Give the command as the planned bind writes
+    it, which carries no `--release`: `--eni` with a `--peer` for each peer it reaches, as the operator file
+    gives them, where the bind takes the ENI, and no ENI option where it does not.
   - `kestrike-bind: must run as root` or `kestrike-bind: must run in the host's PID namespace`: take the
     Required access.
   - `kestrike-bind: <path> must be root's or the owner's, writable by them alone, on a local file system type`,
@@ -763,13 +787,14 @@ What the read does not see:
     `{wc_manifest}`. For an unread release, run the command from a root shell of the host's own mount
     namespace. Where it named `{wc_manifest}` and the texts differ, or the configuration could not be read,
     the kernel as provisioned fails: escalate to `{escalation_owner}` with the output.
-  - `kestrike-bind: Wc(Loaded("vfio_pci"))`, with the cause that the manifest holds no `module=vfio_pci:` line:
-    where `--wc-manifest` named another file than `{wc_manifest}`, give `{wc_manifest}`; where it named
-    `{wc_manifest}`, escalate to `{escalation_owner}` with the output. `kestrike-bind: Wc(Loaded("<name>"))`
-    with any other cause (the module loaded and unapproved, approved and not loaded or of another
-    `srcversion`, or its state unread): run step 1's second block again: it prints the state, and its
-    Deviation holds; where it prints its Expected invariant, escalate to `{escalation_owner}` with both
-    outputs.
+  - `kestrike-bind: Wc(Loaded("<name>"))`, with a cause that names the manifest the command read: where
+    `--wc-manifest` named another file than `{wc_manifest}`, give `{wc_manifest}`, whatever the name. Where it
+    named `{wc_manifest}` and the cause is that the manifest holds no `module=vfio_pci:` line, escalate to
+    `{escalation_owner}` with the output. Where it named `{wc_manifest}` with any other cause (the manifest
+    approves the module at a `srcversion` that `/sys/module/<name>/srcversion` does not read, or `vfio` or
+    `vfio_pci_core` is loaded, or its `initstate` unobserved, with no `module=` line): run step 1's second
+    block again: it prints the state, and its Deviation holds; where it prints its Expected invariant,
+    escalate to `{escalation_owner}` with both outputs.
   - `kestrike-bind: Posture`: where the cause says the command carries no `--allow-no-iommu`, and step 1's
     second block printed no guest IOMMU and the parameter at `Y`, with `{bind_host}` on
     `{no_iommu_allowlist}`, give the option. For every other cause, run step 1's second block again: it
@@ -783,13 +808,16 @@ What the read does not see:
     another directory than `{bind_state_dir}`, give `{bind_state_dir}`. Where it named `{bind_state_dir}`,
     the record names no outcome of an earlier bind and no authority to restore its devices: leave the entry
     in place, release nothing, and escalate to `{escalation_owner}` with the output and that of
-    `ls -ln {bind_state_dir}/mappings`, which opens no entry.
+    `ls -lnd {bind_state_dir}/mappings`, which opens no entry.
   - `kestrike-bind: Mappings(Io(...))` whose words hold `kind: NotFound`, with the cause that an
     `--other-state-dir` names no directory, and `kestrike-bind: Mappings(Format("state directory"))`, with the
     cause that one names an entry that is no directory or was replaced during the check: give each
     `--other-state-dir` as the operator file names `{other_state_dir}`.
-  - `kestrike-bind: identity: not-found`: no controller carries the serial of `--volume`. Give `{volume_id}`,
-    the ID step 1's block named a controller for.
+  - `kestrike-bind: identity: not-found`: no controller carries the serial of `--volume`. Where `--volume`
+    named another ID than `{volume_id}`, give `{volume_id}`, the ID step 1's block named a controller for.
+    Where it named `{volume_id}`, the controller step 1 named no longer carries that serial: run step 1
+    again from its first block in this shell, take no name or address of its earlier run, and follow its
+    Deviation, which stops where no controller carries the serial; then run step 2 and this step again.
   - `kestrike-bind: identity: duplicate`: two or more controllers carry it, and step 1's block stops for it:
     stop, and escalate to `{escalation_owner}` with both outputs.
   - `kestrike-bind: identity: kind-model kind=ebs model="<model>"` and
@@ -809,6 +837,12 @@ What the read does not see:
 
   Any other refusal, each a refusal of the host's state that prints its first line alone, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
+  A return that is neither the Expected invariant nor a refusal with its first line (exit 0 with no `bound`
+  line, `bound` with a driver link that does not end in `/vfio-pci`, or an exit with no line of the tool, at
+  any status): the Expected invariant does not hold, and a missing line or a missing record shows no device
+  unmoved; where standard output lost the `bound` line of an exit 0, the record holds the mappings
+  (`kestrike-bind --help`). Take the Timeout's reads, retry nothing, release nothing, keep the services stopped, and escalate to
+  `{escalation_owner}` with those reads and the output.
   Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
   attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands:
   the controller stays on `vfio-pci` until the release of this step's Rollback, with the same
@@ -863,5 +897,5 @@ What the read does not see:
   contained. Run no release and no bind, start no client on `{bind_host}`, leave a process that still
   runs as it is, and escalate to `{escalation_owner}` for the host's containment, with the unit's journal
   and the reads above.
-- **Evidence:** the command's start time, the tool's output and exit status, the `driver` link read after
-  it, and at the timeout its reads.
+- **Evidence:** the command as run and its start time, the tool's output and exit status, the `driver` link
+  read after it, and at the timeout its reads.
