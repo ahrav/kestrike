@@ -1,0 +1,72 @@
+kestrike-record <key> < value
+kestrike-record --help
+
+Decodes one record of the off-volume store and prints its fields, one a
+line. <key> is the pk of the record's item in the store table, spelled as
+the store writes it, each number in decimal with no leading zero:
+
+  shard#<shard>          a shard record
+  volume#<volume id>     a volume record, as volume#vol-0123456789abcdef0
+  page#<shard>#<page>    a coverage page
+  standbys#<zone>        the standby census of a zone
+  replacement#<shard>    a replacement receipt
+
+Standard input holds the bytes of the item's val, the record's encoding, at
+most 409600 bytes, the store's item limit. The command reads no store, no
+file and no credential: a strongly consistent read of the store gives the
+item's ver and val from one reply, as in
+
+  pk='shard#7'
+  reply=$(aws dynamodb get-item --table-name <table> --consistent-read \
+      --key "{\"pk\":{\"S\":\"$pk\"}}" --query 'Item.[ver.N, val.B]' \
+      --output text) || echo 'read failed'
+  read -r ver val <<< "$reply"; echo "ver: $ver"
+  printf '%s' "$val" | base64 -d | kestrike-record "$pk"
+
+A read that fails prints `read failed`, and a reply with no item prints
+`ver: None`; either way the command then reads no byte and exits 2, and
+the record is unread.
+
+It prints `key:` and the key, then `format:` and the format version the
+value carries behind its 4-byte magic, then each field under its name:
+
+- a shard record: `shard`, `generation` (g), `active`, `owner`, `attempts`
+  (E), `spare` (a volume and its host, or none), `checkpoint`, `cut`,
+  `pages`, `page_cap`, `namespace` in hexadecimal, `ancestry` with one
+  `suffix` line for each suffix, `standby`, `reach`, `label` (its state and
+  its format ID in hexadecimal, or none) and `binding` (its instance and its
+  execution in hexadecimal, or none). Formats 2 and 3 carry no reach, label
+  or binding and read as reach shared with none of either.
+- a volume record: `volume`, `state`, `source`, `lineage`, `modification`,
+  `layout`, `next`, `forced`, `fence`, `shard`, `pairs` with one `pair`
+  line for each recorded pair (its host, EXHID, key and the number of the
+  attach entry it pins) and `events` with one `event` line for each
+  attachment event (its number, kind, host, era and instance).
+- a coverage page: `fence`, `saturated` and `entries`, the count of entry
+  bytes, with one `bytes` line for each 32 of them in hexadecimal.
+- a census: `zone` and `slots` with one `slot` line for each reserved
+  slot: its shard, the generation, owner and attempt counter it was
+  reserved for, and its host.
+- a replacement receipt: `shard`, `generation`, `namespace`, `layout`,
+  `attempt`, `phase` (open, issued, or created with its volume), `held`,
+  `released` and `token`, the create request's token.
+
+Hosts print by their fleet number, volumes and instances by their IDs.
+
+A coverage page holds no shard and no page number of its own, so a page's
+value read under another page's key decodes and prints as that key's page.
+Every other record names its shard, volume or zone, and the command refuses
+a value whose name is not the key's.
+
+Exit status:
+
+  0  the value decodes as the record of the key's kind and, but for a
+     page, names the key's shard, volume or zone; the fields are printed.
+  1  the value names another shard, volume or zone than the key, and the
+     message names both keys; or the value does not decode as that kind,
+     and the message names the decoder's refusal. No field is printed.
+  2  a missing, second or malformed key, an empty standard input or one
+     longer than the limit, or a read or write error; the message gives the
+     usage.
+
+`--help` or `-h` as the one argument prints this text and exits 0.

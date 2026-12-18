@@ -1511,7 +1511,7 @@ fn the_scans_search_for_the_mark() {
 
 /// Whether the code tokens of `scan` hold the scan's test once, whole: the
 /// reversals of the needle and the control needle and their checks, the
-/// four binaries, their census against the sources under `src/bin` and
+/// five binaries, their census against the sources under `src/bin` and
 /// the manifest, and the loop that reads each binary whole and refuses it
 /// when it holds the catalog's mark or the control mark.
 fn searches_for_the_mark(scan: &str) -> bool {
@@ -1521,7 +1521,7 @@ fn searches_for_the_mark(scan: &str) -> bool {
                     letcontrol:String=REVERSED_CONTROL_MARK.chars().rev().collect();\
                     assert!(needle.starts_with(\"\")&&needle.ends_with(\"\"),\"\");\
                     assert!(control.starts_with(\"\")&&control.ends_with(\"\"),\"\");";
-    let census = "letscanned=[env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),];\
+    let census = "letscanned=[env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),];\
                   letnames:Vec<String>=scanned.iter().map(|binary|name_of(Path::new(binary))).collect();\
                   letsources=bin_sources(Path::new(concat!(env!(\"\"),\"\"))).unwrap();\
                   letmanifest=fs::read_to_string(concat!(env!(\"\"),\"\")).unwrap();\

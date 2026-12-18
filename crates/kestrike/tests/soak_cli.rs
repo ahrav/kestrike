@@ -916,10 +916,8 @@ mod chaos {
     /// bundle tests.
     const REVERSED_CONTROL_MARK: &str = "kram eliforp lortnoc ekirtsek";
 
-    /// Cargo builds the crate's four binaries without `cfg(test)`, so none
-    /// compiles the chaos points' catalog, decisions or armed state, or the
-    /// simulated worlds whose scenario lookup every control run passes, and
-    /// none holds the bytes of the catalog's mark or the worlds' control mark.
+    /// The test scans the crate's five binaries in Cargo's normal binary build and fails for a binary whose bytes
+    /// contain the chaos catalog's mark or the simulated worlds' control mark.
     #[test]
     fn no_binary_holds_a_chaos_point() {
         let needle: String = REVERSED_MARK.chars().rev().collect();
@@ -938,6 +936,7 @@ mod chaos {
             env!("CARGO_BIN_EXE_kestrike-bind"),
             env!("CARGO_BIN_EXE_kestrike-client"),
             env!("CARGO_BIN_EXE_kestrike-inspect"),
+            env!("CARGO_BIN_EXE_kestrike-record"),
             env!("CARGO_BIN_EXE_kestrike-soak"),
         ];
         let names: Vec<String> = scanned
