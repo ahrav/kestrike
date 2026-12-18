@@ -564,8 +564,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let start = (self.metadata.area.unit_range(prefix)).ok_or(UnitRefused::Range)?;
         let count = bytes.map_or(1, <[_]>::len) as u32;
         for at in 1..count {
-            let next = unit.checked_add(at).and_then(|next| layout.prefix_unit(slot, next));
-            (next.and_then(|next| self.metadata.area.unit_range(next))).ok_or(UnitRefused::Range)?;
+            let next = unit
+                .checked_add(at)
+                .and_then(|next| layout.prefix_unit(slot, next));
+            (next.and_then(|next| self.metadata.area.unit_range(next)))
+                .ok_or(UnitRefused::Range)?;
         }
         // The units of one slot have consecutive prefix units, and prefix unit `p` lies at byte `p * UNIT_LEN`, so
         // `range` spans exactly the checked unit ranges.
