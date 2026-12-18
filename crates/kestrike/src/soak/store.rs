@@ -242,41 +242,33 @@ impl LocalStore {
     ///
     /// # Errors
     ///
-    /// The errors of [`LocalStore::open`] and [`current`]; `InvalidData` when the record's name stopped identifying
-    /// the opened file ahead of the write-back; and the error of the write-back's write or sync. After each the key
-    /// is outside `settled`.
+    /// `read_settled` propagates errors from [`LocalStore::open`], [`current`], the write-back's write and sync, and
+    /// [`LocalStore::named`]. It returns `InvalidData` if the record's name stops identifying the opened file
+    /// before the write-back, and an error for a key in `unsynced`. On any error, `settled` excludes the key.
     fn read_settled(&mut self, key: &Key) -> io::Result<Option<Item>> {
         let kept = self.settled.remove(key);
         if self.unsynced.contains(key) {
             return Err(io::Error::other("a directory sync of the record failed"));
         }
         let path = self.path(key);
-        if let Some(kept) = kept {
-            let Some(file) = self.open(&path, false)? else {
-                return Ok(None);
-            };
-            let (at, item) = current(&file)?;
-            if (at, item.version) == kept {
-                self.settled.insert(*key, kept);
-                return Ok(Some(item));
-            }
-        }
         let Some(file) = self.open(&path, true)? else {
             return Ok(None);
         };
         let (at, item) = current(&file)?;
-        if !standing(&path, &file) {
-            return Err(io::ErrorKind::InvalidData.into());
+        if kept != Some((at, item.version)) {
+            if !standing(&path, &file) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            #[cfg(not(test))]
+            let back = true;
+            #[cfg(test)]
+            let back = !tests::failed_sync::planted();
+            if back {
+                write_slot(&file, &slot(at, &item), at)?;
+            }
+            sync_slots(&file)?;
+            self.named(key, &path)?;
         }
-        #[cfg(not(test))]
-        let back = true;
-        #[cfg(test)]
-        let back = !tests::failed_sync::planted();
-        if back {
-            write_slot(&file, &slot(at, &item), at)?;
-        }
-        sync_slots(&file)?;
-        self.named(key, &path)?;
         self.settled.insert(*key, (at, item.version));
         Ok(Some(item))
     }
@@ -493,6 +485,8 @@ fn read_slot(file: &File, at: u64) -> io::Result<Option<Item>> {
     else {
         return Ok(None);
     };
+    #[cfg(test)]
+    headed(at);
     let mut value = vec![0; len];
     if !read_exact_at(file, &mut value, at + SLOT_HEAD as u64)? {
         return Ok(None);
@@ -743,6 +737,23 @@ fn behind(step: Admission) {
 #[cfg(test)]
 thread_local! {
     static LOADED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+type Headed = (u64, Box<dyn FnOnce()>);
+
+#[cfg(test)]
+thread_local! {
+    /// The callback stays pending until this thread calls `headed` with the stored offset.
+    static HEADED: std::cell::Cell<Option<Headed>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn headed(at: u64) {
+    match HEADED.take() {
+        Some((slot, change)) if slot == at => change(),
+        other => HEADED.set(other),
+    }
 }
 
 /// The store's watermark log: a [`FileLog`] whose path names `watermark` through the held store directory, beside

@@ -650,7 +650,7 @@ fn a_slot_left_unsynced_reaches_the_device_through_the_directory_s_one_store_val
             (
                 "failed sync",
                 "read",
-                (unknown.clone(), true, got(&six), back),
+                (unknown.clone(), true, got(&six), back.clone()),
                 Some(two.clone()),
                 None,
                 Some(six.clone()),
@@ -668,12 +668,7 @@ fn a_slot_left_unsynced_reaches_the_device_through_the_directory_s_one_store_val
             (
                 "outside",
                 "read",
-                (
-                    raw.clone(),
-                    true,
-                    got(&six),
-                    vec![sync, sync, wrote(0), sync]
-                ),
+                (raw.clone(), true, got(&six), back.clone()),
                 Some(two.clone()),
                 None,
                 Some(six.clone()),

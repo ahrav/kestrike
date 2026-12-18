@@ -1272,6 +1272,52 @@ fn a_settling_read_admits_no_second_store_value_at_any_of_its_slot_steps() {
 }
 
 #[test]
+fn a_settled_read_admits_no_second_store_value_inside_its_slot_selection() {
+    let state = state("paused-settled-read");
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let two = Item {
+        version: Version::FIRST.next().unwrap(),
+        value: b"two".to_vec(),
+    };
+    let exact = Write::Exact {
+        expect: Version::FIRST,
+        value: two.value.clone(),
+    };
+    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+    assert_eq!(
+        [
+            store.write(&key, &Write::Create(b"one".to_vec())),
+            store.write(&key, &exact)
+        ],
+        [Version::FIRST, two.version].map(Outcome::Committed),
+        "premise: the store keeps version 2 settled in the second slot"
+    );
+    let selecting = std::rc::Rc::new(std::cell::Cell::new(None));
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (noted, held) = (std::rc::Rc::clone(&selecting), state.clone());
+    HEADED.set(Some((
+        SECOND,
+        Box::new(move || noted.set(Some(second(&held)))),
+    )));
+    let steps = std::rc::Rc::clone(&heard);
+    SLOT_STEPS.set(Some(Box::new(move |_, step| {
+        steps.borrow_mut().push(step);
+        Ok(())
+    })));
+    let read = store.read(&key);
+    drop(SLOT_STEPS.take());
+    let refused = taken(&state);
+    drop(store);
+    remove(&state);
+    assert_eq!(
+        (selecting.take(), read, heard.take()),
+        (Some(refused), Ok(Some(two)), vec![SlotStep::Sync]),
+        "the second construction made while a read of a settled key stands between the head and the value of \
+         the record's current slot, the read, and its slot steps"
+    );
+}
+
+#[test]
 fn an_exact_write_admits_no_second_store_value_behind_its_slot_selection() {
     let state = state("paused-write");
     let key = Key::Shard(Shard::new(SHARD).unwrap());
