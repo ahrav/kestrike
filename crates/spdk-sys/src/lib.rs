@@ -152,7 +152,8 @@
 //! the `-mcpu` or `-march` value of the install's compile flags, with `-asan`
 //! appended for an address-sanitized install. An aarch64 install's flags name
 //! the core DPDK compiled for, so Graviton3 (`neoverse-v1`) installs have one
-//! record and Graviton4 and Graviton5 (`neoverse-v2`) installs share another.
+//! record, and Graviton4 and Graviton5 builds with `-mcpu=neoverse-v2` share
+//! another.
 //! The native and portable (`x86-64-v2`) x86_64 variants each have separate
 //! records for sanitized and unsanitized installs. A record
 //! holds the install's target, sanitizer and flags, the digest of its installed
