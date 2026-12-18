@@ -2531,7 +2531,15 @@ fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_
             swept.lines.iter().any(|line| dropped(&line)),
             "seed {seed}: no drop"
         );
-        let certified = |line: &&String| warm(line) && !line.contains(" certified 0 ");
+        let floor = |line: &&String| -> Option<usize> {
+            let number = line.split(" certified ").nth(1)?.split(' ').next()?;
+            number.parse().ok()
+        };
+        assert!(
+            swept.lines.iter().all(|line| floor(&line).is_some()),
+            "each line states its certified prefix"
+        );
+        let certified = |line: &&String| warm(line) && floor(line).is_some_and(|floor| floor > 0);
         floors += swept.lines.iter().filter(certified).count();
     }
     assert!(
