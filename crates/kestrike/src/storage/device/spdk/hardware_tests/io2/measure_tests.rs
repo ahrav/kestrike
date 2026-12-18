@@ -2579,6 +2579,48 @@ fn an_entry_that_changed_at_a_pinned_name_and_an_unread_pin_give_no_lock() {
     );
 }
 
+/// A link or open descriptor keeps `entry` bound to the same file. `open_on` skips failed metadata lookups but counts a matching descriptor even if the descriptor closes after lookup.
+fn open_on(entry: (u64, u64)) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let open = std::fs::read_dir("/proc/self/fd").expect("the process's descriptors");
+    open.filter_map(|open| std::fs::metadata(open.ok()?.path()).ok())
+        .filter(|open| (open.dev(), open.ino()) == entry)
+        .count()
+}
+
+/// `Outputs` holds one descriptor per pinned entry. The descriptor keeps the inode allocated after unlink, so a replacement at the same path has a different device/inode pair and fails the seal check.
+#[test]
+fn a_pin_keeps_its_entry_open_and_a_file_made_at_the_removed_name_gives_no_lock() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::Outputs;
+    use std::os::unix::fs::MetadataExt;
+    let state = Dir::new();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
+    let sealed =
+        |outputs: Option<&Outputs>| resealed_taken(state.path(), &admitted, (false, outputs));
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        let named = state.path().join(name);
+        let made = || {
+            std::fs::write(&named, "an earlier run's\n").unwrap();
+            let entry = std::fs::symlink_metadata(&named).unwrap();
+            (entry.dev(), entry.ino())
+        };
+        let first = made();
+        assert_eq!(open_on(first), 0, "{name}: premise: none ahead of the pin");
+        let stood = pinned_now(&admitted);
+        assert_eq!(open_on(first), 1, "{name}: the pin's descriptor");
+        drop(sealed(stood.as_ref()).expect("premise: the entry still pinned"));
+        std::fs::remove_file(&named).unwrap();
+        assert_eq!(open_on(first), 1, "{name}: behind the entry's removal");
+        let second = made();
+        assert_ne!(second, first, "{name}: the numbers stay the pinned entry's");
+        let refused = sealed(stood.as_ref()).is_none();
+        assert!(refused, "{name}: a file made at the removed name");
+        drop(stood);
+        std::fs::remove_file(&named).unwrap();
+    }
+}
+
 #[test]
 fn the_driver_pins_its_three_names_behind_the_retirement_and_holds_each_final_lock_to_them() {
     let source = include_str!("measure.rs");
