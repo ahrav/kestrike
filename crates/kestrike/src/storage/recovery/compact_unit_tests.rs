@@ -1534,10 +1534,9 @@ fn long_entries(counts: &[usize]) -> Vec<CaptureEntry> {
     entries.collect()
 }
 
-fn opened_windows(
-    slot: &Slot,
-    units: &[Option<&[u8]>],
-) -> (SlotLoad, Vec<(u32, usize, usize)>, Vec<(u32, usize, usize)>) {
+type Window = (u32, usize, usize);
+
+fn opened_windows(slot: &Slot, units: &[Option<&[u8]>]) -> (SlotLoad, Vec<Window>, Vec<Window>) {
     super::checkpoint::OPENED.set(Some(Vec::new()));
     let (load, held) = held_windows(slot, units);
     (load, held, super::checkpoint::OPENED.take().unwrap())
