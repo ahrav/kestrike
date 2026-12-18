@@ -241,9 +241,10 @@ impl Terminal {
         }
     }
 
-    /// A `Complete` get's bytes, metadata then body; empty under every other outcome, and for an object whose lengths a caller set past the buffer.
+    /// A `Complete` get's bytes, metadata then body; empty under every other outcome, whatever object the terminal names, and for an object whose lengths a caller set past the buffer.
     pub fn bytes(&self) -> &[u8] {
-        let len = self.object.map_or(0, |object| {
+        let object = (self.object).filter(|_| self.outcome == Outcome::Complete);
+        let len = object.map_or(0, |object| {
             object.metadata_len as usize + object.body_len as usize
         });
         self.buffer.get(..len).unwrap_or(&[])
@@ -252,6 +253,11 @@ impl Terminal {
     /// The operation's buffer, for its next request. Only [`bytes`](Self::bytes) of it meant anything: a put's bytes or an earlier request's bytes may stand in the rest, and a get that named no object left zeros where it had copied fragments.
     pub fn into_buffer(self) -> Box<[u8]> {
         self.buffer
+    }
+
+    /// Whether the terminal's buffer is the one `place` names by its address and its length. A buffer moves from holder to holder and is never copied, so while it lives the address it had when its operation began names it among the buffers that hold a byte; buffers that hold none share one address.
+    pub(super) fn stands_at(&self, place: (usize, usize)) -> bool {
+        (self.buffer.as_ptr().addr(), self.buffer.len()) == place
     }
 }
 
