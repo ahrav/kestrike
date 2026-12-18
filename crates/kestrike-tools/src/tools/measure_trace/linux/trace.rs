@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use super::{CASE, Fault, Run, evidence};
+use super::{Fault, MEASURE, Run, evidence};
 
 #[derive(Debug)]
 pub(super) struct Census {
@@ -124,13 +124,7 @@ pub(super) fn run(run: &Run) -> Result<Stops, Fault> {
         .arg(run.out.join("trace"))
         .arg("--")
         .arg(&run.exe)
-        .args([
-            "--exact",
-            CASE,
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
+        .arg(MEASURE)
         .current_dir(&run.checkout)
         .env("LC_ALL", "C")
         .env("KESTRIKE_CELL_TOP", &run.top)
@@ -177,6 +171,17 @@ fn observe(run: &Run, child: &mut Child) -> Result<Stops, Fault> {
     }
     observed?;
     Ok(stops)
+}
+
+fn rooted(line: &str) -> bool {
+    let Some((program, rest)) = line
+        .strip_prefix("execve(\"")
+        .and_then(|rest| rest.split_once("\", [\""))
+    else {
+        return false;
+    };
+    let argv = format!("{program}\", \"{MEASURE}\"], ");
+    rest.starts_with(&argv) && line.ends_with(" = 0")
 }
 
 fn verb(line: &str) -> Option<&'static str> {
@@ -241,7 +246,7 @@ pub(super) fn judge(out: &Path, stops: &Stops) -> Result<(), Fault> {
                     census_fault.get_or_insert(why);
                 }
             } else if line.starts_with("execve(") || line.starts_with("execveat(") {
-                if line.contains(&format!("\"--exact\", \"{CASE}\"")) && line.ends_with(" = 0") {
+                if rooted(line) {
                     roots += 1;
                 } else {
                     return Err(format!("{path:?}: unexpected exec").into());

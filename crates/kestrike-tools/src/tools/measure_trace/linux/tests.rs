@@ -2,20 +2,27 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-use super::{CASE, evidence, trace};
+use super::{MEASURE, evidence, trace};
 use crate::fixtures::tests::script;
 use crate::measurement_frame::tracked_tree::{commit, repository};
 use crate::paths::tests::Scratch;
 
 const END: &str = "+++ exited with 0 +++\n";
+const ROOT: &str = "execve(\"/measure\", [\"/measure\", \"measure\"], 0x1 /* 3 vars */) = 0\n";
 
 fn judge(tape: &str, extra: &str, inherited: bool, socket: bool) -> Result<(), String> {
+    judge_from(ROOT, tape, extra, inherited, socket)
+}
+
+fn judge_from(
+    root: &str,
+    tape: &str,
+    extra: &str,
+    inherited: bool,
+    socket: bool,
+) -> Result<(), String> {
     let scratch = Scratch::new("measure-trace");
-    fs::write(
-        scratch.0.join("trace.100"),
-        format!("execve(\"/test\", [\"/test\", \"--exact\", \"{CASE}\"], 0x1) = 0\n{extra}{END}"),
-    )
-    .unwrap();
+    fs::write(scratch.0.join("trace.100"), format!("{root}{extra}{END}")).unwrap();
     let tool = |verb: &str, action: &str| {
         format!(
             "execve(\"/proc/self/fd/3\", [\"/proc/self/fd/3\", \"/top\", \"{verb}\", \"{action}\", \"--flag\"], 0x1) = 0 (DELAYED)\n"
@@ -70,6 +77,19 @@ fn a_complete_trace_keeps_only_standard_descriptors() {
 
 #[test]
 fn a_socket_attempt_or_extra_exec_or_incomplete_trace_is_refused() {
+    let libtest = concat!(
+        "execve(\"/test\", [\"/test\", \"--exact\", ",
+        "\"storage::device::spdk::hardware_tests::cell::measure::measure\"], 0x1) = 0\n",
+    );
+    let longer = "execve(\"/measure\", [\"/measure\", \"measure\", \"x\"], 0x1) = 0\n";
+    let other = "execve(\"/measure\", [\"/other\", \"measure\"], 0x1) = 0\n";
+    let failed = "execve(\"/measure\", [\"/measure\", \"measure\"], 0x1) = -1 ENOENT\n";
+    for root in [libtest, longer, other, failed] {
+        let judged = judge_from(root, END, "", false, false).unwrap_err();
+        assert!(judged.contains("unexpected exec"), "{root}: {judged}");
+    }
+    let named = format!("execve(\"/m\", [\"/m\", \"{MEASURE}\"], 0x1) = 0\n");
+    assert_eq!(judge_from(&named, END, "", false, false), Ok(()));
     assert!(
         judge(
             END,
