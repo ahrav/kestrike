@@ -304,6 +304,28 @@ impl<'a> Source<'a> {
         matches!(self.tokens.entries()[at].kind(), Kind::Group { bracket, .. } if *bracket == brace)
     }
 
+    /// `inner_cfg` returns the `#` of the first inner attribute `#![..]` among the direct entries of
+    /// `block` whose first word, less a leading `r#`, is `cfg` or `cfg_attr`.
+    fn inner_cfg(&self, block: usize) -> Option<usize> {
+        let square = |at: usize| {
+            let bracket = Bracket::Square;
+            matches!(self.tokens.entries()[at].kind(), Kind::Group { bracket: found, .. } if *found == bracket)
+        };
+        let conditional = |group: usize| {
+            let first = self.inside(Some(group)).first().map(|&at| self.word(at));
+            let named = first.map(|word| word.strip_prefix("r#").unwrap_or(word));
+            matches!(named, Some("cfg" | "cfg_attr"))
+        };
+        let parts = self.inside(Some(block));
+        parts.windows(3).find_map(|three| {
+            let &[pound, bang, group] = three else {
+                return None;
+            };
+            let inner = self.word(pound) == "#" && self.word(bang) == "!" && square(group);
+            (inner && conditional(group)).then_some(pound)
+        })
+    }
+
     fn inside(&self, group: Option<usize>) -> Vec<usize> {
         let direct = self.tokens.direct_entries(group).into_iter().flatten();
         direct.map(|(at, _)| at).collect()
@@ -417,6 +439,16 @@ impl<'a> Source<'a> {
                     name,
                     format!("fn {function} stands elsewhere than {place}"),
                 ));
+            }
+            if let Some(pound) = entries[name]
+                .group()
+                .and_then(|block| self.inner_cfg(block))
+            {
+                let fault = format!(
+                    "an inner attribute that starts with cfg or cfg_attr stands in the impl block \
+                     that holds fn {function}"
+                );
+                return Err(refused(pound, fault));
             }
             let item = siblings[..entries[name].place()].iter().rposition(cut);
             let words = closed.filter(|&at| self.braced(at)).map(|body| {
@@ -1612,11 +1644,19 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     const FORM: &str = "another form than the one in which";
     const VALUE: &str = "whose value is not the function's";
     const CONDITIONAL: &str = "a square group that starts with cfg or cfg_attr";
+    const INNER: &str = "an inner attribute that starts with cfg or cfg_attr";
     let live = seeds();
     let held = |plants: &[(&str, &str)]| {
         class_words(&plant(&live, plants), CATCH_CLASSES, PANIC, REPLAY_DIFFERS)
     };
-    let passing: [(&str, &[Plant]); 2] = [
+    let passing: [(&str, &[Plant]); 3] = [
+        (
+            "an inner attribute other than cfg or cfg_attr in the impl block of fn ending stands",
+            &[(
+                "impl Block {\n",
+                "impl Block {\n    #![allow(clippy::cfg_not_test)]\n",
+            )],
+        ),
         (
             "a nested fn item right ahead of the tail match ends its statement",
             &[(
@@ -1638,7 +1678,28 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     for (clause, plants) in passing {
         assert_eq!(held(plants), Ok(()), "{clause}");
     }
-    let refused: [(&str, &[Plant], &str, &str); 25] = [
+    let refused: [(&str, &[Plant], &str, &str); 28] = [
+        (
+            "an inner cfg attribute of the impl block that holds fn ending is refused",
+            &[("impl Block {\n", "impl Block {\n    #![cfg(any())]\n")],
+            INNER,
+            "the impl block that holds fn ending",
+        ),
+        (
+            "an inner cfg_attr attribute of the impl block that holds fn ending is refused",
+            &[(
+                "impl Block {\n",
+                "impl Block {\n    #![cfg_attr(any(), cfg(any()))]\n",
+            )],
+            INNER,
+            "the impl block that holds fn ending",
+        ),
+        (
+            "an inner cfg spelled as a raw identifier in the impl block of fn ending is refused",
+            &[("impl Block {\n", "impl Block {\n    #![r#cfg(any())]\n")],
+            INNER,
+            "the impl block that holds fn ending",
+        ),
         (
             "a tail block led by a char literal and a sign is no labeled tail block",
             &[
