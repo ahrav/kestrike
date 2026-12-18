@@ -14,18 +14,18 @@ pub const RECORDS: [&str; 2] = [
     "docs/storage-assumptions.md",
 ];
 
-pub const IN_TREE: [&str; 3] = ["docs/DECISIONS.md", RECORDS[0], RECORDS[1]];
+const IN_TREE: [&str; 3] = ["docs/DECISIONS.md", RECORDS[0], RECORDS[1]];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reading {
+pub(super) enum Reading {
     Pinned,
     Moved,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Verdict {
-    pub lines: Vec<String>,
-    pub faults: usize,
+pub(super) struct Verdict {
+    pub(super) lines: Vec<String>,
+    pub(super) faults: usize,
 }
 
 /// `listed` joins line numbers as `13`, `13 and 201` or `43, 44 and 45`.
@@ -93,7 +93,7 @@ fn pinned<'p>(
 ///
 /// `judged` requires each record to be a UTF-8 text file below `top` and propagates errors from
 /// `pinned` and `Tree::text`.
-pub fn judged(start: Start<'_>, top: &Path, reading: Reading) -> Result<Verdict, String> {
+pub(super) fn judged(start: Start<'_>, top: &Path, reading: Reading) -> Result<Verdict, String> {
     let mut tree = Tree {
         top,
         held: HashMap::new(),
@@ -161,4 +161,16 @@ pub fn judged(start: Start<'_>, top: &Path, reading: Reading) -> Result<Verdict,
         verdict.faults += faults;
     }
     Ok(verdict)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::listed;
+
+    #[test]
+    fn line_numbers_join_with_commas_and_a_last_and() {
+        assert_eq!(listed(&[13]), "13");
+        assert_eq!(listed(&[13, 201]), "13 and 201");
+        assert_eq!(listed(&[43, 44, 45]), "43, 44 and 45");
+    }
 }

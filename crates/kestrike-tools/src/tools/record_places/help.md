@@ -52,8 +52,9 @@ Exit 0 where no line states a fault. Exit 1 with the report on standard output a
 standard error where a line states a fault. Exit 2 with one line on standard error where a
 reading has no verdict: a record that is no UTF-8 text file of the tree, under `pinned` a
 record that names no commit or a second one, a commit that Git's object store lacks, a Git
-command that fails or answers in another form than the tool reads, and a file that cannot be
-read or holds more than 134,217,728 bytes. Exit 2 with the usage line and the refusal where the
+command that fails or answers in another form than the tool reads, a file that cannot be
+read or holds more than 134,217,728 bytes, and on Linux a start with SIGCHLD ignored or under
+`SA_NOCLDWAIT`, where a child's exit cannot be read. Exit 2 with the usage line and the refusal where the
 command line is refused. Exit 120 where a write to a stream fails.
 
 A pass of `pinned` shows that each quotation stands on a line of its path where the record says

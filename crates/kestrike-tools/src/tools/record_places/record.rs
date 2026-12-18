@@ -7,16 +7,16 @@
 use crate::tools::no_python::is_object_id;
 
 /// `CELL` marks an unspecified guarantee.
-pub const CELL: &str = "not stated";
+pub(super) const CELL: &str = "not stated";
 
 /// The record's commit follows these three words. White space of any length separates them from
 /// each other and from the code span, a line break included.
-pub const READ_AT: [&str; 3] = ["read", "at", "commit"];
+const READ_AT: [&str; 3] = ["read", "at", "commit"];
 
 /// `is_path` accepts a code span of two or more parts joined by `/`. Each part consists of one
 /// or more ASCII letters, digits, `.`, `_` and `-`, and `is_path` refuses the parts `.` and
 /// `..`. An accepted path is lexically relative to the directory it is joined to.
-pub fn is_path(span: &str) -> bool {
+fn is_path(span: &str) -> bool {
     let plain = |part: &str| {
         !matches!(part, "" | "." | "..")
             && part
@@ -78,28 +78,28 @@ fn tokens(line: &str) -> (Vec<Token<'_>>, Vec<&'static str>) {
 
 /// `path` satisfies [`is_path`], and `words` is nonempty and differs from [`CELL`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Place {
+pub(super) struct Place {
     /// The record's line that holds the quotation, counted from 1.
-    pub line: usize,
-    pub path: String,
+    pub(super) line: usize,
+    pub(super) path: String,
     /// The words between the quotation's marks.
-    pub words: String,
+    pub(super) words: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Record {
+pub(super) struct Record {
     /// The line number and the id of each commit named behind [`READ_AT`].
-    pub commits: Vec<(usize, String)>,
-    pub places: Vec<Place>,
+    pub(super) commits: Vec<(usize, String)>,
+    pub(super) places: Vec<Place>,
     /// The number of quotations that read [`CELL`].
-    pub cells: usize,
+    pub(super) cells: usize,
     /// Each fault records the line number and a diagnostic.
-    pub faults: Vec<(usize, String)>,
+    pub(super) faults: Vec<(usize, String)>,
 }
 
 /// A heading line starts with `#` and clears the path. Commit-prefix matching uses plain text
 /// since the last code span or quotation, across line breaks.
-pub fn read(text: &str) -> Record {
+pub(super) fn read(text: &str) -> Record {
     let mut record = Record::default();
     let mut path: Option<&str> = None;
     let mut before = String::new();

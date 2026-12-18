@@ -8,11 +8,11 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::Path;
 
 use crate::tools::no_python::{Start, WHOLE, output};
-use crate::tools::tracker_references::{Mode, binary, entries, texts};
+use crate::tools::tracker_references::{Mode, binary, entries};
 
 /// `standing` returns the 1-based line numbers in `text` that contain `words`. Empty `words`
 /// match nothing.
-pub fn standing(text: &[u8], words: &str) -> Vec<usize> {
+pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
     let needle = words.as_bytes();
     if needle.is_empty() {
         return Vec::new();
@@ -29,7 +29,7 @@ pub fn standing(text: &[u8], words: &str) -> Vec<usize> {
 /// # Errors
 ///
 /// `commit` includes the `rev-parse` error in its message when verification fails.
-pub fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
+pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
     let peeled = format!("{id}^{{commit}}");
     let args = ["rev-parse", "--verify", "--end-of-options", &peeled];
     let reply = output(start, &args)
@@ -41,12 +41,13 @@ pub fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
 }
 
 /// `committed` returns the bytes of each path in the tree of `commit`, in the order of `paths`.
-/// A path yields `None` when `entries` omits it or `texts` skips its object.
+/// A path yields `None` when `entries` omits it or [`binary`] holds for its bytes.
 ///
 /// # Errors
 ///
-/// `committed` propagates errors from `entries` and `texts`.
-pub fn committed(
+/// `committed` propagates errors from `entries` and `output`, and returns an error for a file
+/// of more than [`WHOLE`] bytes.
+pub(super) fn committed(
     start: Start<'_>,
     commit: &str,
     paths: &[&str],
@@ -56,17 +57,17 @@ pub fn committed(
         .iter()
         .map(|entry| (entry.path.as_slice(), entry.id.as_str()))
         .collect();
-    let wanted: Vec<(usize, &str)> = paths
-        .iter()
-        .enumerate()
-        .filter_map(|(at, path)| Some((at, *ids.get(path.as_bytes())?)))
-        .collect();
-    let asked: Vec<&str> = wanted.iter().map(|(_, id)| *id).collect();
-    let mut held = vec![None; paths.len()];
-    texts(start, &asked, &mut |at, bytes| {
-        held[wanted[at].0] = Some(bytes.to_vec());
-    })?;
-    Ok(held)
+    let read = |path: &&str| {
+        let Some(id) = ids.get(path.as_bytes()) else {
+            return Ok(None);
+        };
+        let bytes = output(start, &["cat-file", "blob", id])?;
+        if bytes.len() as u64 > WHOLE {
+            return Err(format!("{path}: the file holds more than {WHOLE} bytes"));
+        }
+        Ok((!binary(&bytes)).then_some(bytes))
+    };
+    paths.iter().map(read).collect()
 }
 
 /// `opened` opens each part of `path` with `O_NOFOLLOW` through the descriptor of its parent
@@ -106,7 +107,7 @@ fn opened(top: &Path, path: &str) -> io::Result<Option<File>> {
 ///
 /// `in_tree` names `path` in the error of a failed open or read, and refuses a file of more
 /// than [`WHOLE`] bytes.
-pub fn in_tree(top: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn in_tree(top: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
     let failed = |error: io::Error| format!("{path}: {error}");
     let Some(file) = opened(top, path).map_err(failed)? else {
         return Ok(None);
