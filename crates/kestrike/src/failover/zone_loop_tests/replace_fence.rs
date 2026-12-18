@@ -1136,3 +1136,52 @@ fn a_flip_another_loop_commits_inside_the_writing_step_waits_moved_and_drops_the
     assert_eq!(cell.store().0.borrow().flips, [lost.generation.get()]);
     assert!(!cell.zone.fences.contains_key(&shard(1)));
 }
+
+fn moved_attempt(store: Shared) -> Box<dyn FnOnce()> {
+    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    Box::new(move || {
+        let key = Key::Replacement(shard(1));
+        let mut store = store.clone();
+        let item = store.0.borrow().current(&key).cloned().unwrap();
+        let mut planted: crate::failover::loss::Receipt =
+            super::super::actuate::stored(&store, key);
+        planted.attempt += 1;
+        let write = Write::Exact {
+            expect: item.version,
+            value: planted.encoded(&key).unwrap(),
+        };
+        let written = store.write(&key, &write);
+        assert!(matches!(written, Written::Committed(_)), "{written:?}");
+    })
+}
+
+#[test]
+fn a_receipt_that_moves_to_another_attempt_inside_the_writing_step_writes_no_flip() {
+    let (mut cell, _) = flip_tick();
+    let key = Key::Replacement(shard(1));
+    let count = Rc::new(std::cell::Cell::new(0));
+    reads_of(&cell.faults, cell.store().clone(), key, count.clone());
+    let flip = turn(&mut cell);
+    cell.faults.borrow_mut().before = None;
+    assert_eq!(
+        flip.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    let reads = count.get();
+    assert!(reads >= 2, "flip_to and the flip read the receipt: {reads}");
+    let (mut cell, lost) = flip_tick();
+    before_read(
+        &cell.faults,
+        key,
+        reads - 1,
+        moved_attempt(cell.store().clone()),
+    );
+    let refused = turn(&mut cell);
+    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
+    assert!(!flipped(&cell, &lost));
+    assert!(cell.store().0.borrow().flips.is_empty());
+    assert_ne!(
+        refused.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+}
