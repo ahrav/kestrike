@@ -722,6 +722,8 @@ struct Hold {
     refusal: ReserveError,
     /// The bytes the pool ledger's raw partition counts free at that refusal.
     free: usize,
+    /// The bytes of fill A's extent.
+    extent: usize,
     /// Whether a granted reservation shares a unit with fill A's extent.
     overlap: bool,
 }
@@ -1253,6 +1255,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         granted: others.len(),
         refusal,
         free: partition(&storage).0.free,
+        extent: extent.len(),
         overlap: (others.iter()).any(|other| shares(on_device(other.locator()))),
     };
     if !hold.kept() {
@@ -1846,13 +1849,24 @@ fn terminals_move_their_own_bytes_alone(ended: &Ended) {
 
 /// The readings behind the landing, of a run under a mode that lands whose hold kept, whose held write ended
 /// written with a recorded attempt and released its right, whose slot the service behind that terminal returned
-/// with its extent, and whose refill ran: step 8 then landed the attempt again.
+/// with its extent, and whose refill ran: step 8 then landed the attempt again. A run that reached its landing is
+/// held to its own reservations as well, from the readings the scenario took while the grants were held: a grant,
+/// the refusal for want of units, no grant sharing a unit with fill A's extent, and fewer bytes left free than
+/// that extent holds.
 fn landed(run: &Run) -> &Landing {
-    (run.landing.as_ref()).expect(
+    let landing = (run.landing.as_ref()).expect(
         "premise: the run's mode lands, its hold kept, the held write ended written with a recorded attempt, the \
          service behind it returned the slot with its extent and the refill ran, so step 8 landed the attempt \
          again",
-    )
+    );
+    no_reservation_overlaps(&run.hold);
+    assert!(
+        run.hold.free < run.hold.extent,
+        "fewer bytes stay free at the refusal than fill A's extent holds: {} free, {} held",
+        run.hold.free,
+        run.hold.extent
+    );
+    landing
 }
 
 /// Judges one read of the reused extent behind the landing: it delivered no byte and ended in `refusal`, the
