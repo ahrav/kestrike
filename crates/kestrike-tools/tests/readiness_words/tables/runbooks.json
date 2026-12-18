@@ -1047,7 +1047,7 @@
              "eprintln!(\"kestrike-bind: must run in the host's PID namespace\");": 1,
              "if unsafe { libc::geteuid() } != 0 { eprintln!(\"kestrike-bind: must run as root\");": 1,
              ".map(|mappings| println!(\"bound {mappings:?}\"))": 1,
-             "eprintln!(\"kestrike-bind: owner lock: {kept}\");": 1}},
+             "let _ = writeln!(stderr, \"kestrike-bind: owner lock: {kept}\");": 1}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bin/kestrike-bind.rs",
    "region": [],

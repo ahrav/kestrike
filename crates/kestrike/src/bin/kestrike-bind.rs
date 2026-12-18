@@ -416,6 +416,15 @@ fn usage(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// A failed write of a kept line leaves the verdict and the exit status to the bind's or the release's result.
+fn report_kept(kept: impl IntoIterator<Item = impl std::fmt::Display>) {
+    use std::io::Write as _;
+    let mut stderr = std::io::stderr().lock();
+    for kept in kept {
+        let _ = writeln!(stderr, "kestrike-bind: owner lock: {kept}");
+    }
+}
+
 fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, ExitCode> {
     let (mut volume, mut eni, mut manifest) = (None, None, None::<PathBuf>);
     let (mut kind, mut serial) = (None::<DeviceKind>, None::<String>);
@@ -566,11 +575,7 @@ fn main() -> ExitCode {
         kernel: SysfsKernel,
         state_dir: arguments.state_dir.clone(),
     };
-    let report = |kept: Vec<kestrike::bind::KeptStaging>| {
-        for kept in kept {
-            eprintln!("kestrike-bind: owner lock: {kept}");
-        }
-    };
+    let report = |kept: Vec<kestrike::bind::KeptStaging>| report_kept(kept);
     let result = match &arguments.action {
         Action::Release => {
             let (released, kept) = binder.release_kept(&arguments.others);
@@ -686,5 +691,51 @@ mod tests {
             let parsed = arguments(args.map(OsString::from)).expect("premise: a valid request");
             assert_eq!(parsed.device(), Some(expected), "{extra:?}");
         }
+    }
+
+    const REPORT_CHILD: &str = "KESTRIKE_BIND_REPORT_CHILD";
+
+    /// Writes to `/dev/full` fail with `ENOSPC`, so `report_kept` meets a failed standard-error write in the child.
+    #[test]
+    fn a_kept_line_that_standard_error_refuses_leaves_the_verdict_and_the_exit_status() {
+        use std::time::{Duration, Instant};
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            report_kept(["a kept entry", "another kept entry"]);
+            println!("released");
+            return;
+        }
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("premise: /dev/full opens");
+        let id =
+            "tests::a_kept_line_that_standard_error_refuses_leaves_the_verdict_and_the_exit_status";
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", id, "--test-threads=1", "--nocapture"])
+            .env(REPORT_CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(full)
+            .spawn()
+            .expect("premise: the test executable starts");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("the child ran past its deadline");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let mut stdout = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+        assert!(status.success(), "{status}: {stdout}");
+        assert!(
+            stdout.contains("released\n"),
+            "the verdict line follows the refused kept lines: {stdout}"
+        );
     }
 }
