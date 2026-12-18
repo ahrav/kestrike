@@ -1435,12 +1435,20 @@ impl World {
 /// Adds `account`, one group's account of an activation, to `sum`, the account of the same activation over the
 /// groups judged before it.
 fn add_account(sum: &mut Preserved, account: Preserved) {
-    assert_eq!(sum.tenure, account.tenure, "one activation's accounts");
-    sum.members += account.members;
-    sum.served += account.served;
-    sum.served_bytes += account.served_bytes;
-    sum.excused.extend(account.excused);
-    sum.dropped += account.dropped;
+    let Preserved {
+        tenure,
+        members,
+        served,
+        served_bytes,
+        excused,
+        dropped,
+    } = account;
+    assert_eq!(sum.tenure, tenure, "one activation's accounts");
+    sum.members += members;
+    sum.served += served;
+    sum.served_bytes += served_bytes;
+    sum.excused.extend(excused);
+    sum.dropped += dropped;
 }
 
 /// `checked_unit` returns the payload offset and the CRC32C of chunk 0 that the header records, using a one-unit chunk
@@ -3592,30 +3600,36 @@ fn control_a_cold_start_after_host_loss_fails_though_every_lookup_misses() {
 fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_retained_set() {
     let lost = "a retained entry outside every damage set was lost on host loss";
     let tenure = Tenure { g: 3, a: 10 };
-    let refused = || {
-        let mut world = World::new(4, false);
+    let refused = |objects| {
+        let mut world = World::new(objects, false);
         let cut = Some(CUT);
         world.events.push(Event::Activate { tenure, cut });
         world
     };
-    let dropped = Event::Dropped {
-        tenure,
-        cut: CUT,
-        cause: LoadCause::Saved,
-    };
-    let mut unused = refused();
-    unused.events.push(Event::Read {
-        n: 1,
-        tenure,
-        high_water: Some(tenure),
-        accepted: true,
-        answer: Answer::Refused,
-    });
-    unused.events.push(dropped);
-    let accounts = unused.judged_history().expect("a counted drop");
-    assert_eq!(accounts.iter().map(|a| a.members).sum::<u32>(), 0);
-    let dropped: Vec<u32> = accounts.iter().map(|a| a.dropped).collect();
-    assert_eq!(dropped, [4], "the cut's four entries over both key groups");
+    // The seeded cut holds one entry of each object. Three objects make key groups of two and one, four make two
+    // groups of two; the account of the one activation sums the dropped count over the groups.
+    for (objects, entries) in [(3, 3), (4, 4)] {
+        let mut unused = refused(objects);
+        unused.events.push(Event::Read {
+            n: 1,
+            tenure,
+            high_water: Some(tenure),
+            accepted: true,
+            answer: Answer::Refused,
+        });
+        unused.events.push(Event::Dropped {
+            tenure,
+            cut: CUT,
+            cause: LoadCause::Saved,
+        });
+        let summed = account(unused.judged_history());
+        assert_eq!(
+            (summed.members, summed.dropped),
+            (0, entries),
+            "{objects} objects"
+        );
+    }
+    let refused = || refused(4);
     let restore = Event::Restore {
         n: 1,
         label: first(1),
@@ -3677,8 +3691,7 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
             if durable {
                 assert_eq!(violated(judged), (Obligation::Restart, rule), "{group:?}");
             } else {
-                let accounts = judged.expect("a counted drop");
-                assert_eq!(accounts.iter().map(|a| a.members).sum::<u32>(), 0);
+                assert_eq!(account(judged).members, 0, "{group:?}");
             }
         }
     }

@@ -55,7 +55,7 @@
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure records a use: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
 //! The retained set of an activation whose drop [`dropped_by`] counts is empty ([`retained_set`]): the drop releases that activation's tenure from restoring the dropped cut's entries.
-//! [`dropped_count`] gives the number of entries that cut captured before the activation, which the drop gave up, and 0 for an activation whose tenure did not drop its cut.
+//! [`dropped_count`] gives the number of entries that cut captured before the activation, each key and label once however many capture rows of the cut name it, and 0 for an activation whose tenure did not drop its cut. A capture of the cut recorded after the activation does not count, though [`revived`] reads the dropped cut's entries up to the drop.
 //! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
 //! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
 //! [`judge_retention`] fails an activation with "host loss activated a cut no capture recorded" when the activation names a cut that [`dropped_by`] counts as dropped for an earlier activation.
@@ -503,7 +503,7 @@ pub(super) fn damages(
         })
 }
 
-/// The entries `cut` captured before `activation`.
+/// The capture rows of `cut` before `activation`: one row for each recorded capture, so an entry the cut captured twice stands twice.
 fn captured_in<'r>(rows: &[&'r Row], activation: &Activation, cut: CutId) -> Vec<&'r Row> {
     rows.iter()
         .copied()
@@ -1717,8 +1717,8 @@ pub(super) fn retained_set<'r>(
     required_set(rows, log, activation, cut)
 }
 
-/// The number of entries `activation`'s cut captured before it, where the activation's own tenure dropped that cut ([`dropped_by`]): the entries the drop gave up, which [`retained_set`] leaves out whole. 0 for an activation that names no cut and for one whose tenure did not drop its cut.
-/// The count is of the captured entries, each of which names its label: an entry counts whether or not an effect below the activated tenure had removed it from the set the tenure would have had to restore. A capture of the cut recorded behind the activation does not count, though [`revived`] reads the dropped cut's entries up to the drop.
+/// The number of entries `activation`'s cut captured before it, where the activation's own tenure dropped that cut ([`dropped_by`]): the entries the drop gave up at the activation, which [`retained_set`] leaves out whole. 0 for an activation that names no cut and for one whose tenure did not drop its cut.
+/// The count is of the captured entries, each of which names its label. An entry counts once, by its key and label, however many capture rows of the cut name it, and two labels of one key count as two. An entry counts whether or not an effect below the activated tenure had removed it from the set the tenure would have had to restore. A capture of the cut recorded behind the activation does not count, though [`revived`] reads the dropped cut's entries up to the drop.
 pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> u32 {
     let Some(cut) = activation.cut else {
         return 0;
@@ -1726,7 +1726,12 @@ pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Act
     if dropped_by(rows, log, activation).is_none() {
         return 0;
     }
-    captured_in(rows, activation, cut).len() as u32
+    let captured = captured_in(rows, activation, cut);
+    let entries = captured.iter().enumerate().filter(|&(at, entry)| {
+        let named = |earlier: &&Row| earlier.key() == entry.key() && earlier.label == entry.label;
+        !captured[..at].iter().any(named)
+    });
+    entries.count() as u32
 }
 
 fn required_set<'r>(

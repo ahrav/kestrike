@@ -262,15 +262,11 @@ fn a_cold_start_behind_the_activating_tenures_drop_passes_with_an_empty_retained
     let dropped = history(Refused::Dropped, None, After::Served);
     let verdict = check(&dropped);
     assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
-    let accounts = preserved(&dropped).expect("a history that passes");
-    let [account] = accounts.as_slice() else {
-        panic!("{accounts:?}");
-    };
+    let account = the_account(&dropped);
     assert_eq!(
         (account.tenure, account.members, account.served),
         (T1, 0, 0)
     );
-    assert!(account.excused.is_empty());
 }
 
 /// What stands around `T1`'s activation of `CUT` in [`captured_by_the_cut`].
@@ -283,6 +279,9 @@ enum Then {
     EvictedAheadThenDropped,
     /// [`Then::Dropped`] behind the cut's capture of `(J, C)`, which stands between the activation and the drop.
     CapturedBehindThenDropped,
+    /// The eviction of [`Then::EvictedAheadThenDropped`] with no drop: `T1` keeps the cut, whose one captured
+    /// entry it does not have to restore.
+    EvictedAheadThenKept,
     /// `T1` restores and serves each captured entry.
     Served,
     /// `T1` restores and serves each captured entry, and a drop row of its cut follows those uses.
@@ -304,11 +303,15 @@ fn captured_by_the_cut(captured: usize, then: Then) -> History {
     for (unit, &entry) in (1..).zip(entries) {
         s.captured(RECOVERED, entry, CUT, (0, unit));
     }
-    if then == Then::EvictedAheadThenDropped {
+    if matches!(
+        then,
+        Then::EvictedAheadThenDropped | Then::EvictedAheadThenKept
+    ) {
         s.evict(K, A);
     }
     s.activate(RECOVERED, Some(T1), Some(CUT));
     match then {
+        Then::EvictedAheadThenKept => {}
         Then::Served | Then::ServedThenDropped => {
             for &(key, label) in entries {
                 s.restore(key, label, CUT);
@@ -345,11 +348,11 @@ fn captured_by_the_cut(captured: usize, then: Then) -> History {
 /// than one, or when the account excuses a member.
 fn the_account(history: &History) -> super::preservation::Preserved {
     let accounts = preserved(history).unwrap_or_else(|verdict| panic!("{verdict:?}"));
-    let [account] = accounts.as_slice() else {
-        panic!("{accounts:?}");
-    };
+    let [account]: [_; 1] = accounts
+        .try_into()
+        .unwrap_or_else(|accounts: Vec<_>| panic!("{accounts:?}"));
     assert!(account.excused.is_empty(), "{account:?}");
-    account.clone()
+    account
 }
 
 /// The account of an activation whose own tenure dropped its cut counts the entries the cut captured ahead of
@@ -393,6 +396,44 @@ fn a_dropped_cut_counts_each_entry_captured_ahead_of_the_activation_and_no_other
     }
 }
 
+/// The count is of the cut's entries, each key and label once. A cut that captured `(K, A)` and, behind the
+/// publication of `(K, B)`, that label too holds two entries of one key and reads 2 dropped: a count of the
+/// cut's keys reads 1 there. A cut whose two capture rows both name `(K, A)` holds one entry and reads 1
+/// dropped: a count of its capture rows reads 2 there.
+#[test]
+fn a_dropped_cut_counts_each_label_of_a_key_and_a_twice_captured_entry_once() {
+    let dropped = |mut s: Script| {
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        s.activate(RECOVERED, Some(T1_SECOND), None);
+        s.lookup(K, MISSING, None);
+        the_account(&s.finish())
+    };
+    let mut two_labels = Script::new();
+    two_labels.publish(K, A, BODY);
+    two_labels.cut_recorded(RECOVERED, CUT);
+    two_labels.captured(RECOVERED, (K, A), CUT, (0, 1));
+    two_labels.publish(K, B, BODY);
+    two_labels.captured(RECOVERED, (K, B), CUT, (0, 2));
+    let account = dropped(two_labels);
+    assert_eq!(
+        (account.tenure, account.members, account.dropped),
+        (T1, 0, 2),
+        "two labels of one key"
+    );
+    let mut twice = Script::new();
+    twice.publish(K, A, BODY);
+    twice.cut_recorded(RECOVERED, CUT);
+    twice.captured(RECOVERED, (K, A), CUT, (0, 1));
+    twice.captured(RECOVERED, (K, A), CUT, (0, 1));
+    let account = dropped(twice);
+    assert_eq!(
+        (account.tenure, account.members, account.dropped),
+        (T1, 0, 1),
+        "one entry captured twice"
+    );
+}
+
 /// The count stands on the account of the activation whose own tenure dropped its cut, and is of that cut's
 /// entries alone. Where `T1` drops `CUT` with both entries and `T1_THIRD` restores and serves the one entry of
 /// `OTHER_CUT`, the first account reads 2 dropped and the second 0 beside its member. Where `T1_THIRD` drops
@@ -428,7 +469,9 @@ fn an_empty_cut_counts_no_dropped_entry() {
 
 /// The control of the dropped count: a cut its tenure did not drop reads 0 dropped beside its n members, each
 /// restored and served, and so does a cut whose drop row follows the tenure's uses, which the oracle does not
-/// count as a drop. A count taken for every activation reads n here and fails the case's assertion.
+/// count as a drop. A count taken for every activation reads n here and fails the case's assertion on the count.
+/// A kept cut whose one entry the earlier tenure evicted ahead of the activation reads 0 members and 0 dropped:
+/// a count taken wherever the retained set is empty, or as the captures less the members, reads 1 there.
 #[test]
 fn control_a_cut_that_was_not_dropped_counts_no_dropped_entry() {
     for then in [Then::Served, Then::ServedThenDropped] {
@@ -436,17 +479,26 @@ fn control_a_cut_that_was_not_dropped_counts_no_dropped_entry() {
             let members = captured as u32;
             let account = the_account(&captured_by_the_cut(captured, then));
             assert_eq!(
-                (
-                    account.tenure,
-                    account.members,
-                    account.served,
-                    account.dropped
-                ),
-                (T1, members, members, 0),
+                (account.tenure, account.members, account.served),
+                (T1, members, members),
+                "{then:?}, {captured} captured"
+            );
+            assert_eq!(
+                account.dropped, 0,
                 "a cut that was not dropped counts a dropped entry: {then:?}, {captured} captured"
             );
         }
     }
+    let emptied = the_account(&captured_by_the_cut(1, Then::EvictedAheadThenKept));
+    assert_eq!(
+        (emptied.tenure, emptied.members, emptied.served),
+        (T1, 0, 0),
+        "the one captured entry evicted ahead of the activation"
+    );
+    assert_eq!(
+        emptied.dropped, 0,
+        "a cut that was not dropped counts a dropped entry: its one entry evicted ahead of the activation"
+    );
 }
 
 #[test]

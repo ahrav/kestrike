@@ -57,10 +57,13 @@
 //!
 //! An activation whose own tenure dropped its cut has an empty retained set
 //! (`retention`), so its account holds no member. The account's `dropped`
-//! is the number of entries that cut captured before the activation: what
-//! the drop gave up, an entry that an earlier effect had removed from the
-//! retained set included. It is 0 for a cut the tenure did not drop, and
-//! the judgment reads it nowhere.
+//! is the number of entries that cut captured before the activation, an
+//! entry that an earlier effect had removed from the retained set
+//! included. An entry counts once, by its key and label, however many
+//! capture rows of the cut name it. A capture of the cut recorded after the
+//! activation does not count, though the retention rule reads the dropped
+//! cut's entries up to the drop when it judges a later hit. The count is 0
+//! for a cut the tenure did not drop, and the judgment reads it nowhere.
 
 use super::action::ActionKind;
 use super::checker::{check, implied_ends};
@@ -93,10 +96,15 @@ pub(crate) struct Preserved {
     /// The entries the activation's cut captured before it, where the
     /// activation's own tenure dropped that cut, and 0 otherwise. A dropped
     /// cut has no member, so `members` alone reads it like a cut that
-    /// captured nothing; this count says what the drop gave up. Every
-    /// captured entry counts, one that an effect below the tenure had
-    /// removed from the retained set included, so the count is at least
-    /// the members the tenure would have had.
+    /// captured nothing; this count says what the drop gave up at the
+    /// activation. An entry counts once, by its key and label, however many
+    /// capture rows of the cut name it, where `members` counts each capture
+    /// row of the retained set. Every captured entry counts, one that an
+    /// effect below the tenure had removed from the retained set included,
+    /// so the count is at least the number of distinct entries the tenure
+    /// would have had to restore. A capture of the cut recorded after the
+    /// activation does not count, though the retention rule reads the
+    /// dropped cut's entries up to the drop when it judges a later hit.
     pub(crate) dropped: u32,
 }
 
