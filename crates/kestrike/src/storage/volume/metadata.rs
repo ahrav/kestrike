@@ -681,13 +681,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return 0;
         }
         let bootstrap = self.metadata.running();
-        let shares = self.write_and_metadata_shares();
         let metadata = &mut self.metadata;
         let outstanding = metadata
             .commands
             .iter()
             .flatten()
-            .filter(|command| command.outstanding())
+            .filter(|command| command.buffer.is_none())
             .count();
         let Some(command) = metadata.commands[cell].as_mut() else {
             return 0;
@@ -697,7 +696,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         // WRITE-ROOM: a write that took this command's slot while no cell claimed it holds the slot until its terminal.
         // Writes above `write_commands + metadata_commands` hold lent read slots, and this command waits for those writes' terminals too.
-        if self.write_held + outstanding as u32 >= shares {
+        if self.write_held + outstanding as u32
+            >= self.write_commands + self.storage.metadata_commands
+        {
             return 0;
         }
         // SHARE-BEFORE-ISSUE: `Volume::submit` charges the recovery I/O share before issuing the command.
