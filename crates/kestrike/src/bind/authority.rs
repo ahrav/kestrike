@@ -130,7 +130,7 @@ fn hold_name(record: &LocalRecord) -> String {
 ///
 /// [`volatile`] checks the canonical path against `/run` and `/var/run` by path prefix and directory identity.
 /// [`backed_volatile`] checks the directory at the canonical path against the mount records of `/run` and
-/// `/var/run`.
+/// `/var/run` and of each mount at or below them.
 ///
 /// # Errors
 ///
@@ -272,7 +272,8 @@ pub(super) fn held_within(directory: &HeldDirectory, levels: usize) -> std::io::
 /// `backed_volatile` returns whether `directory` stands on the file system of a volatile root, at or below
 /// that root's location within the file system. The mount table identifies the file-system locations of both
 /// `directory` and the volatile root, so a bind mount of a directory below a volatile root reads as volatile at
-/// every mount point.
+/// every mount point. It also returns `true` for a directory on a file system that the mount table shows at or
+/// below a volatile root's path, such as a bind mount of a directory of a tmpfs mounted at `/run/lock`.
 ///
 /// # Errors
 ///

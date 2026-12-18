@@ -3012,6 +3012,7 @@ pub(super) struct Mount<'a> {
     pub(super) id: u64,
     /// The ID of the mount this mount is attached to, the second field.
     pub(super) parent: u64,
+    pub(super) device: &'a str,
     /// The mount's source, the second field after the ` - ` separator.
     pub(super) source: &'a str,
     /// The mount point, relative to the process's root.
@@ -3324,6 +3325,7 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
         (fields && placed && flagged(options) && flagged(superblock)).then_some(Mount {
             id,
             parent,
+            device,
             source,
             at,
             kind,

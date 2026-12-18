@@ -7,6 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::OwnerLock;
+use super::authority::backed_volatile;
 use super::authority_tests::{VolatileRoot, detour};
 use super::backing::{STAND_IN_MOUNTS, StandInMounts};
 use crate::failover::admission::AdmissionError;
@@ -45,12 +46,16 @@ fn shown_as(path: &Path, mount: u64, device: u64) -> Shown {
 }
 
 fn record(id: u64, root: &str, at: &Path) -> String {
+    record_on("0:1", id, root, at)
+}
+
+fn record_on(device: &str, id: u64, root: &str, at: &Path) -> String {
     let at = at.to_str().unwrap();
     assert!(
         !at.contains([' ', '\t', '\n', '\\']),
         "the premise: the mount point needs no escape"
     );
-    format!("{id} 1 0:1 {root} {at} rw - tmpfs none rw\n")
+    format!("{id} 1 {device} {root} {at} rw - tmpfs none rw\n")
 }
 
 /// `real_table` returns the calling thread's mount table and the next two IDs above its maximum mount ID.
@@ -128,8 +133,9 @@ fn both_gates_refuse_a_state_directory_that_its_mount_places_at_or_below_a_volat
             false,
         ),
         (
-            "another device, in a table with no record of the directory's mount",
-            format!("{real}{}", record(root_id, "/", &volatile)),
+            "another device, in a table with no record of the directory's mount and no mount point at or \
+             below the root",
+            real.clone(),
             on(DEVICE + 1),
             false,
         ),
@@ -216,6 +222,14 @@ fn both_gates_refuse_where_the_mount_table_gives_no_single_record_of_a_mount_the
             format!("{real}{root}{elsewhere}"),
             false,
         ),
+        (
+            "a root with a parent component in the record of the root's mount",
+            format!(
+                "{real}{}{own}",
+                record(root_id, "/persist/../run", &volatile)
+            ),
+            false,
+        ),
     ];
     let (mut seen, mut wanted) = (Vec::new(), Vec::new());
     for (row, table, read) in rows {
@@ -283,5 +297,153 @@ fn the_lock_s_gate_reads_the_held_directory_s_mount_record_while_its_path_names_
         (Err(AdmissionError::StateDirectory), 0, false),
         "(the check, the parent's swaps, the parent still swapped): the held directory's record refuses \
          ahead of the walk, which would read a durable directory at the path"
+    );
+}
+
+#[test]
+fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_below_a_volatile_root()
+{
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let scratch = VolatileRoot::new();
+    let state = scratch.state("srv/kestrike");
+    let volatile = scratch.base.join("volatile");
+    let point = scratch.base.join("srv/kestrike");
+    let live = super::fixture::Live::enter();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let roots = scratch.named();
+    let (real, state_id, first) = real_table();
+    let read = || {
+        (
+            backed_volatile(lock.directory()).map_err(|error| error.to_string()),
+            super::authority_directory(&state),
+            lock.check_authority_directory(),
+        )
+    };
+    let control = read();
+    let mounted = [
+        ("0:61", "/", volatile.join("user/1000")),
+        ("0:62", "/", volatile.join("lock")),
+        ("8:17", "/shown", volatile.join("media")),
+        ("0:4", "net:[4026531840]", volatile.join("netns/one")),
+        ("0:65", "/", volatile.clone()),
+        ("0:63", "/", scratch.base.join("volatile-beside")),
+    ];
+    let mounted: String = (mounted.iter().zip(first..))
+        .map(|((device, root, at), id)| record_on(device, id, root, at))
+        .collect();
+    let own = |device: &str, root: &str| record_on(device, state_id, root, &point);
+    let beside = |own: &str| format!("{real}{mounted}{own}");
+    let malformed = "the mount table is malformed";
+    let rows = [
+        (
+            "a bind of a subdirectory of the tmpfs mounted at user/1000 below the root",
+            beside(&own("0:61", "/kestrike")),
+            Ok(true),
+        ),
+        (
+            "a bind of the tmpfs mounted at lock below the root",
+            beside(&own("0:62", "/")),
+            Ok(true),
+        ),
+        (
+            "a directory beside them on a device that no mount at or below the root shows",
+            beside(&own("8:1", "/kestrike")),
+            Ok(false),
+        ),
+        (
+            "on the device of a mount below the root, below the root that mount shows",
+            beside(&own("8:17", "/shown/kestrike")),
+            Ok(true),
+        ),
+        (
+            "on the device of a mount below the root, beside the root that mount shows",
+            beside(&own("8:17", "/shown-beside")),
+            Ok(false),
+        ),
+        (
+            "a bind from the file system mounted at the root, whose descriptor device differs from the root's",
+            beside(&own("0:65", "/kestrike")),
+            Ok(true),
+        ),
+        (
+            "on the device of a mount whose mount point extends the root's last name",
+            beside(&own("0:63", "/")),
+            Ok(false),
+        ),
+        (
+            "the device numbers of the tmpfs at user/1000, written with leading zeros",
+            beside(&own("00:061", "/kestrike")),
+            Ok(true),
+        ),
+        (
+            "on the device of a mount below the root whose root is no absolute path",
+            beside(&own("0:4", "/")),
+            Err(malformed),
+        ),
+        (
+            "a relative root in the record of the directory's mount",
+            beside(&own("0:61", "kestrike")),
+            Err(malformed),
+        ),
+        (
+            "a root with an escaped NUL byte in the record of the directory's mount",
+            beside(&own("0:61", "/kestrike\\000")),
+            Err(malformed),
+        ),
+        (
+            "a device number past 32 bits in the record of the directory's mount",
+            beside(&own("0:4294967296", "/kestrike")),
+            Err(malformed),
+        ),
+        (
+            "a record that does not parse behind the records the rule reads",
+            beside(&format!("{}{first} 1 0:1\n", own("8:1", "/kestrike"))),
+            Err(malformed),
+        ),
+        (
+            "mounts at and below the root, in a table with no record of the directory's mount",
+            beside(""),
+            Err("the mount table omits the mount"),
+        ),
+        (
+            "mounts at and below the root, in a table with two records of the directory's mount",
+            beside(&own("8:1", "/kestrike").repeat(2)),
+            Err("the mount table repeats the mount"),
+        ),
+        (
+            "no mount point at or below the root, in a table with no record of the directory's mount",
+            real.clone(),
+            Ok(false),
+        ),
+    ];
+    let shown = [shown_as(&state, state_id, DEVICE)];
+    let (mut seen, mut wanted) = (Vec::new(), Vec::new());
+    for (row, table, reading) in rows {
+        let mounts = Mounts::shown(table, &shown);
+        seen.push((row, read()));
+        drop(mounts);
+        let gate = match reading {
+            Ok(false) => Ok(owner),
+            Ok(true) | Err(_) => Err(AdmissionError::StateDirectory),
+        };
+        wanted.push((row, (reading.map_err(str::to_owned), gate, gate)));
+    }
+    drop(roots);
+    drop(lock);
+    drop(live);
+    assert_ne!(
+        fs::metadata(&volatile).unwrap().dev(),
+        DEVICE,
+        "the premise: the root's descriptor device differs from the state directory's stand-in, so the root's \
+         own mount decides no row"
+    );
+    assert_eq!(
+        control,
+        (Ok(false), Ok(owner), Ok(owner)),
+        "the control on the thread's own mount table: (the reading, the path's gate, the lock's gate)"
+    );
+    assert_eq!(
+        seen, wanted,
+        "(the state directory's mount record, (the held directory's reading, the path's gate, the lock's gate))"
     );
 }
