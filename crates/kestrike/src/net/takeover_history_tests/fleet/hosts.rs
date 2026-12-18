@@ -5322,7 +5322,7 @@ impl<'c> Fleet<'c> {
             let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
             hosts.into_iter().filter(|&host| !roles(host)).any(|host| {
                 volume
-                    .latest(host)
+                    .latest_entry(host)
                     .is_some_and(|(_, event)| reads(host, event))
             })
         })
