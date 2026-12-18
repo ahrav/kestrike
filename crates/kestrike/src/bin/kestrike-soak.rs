@@ -15,6 +15,7 @@
 //! environment finish or arena release error of a run that recorded no
 //! failure. A stop that stays unproven keeps the process parked with its
 //! mappings and outstanding commands held.
+//! `kestrike-soak` checks `AttachShape::EBS` before volume attach. The check returns `Table(DepthExceedsDevice { .. })` for an effective queue depth below 16, then `Transfer { .. }` for a usable largest transfer below 262,144 bytes if the depth check passes. After a proven controller stop, `kestrike-soak` reports the refusal as `kestrike-soak: attach shape: {refusal:?} of {SHAPE:?}` and exits 2. A stop error takes precedence; an unproven stop parks the process.
 //!
 //! The state directory must be a 0700 directory of the running user under
 //! ancestors only root or that user can write, outside `/run` and
@@ -23,6 +24,9 @@
 //! record in the state directory's `soak-store`, so it consumes one attempt
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.
+//!
+//! With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena. Larger buffers require additional hugepages when the arena exceeds 8 MiB.
+//! In IOMMU mode the arena's registration requires a memlock limit of at least the arena's extent, 8 MiB for four hugepages.
 //!
 //! ```text
 //! KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak
@@ -38,6 +42,7 @@
 //! run and hold the device behind a printed verdict. The attach and the
 //! stop each run under a deadline of 30 seconds, and the teardown (the
 //! unregistration, the detach and the environment finish) under a third.
+//! The mode maps one 2 MiB hugepage on NUMA node 0 for its DMA arena, which holds its two reservation buffers of 4 KiB.
 
 use std::env::VarError;
 use std::path::Path;
