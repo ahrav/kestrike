@@ -57,10 +57,13 @@ pub enum Exit {
 }
 
 impl Exit {
-    /// Whether the process parks: it keeps running, holds no device and rereads its role once per view period, and
-    /// leaves with [`Rerun::RoleChanged`] when the role changed, with [`Rerun::Records`] when a role read fails on
-    /// a withdrawn store client, and with [`Exit::Stopped`] on its stop request.
-    /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] park; every other kind ends the process.
+    /// Whether the exit asks for a park. A process that parks keeps running, holds no device and rereads its role
+    /// once per view period, and leaves with [`Rerun::RoleChanged`] when the role changed, with
+    /// [`Rerun::Records`] when a role read fails on a withdrawn store client, with [`Rerun::Unwound`] when a role
+    /// read unwinds, and with [`Exit::Stopped`] on its stop request.
+    /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] ask for one; every other kind ends the process.
+    /// An incarnation parks behind such an exit only behind a stop that is proven and with its store client, and
+    /// its result says whether a park ran (`incarnation::Ending::left`).
     pub fn parks(&self) -> bool {
         match self {
             Self::Retire(_) | Self::Refused(_) | Self::Retired => true,
@@ -84,13 +87,18 @@ pub enum Rerun {
     /// acknowledged bump; a record that moved on gives that incarnation another role.
     RecordedHolder,
     /// The owner entered the serving turn already poisoned (`net::Owner::poisoned`): an earlier turn of it unwound
-    /// outside `serve`.
+    /// outside the serving loop, where neither `serve` nor a caller that steps its turns caught it.
     Poisoned,
-    /// A serving turn, the owner's poll or the caller's duties, unwound inside `serve`, which caught it, or a job
+    /// A serving turn, the owner's poll or the caller's duties, unwound and was caught, by `serve` or by a caller
+    /// that steps `serve::turn` itself and calls `serve::unwound` behind it; or a job
     /// the tenure's duties submitted to the store lane completed as `host::lane::Done::Panicked`: the job unwound
     /// on the lane thread or that thread ended with the job outstanding, and the possibly-named set the job carried
     /// is lost. In builds whose panics unwind, a restart or fresh sequence that unwinds inside `recover` ends
-    /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`.
+    /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`. So does a role read that
+    /// unwinds, ahead of a sequence in `incarnation::begin` and in a park's or a standby's wait (`serve::wait_with`),
+    /// and the caller's clock, lookup or vetting step that unwinds in `incarnation::begin`. The incarnation's
+    /// driver ends further unwinds this way, which its module lists (`incarnation`'s CAUSE-KEPT and
+    /// STOP-BEFORE-WAIT).
     Unwound,
     /// A waiting standby's takeover refused and `Takeover::next` returned `takeover::Next::Restart`. The next
     /// incarnation reads its role. If the record names this host as owner, the incarnation runs the same-host
@@ -139,6 +147,8 @@ pub enum Rerun {
 pub enum Refusal {
     Restart(restart::Check),
     Fresh(fresh::Check),
-    /// `recover::single_exit` keeps `refused.check` here when a single-reach sequence parks.
+    /// `recover::single_exit` keeps `refused.check` here when a single-reach sequence parks, and
+    /// `incarnation::begin` builds it with `SingleReachCheck::Reach` where it refuses a record of another reach
+    /// than its reserving fencer serves, ahead of every sequence.
     SingleReach(single_reach::SingleReachCheck),
 }
