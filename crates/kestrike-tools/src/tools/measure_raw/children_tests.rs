@@ -35,11 +35,28 @@ impl Bystander {
     }
 
     fn of(spawn: impl FnOnce() -> io::Result<Child>) -> io::Result<Self> {
+        Self::opened(spawn, process::pidfd)
+    }
+
+    fn opened(
+        spawn: impl FnOnce() -> io::Result<Child>,
+        open: impl FnOnce(u32) -> io::Result<OwnedFd>,
+    ) -> io::Result<Self> {
         process::refuse_ignored_sigchld().map_err(io::Error::other)?;
-        let child = spawn()?;
-        let descriptor = process::pidfd(child.id())?;
+        let mut child = spawn()?;
+        let descriptor = opened_on(&mut child, open)?;
         Ok(Self(child, descriptor))
     }
+}
+
+fn opened_on(
+    child: &mut Child,
+    open: impl FnOnce(u32) -> io::Result<OwnedFd>,
+) -> io::Result<OwnedFd> {
+    open(child.id()).inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })
 }
 
 impl Drop for Bystander {
@@ -76,13 +93,23 @@ fn held_through(descriptor: &OwnedFd) -> io::Result<Held> {
 /// A case's start pins its child by opening a process descriptor while it holds the child
 /// unreaped. The descriptor names that child after its reap, when the kernel can reuse its id.
 #[derive(Clone, Default)]
-struct Made(Arc<OnceLock<(u32, io::Result<OwnedFd>)>>);
+struct Made(Arc<OnceLock<(u32, OwnedFd)>>);
 
 impl Made {
     /// The caller holds `child` unreaped across the call.
-    fn pin(&self, child: &Child) {
-        let opened = self.0.set((child.id(), process::pidfd(child.id())));
-        assert!(opened.is_ok(), "a case pins one child");
+    fn pin(&self, child: &mut Child) -> io::Result<()> {
+        self.pin_by(child, process::pidfd)
+    }
+
+    fn pin_by(
+        &self,
+        child: &mut Child,
+        open: impl FnOnce(u32) -> io::Result<OwnedFd>,
+    ) -> io::Result<()> {
+        let descriptor = opened_on(child, open)?;
+        let pinned = self.0.set((child.id(), descriptor));
+        assert!(pinned.is_ok(), "a case pins one child");
+        Ok(())
     }
 
     fn id(&self) -> Option<u32> {
@@ -91,25 +118,17 @@ impl Made {
 
     /// `reap` has the holder of the pinned `child` reap it at its end.
     fn reap(&self, child: &mut Child) {
-        if let Some((_, Ok(descriptor))) = self.0.get() {
+        if let Some((_, descriptor)) = self.0.get() {
             reaped_through(child, descriptor);
         }
     }
 
     /// `held` preserves the child's wait status when querying the descriptor. It returns `None`
     /// before `pin` and `Held::Gone` after the child's reap.
-    ///
-    /// # Errors
-    ///
-    /// `held` reports pidfd open errors saved by `pin` and errors from `waitid`.
     fn held(&self) -> io::Result<Option<Held>> {
         match self.0.get() {
             None => Ok(None),
-            Some((_, Ok(descriptor))) => held_through(descriptor).map(Some),
-            Some((_, Err(error))) => {
-                let text = format!("the child's process descriptor did not open: {error}");
-                Err(io::Error::new(error.kind(), text))
-            }
+            Some((_, descriptor)) => held_through(descriptor).map(Some),
         }
     }
 }
@@ -365,11 +384,11 @@ fn a_start_that_passes_its_bound_is_left_on_its_thread_which_stops_the_child_it_
     let (release, gate) = mpsc::channel::<()>();
     let start = move || {
         released(&gate)?;
-        let child = Command::new("sleep")
+        let mut child = Command::new("sleep")
             .arg("600")
             .stdin(Stdio::null())
             .spawn()?;
-        seen.pin(&child);
+        seen.pin(&mut child)?;
         Ok(child)
     };
     let (refused, starts) =
@@ -436,8 +455,8 @@ fn a_left_start_s_thread_stops_by_its_id_a_supervisor_with_no_process_descriptor
         let start = move || {
             released(&gate)?;
             let script = format!("trap 'echo term > \"$2\"; exit 0' TERM; : > \"$1\"; {LOOP}");
-            let child = shell(&script, &[&ready_at, &term_at], Stdio::null());
-            seen.pin(&child);
+            let mut child = shell(&script, &[&ready_at, &term_at], Stdio::null());
+            seen.pin(&mut child)?;
             ready(&ready_at);
             Ok(child)
         };
@@ -692,11 +711,11 @@ fn the_last_wait_runs_no_wait_until_a_left_start_s_thread_has_stopped_the_child_
     let (release, gate) = mpsc::channel::<()>();
     let start = move || {
         released(&gate)?;
-        let child = Command::new("sleep")
+        let mut child = Command::new("sleep")
             .arg("600")
             .stdin(Stdio::null())
             .spawn()?;
-        seen.pin(&child);
+        seen.pin(&mut child)?;
         Ok(child)
     };
     let (refused, starts) =
@@ -750,7 +769,7 @@ fn held_true(made: &Made, gate: &mpsc::Receiver<()>) -> io::Result<Child> {
 fn held_true_at(made: &Made, gate: impl FnOnce() -> io::Result<()>) -> io::Result<Child> {
     process::refuse_ignored_sigchld().map_err(io::Error::other)?;
     let mut child = Command::new("true").stdin(Stdio::null()).spawn()?;
-    made.pin(&child);
+    made.pin(&mut child)?;
     if let Err(error) = gate() {
         made.reap(&mut child);
         return Err(error);
@@ -773,13 +792,56 @@ fn a_start_whose_gate_errs_reaps_its_child_and_returns_the_gate_s_error() {
 }
 
 #[test]
+fn a_child_whose_process_descriptor_does_not_open_behind_its_spawn_is_ended_and_reaped() {
+    let sleeper = || {
+        Command::new("sleep")
+            .arg("600")
+            .stdin(Stdio::null())
+            .spawn()
+    };
+    let refused = |_: u32| Err(io::Error::from_raw_os_error(libc::EMFILE));
+    let mut watched = None;
+    let watching = || {
+        let child = sleeper()?;
+        watched = Some(process::pidfd(child.id())?);
+        Ok(child)
+    };
+    let unopened = Bystander::opened(watching, refused).err();
+    assert_eq!(
+        unopened.and_then(|error| error.raw_os_error()),
+        Some(libc::EMFILE)
+    );
+    let watched = watched.expect("the bystander's spawn ran");
+    assert_eq!(
+        held_through(&watched).expect("the kernel answers"),
+        Held::Gone,
+        "the bystander is ended and reaped"
+    );
+
+    let made = Made::default();
+    let mut child = sleeper().expect("the child starts");
+    let watched = process::pidfd(child.id()).expect("the case's own descriptor opens");
+    let unpinned = made.pin_by(&mut child, refused).err();
+    assert_eq!(
+        unpinned.and_then(|error| error.raw_os_error()),
+        Some(libc::EMFILE)
+    );
+    assert_eq!(
+        held_through(&watched).expect("the kernel answers"),
+        Held::Gone,
+        "the child is ended and reaped"
+    );
+    assert_eq!(made.held().expect("the kernel answers"), None);
+}
+
+#[test]
 fn a_pinned_child_is_read_through_its_descriptor_and_left_to_its_holder() {
     process::refuse_ignored_sigchld().expect("the case needs a waitable SIGCHLD");
     let made = Made::default();
     assert_eq!(made.held().expect("the kernel answers"), None);
     let spawned = Command::new("true").stdin(Stdio::null()).spawn();
     let mut child = spawned.expect("the child starts");
-    made.pin(&child);
+    made.pin(&mut child).expect("the child is pinned");
     let ended = || Ok(matches!(made.held()?, Some(Held::Ended(_))).then_some(()));
     let ended = process::polled(Duration::from_secs(60), POLL, &|| false, ended);
     assert_eq!(ended.expect("the poll runs"), Some(()), "the child ends");
