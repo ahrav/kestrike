@@ -19,8 +19,7 @@ This runtime serves one owner endpoint: one peer, one engine client, one slot. E
 | A key | `[u8; 32]` |
 | An instant | `u64` microseconds on the runtime's one monotonic clock |
 | A length, a time to live, a key epoch, an endpoint's index | `u32` |
-| A cache version, a generation, a count of refusals or of late results | `u64` |
-| The entries in use | `u32` |
+| A cache version, a generation, a count: of refusals, of late results, of the entries in use | `u64` |
 | The bytes written on a loan | `usize` |
 | A wire status | `u16` |
 | An outcome, a refusal cause | `u8` |
@@ -693,7 +692,7 @@ The client's own port recovers in place on the polling thread, at the end of a t
 | --- | --- |
 | `fetch: Option<FetchReport>` | The engine's fetch counters over the client's life; absent until a turn has finished |
 | `refusals: Option<AdmissionRefusals>` | The engine's refusals of a get at admission, by cause: `no_session`, `receive_pressure`, `request_pressure`, `unrouted`; absent until a turn has finished |
-| `entries_in_use: u32` | Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return |
+| `entries_in_use: u64` | Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return |
 | `busy: u64` | Calls refused `Busy` |
 | `late_results: u64` | Results that came too late for their ticket, where a reply of the owner decided it: a result the polling thread published behind a caller's expiry, a cancel or the stop, and the driver's own count as of the last finished turn. A cancelled put's conclusive answer counts when it arrives, which is no fault; an `Unknown` put and a get the engine failed with no deciding endpoint do not |
 
