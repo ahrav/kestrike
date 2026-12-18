@@ -156,8 +156,6 @@ const KEPT: [&str; 2] = ["PATH", "HOME"];
 const WITHIN: Duration = Duration::from_secs(1800);
 
 /// `STARTS` caps the starts one case runs at one time, where the host has that many processors.
-/// The five replays of a word and the control that alters a verdict each run in a process of their
-/// own, so the cases of this module together run at most six times as many.
 const STARTS: usize = 7;
 
 /// `APART` marks a process that [`apart`] started to run one case of this module.
@@ -228,7 +226,6 @@ struct Fixture {
 
 #[derive(Clone, Debug)]
 struct Document {
-    registry: String,
     fixture: Fixture,
     /// The files of a row's directory, by the row's name.
     files: HashMap<String, Vec<Value>>,
@@ -399,10 +396,16 @@ fn row_of(value: &Value, shared: &[String]) -> Result<Row, String> {
     let arguments = texts_of(member(row, "arguments", &of)?, &of)?;
     let stdout = held_of(member(row, "stdout", &of)?, shared, &of)?;
     let model = model_of(row, &word, &arguments, &stdout, &of)?;
+    let environment = pairs_of(member(row, "environment", &of)?, &of)?;
+    if let Some((name, _)) = environment.iter().find(|(name, _)| name.starts_with(START)) {
+        return Err(format!(
+            "{of} sets {name}, a variable of the replay's own start"
+        ));
+    }
     Ok(Row {
         arguments,
         at_top: text_of(member(row, "directory", &of)?, &of)? == "checkout",
-        environment: pairs_of(member(row, "environment", &of)?, &of)?,
+        environment,
         head: row.get("head") == Some(&Value::Bool(true)),
         model,
         derived: match row.get("derived") {
@@ -661,12 +664,7 @@ fn document(text: &str) -> Result<Document, String> {
     if let Some(row) = rows.iter().find(|row| !files.contains_key(&row.name)) {
         return Err(format!("the document holds no files of {}", row.name));
     }
-    let registry = object_of(member(head, "registry", "the head")?, "the head's registry")?;
     Ok(Document {
-        registry: text_of(
-            member(registry, "sha256", "the head's registry")?,
-            "the digest",
-        )?,
         fixture: fixture_of(member(whole, "fixture", "the document")?)?,
         files,
         rows,
@@ -779,19 +777,23 @@ fn narrowed(text: &str, names: &[String]) -> String {
     json::line(&Value::Object(registry))
 }
 
+fn tests_of(registry: &str) -> Vec<String> {
+    json::parse_unique(registry)
+        .map_err(|error| format!("the registry is no JSON: {error:?}"))
+        .and_then(|parsed| {
+            let of = "the registry";
+            texts_of(member(object_of(&parsed, of)?, "tests", of)?, of)
+        })
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
 fn declaration() -> &'static Declaration {
     static DECLARATION: OnceLock<Declaration> = OnceLock::new();
     DECLARATION.get_or_init(|| {
         let whole = fs::read_to_string(top().join(REGISTRY))
             .unwrap_or_else(|error| panic!("{REGISTRY}: {error}"));
         let registry = narrowed(&whole, &crate::quint_cases::added());
-        let names = json::parse_unique(&registry)
-            .map_err(|error| format!("the narrowed registry is no JSON: {error:?}"))
-            .and_then(|parsed| {
-                let of = "the narrowed registry";
-                texts_of(member(object_of(&parsed, of)?, "tests", of)?, of)
-            })
-            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let names = tests_of(&registry);
         Declaration {
             digest: hexdigest(registry.as_bytes()),
             registry,
@@ -1530,12 +1532,7 @@ fn declared() -> &'static Declared {
         let Ok(Value::Object(registry)) = json::parse_unique(&laid.registry) else {
             panic!("the narrowed registry is no JSON object");
         };
-        let admitted: Vec<Case> = loaded
-            .cases()
-            .iter()
-            .filter(|case| laid.names.contains(&case.fields().name))
-            .cloned()
-            .collect();
+        let admitted = admitted(loaded.cases(), &crate::quint_cases::added());
         let cases = declared_cases(&registry, &admitted, Pinned::Checked)
             .unwrap_or_else(|error| panic!("{error}"));
         let shards = SHARDS
@@ -1558,6 +1555,11 @@ fn declared() -> &'static Declared {
             shards,
         }
     })
+}
+
+fn admitted(listed: &[Case], added: &[String]) -> Vec<Case> {
+    let kept = |case: &&Case| !added.contains(&case.fields().name);
+    listed.iter().filter(kept).cloned().collect()
 }
 
 /// `sole` returns the place of `part` in `text`, which holds it once.
@@ -1880,7 +1882,6 @@ fn completed<'a>(fixture: &Fixture, row: &'a Row, document: &Document) -> Comple
         .collect();
     let files = counted(fixture, &whole, &row.name, &document.files[&row.name]);
     let document = Document {
-        registry: document.registry.clone(),
         fixture: whole,
         files: HashMap::from([(row.name.clone(), files)]),
         rows: Vec::new(),
@@ -2420,6 +2421,8 @@ impl Completed<'_> {
 /// The files are made from the document's fixture as [`completed`], with a made result of each
 /// case the registry declares and the recorded fixture lacks, and each stream and file the start
 /// gave returns as [`Completed::taken_out`] leaves it, without that case's entries and counts.
+///
+/// The child test process runs `judge_quint::run_declared` under `laid`.
 fn started(row: &Row, document: &Document, laid: &Laid) -> Given {
     let fixture = &document.fixture;
     let completed = completed(fixture, row, document);
@@ -2825,16 +2828,6 @@ fn replayed(
     Ok(started_rows(document, &rows, &laid))
 }
 
-fn replayed_under(
-    document: &Document,
-    word: &str,
-    chosen: &dyn Fn(&Row) -> bool,
-    laid: &Laid,
-) -> Result<Replayed, String> {
-    let rows = chosen_rows(document, word, chosen)?;
-    Ok(started_rows(document, &rows, laid))
-}
-
 fn chosen_rows<'a>(
     document: &'a Document,
     word: &str,
@@ -3203,6 +3196,39 @@ fn a_row_without_one_of_its_outputs_is_refused() {
     }
 }
 
+#[test]
+fn a_row_that_sets_a_variable_of_the_start_is_refused() {
+    let Ok(Value::Object(whole)) = json::parse_unique(&text()) else {
+        panic!("the document is no JSON object");
+    };
+    let Some(Value::Array(rows)) = whole.get("rows") else {
+        panic!("the document holds no rows");
+    };
+    let Some(Value::Object(row)) = rows.first() else {
+        panic!("the document holds no row");
+    };
+    let with = |names: &[String]| {
+        let mut environment = Object::new();
+        for name in names {
+            environment.insert(name.as_str(), Value::String("1".into()));
+        }
+        let mut row = row.clone();
+        row.remove("environment");
+        row.insert("environment", Value::Object(environment));
+        row_of(&Value::Object(row), &[])
+    };
+    let ordinary = "GITHUB_RUN_ID".to_owned();
+    let read = with(std::slice::from_ref(&ordinary)).expect("a run's variable reads");
+    assert_eq!(read.environment, [(ordinary.clone(), "1".to_owned())]);
+    for part in ["ARGC", "ARG1", "DECLARED", "ROLE"] {
+        let reserved = format!("{START}{part}");
+        let refusal = with(&[ordinary.clone(), reserved.clone()])
+            .expect_err("a row that sets a variable of the start is refused");
+        let sentence = format!("sets {reserved}, a variable of the replay's own start");
+        assert!(refusal.ends_with(&sentence), "{refusal}");
+    }
+}
+
 fn watermark_row() -> Object {
     let Ok(Value::Object(whole)) = json::parse_unique(&text()) else {
         panic!("the document is no JSON object");
@@ -3524,6 +3550,36 @@ fn the_declaration_is_the_checkout_s_registry_without_the_added_cases() {
         }
     }
     assert_eq!(narrowed.len(), whole.len());
+    let mut gates = whole.get("blocked").cloned();
+    if let Some(Value::Object(gates)) = &mut gates {
+        for name in &added {
+            gates.remove(name);
+        }
+    }
+    assert_eq!(narrowed.get("blocked"), gates.as_ref());
+}
+
+#[test]
+fn a_registry_that_omits_a_runner_case_outside_the_added_cases_is_refused() {
+    use kestrike_tools::judge_quint::{Pinned, declared_cases};
+    let (declared, declaration) = (declared(), declaration());
+    let added = crate::quint_cases::added();
+    let listed = declared.loaded.cases();
+    let kept = admitted(listed, &added);
+    assert_eq!(kept.len() + added.len(), listed.len());
+    let registry = |text: &str| match json::parse_unique(text) {
+        Ok(Value::Object(registry)) => registry,
+        _ => panic!("the registry is a JSON object"),
+    };
+    assert!(declared_cases(&registry(&declaration.registry), &kept, Pinned::Checked).is_ok());
+    let first = declaration.names[0].clone();
+    let omitting = narrowed(&declaration.registry, std::slice::from_ref(&first));
+    let refusal = match declared_cases(&registry(&omitting), &kept, Pinned::Checked) {
+        Err(refusal) => refusal.to_string(),
+        Ok(_) => panic!("a registry without {first} is held to the runner's cases"),
+    };
+    let sentence = format!("the declaration names [] the runner lacks and omits ['{first}']");
+    assert!(refusal.contains(&sentence), "{refusal}");
 }
 
 #[test]
@@ -3573,75 +3629,44 @@ fn a_declaration_without_one_recorded_case_fails_a_row_that_rests_on_it() {
             let declared = declaration();
             let first = declared.names[0].as_str();
             let laid = Laid::new(&declared.registry, &declared.names);
-            let held = replayed_under(&document, "judge", &only, &laid).expect("the row runs");
+            let rows = chosen_rows(&document, "judge", &only).expect("the row is chosen");
+            let held = started_rows(&document, &rows, &laid);
             assert_eq!((held.executed, held.differences), (1, Vec::new()));
-            let fewer = Laid::new(&declared.registry, &declared.names[1..]);
-            let lacking = replayed_under(&document, "judge", &only, &fewer).expect("the row runs");
-            let sentence =
-                format!("the declaration names ['{first}'] the runner lacks and omits []");
-            assert!(
-                lacking
-                    .differences
-                    .iter()
-                    .any(|found| found.contains(&sentence)),
-                "{:?}",
-                lacking.differences
-            );
-            let Ok(Value::Object(mut registry)) = json::parse_unique(&declared.registry) else {
-                panic!("the laid registry is a JSON object");
+            let [row] = rows.as_slice() else {
+                panic!("{} rows are chosen", rows.len());
             };
-            if let Some(Value::Array(tests)) = registry.get_mut("tests") {
-                tests.retain(
-                    |name| !matches!(name, Value::String(name) if name.to_str() == Some(first)),
-                );
-            }
-            if let Some(Value::Object(cases)) = registry.get_mut("cases") {
-                cases.remove(first);
-            }
-            let text = json::line(&Value::Object(registry));
+            let ended = |laid: &Laid, status: i32, reason: &str| {
+                let given = started(row, &document, laid);
+                assert_eq!(given.status, Some(status), "{given:?}");
+                assert_eq!(given.other, Vec::<String>::new(), "{given:?}");
+                assert!(given.stderr.contains(reason), "{reason}: {given:?}");
+            };
+            let fewer = Laid::new(&declared.registry, &declared.names[1..]);
+            let lacks = format!("the declaration names ['{first}'] the runner lacks and omits []");
+            ended(&fewer, 2, &lacks);
+            let text = narrowed(&declared.registry, &[first.to_owned()]);
             let narrower = Laid::new(&text, &declared.names);
-            let omitted =
-                replayed_under(&document, "judge", &only, &narrower).expect("the row runs");
-            let sentence =
-                format!("the declaration names [] the runner lacks and omits ['{first}']");
-            assert!(
-                omitted
-                    .differences
-                    .iter()
-                    .any(|found| found.contains(&sentence)),
-                "{:?}",
-                omitted.differences
-            );
+            let omits = format!("the declaration names [] the runner lacks and omits ['{first}']");
+            ended(&narrower, 2, &omits);
+            let both = Laid::new(&text, &declared.names[1..]);
+            let adds = format!("the results miss [], add ['{first}'] or repeat a case");
+            ended(&both, 2, &adds);
             let unlisted = Laid::new(&declared.registry, &declared.names);
             fs::remove_file(unlisted.path().join("roster")).expect("the roster is removed");
-            let broken =
-                replayed_under(&document, "judge", &only, &unlisted).expect("the row runs");
-            assert!(
-                broken
-                    .differences
-                    .iter()
-                    .any(|found| found.contains("the tool Some(101)")),
-                "{:?}",
-                broken.differences
-            );
-            let whole = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
-            let every = json::parse_unique(&whole)
-                .map_err(|error| format!("the registry is no JSON: {error:?}"))
-                .and_then(|parsed| {
-                    let of = "the registry";
-                    texts_of(member(object_of(&parsed, of)?, "tests", of)?, of)
-                })
-                .unwrap_or_else(|refusal| panic!("{refusal}"));
-            let unnarrowed = Laid::new(&whole, &every);
-            let wider =
-                replayed_under(&document, "judge", &only, &unnarrowed).expect("the row runs");
-            for name in crate::quint_cases::added() {
-                assert!(
-                    wider.differences.iter().any(|found| found.contains(&name)),
-                    "{name}: {:?}",
-                    wider.differences
-                );
+            ended(&unlisted, 101, "the laid roster reads");
+            let mut added = crate::quint_cases::added();
+            if added.is_empty() {
+                return;
             }
+            added.sort_unstable();
+            let missing: Vec<String> = added.iter().map(|name| format!("'{name}'")).collect();
+            let whole = fs::read_to_string(top().join(REGISTRY)).expect("the registry reads");
+            let unnarrowed = Laid::new(&whole, &tests_of(&whole));
+            let misses = format!(
+                "the results miss [{}], add [] or repeat a case",
+                missing.join(", ")
+            );
+            ended(&unnarrowed, 2, &misses);
         },
     );
 }
@@ -3745,16 +3770,16 @@ fn a_departed_row_held_to_a_credited_receipt_fails_the_replay() {
     );
 }
 
-fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usize)>) {
+fn at_declared_length(
+    document: &Document,
+    cases: &[Case],
+) -> (Document, Vec<(String, usize, usize)>) {
     static HEADER: OnceLock<regex::Regex> = OnceLock::new();
     let header = HEADER.get_or_init(|| regex::Regex::new(r"^State \d+: ").expect("a pattern"));
-    let cases = DISPATCH
-        .cases(&top().join("quint"))
-        .expect("the runner lists its cases");
     let mut document = document.clone();
     let fixture = &mut document.fixture;
     let mut moved = Vec::new();
-    for case in &cases {
+    for case in cases {
         let f = case.fields();
         let Some(trace) = &f.trace else { continue };
         let declared: usize = trace.to_string().parse().expect("a trace length counts");
@@ -3869,6 +3894,34 @@ fn at_frozen_evidence(
 }
 
 #[test]
+fn a_case_outside_the_admitted_cases_moves_no_log_to_its_declared_length() {
+    let frozen = recorded();
+    let admitted = &declared().admitted;
+    let (_, moved) = at_declared_length(&frozen, admitted);
+    let (name, _, _) = moved.first().expect("a twin's log moves");
+    let fewer: Vec<Case> = admitted
+        .iter()
+        .filter(|case| case.fields().name != *name)
+        .cloned()
+        .collect();
+    assert_eq!(fewer.len() + 1, admitted.len());
+    let (_, without) = at_declared_length(&frozen, &fewer);
+    assert_eq!(without.len() + 1, moved.len());
+    assert!(without.iter().all(|(held, _, _)| held != name));
+}
+
+#[test]
+#[should_panic(expected = "the fixture holds the twin")]
+fn an_admitted_case_with_a_trace_and_no_fixture_entry_is_refused() {
+    let mut frozen = recorded();
+    let admitted = &declared().admitted;
+    let (_, moved) = at_declared_length(&frozen, admitted);
+    let (name, _, _) = moved.first().expect("a twin's log moves");
+    frozen.fixture.cases.retain(|made| made.name != *name);
+    at_declared_length(&frozen, admitted);
+}
+
+#[test]
 fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_length() {
     apart(
         stringify!(
@@ -3878,7 +3931,7 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
             let frozen = recorded();
             let declaration = declaration();
             let laid = Laid::new(&declaration.registry, &declaration.names);
-            let (document, moved) = at_declared_length(&frozen);
+            let (document, moved) = at_declared_length(&frozen, &declared().admitted);
             assert_eq!(moved.len(), 161, "{moved:?}");
             for (name, held, declared) in &moved {
                 let twin = name.ends_with("-reached") && *held == 4;
