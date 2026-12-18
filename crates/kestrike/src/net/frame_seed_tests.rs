@@ -125,7 +125,7 @@ pub(super) fn table() -> Vec<Row> {
         seed("magic", header("v3-get", |b| b[0] = b'X')),
         seed("header-len", header("v3-get", |b| b[13] = 191)),
         seed("version", header("v3-get", |b| b[9] = 1)),
-        seed("kind", header("v3-get", |b| b[10] = 29)),
+        seed("kind", header("v3-get", |b| b[10] = 30)),
         seed("flags", header("v3-get", |b| b[11] = 1)),
         seed("reserved", header("v3-get", |b| b[14] = 1)),
         seed("datagram-len", unsealed("v3-get", |b| b.push(0))),
