@@ -3761,6 +3761,27 @@ fn a_stop_mark_in_the_locked_directory_refuses_the_run_with_the_device_unread() 
     assert!(places.is_sorted(), "{places:?}");
 }
 
+#[test]
+fn a_host_that_gives_no_identity_is_refused_by_the_cell_s_words_with_no_probe_called() {
+    use super::measure::unmarked;
+    let (root, state) = (Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), "i-0", BOOT);
+    assert_eq!(host.instance_and_boot(), None, "premise: no identity");
+    let inputs = inputs(state.path(), false);
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let probes = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let refused = unmarked(&host, device)(&lock).map(|_| ());
+    assert_eq!(refused, Err("the host's identity".to_owned()));
+    assert_eq!(probes.get(), 0, "no probe is called");
+    let cell = include_str!("../cell/measure.rs");
+    let words = "host.instance_and_boot().ok_or(\"the host's identity\")?;";
+    assert_eq!(cell.matches(words).count(), 1, "the cell probe's words");
+}
+
 /// The run's inputs are held against the directory the admission's owner lock holds inside the admission's probe, ahead of every change the admission makes there. An input at the name of the cell's claim mark in the locked directory, which the cell's admission removes as a stale mark, refuses the run by its variable's name: the device is not read, the cell's admission is refused at its probe, and the input keeps its bytes, with every other entry of the directory. With no such input the probe reads the device and the run is admitted.
 #[test]
 fn an_input_at_a_name_of_the_locked_directory_refuses_the_run_inside_the_admission_s_probe() {

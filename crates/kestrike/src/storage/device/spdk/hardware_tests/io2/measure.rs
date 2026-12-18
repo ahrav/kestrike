@@ -779,15 +779,14 @@ pub(super) fn probing<'p>(
     }
 }
 
-/// `unmarked` wraps `probe`, the cell's read of a run's device, in a read of the stop mark through the owner lock's descriptor, ahead of the device's discovery: where the locked directory holds a stop mark that the cell's `marked` refuses, a mark of this boot among them, the run is refused with the cell's words for it and `probe` is not called. The cell's read of the device reads the mark as well: this tree's cell through the lock's descriptor, and the start commit's cell at the path the lock resolved, which can lead to another directory than the locked one once that directory took the name behind the admission's last check of the path, so over that cell this read is the one that holds the mark to the locked directory. Over the start commit's cell the identity claim itself still goes by that name, so it can be made in the directory that took the name, and [`identified`] then refuses a run whose locked directory does not state it. `host` gives the boot's id; where it gives none, `probe` runs and refuses the run by the host's identity.
+/// `unmarked` wraps `probe`, the cell's read of a run's device, in a read of the stop mark through the owner lock's descriptor, ahead of the device's discovery: where the locked directory holds a stop mark that the cell's `marked` refuses, a mark of this boot among them, the run is refused with the cell's words for it and `probe` is not called. The cell's read of the device reads the mark as well: this tree's cell through the lock's descriptor, and the start commit's cell at the path the lock resolved, which can lead to another directory than the locked one once that directory took the name behind the admission's last check of the path, so over that cell this read is the one that holds the mark to the locked directory. Over the start commit's cell the identity claim itself still goes by that name, so it can be made in the directory that took the name, and [`identified`] then refuses a run whose locked directory does not state it. `host` gives the boot's id; where it gives none, `unmarked` returns the cell's words for a host its probe cannot identify, `the host's identity`, and `probe` is not called: a second read of the host's identity inside `probe` can succeed, and the start commit's cell would then read the mark at the path the lock resolved alone.
 pub(super) fn unmarked<'p>(
     host: &'p Host,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p,
 ) -> impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p {
     move |lock| {
-        if let Some((_, boot)) = host.instance_and_boot() {
-            marked(&binding::held_state(lock), &boot)?;
-        }
+        let (_, boot) = host.instance_and_boot().ok_or("the host's identity")?;
+        marked(&binding::held_state(lock), &boot)?;
         probe(lock)
     }
 }
