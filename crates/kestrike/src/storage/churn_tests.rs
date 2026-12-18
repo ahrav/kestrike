@@ -3412,7 +3412,9 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
 /// posts with no volume poll behind it, so the device holds it as a posted
 /// completion; a second fill then goes through the hold, which takes that
 /// fill's three pending writes alone. The posted failure reaches the
-/// volume with them.
+/// volume with them, which the first fill's own write set shows: one
+/// command outstanding and no failed terminal ahead of that settle, none
+/// outstanding and a failed terminal behind it.
 #[test]
 fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
     let mut churn = Churn::new(0, false, false);
@@ -3433,6 +3435,14 @@ fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
         held_writes_by_stage(&churn),
         [0, 0, 1],
         "the failed write posted and no poll took it"
+    );
+    assert_eq!(
+        (
+            first.outstanding_commands(&churn.dev.volume),
+            first.terminal_failed(&churn.dev.volume)
+        ),
+        (1, false),
+        "the first fill's failure has not reached the volume"
     );
     let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
     let bytes = super::writable_tests::bytes(BODY_CAP, 2);
@@ -3456,6 +3466,14 @@ fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
         ),
         (3, 1),
         "the second fill's writes ended written and the first fill's failed"
+    );
+    assert_eq!(
+        (
+            first.outstanding_commands(&churn.dev.volume),
+            first.terminal_failed(&churn.dev.volume)
+        ),
+        (0, true),
+        "the one failed terminal of that settle is the first fill's"
     );
     churn.returned_behind_last_terminal(id);
 }
