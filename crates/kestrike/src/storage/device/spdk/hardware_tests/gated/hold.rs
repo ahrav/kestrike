@@ -418,7 +418,8 @@ pub(crate) struct Writes {
     attaches: u64,
     latched: bool,
     limit: usize,
-    /// The directory the record was begun in and its header, which name the tenure's trip record.
+    /// The directory the record was begun in and its header, which name the tenure's trip record, until the
+    /// record's one arming takes them.
     of: Option<(PathBuf, Header)>,
     /// The hold the record arms, until its arming ends or its hold stands.
     hold: Option<Box<Hold>>,
@@ -473,10 +474,12 @@ impl Writes {
     }
 
     /// `arm` arms the hold of the record's instant for the tenure, whose regions `layout` states, and
-    /// returns it: `park` runs once the hold stands. A record that was begun in no directory names no trip
-    /// record, arms nothing and returns `None`.
+    /// returns it: `park` runs once the hold stands. A record arms once: the call takes the record's
+    /// directory and header with it, so a second call arms nothing, returns `None` and leaves the hold as it
+    /// stands, a landed write that waits for its completion included, and ended as it ended. A record that
+    /// was begun in no directory names no trip record, arms nothing and returns `None`.
     pub(crate) fn arm(&mut self, layout: &Layout, park: Box<dyn FnMut()>) -> Option<&mut Hold> {
-        let (dir, of) = self.of.clone()?;
+        let (dir, of) = self.of.take()?;
         let slots = u64::from(layout.slots) * u64::from(layout.slot_units);
         self.hold = Some(Box::new(Hold {
             dir,

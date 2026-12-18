@@ -1931,3 +1931,122 @@ fn an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record() {
         assert!(super::reading::replay(text.as_bytes()).is_ok(), "{ended:?}");
     }
 }
+
+/// A record begun under an instant in a scratch directory of its own and armed over [`LAYOUT`], with the
+/// wrapper of one simulated driver over it. The hold's turn ticks the device and its park counts its calls.
+/// A case declares its arena and its buffers ahead of this value, so they outlive the driver, and ends
+/// each row that may owe a command with [`Holding::stopped`].
+struct Holding {
+    scratch: Scratch,
+    writes: Rc<RefCell<Writes>>,
+    held: HoldAt<SimDisk>,
+    control: SimControl,
+    parks: Rc<Cell<u32>>,
+}
+
+fn holding(instant: Instant) -> Holding {
+    let scratch = Scratch::new();
+    let begun = Header {
+        instant,
+        ..header()
+    };
+    let mut writes = Writes::begin(scratch.path(), &begun).unwrap();
+    let (disk, control) = attached(config_for(29));
+    let parks = Rc::new(Cell::new(0_u32));
+    let (parked, device) = (Rc::clone(&parks), control.clone());
+    let park = Box::new(move || parked.set(parked.get() + 1));
+    let hold = writes.arm(&LAYOUT, park).expect("a record's hold");
+    hold.turn = Box::new(move || device.tick(64));
+    let writes = Rc::new(RefCell::new(writes));
+    let held = HoldAt::new(disk, Rc::clone(&writes));
+    Holding {
+        scratch,
+        writes,
+        held,
+        control,
+        parks,
+    }
+}
+
+impl Holding {
+    /// The record's lines behind its header, each a whole line of the record.
+    fn lines(&self) -> Vec<Value> {
+        let text = std::fs::read_to_string(self.scratch.path().join(WRITES)).unwrap();
+        let whole = |line: &str| serde_json::from_str(line).expect("a whole line");
+        text.lines().skip(1).map(whole).collect()
+    }
+
+    /// The trip record that stands in the case's directory.
+    fn trip(&self) -> Option<super::hold::Trip> {
+        super::hold::Trip::standing(self.scratch.path()).expect("the trip record's name reads")
+    }
+
+    /// Ticks the device and picks, and returns the tokens of the completions handed on.
+    fn picked(&mut self) -> Vec<u64> {
+        let mut out = Vec::with_capacity(8);
+        self.control.tick(64);
+        self.held
+            .pick_completions(&mut CompletionSink::new(&mut out, 8));
+        out.iter().map(|done| done.token.raw()).collect()
+    }
+
+    /// Proves the driver's stop, behind which no command holds a buffer of the case.
+    fn stopped(&mut self) {
+        self.control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(self.held.quiesce(), QuiesceStatus::Stopped);
+    }
+}
+
+/// A record arms once. A second arming while a landed write waits for its completion arms nothing and
+/// leaves that hold as it stands: the completion is withheld and the trip record states the first payload
+/// write. A second arming behind an arming that ended revives nothing: a later write that the instant
+/// names passes on, and no trip record stands.
+#[test]
+fn a_record_arms_once_and_a_second_arming_leaves_the_hold_as_it_stands() {
+    let unparked = || -> Box<dyn FnMut()> { Box::new(|| panic!("a second arming's park")) };
+    let arena = arena();
+    let first = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let second = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let (first, second) = (
+        first.range(UNIT as u32).unwrap(),
+        second.range(UNIT as u32).unwrap(),
+    );
+    {
+        let mut case = holding(Instant::SegmentLanded);
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        unsafe { case.held.submit_write(token(1), units(40, 1), first) }.unwrap();
+        let again = case.writes.borrow_mut().arm(&LAYOUT, unparked()).is_some();
+        let handed = case.picked();
+        let held = case.trip().map(|trip| trip.start);
+        assert_eq!(held, Some(40 * UNIT), "the first payload write's hold");
+        assert_eq!(handed, [0_u64; 0], "the held write's completion");
+        assert_eq!(case.parks.get(), 1, "the first arming's park");
+        assert!(!again, "a second arming arms nothing");
+        case.stopped();
+    }
+    let mut case = holding(Instant::ActivationWrite);
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    // The driver refuses the read at the hold: the arming ends behind its line and the write passes on.
+    case.control.refuse_next(full);
+    // SAFETY: as above.
+    unsafe { case.held.submit_write(token(1), units(8, 1), first) }.unwrap();
+    assert_eq!(case.picked(), [1]);
+    let again = case.writes.borrow_mut().arm(&LAYOUT, unparked()).is_some();
+    // SAFETY: as above; the first write's completion was picked, and this write has a buffer of its own.
+    let later = unsafe { case.held.submit_write(token(2), units(8, 1), second) };
+    assert_eq!(
+        later,
+        Ok(()),
+        "a later write at the instant's unit passes on"
+    );
+    assert_eq!(case.picked(), [2]);
+    let lines = case.lines();
+    let ended = (stated(&lines, "unheld").len(), stated(&lines, "held").len());
+    assert_eq!(ended, (1, 0), "{lines:?}");
+    assert_eq!((case.trip(), case.parks.get()), (None, 0));
+    assert!(!again, "a second arming behind an ended one arms nothing");
+    case.stopped();
+}
