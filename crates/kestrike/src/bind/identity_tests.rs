@@ -8660,6 +8660,237 @@ fn an_entry_that_names_a_parent_step_is_covered_where_a_mount_stands_on_the_thre
     }
 }
 
+/// A mount answers for an entry only where the base as spelled stands on it. The table names the mount on top at
+/// the base's canonical name, and a base spelled through the working directory or a link can stand on another
+/// mount under that name: the lower of two `proc` mounts stacked at the base, whose cover over the boot ID the
+/// upper mount hides from the table's lookup. The fixture makes no mount, so the case plants at a base the ID of
+/// the mount the base stands on; a base with no ID planted stands on the mount the table selects. Under two whole
+/// `proc` mounts stacked at the base, the boot ID reads where the base stands on the upper mount, the one on top,
+/// and counts as covered where it stands on the lower mount or on the root file system. Under the admitted bind
+/// on the upper mount the base must stand on the mount the bind is attached to: the bind's own ID and the lower
+/// mount's refuse, and the binder's read of the instance and boot IDs gives no pair. An ID that is no one number
+/// refuses. The `sys` base is held to the whole `sysfs` on top in the same way, under one such mount and under two
+/// stacked, and the `debugfs` base to the whole `debugfs`.
+#[test]
+fn a_mount_answers_for_an_entry_only_where_the_base_as_spelled_stands_on_it() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    let table = |rows: &str| {
+        fixture.table(&format!("{OWN_SYS_ROOT}{rows}"));
+        let text = host.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, host).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+    };
+    let planted = super::identity::PLANTED_BASE;
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
+    let debug = host.sys.join("kernel/debug");
+    fixture.file("sys/kernel/debug/state", "1\n");
+    let state = debug.join("state");
+    let cover = "26 22 0:40 /boot_id /proc/sys/kernel/random/boot_id ro - tmpfs tmpfs rw\n";
+    let upper = "24 22 0:62 / /proc rw - proc proc rw\n";
+    let stacked = format!("{OWN_SYS_PROC}{cover}{upper}");
+    let bound = format!("{stacked}25 24 0:62 /sys /proc/sys ro - proc proc rw\n");
+    let two_sysfs = format!("{OWN_SYS_PROC}27 21 0:25 / /sys rw - sysfs sysfs rw\n");
+    let traced = format!("{OWN_SYS_PROC}28 21 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n");
+    let (stacked, bound) = (stacked.as_str(), bound.as_str());
+    let (two_sysfs, traced) = (two_sysfs.as_str(), traced.as_str());
+    table(stacked);
+    assert_eq!(
+        host.kernel_text(&boot).as_deref(),
+        Some(BOOT),
+        "premise: two proc mounts stacked at the base, a cover on the lower one, no ID planted"
+    );
+    for (rows, base, id, entry, read, layout) in [
+        (
+            stacked,
+            &host.proc,
+            "24",
+            &boot,
+            Some(BOOT),
+            "two proc mounts stacked at the base, the base on the upper one",
+        ),
+        (
+            stacked,
+            &host.proc,
+            "22",
+            &boot,
+            None,
+            "two proc mounts stacked at the base, the base on the lower one",
+        ),
+        (
+            stacked,
+            &host.proc,
+            "20",
+            &boot,
+            None,
+            "two proc mounts stacked at the base, the base on the root file system",
+        ),
+        (
+            bound,
+            &host.proc,
+            "24",
+            &boot,
+            Some(BOOT),
+            "the admitted bind on the upper mount, the base on that mount",
+        ),
+        (
+            bound,
+            &host.proc,
+            "25",
+            &boot,
+            None,
+            "the admitted bind on the upper mount, the base on the bind",
+        ),
+        (
+            bound,
+            &host.proc,
+            "22",
+            &boot,
+            None,
+            "the admitted bind on the upper mount, the base on the lower mount",
+        ),
+        (
+            bound,
+            &host.proc,
+            "",
+            &boot,
+            None,
+            "the admitted bind, an empty ID",
+        ),
+        (
+            bound,
+            &host.proc,
+            "24 24",
+            &boot,
+            None,
+            "the admitted bind, an ID of two numbers",
+        ),
+        (
+            bound,
+            &host.proc,
+            "upper",
+            &boot,
+            None,
+            "the admitted bind, an ID that is no number",
+        ),
+        (
+            OWN_SYS_PROC,
+            &host.sys,
+            "21",
+            &tag,
+            Some(INSTANCE),
+            "one whole sysfs, the base on it",
+        ),
+        (
+            OWN_SYS_PROC,
+            &host.sys,
+            "20",
+            &tag,
+            None,
+            "one whole sysfs, the base on the root file system",
+        ),
+        (
+            two_sysfs,
+            &host.sys,
+            "27",
+            &tag,
+            Some(INSTANCE),
+            "two sysfs mounts stacked at the base, the base on the upper one",
+        ),
+        (
+            two_sysfs,
+            &host.sys,
+            "21",
+            &tag,
+            None,
+            "two sysfs mounts stacked at the base, the base on the lower one",
+        ),
+        (
+            traced,
+            &debug,
+            "28",
+            &state,
+            Some("1"),
+            "a whole debugfs, the base on it",
+        ),
+        (
+            traced,
+            &debug,
+            "21",
+            &state,
+            None,
+            "a whole debugfs, the base on the sysfs below it",
+        ),
+    ] {
+        table(rows);
+        fs::write(base.join(planted), format!("{id}\n")).unwrap();
+        assert_eq!(host.kernel_text(entry).as_deref(), read, "{layout}");
+        fs::remove_file(base.join(planted)).unwrap();
+    }
+    table(bound);
+    for (id, pair, layout) in [
+        ("22", None, "the base on the lower mount"),
+        (
+            "24",
+            Some((INSTANCE.to_owned(), BOOT.to_owned())),
+            "the base on the upper mount",
+        ),
+    ] {
+        fs::write(host.proc.join(planted), format!("{id}\n")).unwrap();
+        assert_eq!(
+            host.shown_instance_and_boot(),
+            pair,
+            "the pair under the admitted bind on the upper mount, {layout}"
+        );
+    }
+}
+
+/// Outside a fixture the mount a base stands on is the one `statx` reports for the base as spelled. A host with
+/// the running host's root and a plain directory as its `proc` base stands on the mount of the file system that
+/// holds the directory. A table that lists a whole `proc` mount at the directory's name shows the boot ID below
+/// it under the ID of that mount and covers it under any other ID: the table's mount and the base's are two
+/// mounts under one canonical name.
+#[test]
+fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
+    let fixture = Fixture::new(4096);
+    let live = Host {
+        root: PathBuf::from("/"),
+        file_nodes: false,
+        ..fixture.host.clone()
+    };
+    let at = fs::canonicalize(&live.proc).unwrap();
+    let at = at.to_str().expect("premise: a scratch path of plain text");
+    assert!(
+        !at.contains([' ', '\\', '\t', '\n']),
+        "premise: the table names {at} with no escape"
+    );
+    let held = File::open(&live.proc).unwrap();
+    let info = format!("/proc/thread-self/fdinfo/{}", held.as_raw_fd());
+    let info = fs::read_to_string(info).unwrap();
+    let on: u64 = (info.lines())
+        .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .expect("premise: procfs reports the descriptor's mount ID")
+        .parse()
+        .unwrap();
+    let boot = live.proc.join("sys/kernel/random/boot_id");
+    for (id, read, layout) in [
+        (on, Some(BOOT), "the ID of the mount the base stands on"),
+        (on + 1, None, "another mount ID"),
+    ] {
+        let rows = format!("{id} {} 0:24 / {at} rw - proc proc rw\n", on + 2);
+        fixture.file("proc/thread-self/mountinfo", &rows);
+        let text = live.mount_table().unwrap();
+        let checked = super::identity::Mounts::of(&text, &live).is_ok();
+        assert!(checked, "premise: the table's check passes {rows:?}");
+        assert_eq!(
+            live.kernel_text(&boot).as_deref(),
+            read,
+            "a whole proc at the base's name under {layout}"
+        );
+    }
+}
+
 /// The path of a listing whose directory moves away, or whose place another directory takes, no longer names the
 /// directory that was opened.
 #[test]

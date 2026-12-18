@@ -44,6 +44,10 @@ const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const INSTANCE_STORAGE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 #[cfg(test)]
 pub(super) const PLANTED_ROOT: &str = "thread-self/root-fdinfo";
+/// The file a case plants in a base of a fixture to state the ID of the
+/// mount that base stands on, which [`Host::stands_on`] reads there.
+#[cfg(test)]
+pub(super) const PLANTED_BASE: &str = ".base-mount-id";
 
 /// The model and PCI vendor and device of the controllers that resolution
 /// accepts.
@@ -1970,6 +1974,33 @@ impl Host {
         (reported && found.stx_attributes & root != 0).then_some(found.stx_mnt_id)
     }
 
+    /// Whether `base` as spelled stands on the mount whose ID is `id`, the
+    /// mount a read through `base` starts on. [`placed`](Self::placed)
+    /// keeps the canonical name of `base`, and the table names the mount on
+    /// top at that name. A base spelled through the working directory, a
+    /// descriptor link or a link whose text names a `..` can stand on
+    /// another mount under the same name, the lower of two mounts stacked
+    /// at one place among them. [`covered`](Self::covered) therefore takes
+    /// a mount's answer for an entry only where this holds for that mount.
+    /// An ID that cannot be read refuses.
+    fn stands_on(&self, base: &Path, id: u64) -> bool {
+        // A fixture's base is a plain directory, and its table names no
+        // mount by an ID of the kernel's. A test host over a fixture stands
+        // on the mount whose ID a case planted at the base, and on the
+        // mount the table selects where the case planted none.
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            return match fs::read_to_string(base.join(PLANTED_BASE)) {
+                Ok(planted) => planted.trim_end().parse() == Ok(id),
+                Err(unplanted) => unplanted.kind() == io::ErrorKind::NotFound,
+            };
+        }
+        let Ok(spelled) = CString::new(base.as_os_str().as_bytes()) else {
+            return false;
+        };
+        mount_id(libc::AT_FDCWD, &spelled, 0).is_some_and(|found| found.stx_mnt_id == id)
+    }
+
     /// Detects mount coverage that makes a missing `entry`, a path under
     /// [`sys`](Self::sys), inconclusive evidence of disuse. Sysfs class links
     /// lead into `sys/devices` and the mount table names a mount by its
@@ -2215,6 +2246,12 @@ impl Host {
     /// mount of its tree. Resolution failures and
     /// entries outside `base` count as covered.
     ///
+    /// A mount answers for the entry only where `base` as spelled
+    /// [stands on](Self::stands_on) it: the whole mount on top at `base`,
+    /// and for the exception the whole mount the bind is attached to. The
+    /// candidates are chosen by the canonical name of `base`, and the read
+    /// starts on the mount that `base` as spelled reaches.
+    ///
     /// A link inside a mount can lead to an uncovered part of `base`. A
     /// mount point therefore counts as above the entry when it is at or
     /// above the entry's resolved path or one of its [`lookups`]: a name
@@ -2316,12 +2353,16 @@ impl Host {
             Top::Mount(top) => {
                 let at_base = candidates.iter().any(|&(index, at)| index == top && at);
                 if at_base {
-                    !table[top].whole(own)
+                    !table[top].whole(own) || !self.stands_on(base, table[top].id)
                 } else {
+                    // The admitted bind is attached to the whole mount at
+                    // `base`, the mount `base` must stand on.
                     base != self.proc
                         || own != "proc"
                         || stepped
                         || !mounts.own_sys_bind(&candidates, top, own)
+                        || !(mounts.parent(top))
+                            .is_some_and(|whole| self.stands_on(base, table[whole].id))
                 }
             }
             Top::Ambiguous | Top::Absent => true,
