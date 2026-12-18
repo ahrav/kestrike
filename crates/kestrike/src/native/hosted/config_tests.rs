@@ -9,7 +9,7 @@ use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
     CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchConfig,
-    FetchLadderError, PacketPool, PacketPoolError, UploadConfig,
+    FetchLadderError, MAX_WINDOW, PacketPool, PacketPoolError, UploadConfig,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -179,6 +179,16 @@ const ROWS: &[Row] = &[
         change: |config| roomy(config, INVALIDATED_INBOX + 1),
     },
     RESERVE,
+    Row {
+        bound: "a session window of no fragment",
+        field: "clients.caps",
+        change: |config| config.clients[0].caps.window = 0,
+    },
+    Row {
+        bound: "a session window one above the engine's largest",
+        field: "clients.caps",
+        change: |config| config.clients[0].caps.window = MAX_WINDOW + 1,
+    },
     Row {
         bound: "a fetch retry time under the engine's low end",
         field: "clients.fetch.retry_us",
@@ -511,6 +521,38 @@ fn each_refusal_carries_the_validator_s_own_error() {
     resize(&mut least, PoolKind::ReadResponse, FRAGMENT_LEN);
     let refused = least.validate().err();
     assert_eq!(refused, None, "buffers of one fragment pass");
+}
+
+/// A session window outside the range the engine negotiates is refused as the caps' own kind, which names the client's caps, with every other bound met, and both ends of the range pass. The ends are the engine's constants, 1 and `MAX_WINDOW`, and the refusal is the engine's own range check, called behind the endpoint's validator: a slot cap that validator refuses keeps the validator's error, whatever the window.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_session_window_outside_the_engine_s_range_is_refused_as_the_caps_and_both_ends_pass() {
+    let windowed = |window: u32| {
+        let mut config = config();
+        config.clients[0].caps.window = window;
+        config.validate().map(drop)
+    };
+    for window in [1, MAX_WINDOW] {
+        assert_eq!(windowed(window), Ok(()), "a window of {window} passes");
+    }
+    for window in [0, MAX_WINDOW + 1] {
+        let refused = windowed(window).expect_err("a window outside the range is refused");
+        assert_eq!(refused, ConfigError::Caps, "a window of {window}");
+        assert_eq!(refused.field(), "clients.caps");
+    }
+    let mut slotless = config();
+    slotless.clients[0].caps = Caps {
+        slots: 0,
+        window: 0,
+    };
+    assert_eq!(
+        slotless.validate().err(),
+        Some(ConfigError::Endpoint(EndpointConfigError::RequestSlots)),
+        "the endpoint's validator decides ahead of the range check"
+    );
 }
 
 #[test]
