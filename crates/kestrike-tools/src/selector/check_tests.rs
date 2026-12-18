@@ -109,14 +109,22 @@ fn the_checkout_holds_every_rule() {
     );
 }
 
-/// The committed catalog stands in its form exactly when the list of `check` names the rule that
-/// holds it there. `check` holds a catalog to the form where it refuses, in the rule's words and
-/// with the rule's cure, a top that loads and whose catalog stands on one line. A list that loses
-/// the rule fails here while the file is in the form; a file that leaves the form fails here while
-/// the list names the rule, and the failure prints the rule's refusal with the line that restores
-/// the form.
+/// The committed catalog stands in its form, and the list of `check` names the rule that holds it
+/// there. Each is asserted for itself, the file first: a catalog the rule refuses fails here with
+/// the rule's words, whatever the list holds and with or without the line of the cure. `check`
+/// holds a catalog to the form where it refuses, in the rule's words and with the rule's cure, a
+/// top that loads and whose catalog stands on one line. The top's catalog is the committed one, so
+/// behind the first assertion it holds no value the rule refuses ahead of the layout, and a list
+/// that names the rule gives that refusal.
 #[test]
-fn the_committed_catalog_stands_in_its_form_exactly_when_check_s_list_names_the_rule() {
+fn the_committed_catalog_stands_in_its_form_and_check_s_list_names_the_rule() {
+    let committed = super::read(&top().join(CATALOG)).expect("the catalog reads");
+    let refused = form_problem(&committed).expect("the committed catalog is judged");
+    assert_eq!(
+        refused.as_ref().map(ToString::to_string),
+        None,
+        "{CATALOG} stands outside its form"
+    );
     let scratch = Top::new();
     let path = scratch.scratch.0.join(CATALOG);
     let catalog =
@@ -124,19 +132,13 @@ fn the_committed_catalog_stands_in_its_form_exactly_when_check_s_list_names_the_
     fs::write(&path, json::line(&catalog)).expect("the catalog is written");
     // A top that does not load gives the load's one problem and runs no rule.
     scratch.loaded();
-    let listed = shown(&problems(&scratch.scratch.0))
-        .iter()
-        .any(|problem| problem.starts_with("the catalog's ") && problem.contains(REWRITE));
-    let committed = super::read(&top().join(CATALOG)).expect("the catalog reads");
-    let refused = form_problem(&committed).expect("the committed catalog is judged");
-    let found = refused
-        .as_ref()
-        .map_or_else(|| "nothing".to_owned(), ToString::to_string);
-    assert_eq!(
-        refused.is_none(),
-        listed,
-        "the list of `check` {} the rule of the catalog's form, which finds in {CATALOG}: {found}",
-        if listed { "names" } else { "lacks" }
+    let found = shown(&problems(&scratch.scratch.0));
+    assert!(
+        found
+            .iter()
+            .any(|problem| problem.starts_with("the catalog's line 1 holds ")
+                && problem.contains(REWRITE)),
+        "the list of `check` lacks the rule of the catalog's form: {found:?}"
     );
 }
 
