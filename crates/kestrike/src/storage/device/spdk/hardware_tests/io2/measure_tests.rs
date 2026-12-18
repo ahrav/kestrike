@@ -5280,12 +5280,19 @@ fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
     );
 }
 
-/// The capture judge is started only where the state directory's name leads to the locked directory at its start. With another private directory at the name behind the arm "none"'s half of the end, the second half starts no judge run: no entry is made in the directory at the name, the arm "none"'s run stays the one run on record, the refusal is the capture judge's, and the arm "none" keeps its exit 0 and its lines.
+/// The capture judge is started only where the state directory's name leads to the locked directory at its start. With another private directory at the name behind the arm "none"'s half of the end, the second half starts no judge run: no entry is made in the directory at the name, the arm "none"'s run stays the one run on record, the refusal is the capture judge's, and the arm "none" keeps its exit 0 and its lines. The run has a targets file, and the end seals one copy of its rows, the arm "none"'s.
 #[test]
 fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_run() {
     let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
+    let inputs = inputs(run.state.path(), true);
+    std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
     stand_in(&inputs, &CAPTURE_LINES, 0);
+    let seals = std::cell::RefCell::new(Vec::new());
+    let seal = |bytes: &[u8]| {
+        seals.borrow_mut().push(bytes.to_vec());
+        Pinned::of(bytes)
+    };
+    let split = copies(TARGETS.as_bytes()).unwrap();
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -5297,11 +5304,12 @@ fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_
         restart_span_s: 120,
         saturation: None,
         spans: &[],
-        seal: &Pinned::of,
+        seal: &seal,
     };
     let released = Ok("ok".to_owned());
     let (ended, judging, install_run) = end.none_judged(Ok(&run.none), released, provenance());
     assert_eq!(ended.exit, 0, "premise: {}", ended.record);
+    assert_eq!(seals.borrow().len(), 1, "premise: the arm none's seal");
     let arm = Some((&run.capture, run.captured()));
     let (other, park) = (Dir::new(), Dir::new());
     let moved = park.path().join("held");
@@ -5312,6 +5320,10 @@ fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_
         (ended, std::fs::read_dir(run.state.path()).unwrap().count())
     };
     assert_eq!(made, 0, "no entry in the directory at the name");
+    let sealed = seals.borrow();
+    assert_eq!(sealed.len(), 1, "the arm none's seal alone");
+    assert!(sealed[0] == split.none, "the arm none's copy");
+    assert!(split.capture != split.none, "premise: two copies");
     assert_eq!(run.words().len(), 1, "the arm none's judge run alone");
     assert_eq!((ended.exit, &ended.measures), (0, &membered(&NONE_LINES)));
     assert_eq!(
