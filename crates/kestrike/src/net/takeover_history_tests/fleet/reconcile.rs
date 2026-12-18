@@ -1880,6 +1880,7 @@ impl Fleet<'_> {
         }
         let mut survey = tick.survey;
         self.observe_silent(&survey);
+        super::predecessor::note_survey(r, self.round, &survey);
         self.plant_listings(zone);
         self.plant_survey(&mut survey);
         survey

@@ -5607,6 +5607,9 @@ impl<'c> Fleet<'c> {
         let of = self.topology.members[member];
         let cell = &self.cells[at];
         let shard = cell.placement.shard;
+        if !self.predecessor_admits(at, member) {
+            return Ok(());
+        }
         // Under the plant the successor's host drops each witness for a shard whose takeover it refused `TakeOver`,
         // as an agent that keeps no nomination would.
         let lost = Some(super::restarting::Takeover::Unknown { commit: false });
@@ -5674,6 +5677,7 @@ impl<'c> Fleet<'c> {
         let period_client = Client::open(logged, self.hosts[member].log.clone());
         let mut period_client = period_client.expect("a host's store client");
         let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
+        let before = self.stored_shard(at);
         let stood = super::owners::stand_by(
             (&self.cells[at], of, pair),
             (self.round, &self.store),
@@ -5683,6 +5687,7 @@ impl<'c> Fleet<'c> {
             persist,
         );
         drop(period_client);
+        self.predecessor_taken(at, member, before);
         if !fresh {
             // A period acts on its witness when it returns a tenure or ends with a takeover's exit; a role-read
             // rerun reads no witness. Any device command and any shard-record write the period issued, whatever its

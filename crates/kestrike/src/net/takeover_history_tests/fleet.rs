@@ -136,6 +136,7 @@ pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
 pub(crate) mod plane;
+pub(crate) mod predecessor;
 pub(crate) mod reconcile;
 pub(crate) mod restarting;
 pub(crate) mod roster;
@@ -163,6 +164,8 @@ mod owner_tests;
 mod park_tests;
 #[cfg(test)]
 mod planned_handoff_tests;
+#[cfg(test)]
+mod predecessor_tests;
 #[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
@@ -2413,9 +2416,12 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 /// fresh processes, so the tests that read an unplanted run's report share one run of it. A call waits only for a
 /// first run of its own configuration. The calling thread's armed controls are refused before the lookup, as a run
 /// refuses them, so a cached report never stands in for that check.
+/// A takeover hold set on the calling thread ([`predecessor::hold_for`]) is refused the same way.
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
+    let hold = predecessor::hold();
+    assert!(hold.is_none(), "the takeover hold is set: {hold:?}");
     static RUNS: std::sync::Mutex<SharedRuns> = std::sync::Mutex::new(Vec::new());
     let once = {
         let mut runs = RUNS
@@ -4019,6 +4025,7 @@ impl<'c> Fleet<'c> {
     ///
     /// On a shape `Shape::check` refuses.
     fn seeded(config: &'c Config, draws: &mut Draws, wait: u32) -> Result<Self, Refusal> {
+        predecessor::reset();
         let shape = &config.shape;
         let checked = shape.check();
         assert_eq!(checked, Ok(()), "a fleet is seeded from a checked shape");
