@@ -5450,16 +5450,16 @@ fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that
         assert!(completed, "{name}: {outcome:?}");
         bind_step(&marks, name)
     };
-    let held = CONTENDED;
     let first = dir.join("state");
     // A retry behind a release: the earlier reading's thread gives the admission up just behind the node,
-    // so the retry is made again, for twenty seconds at most, while the admission's refusal stands.
+    // so the retry is made again, for twenty seconds at most, while the admission is held. Another denial
+    // of the admission is one no wait lifts, and is the retry's answer at once.
     let behind = |state: &str, name: &str| {
         let until = std::time::Instant::now() + Duration::from_secs(20);
         let mut attempt = 0;
         loop {
             let step = start("retry", state, &format!("{name}.{attempt}"));
-            if !step.3.contains(ADMISSION) || std::time::Instant::now() >= until {
+            if !contended(&step.3) || std::time::Instant::now() >= until {
                 break step;
             }
             attempt += 1;
@@ -5487,7 +5487,7 @@ fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that
         "whether the retry's bind entered the binder, and the reads its reading asked the node for, \
          beside the earlier start's reader: {why}"
     );
-    assert!(why.contains(ADMISSION) && why.contains(held), "{why}");
+    assert!(contended(&why), "{why}");
     assert_eq!(
         standing(&first),
         Ok(Some(left)),
@@ -5495,7 +5495,7 @@ fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that
     );
     let (_, entered, _, why) = start("plain", "state", "plain");
     assert!(
-        !entered && why.contains(ADMISSION) && why.contains(held),
+        !entered && contended(&why),
         "a bind with no reading takes the admission too: {why}"
     );
 
