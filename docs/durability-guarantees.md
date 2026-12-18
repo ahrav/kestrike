@@ -303,6 +303,8 @@ ONE-UNIT-CAPACITY of `docs/storage-assumptions.md`: every tenure of a volume run
 the entries that the load's conversion omitted and nothing else. An entry in a suffix block that the load read
 as the unflushed tail, and an entry of a checkpoint unit that failed its check, stand outside it: behind either,
 a tenure can still acknowledge a fill that a later load refuses `Units`, under the loss of a refused warm load.
+An entry that an earlier tenure's load omitted and that the tenure's own load found superseded by a later fill
+stands outside it as well: once the tenure removes that fill, a later load counts the entry again.
 The entry of 2026-12-18 in `docs/DECISIONS.md` names the evidence for the bound and its class.
 
 | Loss | What is lost | Recorded cause | Stating places |

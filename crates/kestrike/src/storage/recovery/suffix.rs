@@ -46,6 +46,10 @@
 //!   tenure that inherits can refuse a fill that its allocator could place. The comparison stands ahead of the
 //!   publication's suffix record, its index publication and its acknowledgment; the payload's writes and the bind of
 //!   the slot's record come before it, and a refused fill returns its claims as every refused publication does.
+//!   The unit bound charges the entries this tenure's conversion omitted and nothing else. An entry in a suffix
+//!   block that the load took for the unflushed tail, an entry of a checkpoint unit that failed its checks, and an
+//!   entry that an earlier tenure's load omitted and this tenure's replay found superseded by a later fill stand
+//!   outside it: behind each, a tenure can still acknowledge a fill that a later load refuses `Units`.
 //! - ONE-SLOT-COUNT, the deployment's obligation, on which the bound of an inheriting tenure rests: Every tenure that
 //!   can write or read a volume's retained history runs one effective pool slot count, and that count is at most the
 //!   volume layout's entry cap. No code enforces either half. With pools of different counts a successor can
