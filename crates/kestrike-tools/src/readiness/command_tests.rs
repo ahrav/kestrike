@@ -3139,13 +3139,20 @@ fn admits(limit: usize, longest: usize) {
     }
 }
 
+/// The limit of the case of a report whose text finds no room: the report holds the waiver's reason
+/// twice and writes each `é` of it as six bytes, so the twin's record under [`RECORD_LIMIT`] of
+/// `1 << 20` bytes gives a report of 5,848,670 bytes at the most, and the case cannot make a report
+/// longer than `UNFIT_LIMIT`. The case's twin holds the committed catalog, so this value bounds
+/// that catalog's length as well: [`admits`] panics where the catalog no longer fits under it.
+const REPORT_UNFIT_LIMIT: usize = 5 << 20;
+
 /// The report writes each `é` (U+00E9) as the six-byte escape `\u00e9`, so a waiver's reason of
-/// 400,000 of them gives a report longer than the limit from a record under it, where the same
-/// 800,000 bytes in ASCII give a report that fits.
+/// 460,000 of them gives a report longer than the limit from a record under it, where the same
+/// 920,000 bytes in ASCII give a report that fits.
 #[test]
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     const WAIVED: &str = "no shard recovers in this scenario, so it has no retained set to keep";
-    let limit = crate::hit_gate::test_support::UNFIT_LIMIT;
+    let limit = REPORT_UNFIT_LIMIT;
     admits(
         limit,
         usize::try_from(RECORD_LIMIT).expect("the limit fits"),
@@ -3154,7 +3161,7 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let scratch = Scratch::new("readiness-report-unfit");
     let record = String::from_utf8(twin.record.clone()).expect("the twin's record is UTF-8");
     assert_eq!(record.matches(WAIVED).count(), 1, "one waiver's reason");
-    let (plain, wide) = ("e".repeat(800_000), "\u{e9}".repeat(400_000));
+    let (plain, wide) = ("e".repeat(920_000), "\u{e9}".repeat(460_000));
     let at = |name: &str, reason: &str| {
         let text = record.replace(WAIVED, reason);
         assert!(u64::try_from(text.len()).expect("a length") < RECORD_LIMIT);
@@ -3183,8 +3190,8 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
 }
 
 /// The receipt names the acceptance inputs' path in each item that reads it and writes each `é`
-/// (U+00E9) as the six-byte escape `\u00e9`, so a path of 45,000 of them gives a receipt longer
-/// than the limit from an inputs file under it, where the same 90,000 bytes in ASCII give a
+/// (U+00E9) as the six-byte escape `\u00e9`, so a path of 180,000 of them gives a receipt longer
+/// than the limit from an inputs file under it, where the same 360,000 bytes in ASCII give a
 /// receipt that fits. A refused `judge` leaves the output directory unchanged, and a file at
 /// `--output` keeps its bytes.
 #[test]
@@ -3202,8 +3209,8 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_re
         path
     };
     let small = case.inputs(&head, false);
-    let plain = named("plain.json", &"e".repeat(90_000));
-    let wide = named("wide.json", &"\u{e9}".repeat(45_000));
+    let plain = named("plain.json", &"e".repeat(360_000));
+    let wide = named("wide.json", &"\u{e9}".repeat(180_000));
     let mut judge = |limit: usize, inputs: &str, output: &str| {
         let output = case.path(output);
         let args = ["judge", "--inputs", inputs, "--output", &output];
