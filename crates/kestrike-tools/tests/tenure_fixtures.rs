@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -33,7 +33,10 @@ impl Kept {
                 .is_empty()
         );
         let made = Scratch::within(&parent, "tenure-writer-replay");
-        let held = fs::File::open(&made.0).unwrap();
+        let mut directory = fs::OpenOptions::new();
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        directory.read(true).custom_flags(flags);
+        let held = directory.open(&made.0).unwrap();
         Self(made.released(), held)
     }
 }
