@@ -2343,10 +2343,10 @@ fn judge_served(seen: &Capacity, (installed, omitted): (u64, u64)) {
     );
 }
 
-/// Known defect, registered: a tenure whose load omitted an entry acknowledges a fill that takes the next load of
-/// its record past the unit capacity, and the host's fallback then drops the checkpoint with no device fault. The
-/// property this history breaks refuses that fill `History` ahead of its acknowledgement, so the last successor
-/// loads warm and serves every judged key.
+/// Known defect, registered: the property this history breaks refuses its fill `History` ahead of the fill's
+/// acknowledgement, so that the last successor loads warm and serves every judged key. A tenure whose load omitted
+/// an entry acknowledges the fill instead, which takes the next load of its record past the unit capacity, and the
+/// host's fallback then drops the checkpoint with no device fault.
 ///
 /// The first tenure publishes a checkpoint of 49 fills of one unit each. The second loads under a coverage that
 /// holds key 1, so its conversion omits that entry and frees its unit while the stored record still names it, and
@@ -2375,10 +2375,10 @@ fn a_fill_beside_an_omitted_entry_that_brings_the_next_load_to_the_unit_capacity
     judge_served(&seen, (48, 1));
 }
 
-/// Known defect, registered: a tenure whose load took a suffix block it misread for the unflushed tail
-/// acknowledges a fill that takes the next load of its record past the unit capacity, and the host's fallback then
-/// drops the checkpoint. The property this history breaks refuses that fill `History` ahead of its acknowledgement,
-/// so the last successor loads warm and serves every judged key.
+/// Known defect, registered: the property this history breaks refuses its fill `History` ahead of the fill's
+/// acknowledgement, so that the last successor loads warm and serves every judged key. A tenure whose load took a
+/// suffix block it misread for the unflushed tail acknowledges the fill instead, which takes the next load of its
+/// record past the unit capacity, and the host's fallback then drops the checkpoint.
 ///
 /// The first tenure holds the lowest unit reserved, publishes a checkpoint of 48 fills of one unit each above it,
 /// opens its suffix, returns the reserved unit and acknowledges the fill of key 49 into that one-unit hole; the
