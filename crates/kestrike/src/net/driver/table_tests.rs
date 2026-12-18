@@ -1165,6 +1165,113 @@ fn a_token_of_the_other_kind_is_refused_at_a_held_entry() {
     }
 }
 
+/// A `Lent` of another table is refused at an entry that stands lent here too: the buffer it brings is not the one this table lent. With entry 0 lent in a table of sixteen-byte buffers, a `Lent` of entry 0 of a table of two-byte buffers panics at `put` and at `unlend` ahead of any change: the counters stand, a later get takes the other entry with a whole buffer, and the entry's own `Lent` returns.
+#[test]
+fn a_lent_of_another_table_is_refused_at_a_lent_entry() {
+    let small = Limits {
+        metadata_cap: 1,
+        body_cap: 1,
+    };
+    let mut table = Table::new(2, LIMITS);
+    let mut own = table.lend(10).unwrap();
+    let before = table.counters();
+
+    let mut source = Table::new(1, small);
+    let theirs = source.lend(11).unwrap();
+    let said = refusal(|| {
+        let _ = table.put(theirs, KEY, Request::Get, 1, 100, 12);
+    });
+    assert!(said.contains("the table that lent it"), "{said}");
+    assert_eq!(table.counters(), before, "the refused put moved no count");
+
+    let mut source = Table::new(1, small);
+    let theirs = source.lend(13).unwrap();
+    let said = refusal(|| table.unlend(theirs));
+    assert!(said.contains("the table that lent it"), "{said}");
+    assert_eq!(
+        table.counters(),
+        before,
+        "the refused unlend moved no count"
+    );
+
+    let later = get(&mut table, 2, 14, 100).unwrap();
+    assert_eq!(later.entry, 1, "the lent entry is not free");
+    let (_, submit) = begin(&mut table, 15);
+    assert_eq!(submit.buffer.len(), 16, "the get took a whole buffer");
+    assert_eq!(own.buffer().len(), 16);
+    table.unlend(own);
+    assert_eq!(table.counters(), counters(1, 0, 0));
+}
+
+/// A `Done` of another table that carries a buffer is refused at an entry whose own taken terminal carries its buffer too: the buffer it brings is not the one this table's terminal took out. The release panics ahead of any change: the counters stand, the entry's own `Done` returns, and the entry's next request starts with the entry's own buffer.
+#[test]
+fn a_done_of_another_table_is_refused_at_an_entry_taken_with_its_buffer() {
+    let mut table = Table::new(2, LIMITS);
+    let first = table.lend(9).unwrap();
+    let ticket = get(&mut table, 1, 10, 100).unwrap();
+    assert_eq!(ticket.entry, 1);
+    let (started, submit) = begin(&mut table, 11);
+    let home = submit.buffer.as_ptr();
+    let terminal = Terminal::of(submit, Outcome::Complete, 11);
+    assert_eq!(table.publish(started, terminal, 12), Ok(true));
+    let own = done(table.take(ticket, 13));
+    let before = table.counters();
+
+    let theirs = a_done_of_another_table(true);
+    let said = refusal(|| table.release(theirs));
+    assert!(said.contains("the table it was taken from"), "{said}");
+    assert_eq!(
+        table.counters(),
+        before,
+        "the refused release moved no count"
+    );
+
+    table.release(own);
+    assert!(table.retired(started));
+    table.unlend(first);
+    let _next = get(&mut table, 2, 14, 100).unwrap();
+    let (again, submit) = begin(&mut table, 15);
+    assert_eq!(
+        (again.entry, submit.buffer.as_ptr()),
+        (1, home),
+        "the entry kept its own buffer"
+    );
+}
+
+/// A `Done` that carries a buffer is refused at an entry whose own taken terminal carried none, where the buffer's place tells nothing. In tables whose buffers hold no byte every buffer stands at one address, so the entry's record of what its terminal carried alone refuses a `Done` of another table that carries its buffer, at an entry whose own terminal a take at the deadline wrote. The release panics ahead of any change: the counters stand, the entry's own `Done` returns, and the entry is free once its request's dropped publication and retirement came.
+#[test]
+fn a_done_that_carries_a_buffer_is_refused_at_an_entry_whose_terminal_carried_none() {
+    let empty = Limits {
+        metadata_cap: 0,
+        body_cap: 0,
+    };
+    let mut table = Table::new(1, empty);
+    let ticket = get(&mut table, 1, 10, 5).unwrap();
+    let (started, submit) = begin(&mut table, 11);
+    let own = done(table.take(ticket, 15));
+    assert_eq!(own.terminal().outcome, Outcome::Expired);
+    let before = table.counters();
+
+    let mut source = Table::new(1, empty);
+    let theirs = get(&mut source, 2, 20, 100).unwrap();
+    let (published, terminal) = start(&mut source, 21, Outcome::Complete);
+    assert_eq!(source.publish(published, terminal, 22), Ok(true));
+    let carrying = done(source.take(theirs, 23));
+    let said = refusal(|| table.release(carrying));
+    assert!(said.contains("the table it was taken from"), "{said}");
+    assert_eq!(
+        table.counters(),
+        before,
+        "the refused release moved no count"
+    );
+
+    table.release(own);
+    let ending = Terminal::of(submit, Outcome::Expired, 24);
+    assert_eq!(table.publish(started, ending, 24), Ok(false));
+    assert!(table.retired(started));
+    assert_eq!(table.counters(), counters(0, 0, 0));
+}
+
 /// A start the polling side's driver does not take returns through `unstarted`: the request waits in its entry again under its own ticket, first in the inbox and with its own buffer, and a take at its deadline ends it there, so its entry serves again with no report of the polling side. A key of no request gets its submit back whole.
 #[test]
 fn a_start_that_returns_unstarted_waits_in_its_entry_again() {

@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - BOUNDED: the entries and their buffers are allocated at construction, and the free list, the inbox and the cancel list are threaded through the entries' own links, so no call allocates. A call that finds no free entry is refused `Busy` and changes nothing but the count of such refusals.
-//! - ONE BUFFER: an entry's buffer stands in exactly one place: in its entry, at home or with a queued request; with a [`Lent`]; with the polling side, from the start of its request to the terminal it publishes; in that unread terminal; or in a [`Done`] a take removed. It moves between them and no call copies a byte of it.
+//! - ONE BUFFER: an entry's buffer stands in exactly one place: in its entry, at home or with a queued request; with a [`Lent`]; with the polling side, from the start of its request to the terminal it publishes; in that unread terminal; or in a [`Done`] a take removed. It moves between them and no call copies a byte of it. It comes home only as the buffer that left: each call that brings one back holds it to the address and the length the table recorded when it left.
 //! - ONE TERMINAL: a request's terminal is written at most once, by whichever comes first of the polling side's [`Table::publish`], a [`Table::take`] at or after the deadline, the polling side's [`Table::next`] at or after the deadline of a request that waits in its entry while admission is open, and [`Table::stop`]. A put that still waits in its entry when one of the last three writes its terminal ends `NotStarted`: no send call was offered a frame of it. A terminal stays as written; a result the polling side publishes behind it is dropped, and counted as [`Counters::late_results`] states. A cancel writes none: it ends its request unread.
 //! - GENERATIONS: a [`Ticket`] names an entry and the entry's generation at the submit. [`Table::new`] starts every entry at generation 1, so no ticket it issues is all zero: the ticket of entry 0 at generation 0 names no request, and a take of it reads `Gone` and a cancel of it false. An entry takes another request only once its buffer is home, no [`Lent`] or [`Done`] of it is out and the polling side owes nothing for it: a request it started is published and reported retired, or returned unstarted. Where a ticket named its generation, the generation then rises by one, and an entry whose last generation a ticket named takes no further request. So, where the polling side pairs each key with its own request's terminal, as "What the table trusts" states, no ticket reads the terminal of another request than its own.
 //!
@@ -11,7 +11,7 @@
 //!
 //! # What the table trusts
 //!
-//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. A report whose key names an earlier request of its entry, or an entry that owes none, is refused or ignored and changes nothing. A report that brings a buffer back is held to the buffer its turn handed out, by the buffer's address and length: a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer the polling side freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address, so in a table whose caps are both zero a terminal or a start swapped between two requests that are both with the polling side is taken as the named one's. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
+//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. A report whose key names an earlier request of its entry, or an entry that owes none, is refused or ignored and changes nothing. A call that brings a buffer back is held to the buffer that left, by the buffer's address and length as the table recorded them at the lend or at the start: a put, an unlend and a release of a [`Done`] that carries the buffer panic for another buffer ahead of any change, a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer its holder freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address: in a table whose caps are both zero a terminal or a start swapped between two requests that are both with the polling side is taken as the named one's, and a [`Lent`] or a [`Done`] of another such table is told from this table's own by its entry's state alone. So is a [`Done`] that carries no buffer, in any table. A [`Ticket`] and a [`Started`] are plain values, which name whatever request stands at their entry and generation. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
 //!
 //! # What the late count rests on
 //!
@@ -19,7 +19,7 @@
 
 use std::mem::replace;
 
-use super::operation::{Limits, Outcome, Refusal, Request, Submit, Terminal};
+use super::operation::{Limits, Outcome, Refusal, Request, Submit, Terminal, place_of};
 
 /// Names one request: its entry and the entry's generation at the submit. It is valid with the table that issued it alone: another table reads it as a ticket of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,7 +153,7 @@ struct Entry {
     ticketed: bool,
     /// The buffer while it stands in the entry: at home, and with a queued request until the polling side starts it.
     buffer: Option<Box<[u8]>>,
-    /// The address and the length of the buffer a turn handed the polling side with the entry's request; a report that brings a buffer back is held to both of them.
+    /// The address and the length of the entry's buffer as it last left the entry, with a [`Lent`] or with the polling side; a call that brings a buffer back is held to both of them.
     out: (usize, usize),
     /// A [`Lent`] or a [`Done`] of this entry is out.
     held: bool,
@@ -340,6 +340,7 @@ impl Table {
         entry.held = true;
         // ONE BUFFER: a free entry's buffer is home.
         let buffer = entry.buffer.take().expect("a free entry holds its buffer");
+        entry.out = place_of(&buffer);
         Ok(Lent {
             entry: at,
             attempted_us: now_us,
@@ -351,9 +352,9 @@ impl Table {
     ///
     /// # Panics
     ///
-    /// For a [`Lent`] whose entry does not stand lent in this table, as one of another table can name. This table is unchanged; the refused `Lent` is dropped with the panic, so the table that issued it keeps its entry for its life.
+    /// For a [`Lent`] whose entry does not stand lent in this table, or whose buffer is not the one this table lent from that entry by its address and length, as one of another table can be. This table is unchanged; the refused `Lent` is dropped with the panic, so the table that issued it keeps its entry for its life. In a table whose buffers hold no byte, a `Lent` of another such table at an entry that stands lent here is not told from this table's own.
     pub fn unlend(&mut self, lent: Lent) {
-        let entry = self.lent(lent.entry);
+        let entry = self.lent(lent.entry, &lent.buffer);
         (entry.buffer, entry.held) = (Some(lent.buffer), false);
         self.settle(lent.entry);
     }
@@ -366,7 +367,7 @@ impl Table {
     ///
     /// # Panics
     ///
-    /// For a [`Lent`] whose entry does not stand lent in this table, as one of another table can name. This table is unchanged; the refused `Lent` is dropped with the panic, so the table that issued it keeps its entry for its life.
+    /// For a [`Lent`] whose entry does not stand lent in this table, or whose buffer is not the one this table lent from that entry by its address and length, as one of another table can be. This table is unchanged; the refused `Lent` is dropped with the panic, so the table that issued it keeps its entry for its life. In a table whose buffers hold no byte, a `Lent` of another such table at an entry that stands lent here is not told from this table's own.
     pub fn put(
         &mut self,
         lent: Lent,
@@ -392,7 +393,7 @@ impl Table {
         } else {
             None
         };
-        let entry = self.lent(at);
+        let entry = self.lent(at, &submit.buffer);
         (entry.buffer, entry.held) = (Some(submit.buffer), false);
         if let Some(cause) = refused {
             self.settle(at);
@@ -474,13 +475,14 @@ impl Table {
     ///
     /// # Panics
     ///
-    /// For a [`Done`] whose entry does not stand taken in this table with a terminal that carried the buffer as this one does, as one of another table can name. This table is unchanged; the refused `Done` is dropped with the panic, so the table that issued it keeps its entry for its life.
+    /// For a [`Done`] whose entry does not stand taken in this table with a terminal that carried the buffer as this one does, or that carries another buffer than the one that terminal carried, by its address and length, as one of another table can be. This table is unchanged; the refused `Done` is dropped with the panic, so the table that issued it keeps its entry for its life. A `Done` that carries no buffer, and in a table whose buffers hold no byte one of another such table that carries its buffer, is told from this table's own by its entry's state alone.
     pub fn release(&mut self, done: Done) {
-        // ONE BUFFER: a taken entry is held under the ticket of its request, and a taken terminal that carries the buffer left none in its entry.
+        // ONE BUFFER: a taken entry is held under the ticket of its request, and a taken terminal that carries the buffer left none in its entry and brings back the one its publication was held to.
         let entry = (self.entries.get_mut(done.entry as usize))
             .filter(|entry| entry.held && entry.ticketed && entry.phase == Phase::Idle)
             .filter(|entry| entry.carried == done.carried)
             .filter(|entry| !done.carried || entry.buffer.is_none())
+            .filter(|entry| !done.carried || done.terminal.stands_at(entry.out))
             .expect("a Done returns to the table it was taken from");
         if done.carried {
             entry.buffer = Some(done.terminal.into_buffer());
@@ -548,7 +550,7 @@ impl Table {
         // ONE BUFFER: a queued request's buffer stands in its entry.
         let buffer = (entry.buffer.take()).expect("a queued entry holds its buffer");
         (entry.owed, entry.phase) = (Owed::Terminal, Phase::Driven);
-        entry.out = (buffer.as_ptr().addr(), buffer.len());
+        entry.out = place_of(&buffer);
         let submit = Submit {
             key: entry.key,
             request: entry.request,
@@ -643,7 +645,7 @@ impl Table {
                 (entry.intended_us, entry.attempted_us, entry.deadline_us)
                     == (submit.intended_us, submit.attempted_us, submit.deadline_us)
             })
-            .filter(|entry| entry.out == (submit.buffer.as_ptr().addr(), submit.buffer.len()));
+            .filter(|entry| entry.out == place_of(&submit.buffer));
         let Some(entry) = owing else {
             return Err(submit);
         };
@@ -701,12 +703,13 @@ impl Table {
         }
     }
 
-    /// The entry a [`Lent`] of this table names: held under no ticket, with no request, nothing owed and its buffer out.
-    fn lent(&mut self, at: u32) -> &mut Entry {
-        // ONE BUFFER: a lent entry's buffer is with its `Lent` and no ticket names the entry, so an entry in any other state, one held by its taken terminal among them, was lent by another table or by none.
+    /// The entry a [`Lent`] of this table names, which brings `buffer` back: held under no ticket, with no request, nothing owed, and its buffer out at the address and with the length its lend recorded.
+    fn lent(&mut self, at: u32, buffer: &[u8]) -> &mut Entry {
+        // ONE BUFFER: a lent entry's buffer is with its `Lent` and no ticket names the entry, so an entry in any other state, one held by its taken terminal among them, was lent by another table or by none; and the buffer that comes home is the one the lend took out.
         (self.entries.get_mut(at as usize))
             .filter(|entry| entry.held && !entry.ticketed && entry.phase == Phase::Idle)
             .filter(|entry| entry.owed == Owed::Nothing && entry.buffer.is_none())
+            .filter(|entry| entry.out == place_of(buffer))
             .expect("a Lent returns to the table that lent it")
     }
 
@@ -794,5 +797,34 @@ mod tests {
 
         table.entries[at].out = recorded;
         assert_eq!(table.publish(started, terminal, 13), Ok(true));
+    }
+
+    /// A lent buffer comes home held to the length its entry recorded at the lend, beside the address. The table's own `Lent` returns; from the same entry, with the address as recorded and the recorded length one byte short, the unlend panics and the entry stays lent.
+    #[test]
+    fn a_lent_buffer_comes_home_held_to_the_recorded_length_at_one_address() {
+        let limits = Limits {
+            metadata_cap: 4,
+            body_cap: 12,
+        };
+        let mut table = Table::new(1, limits);
+        let lent = table.lend(10).unwrap();
+        table.unlend(lent);
+
+        let lent = table.lend(11).unwrap();
+        assert_eq!(
+            table.entries[0].out,
+            (lent.buffer.as_ptr().addr(), 16),
+            "the premise: the entry recorded the buffer's address and its length"
+        );
+        table.entries[0].out.1 = 15;
+        let unlend = std::panic::AssertUnwindSafe(|| table.unlend(lent));
+        assert!(
+            std::panic::catch_unwind(unlend).is_err(),
+            "a lent buffer of another length than the recorded one"
+        );
+        assert!(
+            table.entries[0].held && table.entries[0].buffer.is_none(),
+            "the entry stays lent"
+        );
     }
 }

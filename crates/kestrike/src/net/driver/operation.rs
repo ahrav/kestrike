@@ -255,8 +255,13 @@ impl Terminal {
 
     /// Whether the terminal's buffer is the one `place` names by its address and its length. A buffer moves from holder to holder and is never copied, so while it lives the address it had when its operation began names it among the buffers that hold a byte; buffers that hold none share one address.
     pub(super) fn stands_at(&self, place: (usize, usize)) -> bool {
-        (self.buffer.as_ptr().addr(), self.buffer.len()) == place
+        place_of(&self.buffer) == place
     }
+}
+
+/// The place of `buffer`, its address and its length, by which the completion table holds a buffer that comes back to the one that left.
+pub(super) fn place_of(buffer: &[u8]) -> (usize, usize) {
+    (buffer.as_ptr().addr(), buffer.len())
 }
 
 /// What a take of an operation's terminal found.
