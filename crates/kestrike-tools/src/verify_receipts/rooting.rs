@@ -177,10 +177,29 @@ fn tested(table: &DeTable<'_>) -> Option<bool> {
     }
 }
 
-/// Cargo enables target discovery by default when `[package]` omits `key`.
-fn discovery(package: &DeTable<'_>, key: &str) -> Result<bool, String> {
+/// The editions later than 2015 that Cargo 1.99.0 accepts as `package.edition`.
+const LATER_EDITIONS: [&str; 3] = ["2018", "2021", "2024"];
+
+/// `inferring` returns Cargo's discovery of the targets of `kind`, `test` or `bin`, for a
+/// manifest whose `[package]` omits the member that governs it: on where the manifest
+/// writes no `kind` member, or where `package.edition` is a string of [`LATER_EDITIONS`].
+/// Under the 2015 edition a written `[[kind]]` table, as an empty `kind` array, turns that
+/// discovery off. An `edition` that is absent, inherited from the workspace or any other
+/// value is read as 2015, so a file the build may leave out roots no target.
+fn inferring(tables: &DeTable<'_>, package: &DeTable<'_>, kind: &str) -> bool {
+    let later = match member(package, "edition") {
+        Some(DeValue::String(edition)) => LATER_EDITIONS.contains(&&**edition),
+        _ => false,
+    };
+    later || member(tables, kind).is_none()
+}
+
+/// `discovery` returns whether Cargo discovers the targets that the member `key` of
+/// `[package]` governs: the boolean the member holds, or `inferred` where `[package]` omits
+/// it.
+fn discovery(package: &DeTable<'_>, key: &str, inferred: bool) -> Result<bool, String> {
     match member(package, key) {
-        None => Ok(true),
+        None => Ok(inferred),
         Some(DeValue::Boolean(on)) => Ok(*on),
         Some(_) => Err(format!("package.{key} is no boolean")),
     }
@@ -213,9 +232,9 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
     let Some(named) = string(package, "name", "package.name")? else {
         return Err("the [package] table holds no name, and a package names itself".to_owned());
     };
-    let automatic = discovery(package, "autotests")?;
-    let discovered = discovery(package, "autolib")?;
-    let autobins = discovery(package, "autobins")?;
+    let automatic = discovery(package, "autotests", inferring(tables, package, "test"))?;
+    let discovered = discovery(package, "autolib", true)?;
+    let autobins = discovery(package, "autobins", inferring(tables, package, "bin"))?;
     let library = match member(tables, "lib") {
         None => discovered.then_some(Library {
             name: None,
@@ -550,7 +569,7 @@ fn inferred(
 
 /// `plain_binary` decides the library's lookup for a package with no regular `src/lib.rs`.
 /// `plain_binary` returns [`Rooting::Binary`] when it resolves `target` to the auto-discovered
-/// `src/main.rs`: that regular file, `package.autobins` on, zero `[lib]` and
+/// `src/main.rs`: that regular file, the discovery of binaries on, zero `[lib]` and
 /// `[[bin]]` tables, and zero roots of [`keyed_roots`] for `target` in `src/bin`.
 /// `plain_binary` returns [`Rooting::Unread`] for the first unmet condition and propagates
 /// filesystem lookup errors as `PathError`.
@@ -872,8 +891,11 @@ fn candidates(
 /// name, a sole library candidate yields [`Rooting::Unread`] with a clause that names the
 /// library or the package, and a further candidate under the same key yields the count's
 /// [`Rooting::Unread`].
-/// `rooting` uses `package.autotests` alone to determine automatic test discovery, including
-/// for 2015-edition crates with explicit `[[test]]` tables. For a target
+/// `rooting` takes the discovery of test files and of binaries from `package.autotests` and
+/// `package.autobins`, and from [`inferring`] where `[package]` omits the member: under
+/// the 2015 edition a manifest that writes a `test` or `bin` member infers no further file
+/// of that kind, and a target that such a file alone would root gives [`Rooting::Unbuilt`].
+/// For a target
 /// no table names, a file that a `[[test]]` table of another name writes as its path gives
 /// [`Rooting::Unbuilt`]. With automatic discovery enabled, the first such table whose path
 /// makes [`components`] return `None`, or whose `path` member has another TOML type, yields

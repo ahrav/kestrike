@@ -111,8 +111,8 @@ fn written(top: &Path, files: &[(&str, &str)]) {
     }
 }
 
-const MANIFEST: &str =
-    "[package]\nname = \"demo\"\n\n[[test]]\nname = \"bench\"\nharness = false\n";
+const MANIFEST: &str = "[package]\nname = \"demo\"\nedition = \"2024\"\n\n\
+                        [[test]]\nname = \"bench\"\nharness = false\n";
 
 const LIBRARY: &str = "\
 mod a {
@@ -171,7 +171,8 @@ fn a_required_target_is_skipped_for_a_test_table_with_harness_false_and_for_no_l
             named.map(|(_, target, _)| target).collect::<Vec<String>>()
         })
     };
-    let quoted = "[package]\nname = \"demo\"\ndescription = \"\"\"\n[[test]]\nname = \"service\"\n\
+    let quoted = "[package]\nname = \"demo\"\nedition = \"2024\"\n\
+                  description = \"\"\"\n[[test]]\nname = \"service\"\n\
                   harness = false\n\"\"\"\n\n[[test]]\nname = \"bench\"\nharness = false\n";
     assert_eq!(
         targets(quoted),
@@ -193,7 +194,7 @@ fn a_required_target_is_skipped_for_a_test_table_with_harness_false_and_for_no_l
 
 #[test]
 fn a_hyphenated_custom_harness_is_skipped_under_either_spelling_of_its_target() {
-    let manifest = "[package]\nname = \"demo\"\n\n[[test]]\nname = \"pro-be\"\n\
+    let manifest = "[package]\nname = \"demo\"\nedition = \"2024\"\n\n[[test]]\nname = \"pro-be\"\n\
                     path = \"tests/pro_be.rs\"\nharness = false\n";
     let targets = |spelled: &str, manifest: &str| {
         let declared = DECLARED.replace("\"bench\": {", &format!("\"{spelled}\": {{"));

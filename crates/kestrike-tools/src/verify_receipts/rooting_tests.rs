@@ -12,7 +12,7 @@ use crate::paths::tests::Scratch;
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::witnesses_tests::written;
 
-const OPEN: &str = "[package]\nname = \"far\"\n";
+const OPEN: &str = "[package]\nname = \"far\"\nedition = \"2024\"\n";
 const CLOSED: &str = "[package]\nname = \"far\"\nautotests = false\n";
 const FLAT: &[&str] = &["tests/probe.rs"];
 
@@ -1644,4 +1644,103 @@ fn a_library_whose_tests_are_off_roots_its_target_for_a_lib_command_alone() {
             assert!(reason.ends_with(tail), "{target} {kind:?} {reason}");
         }
     }
+}
+
+/// Under the 2015 edition, which a manifest that writes no `edition` has, a written `test`
+/// or `bin` member turns the discovery of further files of that kind off where `[package]`
+/// omits `autotests` or `autobins`. A `[[test]]` or `[[bin]]` table of another name, as an
+/// empty array, then leaves a target that an inferred file alone would root unbuilt, under
+/// the key of a library whose tests are off as under a key no library bears, and a plain
+/// package beside a written `bin` member has no binary at `src/main.rs`. The member written
+/// `true`, an edition of 2018 or later and a member of the other kind keep the discovery
+/// on. An `edition` that the workspace gives, that is no string or that names no edition
+/// of the reader's list is read as the 2015 edition.
+#[test]
+fn the_2015_edition_infers_no_file_of_a_kind_beside_a_written_member_of_that_kind() {
+    let bare = "[package]\nname = \"far\"\n";
+    let tested = "\n[[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
+    let binary = "\n[[bin]]\nname = \"other\"\npath = \"src/other.rs\"\n";
+    let kinds = [
+        (
+            "test",
+            "autotests",
+            tested,
+            binary,
+            "tests/far.rs",
+            Rooting::Tests,
+        ),
+        (
+            "bin",
+            "autobins",
+            binary,
+            tested,
+            "src/main.rs",
+            Rooting::Binary,
+        ),
+    ];
+    for (kind, member, table, unlike, inferred, root) in kinds {
+        let files: &[&str] = &["src/lib.rs", inferred];
+        let of = |head: &str, package: &str, tables: &str| {
+            let manifest = format!("{head}{bare}{package}\n[lib]\ntest = false\n{tables}");
+            asked(&manifest, files, "far")
+        };
+        let empty = format!("{kind} = []\n\n");
+        let off = [
+            ("", "", table),
+            ("", "edition = \"2015\"\n", table),
+            ("", "edition.workspace = true\n", table),
+            ("", "edition = 2021\n", table),
+            ("", "edition = \"2027\"\n", table),
+            (empty.as_str(), "", ""),
+        ];
+        for (head, package, tables) in off {
+            let found = of(head, package, tables);
+            let shown = format!("{kind} {head:?} {package:?} {tables:?}");
+            assert_eq!(found, Ok(Rooting::Unbuilt), "{shown}");
+        }
+        let written = format!("{member} = true\n");
+        let on = [
+            ("", "", ""),
+            ("", "", unlike),
+            ("", written.as_str(), table),
+            ("", "edition = \"2018\"\n", table),
+            ("", "edition = \"2021\"\n", table),
+            ("", "edition = \"2024\"\n", table),
+            (empty.as_str(), "edition = \"2021\"\n", ""),
+        ];
+        for (head, package, tables) in on {
+            let found = of(head, package, tables);
+            let shown = format!("{kind} {head:?} {package:?} {tables:?}");
+            assert_eq!(found, Ok(root.clone()), "{shown}");
+        }
+    }
+
+    let dated = format!("{bare}edition = \"2015\"\n{tested}");
+    let unbuilt = [
+        format!("{bare}{tested}"),
+        dated,
+        format!("test = []\n\n{bare}"),
+    ];
+    for manifest in unbuilt {
+        assert_eq!(rooted(&manifest, FLAT), Ok(Rooting::Unbuilt), "{manifest}");
+    }
+    let beside = format!("{bare}{binary}");
+    assert_eq!(rooted(&beside, FLAT), Ok(Rooting::Tests));
+    assert_eq!(rooted(bare, FLAT), Ok(Rooting::Tests));
+
+    let main: &[&str] = &["src/main.rs"];
+    let off = "leaves far to the binary at src/main.rs and turns the discovery of its binaries off";
+    let plain = [
+        format!("{bare}{binary}"),
+        format!("{bare}edition = \"2015\"\n{binary}"),
+        format!("bin = []\n\n{bare}"),
+    ];
+    for manifest in plain {
+        let found = sourced("far", &manifest, main);
+        assert_eq!(found, Ok(unread(off)), "{manifest}");
+    }
+    let later = format!("bin = []\n\n{bare}edition = \"2021\"\n");
+    assert_eq!(sourced("far", &later, main), Ok(Rooting::Binary));
+    let unlike = format!("{bare}{tested}");
+    assert_eq!(sourced("far", &unlike, main), Ok(Rooting::Binary));
 }

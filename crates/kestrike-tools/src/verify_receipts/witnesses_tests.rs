@@ -26,6 +26,7 @@ fn told(fault: &Fault) -> (&str, &str) {
 
 const MANIFEST: &[u8] = b"[package]
 name = \"demo\"
+edition = \"2024\"
 path = \"src/lib.rs\"
 
 [[test]]

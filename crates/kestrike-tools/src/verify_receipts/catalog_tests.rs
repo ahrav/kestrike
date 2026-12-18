@@ -1191,7 +1191,7 @@ fn a_table_header_roots_its_target_in_each_form_toml_gives_it() {
         judged(spelled, &unbuilt),
         refused(&[launcher, nested, ghost])
     );
-    let discovering = spelled.replace("autotests = false\n", "");
+    let discovering = spelled.replace("autotests = false\n", "edition = \"2024\"\n");
     assert_ne!(discovering, spelled);
     assert_eq!(judged(&discovering, &unbuilt), refused(&[nested, ghost]));
 }
@@ -2386,7 +2386,7 @@ const KERNEL_SOURCES: [(&str, &str); 9] = [
     (
         "crates/k/Cargo.toml",
         concat!(
-            "[package]\nname = \"k\"\n\n",
+            "[package]\nname = \"k\"\nedition = \"2024\"\n\n",
             "[[test]]\nname = \"sim_worker\"\npath = \"src/worker.rs\"\nharness = false\n\n",
             "[[test]]\nname = \"net_unit\"\npath = \"src/net_unit.rs\"\n\n",
             "[[test]]\nname = \"failover_unit\"\npath = \"src/failover_unit.rs\"\n\n",
@@ -3715,6 +3715,29 @@ const LIBRARY_LISTED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, 
   "far": {"required": {"far": {"tests": ["phantom", "held::runs"]}}, "ignored": {}}}}"#;
 
 /// The refusals of one workspace record under [`LIBRARY_LISTED`] that cites `tests` with
+/// `controls`, or the fault that ends its judgment. The crate `far` holds `manifest` and
+/// each of `files`, named from its own directory.
+fn of_far(
+    manifest: &str,
+    files: &[(&str, &str)],
+    tests: &[&str],
+    controls: &[String],
+) -> Result<Vec<(String, String)>, Fault> {
+    let named = files.iter().map(|(name, _)| format!("crates/far/{name}"));
+    let named: Vec<String> = named.collect();
+    let mut sources = vec![
+        ROOTED_SOURCES[0],
+        ROOTED_SOURCES[1],
+        ("crates/far/Cargo.toml", manifest),
+    ];
+    let texts = files.iter().map(|(_, text)| *text);
+    sources.extend(named.iter().map(String::as_str).zip(texts));
+    let inventory = json::parse(LIBRARY_LISTED).unwrap();
+    let found = judging(&sources, &inventory, &[cites("a", tests, controls)])?;
+    Ok(of_record(&found, "a"))
+}
+
+/// The refusals of one workspace record under [`LIBRARY_LISTED`] that cites `tests` with
 /// `controls`, or the fault that ends its judgment. The manifest of `far` holds `tables`,
 /// its library holds `root`, and its file `src/unit.rs` a test `phantom` of another body.
 fn of_the_library(
@@ -3724,19 +3747,9 @@ fn of_the_library(
     controls: &[String],
 ) -> Result<Vec<(String, String)>, Fault> {
     let manifest = format!("[package]\nname = \"far\"\n\n{tables}");
-    let sources = [
-        ROOTED_SOURCES[0],
-        ROOTED_SOURCES[1],
-        ("crates/far/Cargo.toml", manifest.as_str()),
-        ("crates/far/src/lib.rs", root),
-        (
-            "crates/far/src/unit.rs",
-            "#[test]\nfn phantom() {\n    assert!(unit())\n}\n",
-        ),
-    ];
-    let inventory = json::parse(LIBRARY_LISTED).unwrap();
-    let found = judging(&sources, &inventory, &[cites("a", tests, controls)])?;
-    Ok(of_record(&found, "a"))
+    let unit = "#[test]\nfn phantom() {\n    assert!(unit())\n}\n";
+    let files = [("src/lib.rs", root), ("src/unit.rs", unit)];
+    of_far(&manifest, &files, tests, controls)
 }
 
 /// An inventory whose lanes' entries place their tests in the crate `far`: the `miri` entry
@@ -4036,6 +4049,105 @@ fn a_table_beside_a_library_whose_tests_are_off_answers_by_its_own_setting() {
         ));
         let found = cited("", "", &own);
         assert_eq!(found, Ok(vec![twice.clone(), twice]), "{kind}");
+    }
+}
+
+/// Beside a library whose tests are off, a `[[test]]` or a `[[bin]]` table of the library's
+/// key that sets `harness = false` is the one target of that key and runs its own `main`. A
+/// case of the table that its root's `main` passes to a call is admitted, and the `#[test]`
+/// function beside that table, which no libtest runs there, is refused as no case of it.
+#[test]
+fn a_custom_harness_table_beside_a_library_whose_tests_are_off_answers_for_its_own_case() {
+    let library = "#[test]\nfn phantom() {\n    assert!(unit())\n}\n";
+    let uncased = "phantom is listed for the target far of crate far, and the table of cases in \
+                   its root holds no such case";
+    let uncased = ("nonexistent-test".to_owned(), uncased.to_owned());
+    for kind in ["test", "bin"] {
+        let table = format!("[[{kind}]]\nname = \"far\"\npath = \"src/unit.rs\"\n");
+        let manifest =
+            format!("[package]\nname = \"far\"\n\n[lib]\ntest = false\n\n{table}harness = false\n");
+        let files = [("src/lib.rs", library), ("src/unit.rs", PHANTOM_TABLE_ROOT)];
+        let found = of_far(&manifest, &files, &["held::runs"], &[]);
+        assert_eq!(found, Ok(Vec::new()), "{kind}");
+        let found = of_far(&manifest, &files, &["phantom"], &[]);
+        assert_eq!(found, Ok(vec![uncased.clone()]), "{kind}");
+    }
+}
+
+/// Cargo discovers a test file or a binary that no table names only while the discovery of
+/// its kind is on. `autotests` or `autobins` decides where `[package]` writes it. Where it
+/// does not, the discovery is on in a manifest that writes no `test` or `bin` member of that
+/// kind and under an edition of 2018 or later; under the 2015 edition, which a manifest with
+/// no `edition` has, a `[[test]]` or `[[bin]]` table of any name, as an empty array of that
+/// kind, turns it off. Beside a library whose tests are off, the file inferred for the
+/// library's key is the one target of that key where the build discovers it: its `#[test]`
+/// function is admitted with a control whose violation that function holds, and a control
+/// on the body of the library's function of the same name is refused. Where the build
+/// discovers no such file the key has no target, and the cited test is refused for want of
+/// one. A table of the other kind turns nothing off, and an edition that the workspace gives
+/// is read as the 2015 edition, since the reader follows no inheritance.
+#[test]
+fn an_inferred_file_is_the_target_of_its_key_only_where_the_build_discovers_it() {
+    let library = "#[test]\nfn phantom() {\n    assert!(unit())\n}\n";
+    let held = [control("phantom", "assert!(holds())")];
+    let own = [control("phantom", "assert!(unit())")];
+    let unbuilt = "phantom is listed for the target far of crate far, and the manifest of far \
+                   builds no test target far at tests/far.rs";
+    let unbuilt = ("nonexistent-test".to_owned(), unbuilt.to_owned());
+    let refused = Ok(vec![unbuilt.clone(), unbuilt]);
+    let other = "'assert!(unit())' is absent from the attributes and body of phantom";
+    let other = ("missing-violation".to_owned(), other.to_owned());
+    let tested = "[[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
+    let binary = "[[bin]]\nname = \"other\"\npath = \"src/other.rs\"\n";
+    let kinds = [
+        ("test", "autotests", "tests/far.rs", tested, binary),
+        ("bin", "autobins", "src/main.rs", binary, tested),
+    ];
+    for (kind, member, inferred, table, unlike) in kinds {
+        let cited = |head: &str, package: &str, tables: &str, controls: &[String]| {
+            let manifest = format!(
+                "{head}[package]\nname = \"far\"\n{package}\n[lib]\ntest = false\n\n{tables}"
+            );
+            let files = [
+                ("src/lib.rs", library),
+                (inferred, PHANTOM_ROOT),
+                ("tests/other.rs", "#[test]\nfn runs() {}\n"),
+                ("src/other.rs", "fn main() {}\n"),
+            ];
+            of_far(&manifest, &files, &["phantom"], controls)
+        };
+        let empty = format!("{kind} = []\n\n");
+        let written = format!("{member} = true\n");
+        let off = [
+            ("", "", table),
+            ("", "edition = \"2015\"\n", table),
+            ("", "edition.workspace = true\n", table),
+            (empty.as_str(), "", ""),
+        ];
+        for (head, package, tables) in off {
+            let found = cited(head, package, tables, &held);
+            assert_eq!(found, refused, "{kind} {head:?} {package:?} {tables:?}");
+        }
+        let on = [
+            ("", "", ""),
+            ("", "", unlike),
+            ("", written.as_str(), table),
+            ("", "edition = \"2018\"\n", table),
+            ("", "edition = \"2021\"\n", table),
+            ("", "edition = \"2024\"\n", table),
+            (empty.as_str(), "edition = \"2021\"\n", ""),
+        ];
+        for (head, package, tables) in on {
+            let found = cited(head, package, tables, &held);
+            assert_eq!(
+                found,
+                Ok(Vec::new()),
+                "{kind} {head:?} {package:?} {tables:?}"
+            );
+            let found = cited(head, package, tables, &own);
+            let wrong = Ok(vec![other.clone()]);
+            assert_eq!(found, wrong, "{kind} {head:?} {package:?} {tables:?}");
+        }
     }
 }
 
