@@ -6570,7 +6570,7 @@ fn a_step_the_survey_s_records_stop_holds_no_handoff_of_another_shard() {
 fn a_hold_latched_after_the_survey_stops_each_effect_on_the_created_volume() {
     let gate = StandbyGate::qualified();
     let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
-    for case in ["record", "attach", "reject", "flip"] {
+    for case in ["record", "attach", "reject", "fence", "flip"] {
         let (mut cell, lost) = lost_zone();
         let replacement = match case {
             "record" => created(&mut cell),
@@ -7715,35 +7715,50 @@ fn a_failed_replacement_read_counts_a_step_error() {
 /// keeps its generation, its active volume and the other spare.
 #[test]
 fn the_loop_flips_only_to_the_spare_it_verified() {
-    let (mut cell, lost) = lost_zone();
-    let spare = fenced(&mut cell);
-    let survey = cell.survey();
-    let (_, host) = cell.shard(1).spare.unwrap();
-    let era = record_of(&cell, spare).events[0].era;
-    let other = VolumeId::new("vol-0f").unwrap();
-    let mut second = peer(&cell);
-    second
-        .provision(other, cell.bounds.config().replacement)
-        .unwrap();
-    second.record_attach(other, host, era).unwrap();
-    let mut client = reconciler_client(cell.store());
-    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
-    let swapped = ShardRecord {
-        spare: Some((other, host)),
-        ..*read.value()
-    };
-    client.replace(&read, swapped).unwrap();
-    let outcomes = cell.actuate(&survey);
-    assert_eq!(
-        replace_verdict(&outcomes),
-        Some(Verdict::Wait(Reason::Moved))
-    );
-    let now = cell.shard(1);
-    assert_eq!(
-        (now.generation, now.active, now.spare),
-        (lost.generation, lost.active, Some((other, host)))
-    );
-    assert_eq!(flip_breach(&cell, &lost), None);
+    for settled in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        let spare = match settled {
+            true => fenced(&mut cell),
+            false => named(&mut cell),
+        };
+        let survey = cell.survey();
+        let (_, host) = cell.shard(1).spare.unwrap();
+        let era = record_of(&cell, spare).events[0].era;
+        let other = VolumeId::new("vol-0f").unwrap();
+        let mut second = peer(&cell);
+        second
+            .provision(other, cell.bounds.config().replacement)
+            .unwrap();
+        second.record_attach(other, host, era).unwrap();
+        let mut client = reconciler_client(cell.store());
+        let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+        let swapped = ShardRecord {
+            spare: Some((other, host)),
+            ..*read.value()
+        };
+        client.replace(&read, swapped).unwrap();
+        let detached = |event: &&Event| matches!(event, Event::Detach(..));
+        let detaches = cell.fixture.world.events().iter().filter(detached).count();
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(
+            replace_verdict(&outcomes),
+            Some(Verdict::Wait(Reason::Moved)),
+            "{settled}"
+        );
+        let events = cell.fixture.world.events();
+        assert_eq!(
+            events.iter().filter(detached).count(),
+            detaches,
+            "{settled}"
+        );
+        let now = cell.shard(1);
+        assert_eq!(
+            (now.generation, now.active, now.spare),
+            (lost.generation, lost.active, Some((other, host))),
+            "{settled}"
+        );
+        assert_eq!(flip_breach(&cell, &lost), None, "{settled}");
+    }
 }
 
 /// LOSS-NEEDS-EVIDENCE per effect at each configured run: with `loss_ticks` 2 and 3, an open receipt over a volume

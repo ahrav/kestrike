@@ -1909,6 +1909,21 @@ fn displacement_refuses_another_target_or_spare_an_unmade_or_held_receipt_and_a_
         let refused = peer(&cell).displacement(&gate, shard(1), target, named, &[]);
         assert_eq!(refused, Err(ReconcileError::SingleReach), "{reach:?}");
     }
+    let Fenced { cell, .. } = fenced_zone();
+    let record = cell.shard(1);
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let respare = |record| ShardRecord {
+        spare: Some((VolumeId::new("vol-0f").unwrap(), named.1)),
+        ..record
+    };
+    rewrite::<ShardRecord>(cell.store(), Key::Shard(shard(1)), respare);
+    let gate = StandbyGate::qualified();
+    let renamed = peer(&cell).displacement(&gate, shard(1), target, named, &[]);
+    assert_eq!(
+        renamed,
+        Err(ReconcileError::Conflict),
+        "a shard record that names another spare"
+    );
     let Fenced {
         cell, lost, spare, ..
     } = fenced_zone();
