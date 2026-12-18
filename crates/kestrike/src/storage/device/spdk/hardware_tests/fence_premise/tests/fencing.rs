@@ -1571,3 +1571,42 @@ fn a_landing_inside_a_unit_names_its_own_block_and_its_stamp() {
         (&json!(10), &json!(77))
     );
 }
+
+/// The figures the bound on a scanning side's history counts, held against this side's own types and code. A
+/// scan's row is 64 bytes, so a slot in a vector at twice its rows costs the 128 bytes the bound counts. A kept
+/// trial's record is 544 bytes: twice that, with its two vectors' least capacity of four entries, its last
+/// image's path at twice 4,096 bytes and its word of 24 bytes, is 9,592 bytes, within the 32,768 a trial counts
+/// for. A trial's line of 4,096 rows asks the allocator for no more than 448 bytes a row while its value is
+/// built, and for more than 447: the value is built once as a list and once more as the member of the line.
+#[test]
+fn the_bounds_figures_hold_for_a_row_a_kept_trial_and_a_line() {
+    use super::super::session::{ROW_WRITTEN, SLOT_KEPT, TRIAL_AS_SLOTS};
+    use crate::instrument::{live_bytes, peak_bytes, reset_peak};
+    let row = size_of::<Scan>() as u64;
+    assert_eq!((row, 2 * row), (64, SLOT_KEPT));
+    let record = size_of::<(u32, Scans)>() as u64;
+    let kept = 2 * record + 4 * (row + 8) + 2 * 4_096 + 24;
+    assert_eq!((record, kept), (544, 9_592));
+    assert!(kept <= TRIAL_AS_SLOTS * SLOT_KEPT);
+
+    const ROWS: u64 = 4_096;
+    let scan = |slot| Scan {
+        slot: Some(slot),
+        start: slot,
+        end: slot + 1,
+        digest: [7; 32],
+    };
+    let mut scans = Scans::default();
+    scans.scans = (0..ROWS).map(scan).collect();
+    let before = live_bytes();
+    reset_peak();
+    let line = scans.json();
+    let peak = peak_bytes().wrapping_sub(before) as u64;
+    drop(line);
+    // The members of the line beside its rows stay within 4,096 bytes.
+    let rows = ROWS * (ROW_WRITTEN - 1)..=ROWS * ROW_WRITTEN + 4_096;
+    assert!(
+        rows.contains(&peak),
+        "a line of {ROWS} rows peaked at {peak} bytes"
+    );
+}
