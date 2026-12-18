@@ -16,32 +16,33 @@
 //! it, and refuses at the first one its rule does not pass, before it reads anything below. The
 //! rule refuses a member that another user owns, or that group or others can write by its mode
 //! bits with no sticky bit. What the check shows holds while the owners it trusts rename no member
-//! of the lineage and relax no mode. It reads nothing else of a member: it reads no uid map, and
-//! it reads no access list, which can give another account the right to add and delete entries in
-//! a directory whose owner and mode pass the rule. It trusts three owner ids: this user's, the one
-//! [`root_id`] returns, and 0, which in a user namespace is that namespace's root even where it
-//! does not denote the initial root. This user's id is the real user id, and the checking entries
-//! refuse, ahead of any `mkdir`, a process whose effective user id differs from it. `mkdir` makes
-//! the scratch for the thread's file system user id, which the helper does not read: behind the
-//! making and the mode step it reads the owner of the directory that was made, and it removes and
-//! refuses one whose owner is not the real user id. The id [`root_id`]
-//! returns comes from the kernel alone: it is the owner of the overflow file under
-//! `/proc/sys/kernel`, read from a descriptor that is opened name by name beneath `/proc`, with no
-//! link followed and no wait for a writer, and only where `/proc` is the root of a procfs and the
-//! file is a regular file on it. In every other case it is 0, which adds no id: a link, a FIFO or
-//! an ordinary file at one of those names gives none and holds no caller. In a user namespace
-//! every unmapped account reads as the overflow id. Where that id
-//! is this user's, 0 or the one [`root_id`] returns, as it is where the namespace leaves the
-//! initial root unmapped, the check does not tell such an account from a trusted one.
+//! of the lineage, relax no mode and give no member to another owner. It reads nothing else of a
+//! member: it reads no uid map, and it reads no access list, which can give another account the
+//! right to add and delete entries in a directory whose owner and mode pass the rule. It trusts
+//! three owner ids: this user's, the one [`root_id`] returns, and 0, which in a user namespace is
+//! that namespace's root even where it does not denote the initial root. This user's id is the
+//! real user id, and the checking entries refuse, ahead of any `mkdir`, a process whose effective
+//! user id differs from it. `mkdir` makes the scratch for the thread's file system user id, which
+//! the helper does not read: behind the making and the mode step it reads the owner of the
+//! directory that was made, and it removes and refuses one whose owner is not the real user id.
+//! The id [`root_id`] returns comes from the kernel alone: it is the owner of the overflow file
+//! under `/proc/sys/kernel`, read from a descriptor that is opened name by name beneath `/proc`,
+//! with no link followed and no wait for a writer, and only where `/proc` is the root of a procfs
+//! and the file is a regular file on it. In every other case it is 0, which adds no id: a link, a
+//! FIFO or an ordinary file at one of those names gives none and holds no caller. In a user
+//! namespace every unmapped account reads as the overflow id. Where that id is this user's, 0 or
+//! the one [`root_id`] returns, as it is where the namespace leaves the initial root unmapped,
+//! the check does not tell such an account from a trusted one.
 //!
 //! Two builds compile this text. The library's unit tests include it from `src/paths_tests.rs`,
 //! which re-exports its names, and the `tools` test executable includes it from
 //! `tests/paths/helper.rs`, a module that holds no case, and re-exports it in `tests/paths/mod.rs`,
 //! so both builds name the type `crate::paths::tests::Scratch`. The text names no path of either
 //! crate: each includer supplies `SHARED` of the library's `ownership` module by `super::`, and the
-//! text reads the real user id itself. The `tools` executable has the two checking entries alone:
-//! the items this text marks `pub(super)`, `Scratch::unchecked` among them, end at the module that
-//! includes it.
+//! text reads the real user id itself. Of the entries that make a directory, the `tools`
+//! executable has the two checking ones alone: the items this text marks `pub(super)`,
+//! `Scratch::unchecked` among them, end at the module that includes it. The entries that end a
+//! value, `Scratch::removed`, `Scratch::released` and `Scratch::disowned`, stand in both builds.
 //! The library's unit tests add `Scratch::made` and `Scratch::under` in `src/paths_tests.rs`, which
 //! check no lineage and trust the parent their caller passes.
 
@@ -227,9 +228,10 @@ impl Scratch {
     ///
     /// # Panics
     ///
-    /// `new` panics as [`Scratch::within`] does. Its refusals of an exposed lineage and of a path
-    /// that holds `:` name the parent as the temporary directory and advise a change of `TMPDIR`;
-    /// its other panics advise no change of `TMPDIR`.
+    /// `new` panics as [`Scratch::within`] does, the refusal of a process whose effective user id
+    /// differs from its real one among its panics. Its refusals of an exposed lineage and of a
+    /// path that holds `:` name the parent as the temporary directory and advise a change of
+    /// `TMPDIR`; its other panics advise no change of `TMPDIR`.
     pub(crate) fn new(label: &str) -> Self {
         let parent = std::env::temp_dir();
         Self::checked(&parent, label, "the temporary directory", "set TMPDIR to")
@@ -243,9 +245,10 @@ impl Scratch {
     /// `within` panics where [`exposed`] returns a member of the resolved parent's lineage: an
     /// account that renames the scratch directory's entry, or one above it, chooses what a case then
     /// writes and reads by name. `within` panics if the resolved path contains `:`, which splits a
-    /// `PATH` entry, if `parent` does not resolve, and where [`exposed`] panics. Behind those checks
-    /// it panics as [`Scratch::unchecked`] does, which makes the directory, and with the text of
-    /// an error that entry returns.
+    /// `PATH` entry, if `parent` does not resolve, and where [`exposed`] panics. It panics, ahead
+    /// of any `mkdir`, for a process whose effective user id differs from its real one, by the
+    /// sentence of [`one_user`]. Behind those checks it panics as [`Scratch::unchecked`] does,
+    /// which makes the directory, and with the text of an error that entry returns.
     pub(crate) fn within(parent: &Path, label: &str) -> Self {
         Self::checked(parent, label, "the scratch parent", "use")
     }
