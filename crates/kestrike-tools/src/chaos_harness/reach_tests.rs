@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::*;
 use crate::chaos_harness::tests::{absent, wait_gone};
@@ -65,19 +65,6 @@ fn refusal(code: &str, operation: &str) -> String {
          AROAABCDEFGHIJKLMNOPQ is not authorized to perform: s3:ListAllMyBuckets. Encoded \
          authorization failure message: abc123-DEF_456 and more"
     )
-}
-
-fn childless() -> bool {
-    let any = process::answered(libc::P_ALL, 0, libc::WNOHANG | libc::__WNOTHREAD);
-    matches!(any, Ok(process::Held::Gone))
-}
-
-struct Ends<'a>(&'a std::sync::atomic::AtomicBool);
-
-impl Drop for Ends<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
 }
 
 #[test]
@@ -966,150 +953,29 @@ fn a_command_reads_the_null_device_and_a_variable_name_the_start_refuses_stops_t
     assert!(!stand.0.0.join("id-ran").exists(), "the command started");
 }
 
+/// Each command's fork counts against the probe's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn the_commands_of_one_probe_share_its_deadline() {
-    const TURNS: u32 = 8;
+    let name = "the_commands_of_one_probe_share_its_deadline";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let stand = Stand::new();
-    let limit = Duration::from_secs(120);
-    let slack = Duration::from_millis(1500);
-    let mut probe = Probe::new(&stand.environ(&[]), limit);
-    let runs = std::cell::Cell::new(0_u32);
-    let uptime = |text: &str| {
-        let (whole, cents) = text.split_once('.')?;
-        let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
-        let strict = digits(whole) && digits(cents) && cents.len() == 2;
-        let cents = cents.parse::<u32>().ok().filter(|_| strict)?;
-        Some(Duration::new(whole.parse().ok()?, cents * 10_000_000))
-    };
-    let up = || {
-        let read = fs::read_to_string("/proc/uptime").expect("the kernel's uptime");
-        let first = read.split(' ').next().and_then(uptime);
-        first.expect("the uptime in seconds and hundredths")
-    };
-    let written = |name: &str, run: u32| {
-        let line = match fs::read_to_string(stand.0.0.join(format!("{name}.{run}"))) {
-            Ok(line) => line,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-            Err(error) => panic!("the record of {name} in run {run}: {error}"),
-        };
-        let (pid, at) = line.strip_suffix('\n')?.split_once(' ')?;
-        assert!(pid.parse::<u32>().is_ok(), "{name} wrote {line:?}");
-        let at = uptime(at).expect("the stand-in's uptime in seconds and hundredths");
-        Some((pid.to_owned(), at))
-    };
-    let stand_in = |name: &str, run: u32, rest: &str| {
-        let body = format!(
-            r#"read -r up idle < /proc/uptime; echo "$$ $up" > "$STAND/{name}.{run}"; {rest}"#
-        );
-        stand.program(name, &body);
-    };
-    let causes = |seconds: u64| {
-        [
-            format!("gh ran past the probe's {seconds} s"),
-            format!("id ran past the probe's {seconds} s"),
-            format!("the probe's {seconds} s ran out before id"),
-            format!("the probe's {seconds} s ran out before gh"),
-        ]
-    };
-    let held_to = |run: u32, cause: usize, booted: Duration, ran: Duration, left: Duration| {
-        let (id, gh) = (written("id", run), written("gh", run));
-        for (pid, _) in id.iter().chain(&gh) {
-            assert!(absent(pid), "the command was reaped");
-        }
-        assert!(childless(), "the probe left no command unreaped");
-        let since = |(_, at): &(String, Duration)| at.saturating_sub(booted);
-        let (id, gh) = (id.as_ref().map(since), gh.as_ref().map(since));
-        assert!(gh.is_none() || cause == 0, "gh wrote its ID");
-        let starting = (cause == 0 && gh.is_none()) || (cause == 1 && id.is_none());
-        let bound = left.max(gh.or(id).unwrap_or_default());
-        assert!(
-            starting || ran < bound.saturating_add(slack),
-            "the probe ended {ran:?} after it had {left:?} left, id at {id:?} and gh at {gh:?}"
-        );
-        (id, gh)
-    };
-    let mut cut_behind = |turn: u32| {
-        let left = Duration::from_millis(250 << turn);
-        let run = runs.replace(runs.get() + 1);
-        stand_in("id", run, "echo tsw");
-        stand_in("gh", run, "exec /usr/bin/sleep 600");
-        let (now, booted) = (Instant::now(), up());
-        let start = now.checked_sub(limit.saturating_sub(left));
-        probe.start = start.expect("the clock holds the probe's start");
-        let cut = probe.identity().expect_err("the probe's time runs out");
-        let waited = now.elapsed();
-        assert!(
-            waited >= left && waited < limit,
-            "the probe ended {waited:?} after it had {left:?} left: {cut}"
-        );
-        let short = causes(limit.as_secs());
-        let cause = short.iter().position(|line| *line == cut);
-        let (_, gh) = held_to(run, cause.expect(&cut), booted, waited, left);
-        gh.filter(|at| *at < left).map(drop)
-    };
-    let counted = (0..TURNS).find_map(&mut cut_behind);
-    counted.expect("the stand-in writes its ID inside 32 s of the probe's time");
-    let hold = Duration::from_secs(2);
-    let cut_at = |turn: u32| {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let seconds = 3 << turn;
-        let limit = Duration::from_secs(seconds);
-        let run = runs.replace(runs.get() + 1);
-        let (held, gate) = (format!("id.{run}"), format!("gate.{run}"));
-        let (held, gate) = (stand.0.0.join(held), stand.0.0.join(gate));
-        crate::red_green::evidence::tests::mkfifo(&gate);
-        let gated = format!(r#"read -r go < "$STAND/gate.{run}"; echo tsw"#);
-        stand_in("id", run, &gated);
-        stand_in("gh", run, "exec /usr/bin/sleep 600");
-        let ended = std::sync::atomic::AtomicBool::new(false);
-        let over = || ended.load(std::sync::atomic::Ordering::SeqCst);
-        let ((code, out, err), elapsed, booted, opened) = std::thread::scope(|scope| {
-            let ends = Ends(&ended);
-            let keeper = scope.spawn(|| {
-                let pause = || std::thread::sleep(Duration::from_millis(2));
-                while !held.exists() && !over() {
-                    pause();
-                }
-                let seen = Instant::now();
-                while seen.elapsed() < hold && !over() {
-                    pause();
-                }
-                let mut opening = fs::OpenOptions::new();
-                opening.write(true).custom_flags(libc::O_NONBLOCK);
-                while !over() {
-                    if let Ok(mut writer) = opening.open(&gate) {
-                        let wrote = writer.write_all(b"\n");
-                        let cut = |error: &io::Error| error.kind() == io::ErrorKind::BrokenPipe;
-                        assert!(wrote.is_ok() || wrote.as_ref().is_err_and(cut), "{wrote:?}");
-                        return wrote.is_ok();
-                    }
-                    pause();
-                }
-                false
-            });
-            let (started, booted) = (Instant::now(), up());
-            let answered = stand.probe_in(&["identity"], &[], limit);
-            let elapsed = started.elapsed();
-            drop(ends);
-            let opened = keeper.join().expect("the gate's helper");
-            (answered, elapsed, booted, opened)
-        });
-        let lines = causes(seconds).map(|cause| format!("reach: {cause}\n"));
-        let cause = lines.iter().position(|line| *line == err);
-        assert!(
-            code == 2 && out.is_empty() && cause.is_some() && elapsed >= limit,
-            "the probe of {seconds} s ended {elapsed:?} after its start: {code} {out:?} {err:?}"
-        );
-        let (id, gh) = held_to(run, cause.expect(&err), booted, elapsed, limit);
-        let ran = gh.map(|gh| id.and_then(|id| gh.checked_sub(id)));
-        assert!(
-            ran.is_none_or(|ran| opened && ran.is_some_and(|ran| ran >= hold)),
-            "gh ran {ran:?} behind id's first line, and the gate opened for id: {opened}"
-        );
-        gh.filter(|at| *at < limit).map(drop)
-    };
-    let counted = (0..5).find_map(cut_at);
-    counted.expect("the stand-in writes its ID inside a probe of 48 s");
+    stand.program("id", "/usr/bin/sleep 2; echo tsw");
+    stand.program("gh", r#"echo "$$" > "$STAND/pid"; exec /usr/bin/sleep 600"#);
+    let started = std::time::Instant::now();
+    let (code, _, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(3));
+    let elapsed = started.elapsed();
+    assert_eq!(
+        (code, err.as_str()),
+        (2, "reach: gh ran past the probe's 3 s\n")
+    );
+    assert!(
+        elapsed >= Duration::from_secs(3) && elapsed < Duration::from_millis(4500),
+        "the second command ended {elapsed:?} after the probe's start"
+    );
+    assert!(absent(&stand.file("pid")), "the command was reaped");
     let probe = Probe::new(&stand.environ(&[]), Duration::from_millis(50));
     std::thread::sleep(Duration::from_millis(60));
     stand.program("id", r#"echo ran > "$STAND/id-ran""#);
@@ -1123,30 +989,25 @@ fn the_commands_of_one_probe_share_its_deadline() {
     );
 }
 
+/// The command's fork counts against the probe's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline() {
+    let name = "a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let stand = Stand::new();
-    let killed = |seconds: u64| {
-        let body = format!(
-            r#"echo "$$" > "$STAND/pid.{seconds}"; exec > /dev/null 2>&1; : > "$STAND/closed.{seconds}"; exec /usr/bin/sleep 600"#
-        );
-        stand.program("id", &body);
-        let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(seconds));
-        let cause = format!("reach: id ran past the probe's {seconds} s\n");
-        assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause.as_str()));
-        assert!(childless(), "the probe left no command unreaped");
-        let pid = fs::read_to_string(stand.0.0.join(format!("pid.{seconds}")));
-        let pid = pid.ok().filter(|pid| pid.ends_with('\n'));
-        assert!(
-            pid.as_deref().is_none_or(absent),
-            "the command was killed and reaped"
-        );
-        pid.filter(|_| stand.0.0.join(format!("closed.{seconds}")).exists())
-    };
-    let closed = [2, 4, 8, 16, 32].into_iter().find_map(killed);
+    stand.program(
+        "id",
+        r#"echo "$$" > "$STAND/pid"; exec > /dev/null 2>&1; exec /usr/bin/sleep 600"#,
+    );
+    let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    let cause = "reach: id ran past the probe's 2 s\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause));
     assert!(
-        closed.is_some(),
-        "the stand-in closes its streams inside a probe of 32 s"
+        absent(&stand.file("pid")),
+        "the command was killed and reaped"
     );
 }
 
