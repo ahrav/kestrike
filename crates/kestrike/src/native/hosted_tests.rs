@@ -964,8 +964,19 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
 #[test]
 fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     let state = scratch("budget");
-    let (kind, start) = start_with("serve", &state, ROUTED, &[("--engine-bytes", "1")]);
-    assert_eq!(start.budget, 1);
+    // The least budget that passes the configuration's checks holds the completion table's entries and no byte more, so the arena's stage makes the first charge past it.
+    let (_, roomy) = start_with("serve", &state, ROUTED, &[]);
+    let checked = roomy.hosted().validate();
+    let (_, charged) = checked.expect("the fixture's words pass").table();
+    let entries = charged.budget.used();
+    assert!(entries > 0, "the one entry's fixed bytes are charged");
+    let (kind, start) = start_with(
+        "serve",
+        &state,
+        ROUTED,
+        &[("--engine-bytes", &entries.to_string())],
+    );
+    assert_eq!(start.budget, entries);
     let two = [free(10), free(10)];
     let shown = run_in(kind, &start, &held(&state), (None, None), &two, true);
     assert!(!shown.ok && !shown.reported);
@@ -3021,7 +3032,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
     let rows: [(&str, Words, &str, &str); 8] = [
-        ("two peers", Box::new(peers), "unstarted", "Config(Clients)"),
+        ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
         (
             "no read-response pool",
             Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),

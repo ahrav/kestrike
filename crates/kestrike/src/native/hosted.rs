@@ -303,8 +303,8 @@ const KEY_EPOCH: u32 = 0;
 /// entries of its table: the least a hosted client starts with. The table's
 /// two caps are zero, so its buffers charge the words' budget nothing.
 const SLOTS: u32 = 1;
-/// The retry time of the program's own client, in microseconds. Its
-/// resends reach the silent transport alone.
+/// The retry time of the program's own client for its uploads and its
+/// handshake, in microseconds. Its resends reach the silent transport alone.
 const RETRY_US: u64 = 1_000_000;
 
 /// The words a start takes.
@@ -444,10 +444,11 @@ impl Start {
 
     /// The hosted client's configuration of these words, with the program's
     /// own values for what the words do not give: its principal, key and
-    /// epoch, one engine client of one request slot and a batch of one, a
-    /// table of that one entry with both caps zero, and [`TURN`] as the
-    /// period of the polling thread's idle turns. The words' budget is the
-    /// limit of the start's one budget.
+    /// epoch, one engine client of one request slot and a batch of one, whose
+    /// fetch ladder is the engine's two defaults by name, a table of that one
+    /// entry with both caps zero, and [`TURN`] as the period of the polling
+    /// thread's idle turns. The words' budget is the limit of the start's one
+    /// budget.
     pub(crate) fn hosted(&self) -> Config {
         let client = ClientConfig {
             endpoint: 0,
@@ -457,8 +458,8 @@ impl Start {
                 window: 1,
             },
             fetch: FetchConfig {
-                retry_us: RETRY_US,
-                attempts: 1,
+                retry_us: FetchConfig::DEFAULT_RETRY_US,
+                attempts: FetchConfig::DEFAULT_ATTEMPTS,
                 window: 1,
                 boxes: 1,
             },
