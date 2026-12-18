@@ -1514,3 +1514,47 @@ fn every_torn_landing_of_a_compact_unit_across_a_window_s_room_reads_old_new_or_
     }
     torn_landings_read_old_new_or_unit_header_or_unit_chunk(&images, 1..2);
 }
+
+#[test]
+fn a_cut_entry_whose_rest_passes_one_entry_s_run_in_its_trailing_unit_loads_cold_under_any_charge()
+{
+    use super::checkpoint::CHARGED as CHARGE;
+    for write in BOTH {
+        let (least, run) = (capacity(write, 0), capacity(write, ALL & !(1 << 5)));
+        for (rest, warm) in [(run, true), (run + 1, false)] {
+            let case = format!("{write:?}, a rest of {rest} rows");
+            let entries = one_tenure(least, sized);
+            let rows = least + rest;
+            let slot = Slot::of((write, CAPTURE), &entries, &[(0, least)], |at, payload| {
+                if at == 0 {
+                    set(payload, 0, rows as u64);
+                    payload[16..20].copy_from_slice(&3u32.to_le_bytes());
+                } else {
+                    let count = 8 + (least - 1) * row_len(0) + 80;
+                    payload[count..count + 2].copy_from_slice(&(rest as u16 + 1).to_le_bytes());
+                }
+            });
+            let fed = [Some(&slot.units[0][..]), Some(&slot.units[1][..]), None];
+            CHARGE.set(Some(rows as u64 + 81));
+            let load = slot.read_in(3, &fed);
+            CHARGE.set(None);
+            let (damage, load) = damaged(load);
+            assert_eq!(damage.unread, [2], "{case}");
+            match warm {
+                true => assert_eq!(
+                    load,
+                    GuardedLoad::Warm(canonical(entries[..least - 1].to_vec())),
+                    "{case}"
+                ),
+                false => {
+                    assert_eq!(damage.first, UnitDamage::Content { unit: 1 }, "{case}");
+                    assert!(cold(&load), "{case}: {load:?}");
+                }
+            }
+            assert!(
+                cold(&damaged(slot.read_in(3, &fed)).1),
+                "{case}, the charged rows"
+            );
+        }
+    }
+}
