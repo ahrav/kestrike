@@ -4582,7 +4582,7 @@ impl Opens {
     }
 
     /// `taken` drains the queue and returns the number of events it held.
-    pub(crate) fn taken(&mut self) -> usize {
+    fn taken(&mut self) -> usize {
         use std::io::Read;
         const HEADER: usize = 16;
         let (mut events, mut buffer) = (0, [0_u8; 4096]);

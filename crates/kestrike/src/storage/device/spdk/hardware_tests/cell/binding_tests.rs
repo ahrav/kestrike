@@ -11734,16 +11734,21 @@ fn beside_a_kernel_bind_told<T>(
                 let last = returned.load(Ordering::SeqCst);
                 let mut chunk = [0u8; 64];
                 match fifo.read(&mut chunk) {
-                    Ok(0) | Err(_) if last => break,
+                    Ok(0) if last => break,
                     Ok(0) if !taken.is_empty() => {
                         if let Some(kept) = kept.take() {
                             kept.send(()).ok();
                         }
                     }
                     Ok(read) => taken.extend_from_slice(&chunk[..read]),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && last => break,
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(error) => {
                         failed.get_or_insert(error);
+                        if last {
+                            break;
+                        }
                     }
                 }
                 std::thread::sleep(Duration::from_millis(1));
@@ -11756,9 +11761,10 @@ fn beside_a_kernel_bind_told<T>(
             if let Some(error) = failed {
                 return Err(format!("the bind file's read: {error}"));
             }
-            Ok(String::from_utf8(taken)
-                .ok()
-                .filter(|taken| !taken.is_empty()))
+            match String::from_utf8(taken) {
+                Ok(taken) => Ok(Some(taken).filter(|taken| !taken.is_empty())),
+                Err(error) => Err(format!("the bind file's bytes: {error}")),
+            }
         });
         let acted = {
             let _returned = Returned(&returned);
@@ -11779,9 +11785,11 @@ fn opened_or_ended(bind: &std::path::Path) -> std::fs::File {
         match open.read(true).custom_flags(libc::O_NONBLOCK).open(bind) {
             Ok(fifo) => return fifo,
             Err(error) if began.elapsed() >= Duration::from_secs(1) => {
-                eprintln!(
-                    "the reader of {} could not open it: {error}",
-                    bind.display()
+                use std::io::Write;
+                let bind = bind.display();
+                let _ = writeln!(
+                    io::stderr(),
+                    "the reader of {bind} could not open it: {error}"
                 );
                 std::process::abort();
             }
@@ -11797,24 +11805,42 @@ fn writer_of(path: &std::path::Path) -> std::fs::File {
     loop {
         let mut open = std::fs::OpenOptions::new();
         match open.write(true).custom_flags(libc::O_NONBLOCK).open(path) {
-            Ok(writer) => return writer,
+            Ok(writer) => {
+                use std::os::unix::fs::FileTypeExt;
+                let kind = writer.metadata().map(|held| held.file_type().is_fifo());
+                assert!(kind.is_ok_and(|fifo| fifo), "{} is no FIFO", path.display());
+                return writer;
+            }
             Err(error)
                 if error.raw_os_error() == Some(libc::ENXIO)
                     && began.elapsed() < Duration::from_secs(10) =>
             {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            Err(error) => panic!("no reader opened {}: {error}", path.display()),
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                let mut open = std::fs::OpenOptions::new();
+                let open = open.read(true).write(true).custom_flags(libc::O_NONBLOCK);
+                let freed = open.open(path);
+                let staged = path.with_file_name("unread.staged");
+                let parked = super::owner_tests::put(&staged, b"");
+                let parked = parked.and_then(|()| std::fs::rename(&staged, path));
+                if freed.is_err() || parked.is_err() {
+                    use std::io::Write;
+                    let path = path.display();
+                    let _ = writeln!(io::stderr(), "no reader opened {path}: {error}");
+                    std::process::abort();
+                }
+                drop(freed);
+                panic!("no reader opened {}: {error}", path.display());
+            }
+            Err(error) => panic!("the writer of {}: {error}", path.display()),
         }
     }
 }
 
 fn replaced(path: &std::path::Path, text: &str) {
-    use std::io::Write;
     let staged = path.with_file_name("replaced.staged");
-    let mut open = std::fs::OpenOptions::new();
-    let mut file = open.write(true).create_new(true).open(&staged).unwrap();
-    file.write_all(text.as_bytes()).unwrap();
+    super::owner_tests::put(&staged, text.as_bytes()).unwrap();
     std::fs::rename(&staged, path).unwrap();
 }
 
@@ -11837,6 +11863,9 @@ fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each
         std::fs::write(&bound.restored, "nvme").unwrap();
         std::fs::write(&bind, bdf).unwrap();
         let told = told.recv_timeout(Duration::from_secs(10));
+        if told.is_err() {
+            return (told, Ok(()));
+        }
         let mut again = std::fs::OpenOptions::new();
         let again = again.write(true).custom_flags(libc::O_NONBLOCK).open(&bind);
         (
@@ -11855,6 +11884,27 @@ fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each
     let named = || std::fs::write(&bound.restored, "nvme").unwrap();
     let ((), taken) = beside_a_kernel_bind(&bound, named);
     assert_eq!(taken, None, "an act that writes no bind");
+
+    let (bound, bind) = unbound();
+    let unreadable = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        beside_a_kernel_bind(&bound, || {
+            std::fs::write(&bound.restored, "nvme").unwrap();
+            std::fs::write(&bind, [0xff, 0xfe]).unwrap();
+        })
+    }));
+    let unreadable = unreadable.expect_err("a bind write that is no UTF-8");
+    let unreadable = unreadable.downcast_ref::<String>().map(String::as_str);
+    let words = "the bind file's bytes: invalid utf-8 sequence of 1 bytes from index 0";
+    assert_eq!(unreadable, Some(words), "a bind write that is no UTF-8");
+
+    let (bound, _) = unbound();
+    let regular = bound.host.sys().join("regular");
+    super::owner_tests::put(&regular, b"").unwrap();
+    let opened = std::panic::catch_unwind(|| writer_of(&regular));
+    let opened = opened.expect_err("a writer of a regular file");
+    let opened = opened.downcast_ref::<String>().map(String::as_str);
+    let words = format!("{} is no FIFO", regular.display());
+    assert_eq!(opened, Some(words.as_str()), "a writer of a regular file");
 
     struct Unwound;
     let ended_within = |linked: bool| {
@@ -12006,7 +12056,7 @@ fn waited_in<'r>(refusal: &'r str, head: &str) -> (u128, &'r str) {
     (ms.parse().unwrap_or_else(|_| panic!("{refusal}")), rest)
 }
 
-/// After its own bind, the guard retains the `nvme` override if the admitted volume stays unread through the caller's deadline, a confirming read returns at or after the deadline, a read answers for a different PCI address, or the driver link leaves `nvme` during or between reads.
+/// After its own bind, the guard retains the `nvme` override if the admitted volume stays unread through the caller's deadline, a retry's confirming read returns at or after the window's end, a read answers for a different PCI address, or the driver link leaves `nvme` during or between reads.
 #[test]
 fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_another_address_and_a_link_off_the_kernel_driver()
  {
@@ -12028,7 +12078,11 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
     };
     let missed = "the last read answered no controller of the admitted serial";
 
-    let missing: [(Left<'static>, u64, u32); 2] = [(&|| Duration::ZERO, 0, 0), (BRIEF, 100, 2)];
+    let missing: [(Left<'static>, u64, u32); 3] = [
+        (&|| Duration::ZERO, 0, 0),
+        (&|| Duration::MAX, 0, 0),
+        (BRIEF, 100, 2),
+    ];
     for (left, ms, settles) in missing {
         let counted = Settled::new(&|_| {}, &UNREAD);
         let moved = Bound::on("vfio-pci");
@@ -12037,6 +12091,18 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
         let why = refused(&moved, &guard);
         assert_eq!(why, format!("{}{ms} ms of waiting: {missed}", within(ms)));
         assert_eq!(counted.settles.get(), settles, "{why}");
+    }
+
+    let geometry = "the last read answered another namespace or geometry";
+    for (attribute, other) in [("size", "8\n"), ("queue/logical_block_size", "4096\n")] {
+        let counted = Settled::new(&|_| {}, &UNREAD);
+        let moved = Bound::on("vfio-pci");
+        let guard = bound_by(&moved, &counted, &|| Duration::ZERO);
+        let namespace = moved.host.sys().join("class/nvme/nvme1/nvme1n1");
+        std::fs::write(namespace.join(attribute), other).unwrap();
+        let why = refused(&moved, &guard);
+        assert_eq!(why, format!("{}0 ms of waiting: {geometry}", within(0)));
+        assert_eq!(counted.settles.get(), 0, "{attribute}: {why}");
     }
 
     let read_us = AtomicU64::new(0);
