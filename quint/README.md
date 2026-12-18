@@ -2020,7 +2020,9 @@ belongs to, are the ones the steps so far name; the attempts whose fencer
 connected are `deviceActs`; the attempts that issued a Register, an Acquire
 or a preempt are the ones `fencing` holds; a restart on the lineage arm
 stands, after its bump's reply, at its Register where the model's process
-holds `registered` false and at its volume reread where it holds it true; a
+holds `registered` false and at its volume reread where it holds it true,
+and the read it waits at there and behind its Register names the volume the
+stored shard record holds as active; a
 sequence that returned its boundary
 value released its driver with no command outstanding; and `admit`, for a
 device read, a fill and a reply on a serving-clock reading that is the
@@ -2118,6 +2120,14 @@ leaves out:
   `freshWrite` stands for no production `admit` call;
 - the table the device keeps: each Report shows the model's, and the table
   the code's commands leave is compared with the model's at no step;
+- the keys of an arm's reads behind the one it waits at: `restartReread`
+  answers them by the key each names and requires none, so an arm that issues
+  no shard reread replays as conforming; the model's `restartReread` is one
+  step with no store key, so the order of the arm's two rereads is
+  `Restart::run`'s alone; no committed trace refuses at an arm's reread, so
+  the traces and the control show which record the arm reads first and
+  nothing of a reread that refuses; and the hosts of the replay share one
+  volume, so no trace shows a read of another volume refused;
 - record versions, which are the store's where the model conditions on
   fields.
 
@@ -2127,9 +2137,12 @@ part of a trace altered alone, the action and each kind of argument a recipe
 names for a step and the recipe's length among them, an arm's Register
 that the model places elsewhere than the code (the process's `registered`
 or `fencing` altered at the bump's reply or at the Register's step, on the
-trace that issues a Register and on the one that issues none), a fencer that connects before its sequence starts, a restart
+trace whose restart issues a Register and on the one whose restart issues none), a fencer that connects before its sequence starts, a restart
 that starts its device before its record reads
-(`Plant::StartBeforeRecords`), a lineage arm that registers before its bump
+(`Plant::StartBeforeRecords`), a lineage arm that rereads its shard record
+before its volume record (`Plant::ShardRereadBeforeVolume`, which fails at
+the read the arm first waits at, on the trace whose restart issues no
+Register and on one whose restart issues it), a lineage arm that registers before its bump
 (`Plant::PreemptBeforeBump`), a release that keeps a command
 (`KEEPS_COMMAND`), an observation that withdraws nothing, and an own-holder
 Report delivered ahead of the last check that the authority is closed, which

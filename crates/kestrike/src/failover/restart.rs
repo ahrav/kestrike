@@ -683,6 +683,10 @@ impl Restart<'_> {
                         .register(own)
                         .map_err(|failed| refuse(Check::Lineage(Lineage::Register(failed))))?;
                 }
+                #[cfg(test)]
+                if tests::planted(tests::Plant::ShardRereadBeforeVolume) {
+                    self.current(client, &session).map_err(refuse)?;
+                }
                 self.attached(client, pin).map_err(refuse)?;
                 self.current(client, &session).map_err(refuse)?;
                 device
