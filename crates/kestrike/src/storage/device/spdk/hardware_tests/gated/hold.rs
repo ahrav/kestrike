@@ -53,7 +53,11 @@
 //!   synced act ([`Trip`]) and calls the hold's park, in that order. The record is latched from the hold's
 //!   line on: no later command reaches the inner driver and no write's completion is handed on, also behind a
 //!   park that returns, as a case's does. A trip record whose publish fails has no park behind it, and the
-//!   wrapper leaves none at its name ([`unpublished`]). A read at the hold that the driver refuses or fails, an earlier
+//!   wrapper cuts the entry at its name to no byte and removes the name ([`unpublished`]). Where the removal
+//!   does not return, the entry is not proven gone, and where the cut failed as well the whole record may
+//!   stand at its name, where the next start would take it as the cycle's hold: the command says that
+//!   `cell-trip` must be removed ahead of the next start ([`STRANDED`]), and its tenure ends as a failure by
+//!   the record's latch. A read at the hold that the driver refuses or fails, an earlier
 //!   write over the held range that a driver still holds, a held write the
 //!   driver refuses, a completion that states no whole transfer, a stop of the driver ahead of that completion
 //!   and a later submit under the held write's token, which only a submit that unwound leaves free, end the
@@ -739,8 +743,10 @@ impl Trip {
     }
 }
 
-/// `unpublished` leaves no trip record behind a publish of one that failed with `error`, and tells what
-/// each step gave. A park is called only behind a published trip record, and the owner that meets this
+/// `unpublished` leaves no trip record behind a publish of one that failed with `error`, where it can,
+/// tells what each step gave, and returns whether the entry at the record's name is proven gone: the
+/// removal of the name returned, behind its directory's sync. A park is called only behind a published
+/// trip record, and the owner that meets this
 /// failure calls none, so a trip record that stood on would state a hold whose owner did not stay at it.
 /// The cell's publish renames ahead of its directory sync: behind any failure but the ones below, the
 /// record may stand at its name, whole. The entry there is first cut to no byte, in place, so that it is
@@ -751,7 +757,14 @@ impl Trip {
 ///
 /// A reader that looks between the rename and this removal sees the record: its name alone is no proof
 /// of a synced publish.
-fn unpublished(dir: &Path, error: &io::Error) {
+///
+/// Both steps are best effort, and the answer `false` covers what they can leave. An entry that was cut
+/// and not removed is no trip record. An entry that is not this publish's stays as it stands. Where the
+/// cut and the removal both failed, the whole record this publish wrote may stand at its name, beside
+/// the synced hold's line and with no park behind it, and the next start of the cycle would take it as
+/// the tenure's hold. The caller says for each of them that `cell-trip` must be removed ahead of the next
+/// start ([`STRANDED`]); the state directory holds no entry that says so to a start with no operator.
+pub(crate) fn unpublished(dir: &Path, error: &io::Error) -> bool {
     let kind = error.kind();
     let foreign = state::replaced(error) || state::foreign_staging(error);
     if foreign || kind == io::ErrorKind::AlreadyExists {
@@ -759,7 +772,7 @@ fn unpublished(dir: &Path, error: &io::Error) {
             "{TRIP} did not publish: {kind:?}; the owner does not park, and the entry at the record's \
              name, which is not this publish's, stays"
         ));
-        return;
+        return false;
     }
     let cut = cut(dir, TRIP).map_err(|error| error.kind());
     let removed = state::remove(dir, TRIP).map_err(|error| error.kind());
@@ -767,7 +780,15 @@ fn unpublished(dir: &Path, error: &io::Error) {
         "{TRIP} did not publish: {kind:?}; the owner does not park; the cut of the entry at the record's \
          name gave {cut:?} and the removal of the name {removed:?}"
     ));
+    removed.is_ok()
 }
+
+/// What the command says behind a failed publish of a trip record whose entry is not proven gone
+/// ([`unpublished`]), by the record's name.
+pub(crate) const STRANDED: &str = "an entry stands or may stand at the name of cell-trip with no park \
+                                   behind it, and a whole trip record there would be taken as this \
+                                   cycle's hold: remove cell-trip from the state directory ahead of the \
+                                   next start";
 
 /// `cut` empties the entry at `name` in `dir` to no byte, in place, and syncs it: behind it the entry is
 /// no record of its form, whatever a removal of the name then gives. The cut is made only of a regular
@@ -1309,7 +1330,9 @@ impl<D: Disk> HoldAt<D> {
     /// publish gives and also behind a park that returns. A trip record that does not publish leaves a
     /// latched record and no park: the tenure ends as one whose record lacks a line. The cell's publish
     /// renames ahead of its directory sync, so behind a failure the trip record may stand at its name,
-    /// whole, with no park behind it: the wrapper then leaves none ([`unpublished`]).
+    /// whole, with no park behind it: the wrapper then leaves none where it can ([`unpublished`]), and
+    /// where the entry is not proven gone it says that the record must be removed ahead of the next
+    /// start ([`STRANDED`]).
     fn tripped(&mut self, trip: &Trip, withheld: Option<DeviceStatus>, mut hold: Box<Hold>) {
         let line = json!({ "held": {
             "instant": trip.of.instant.name(),
@@ -1325,7 +1348,9 @@ impl<D: Disk> HoldAt<D> {
             }
             writes.latched = true;
             if let Err(error) = state::publish(&hold.dir, TRIP, trip.line().as_bytes()) {
-                unpublished(&hold.dir, &error);
+                if !unpublished(&hold.dir, &error) {
+                    told(format_args!("{TRIP} did not publish: {STRANDED}"));
+                }
                 return;
             }
             writes.parked = true;

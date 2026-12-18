@@ -356,7 +356,13 @@ directory sync, so behind a failure the record may stand at its name, whole, wit
 wrapper cuts the entry there to no byte, in place, removes the name and tells what each step gave. An entry
 that is cut and not removed is no trip record: `start` and the owner refuse it as an input, exit 2, and the
 reading refuses the record. Where the failure shows that the entry at the name is not the file this publish
-wrote, that entry stays as it stands.
+wrote, that entry stays as it stands. The cut and the removal are both best effort. Where the removal did
+not return, the entry is not proven gone, and where the cut failed as well the whole record may stand at
+its name, with no park behind it: the next `start` of the cycle would take it as the tenure's hold. The
+owner then says, in a line that names `cell-trip`, that the record must be removed from the state directory
+ahead of the next start, and ends 1 as behind every trip record that did not publish. That line is the
+whole of the notice: no entry of the state directory marks the case for a start that no operator stands
+ahead of.
 
 `cell-trip` is one line, a JSON object: `record` (`cell-trip`), `form` (1), `run`, `cycle`, `ordinal` and
 `started` as the header of `cell-writes` states them, `authority` (`gated`), `coverage` (`store`), `instant`,

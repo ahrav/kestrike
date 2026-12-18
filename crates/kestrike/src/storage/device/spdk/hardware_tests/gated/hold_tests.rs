@@ -16,7 +16,7 @@ use super::super::cell::owner::Opened;
 use super::super::cell::tools::sha256_of;
 use super::commands_tests::killed;
 use super::hold::{
-    Header, HoldAt, Journal, PIECE, Recording, TRIP, Trip, WRITES, Writes, standing,
+    Header, HoldAt, Journal, PIECE, Recording, STRANDED, TRIP, Trip, WRITES, Writes, standing,
 };
 use super::instant::Instant;
 use super::owner::Inside;
@@ -2578,6 +2578,113 @@ fn a_trip_record_whose_publish_failed_behind_its_rename_does_not_stand() {
         assert!(last.is_some(), "the hold's line stands: {lines:?}");
         case.stopped();
     }
+}
+
+/// The name of the case that runs a hold in a child of its own, whose error stream holds the owner's
+/// lines.
+const STRANDED_CASE: &str = "storage::device::spdk::hardware_tests::gated::hold_tests::\
+                             a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal";
+
+/// Behind a publish of the trip record that failed behind its rename, the wrapper cuts the entry at the
+/// record's name to no byte and removes the name, and either step can fail. The publish of each row
+/// fails at its directory's sync, with the record renamed into place, and the cleanup answers whether
+/// the entry is proven gone. Where the entry gained a second name behind the rename, so that the cut
+/// refuses it, and the removal fails at its unlink, the answer is no and the whole record stands at its
+/// name. Where the cut succeeds and the removal fails, the answer is no and the entry stands with no
+/// byte, which is no trip record: without the cut the whole record would stand there too. Where both
+/// succeed the answer is yes and the name is gone.
+///
+/// A hold of the wrapper then meets the first row in a child of the case, whose error stream holds the
+/// owner's lines: the hold's line stands, the record is latched, no park is called, the whole trip
+/// record stands at its name, and the owner says once, by the record's name, that it must be removed
+/// ahead of the next start.
+#[test]
+fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() {
+    use super::super::cell::state;
+    let eio = Scripted::Errno(libc::EIO);
+    // The script of one row: the publish fails at its directory's sync, where the entry gains a second
+    // name in a linked row, and the removal fails at its unlink in a row that leaves the entry.
+    let scripted = |dir: &Path, linked: bool, left: bool| {
+        let (entry, other) = (dir.join(TRIP), dir.join("kept-by-another-name"));
+        let mut outcomes = vec![(RecordStep::DirectorySync, eio)];
+        outcomes.extend(left.then_some((RecordStep::Unlink, eio)));
+        let mut link = linked;
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::DirectorySync && std::mem::take(&mut link) {
+                    std::fs::hard_link(&entry, &other).unwrap();
+                }
+            }),
+        }));
+    };
+    let behind_rename = |reached: &[(RecordStep, Option<Scripted>)]| {
+        let at = |step: (RecordStep, Option<Scripted>)| reached.iter().position(|met| *met == step);
+        let renamed = at((RecordStep::Rename, None));
+        renamed.is_some() && renamed < at((RecordStep::DirectorySync, Some(eio)))
+    };
+    if crate::exact_child::is_child(STRANDED_CASE) {
+        let arena = arena();
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = buffer.range(UNIT as u32).unwrap();
+        let mut case = holding(Instant::ActivationWrite);
+        scripted(case.scratch.path(), true, true);
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "the write is kept behind the hold's line");
+        assert!(behind_rename(&reached), "premise: {reached:?}");
+        let stands = Trip::standing(case.scratch.path());
+        assert!(
+            matches!(stands, Ok(Some(_))),
+            "the whole record: {stands:?}"
+        );
+        assert_eq!(case.stands(), (true, false, 0), "latched, and no park");
+        let lines = case.lines();
+        let last = lines.last().and_then(|line| line.get("held"));
+        assert!(last.is_some(), "the hold's line stands: {lines:?}");
+        case.stopped();
+        return;
+    }
+    let line = b"the line of a trip record\n";
+    let rows = [
+        ("neither cut nor removed", true, true, Some(&line[..])),
+        ("cut and not removed", false, true, Some(&b""[..])),
+        ("cut and removed", false, false, None),
+    ];
+    for (what, linked, left, stands) in rows {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        scripted(dir, linked, left);
+        let failed = state::publish(dir, TRIP, line).expect_err("the publish fails");
+        let gone = super::hold::unpublished(dir, &failed);
+        let reached = SCRIPT.take().expect("the script this row set").reached;
+        assert!(behind_rename(&reached), "premise, {what}: {reached:?}");
+        assert_eq!(gone, !left, "{what}: whether the entry is proven gone");
+        let entry = std::fs::read(dir.join(TRIP)).ok();
+        assert_eq!(entry.as_deref(), stands, "{what}: what stands at the name");
+    }
+    let child = crate::exact_child::ExactChild::spawn(STRANDED_CASE, &[]).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let (outcome, stderr) = child.finish_observed(deadline);
+    let completed = matches!(outcome, crate::exact_child::Outcome::Completed { .. });
+    assert!(completed, "{outcome:?}: {stderr:?}");
+    let named: Vec<&String> = (stderr.iter())
+        .filter(|line| line.contains(STRANDED))
+        .collect();
+    let [said] = named.as_slice() else {
+        panic!("the owner names the record for removal once: {stderr:?}");
+    };
+    assert!(
+        said.starts_with("cell: cell-trip did not publish: "),
+        "{said}"
+    );
+    let remove = "remove cell-trip from the state directory ahead of the next start";
+    assert!(said.ends_with(remove), "{said}");
+    let steps = "the cut of the entry at the record's name gave Err(InvalidInput) and the removal of \
+                 the name Err(";
+    assert!(stderr.iter().any(|line| line.contains(steps)), "{stderr:?}");
 }
 
 /// The hold's regions are the tenure's. The gated owner tells its adapter the layout of the volume record
