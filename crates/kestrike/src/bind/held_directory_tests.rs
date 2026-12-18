@@ -46,8 +46,6 @@ fn a_name_that_is_no_single_component_is_refused_and_touches_no_entry() {
             kind(held.unlink(name)),
             kind(held.rename(OsStr::new("record"), name)),
             kind(held.rename(name, OsStr::new("record"))),
-            kind(held.rename_noreplace(OsStr::new("record"), name)),
-            kind(held.rename_noreplace(name, OsStr::new("absent"))),
         ]);
     }
     let kept = (
@@ -56,47 +54,8 @@ fn a_name_that_is_no_single_component_is_refused_and_touches_no_entry() {
     );
     fs::remove_dir_all(dir).unwrap();
     let refused = Err(ErrorKind::InvalidInput);
-    assert_eq!(seen, [[refused; 7]; 6]);
+    assert_eq!(seen, [[refused; 5]; 6]);
     assert_eq!(kept, (b"kept".to_vec(), b"kept".to_vec()));
-}
-
-/// A dangling symbolic link at the target counts as a taken name, as a regular file does.
-#[test]
-fn a_no_replace_rename_moves_an_entry_to_a_free_name_and_refuses_a_taken_name_or_an_absent_source()
-{
-    let dir = scratch("no-replace");
-    fs::write(dir.join("from"), b"the renamed entry").unwrap();
-    fs::write(dir.join("taken"), b"the taken name's entry").unwrap();
-    std::os::unix::fs::symlink("absent", dir.join("dangling")).unwrap();
-    let held = HeldDirectory::open(&dir).unwrap();
-    let rename = |from: &str, to: &str| {
-        let renamed = held.rename_noreplace(OsStr::new(from), OsStr::new(to));
-        renamed.map_err(|error| error.kind())
-    };
-
-    let onto_taken = [rename("from", "taken"), rename("from", "dangling")];
-    let read = |name: &str| fs::read(dir.join(name)).map_err(|error| error.kind());
-    let both = (read("from"), read("taken"));
-    let link = fs::read_link(dir.join("dangling")).map_err(|error| error.kind());
-    let onto_free = rename("from", "free");
-    let moved = (read("from"), read("free"));
-    let from_absent = rename("from", "elsewhere");
-    fs::remove_dir_all(dir).unwrap();
-    assert_eq!(onto_taken, [Err(ErrorKind::AlreadyExists); 2]);
-    assert_eq!(
-        both,
-        (
-            Ok(b"the renamed entry".to_vec()),
-            Ok(b"the taken name's entry".to_vec())
-        )
-    );
-    assert_eq!(link, Ok(std::path::PathBuf::from("absent")));
-    assert_eq!(onto_free, Ok(()));
-    assert_eq!(
-        moved,
-        (Err(ErrorKind::NotFound), Ok(b"the renamed entry".to_vec()))
-    );
-    assert_eq!(from_absent, Err(ErrorKind::NotFound));
 }
 
 #[test]
@@ -114,10 +73,8 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     let length = held.link_metadata(OsStr::new("record")).unwrap().len();
     held.rename(OsStr::new("record"), OsStr::new("moved"))
         .unwrap();
-    held.rename_noreplace(OsStr::new("moved"), OsStr::new("placed"))
-        .unwrap();
-    let moved = fs::read(aside.join("placed")).unwrap();
-    held.unlink(OsStr::new("placed")).unwrap();
+    let moved = fs::read(aside.join("moved")).unwrap();
+    held.unlink(OsStr::new("moved")).unwrap();
     held.readable().unwrap().sync_all().unwrap();
 
     let is_aside = held.is(&fs::metadata(&aside).unwrap()).unwrap();

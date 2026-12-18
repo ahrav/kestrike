@@ -14,16 +14,15 @@
 //!   `open_receipt` clears `O_NONBLOCK` after a successful open, so receipt writes use blocking mode. A character
 //!   device's driver receives `O_NONBLOCK` at open.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use super::store::{Hold, Locked, STORE_DIR};
-use crate::bind::record_step::sync_directory;
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OwnerLock,
     REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
@@ -44,7 +43,7 @@ impl Locked<'_> {
     /// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
     /// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
     /// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
-    /// state-directory read errors and appends cleanup failures to the original error.
+    /// state-directory read errors.
     pub fn open_receipt(&self, path: &Path) -> Result<File, String> {
         opened(path, self, self.store())
     }
@@ -61,25 +60,24 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
         return Err(block.to_owned());
     }
     let cannot = || format!("{} cannot be created", path.to_string_lossy());
+    if path.as_os_str().len() >= libc::PATH_MAX as usize {
+        return Err(cannot());
+    }
     let entry = Entry::of(path).map_err(|_| cannot())?;
     #[cfg(test)]
     if let Some(pause) = BEHIND_PARENT.take() {
         pause();
     }
     let (file, staged) = match entry.open(libc::O_WRONLY | libc::O_NONBLOCK) {
-        Ok(file) => (blocking(file)?, None),
+        Ok(file) => (blocking(file)?, false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Some(record) = entry.record(state, store, None)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
             still_named(state)?;
             entry.still_parent()?;
-            let (file, staging) = entry.stage().map_err(|_| cannot())?;
-            #[cfg(test)]
-            if let Some(pause) = BEHIND_CREATE.take() {
-                pause();
-            }
-            (file, Some(staging))
+            let file = entry.stage().map_err(|error| unstaged(path, &error))?;
+            (file, true)
         }
         Err(error) if error.raw_os_error() == Some(libc::ENXIO) && entry.fifo_or_socket() => {
             return Err(NO_READER.to_owned());
@@ -106,7 +104,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
                 pause();
             }
             still_named(state)?;
-            if staged.is_none() {
+            if !staged {
                 still_target(path, &own)?;
             }
             still_store(state, scanned.as_ref())?;
@@ -118,9 +116,12 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             if let Some(record) = entry.record(state, store, scanned.as_ref())? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
-            if let Some(staging) = &staged {
+            if staged {
                 entry.still_parent()?;
-                entry.publish(staging, &file)?;
+                entry.publish(&file).map_err(|error| match error.kind() {
+                    io::ErrorKind::AlreadyExists => cannot(),
+                    _ => format!("receipt: publishing {}: {error}", path.display()),
+                })?;
             } else if own.is_file()
                 && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
             {
@@ -128,21 +129,17 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             }
             Ok(own)
         });
-    let own = match (checked, &staged) {
-        (Ok(own), _) => own,
-        (Err(error), Some(staging)) => {
+    let own = match checked {
+        Ok(own) => own,
+        Err(error) => {
             #[cfg(test)]
-            if let Some(pause) = BEFORE_REMOVAL.take() {
+            if staged && let Some(pause) = BEFORE_REMOVAL.take() {
                 pause();
             }
-            return Err(match entry.unstage(staging, &file) {
-                Ok(()) => error,
-                Err(failed) => format!("{error}; removing the receipt's staged file: {failed}"),
-            });
+            return Err(error);
         }
-        (Err(error), None) => return Err(error),
     };
-    if staged.is_none() && own.is_file() {
+    if !staged && own.is_file() {
         file.set_len(0)
             .map_err(|error| format!("receipt: {error}"))?;
     }
@@ -207,77 +204,47 @@ impl<'p> Entry<'p> {
         Ok(())
     }
 
-    fn staging() -> io::Result<OsString> {
-        let task = std::fs::read_link("/proc/thread-self")?;
-        let id = task.file_name().ok_or(io::ErrorKind::NotFound)?;
-        let mut name = OsString::from(STAGED);
-        name.push(".");
-        name.push(id);
-        name.push(".staged");
-        Ok(name)
+    fn stage(&self) -> io::Result<File> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .mode(0o666)
+            .custom_flags(libc::O_TMPFILE)
+            .open(self.directory.anchored())
     }
 
-    fn stage(&self) -> io::Result<(File, OsString)> {
-        let staging = Self::staging()?;
-        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
-        let file = self.directory.entry(&staging, flags, 0o666)?;
-        Ok((file, staging))
-    }
-
-    fn publish(&self, staging: &OsStr, file: &File) -> Result<(), String> {
-        let shown = self.path.with_file_name(staging);
-        let failed = |error: io::Error| format!("receipt: {}: {error}", shown.display());
-        if !self.directory.links(staging, file).map_err(failed)? {
-            return Err(format!(
-                "receipt: {} links another file than the staged one",
-                shown.display()
-            ));
-        }
-        match self.directory.rename_noreplace(staging, self.name) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(format!("{} cannot be created", self.path.to_string_lossy()));
-            }
-            Err(error) => {
-                return Err(format!(
-                    "receipt: publishing {}: {error}",
-                    self.path.display()
-                ));
-            }
-        }
-        let published =
-            (self.directory.links(self.name, file)).map_err(|error| format!("receipt: {error}"))?;
-        if !published {
-            return Err(MOVED.to_owned());
+    fn publish(&self, file: &File) -> io::Result<()> {
+        let open = CString::new(format!("/proc/thread-self/fd/{}", file.as_raw_fd()))?;
+        let name = CString::new(self.name.as_bytes())?;
+        let (cwd, directory) = (libc::AT_FDCWD, self.readable.as_raw_fd());
+        // SAFETY: `open` and `name` are NUL-terminated strings that outlive the call, and the borrow of `self`
+        // keeps the directory's descriptor open through it.
+        let linked = unsafe {
+            libc::linkat(
+                cwd,
+                open.as_ptr(),
+                directory,
+                name.as_ptr(),
+                libc::AT_SYMLINK_FOLLOW,
+            )
+        };
+        if linked != 0 {
+            return Err(io::Error::last_os_error());
         }
         Ok(())
     }
+}
 
-    fn unstage(&self, staging: &OsStr, file: &File) -> Result<(), String> {
-        let shown = self.path.with_file_name(staging);
-        let shown = shown.display();
-        match self.directory.links(staging, file) {
-            Ok(true) => {}
-            Ok(false) => return Err(format!("{shown} links another file, which stays")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(format!("{shown}: {error}")),
-        }
-        #[cfg(test)]
-        if let Some(pause) = BEHIND_COMPARE.take() {
-            pause();
-        }
-        match self.directory.unlink(staging) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(format!("{error}; the staged file stays at {shown}")),
-        }
-        sync_directory(&self.readable).map_err(|error| {
-            format!("{shown} is unlinked; syncing the receipt's directory: {error}")
-        })
+fn unstaged(path: &Path, error: &io::Error) -> String {
+    match error.raw_os_error() {
+        Some(libc::EOPNOTSUPP | libc::EISDIR) => format!(
+            "receipt: {}: a receipt that does not exist yet needs a directory whose file system makes a file with \
+             no name (O_TMPFILE): {error}",
+            path.display()
+        ),
+        _ => format!("{} cannot be created", path.to_string_lossy()),
     }
 }
 
-const STAGED: &str = "kestrike-soak-receipt";
 const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";
 const NO_READER: &str = "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket";
 
@@ -334,13 +301,35 @@ fn placed(
         Some(scanned) => scanned.is(&own).map_err(store_lookup)?,
         None => false,
     };
-    let within = held
-        || listed
-        || match self::store(state).map_err(store_lookup)? {
-            Some(store) => store.is(&own).map_err(store_lookup)?,
-            None => false,
-        };
-    Ok(within.then(|| format!("{STORE_DIR}/{shown}")))
+    let stored = || Ok(Some(format!("{STORE_DIR}/{shown}")));
+    if held || listed {
+        return stored();
+    }
+    match self::store(state).map_err(store_lookup)? {
+        Some(store) if store.is(&own).map_err(store_lookup)? => stored(),
+        Some(_) => Ok(None),
+        None => spelled(state, &own, &shown),
+    }
+}
+
+fn spelled(state: &HeldDirectory, own: &Metadata, shown: &str) -> Result<Option<String>, String> {
+    for spelling in state.names().map_err(state_lookup)? {
+        if !spelling
+            .as_bytes()
+            .eq_ignore_ascii_case(STORE_DIR.as_bytes())
+        {
+            continue;
+        }
+        let directory = (state.subdirectory(&spelling))
+            .map_err(|error| spelled_lookup(&spelling, bare(error)))?;
+        if directory
+            .is(own)
+            .map_err(|error| spelled_lookup(&spelling, error))?
+        {
+            return Ok(Some(format!("{}/{shown}", spelling.to_string_lossy())));
+        }
+    }
+    Ok(None)
 }
 
 /// `resolved` applies [`placed`] to the canonical path's final entry after matching its device and inode to `own`,
@@ -626,7 +615,6 @@ fn listed_record(name: &[u8]) -> bool {
 thread_local! {
     static BEFORE_REMOVAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
-    static BEHIND_CREATE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_FIXED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_STATE_LISTING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
@@ -634,7 +622,6 @@ thread_local! {
     static BEHIND_STORE_LISTING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_ALIAS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_STILL_STORE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
-    static BEHIND_COMPARE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

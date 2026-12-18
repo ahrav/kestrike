@@ -445,7 +445,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
             lock.state_dir().join(STORE_DIR).display()
         )
     };
-    let unopened = |error: io::Error| match error.raw_os_error() {
+    let refused_open = |error: io::Error| match error.raw_os_error() {
         Some(libc::ELOOP | libc::ENOTDIR) => shared(),
         _ => failed(error),
     };
@@ -464,9 +464,10 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
             }
             #[cfg(test)]
             behind(Admission::Made);
-            let dir = HeldDir::open(&named).map_err(unopened)?;
+            let dir = HeldDir::open(&named).map_err(refused_open)?;
             let listed = format!("/proc/thread-self/fd/{}", dir.0.as_raw_fd());
-            if std::fs::read_dir(listed).map_err(failed)?.next().is_some() {
+            let mut entries = std::fs::read_dir(listed).map_err(failed)?;
+            if entries.next().transpose().map_err(failed)?.is_some() {
                 return Err(format!(
                     "soak store: {} holds an entry at the open behind its create",
                     lock.state_dir().join(STORE_DIR).display()
@@ -474,7 +475,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
             }
             dir
         }
-        Err(error) => return Err(unopened(error)),
+        Err(error) => return Err(refused_open(error)),
     };
     #[cfg(test)]
     behind(Admission::Store);
