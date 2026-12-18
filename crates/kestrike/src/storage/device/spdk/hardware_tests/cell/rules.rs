@@ -373,14 +373,17 @@ impl Boundary<'_> {
 
     fn produced(&self) -> bool {
         (self.replies.iter()).all(|(op, outcome)| match outcome {
-            Outcome::Hit | Outcome::Miss => *op == Op::Get,
+            Outcome::Hit | Outcome::Miss | Outcome::Mismatched => *op == Op::Get,
             Outcome::Acked => *op != Op::Get,
             Outcome::Refused | Outcome::Error => true,
         })
     }
 
+    /// `late` classifies the former owner's replies by reply timing: an `Acked`, `Hit`, or `Mismatched` reply counts as late if it arrives after exclusion.
     pub(crate) fn late(&self) -> bool {
-        (self.replies.iter()).any(|(_, outcome)| matches!(outcome, Outcome::Acked | Outcome::Hit))
+        (self.replies.iter()).any(|(_, outcome)| {
+            matches!(outcome, Outcome::Acked | Outcome::Hit | Outcome::Mismatched)
+        })
     }
 }
 
@@ -391,7 +394,7 @@ pub(crate) enum Six {
     Peer,
     /// Rule 6 requires a takeover boundary to judge the former owner's acts.
     BoundaryAbsent,
-    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or returns a hit for `Op::Get`.
+    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or ends an `Op::Get` as a hit or a mismatched read.
     Late,
     /// Rule 6 requires former line sessions below the successor's open session, successor line sessions above the former's open session and every former line's session, and hits answered by the successor's cell alone.
     Sessions,

@@ -222,6 +222,21 @@ pub(crate) fn area(
     Area::new(profile, units, facts.block_write)
 }
 
+/// The authority a cold open attaches under, which carries `layout` to the attach in a tree whose attach binds a layout.
+pub(crate) fn cold_authority(
+    authority: crate::storage::ServingAuthority,
+    layout: crate::failover::records::Layout,
+) -> crate::storage::ServingAuthority {
+    authority.laid_out(layout)
+}
+
+/// One try at the capture mutex for a membership change, with a poisoned mutex settled.
+pub(crate) fn membership(
+    storage: &Storage<TestPlatform>,
+) -> Result<MutexGuard<'_, crate::storage::recovery::Capture>, crate::storage::GateError> {
+    storage.pool().capture_membership_guard()
+}
+
 #[cfg(test)]
 mod verdict_tests {
     use super::super::ops::{Op, Outcome};
@@ -306,36 +321,30 @@ mod verdict_tests {
     }
 }
 
-/// `Capped` preserves the inner driver's single-reach statement.
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_single_reach!`.
 macro_rules! forward_single_reach {
     () => {
         fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
             self.disk.single_reach()
+        }
+
+        fn drained(&self) -> bool {
+            self.disk.drained()
+        }
+
+        fn lost(&self) -> bool {
+            self.disk.lost()
+        }
+
+        fn loss_word(&self) -> Option<crate::storage::LossWord> {
+            self.disk.loss_word()
         }
     };
 }
 pub(crate) use forward_single_reach;
 
 #[cfg(test)]
-mod reach_tests {
-    use super::super::cap::Capped;
-    use crate::storage::volume_fixture::{attached, config_for};
-    use crate::storage::{Disk, IO_UNIT, gate_fixture};
-
-    #[test]
-    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {
-        let (disk, control) = attached(config_for(7));
-        let cap = disk.geometry().capacity - IO_UNIT as u64;
-        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
-        assert!(capped.single_reach().is_none());
-        control.state_single_reach(
-            gate_fixture::own(),
-            crate::failover::records::Reach::Instance,
-        );
-        let reach = capped.single_reach().map(|reach| reach.own());
-        assert_eq!(reach, Some(gate_fixture::own()));
-    }
-}
+mod forward_tests;
 
 #[cfg(test)]
 macro_rules! refusal_cases {
@@ -755,8 +764,8 @@ fn mappings_serial(
     }
 }
 
-/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
-/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`, and `Err` for a record whose stored boot ID fails `boot_id` or whose stored instance ID fails `instance_id`.
+/// It returns `Ok(Some(serial))` for a format 4 record that `standing` admits or a valid format 3 record, and `Err` for every other record.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, |mappings| {
         if !boot_id(&mappings.boot) {
@@ -769,7 +778,7 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     })
 }
 
-/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.
+/// `exercised` returns `Err` if the stored boot ID fails `boot_id` or the stored instance ID fails `instance_id`. When both IDs pass, `exercised` returns the serial of a format 4 record that `volume_alone` admits. An `ebs` or `hdd` record holds the serial of its volume ID. For any cache name, an `nvme` record holds its stated serial in the form `bind::is_serial` accepts.
 fn exercised(mappings: &Mappings) -> Result<String, String> {
     if !boot_id(&mappings.boot) {
         return Err("the mappings record: a stored boot ID that is empty or malformed".to_owned());

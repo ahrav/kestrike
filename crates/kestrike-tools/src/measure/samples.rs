@@ -11,6 +11,12 @@
 //! most [`LINE_MAX_BYTES`] bytes ahead of its line feed, white space counted; the reader refuses a
 //! longer line at its number before parsing it.
 //!
+//! A `get` has outcome `hit`, `miss`, `refused`, `error` or `mismatched`. A `fill` has outcome
+//! `acked`, `refused` or `error`. A `get` has outcome `mismatched` when its read returns a key,
+//! version, split or bytes that differ from those for the row's key. A `get` has outcome `error`
+//! when its read fails to complete. A file from a writer that predates `mismatched` can hold
+//! `error` for a completed read of other bytes.
+//!
 //! All timestamps use the same monotonic clock. Each phase present in an accepted file appears
 //! once and closes with `previous.end_us <= begin_us <= end_us`. A commanded phase satisfies
 //! `previous.end_us <= begin_us <= command_us <= end_us`. Each row in a phase satisfies
@@ -95,8 +101,11 @@ pub enum Op {
     Fill,
 }
 
-/// A `get` reads `Hit`, `Miss`, `Refused` or `Error`; a `fill` reads `Acked`, `Refused` or
-/// `Error`.
+/// A `get` reads `Hit`, `Miss`, `Refused`, `Error` or `Mismatched`; a `fill` reads `Acked`,
+/// `Refused` or `Error`. A `get` reads `Mismatched` when its read returns a key, version, split
+/// or bytes that differ from those for the row's key. A `get` reads `Error` when its read fails
+/// to complete. A file from a writer that predates `Mismatched` can hold `Error` for a completed
+/// read of other bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Hit,
@@ -104,6 +113,7 @@ pub enum Outcome {
     Acked,
     Refused,
     Error,
+    Mismatched,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -525,6 +535,7 @@ fn row(items: &[Value]) -> Option<Row> {
         (Op::Fill, "acked") => Outcome::Acked,
         (_, "refused") => Outcome::Refused,
         (_, "error") => Outcome::Error,
+        (Op::Get, "mismatched") => Outcome::Mismatched,
         _ => return None,
     };
     Some(Row {

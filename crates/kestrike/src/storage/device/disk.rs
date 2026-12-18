@@ -367,6 +367,7 @@ pub unsafe trait Disk {
     fn service(&mut self) {}
 
     /// `lost()` returns `true` while the driver runs with a latched device loss.
+    /// Implementations return the latched loss state using only a bounded, nonblocking, allocation-free read of driver-held state.
     fn lost(&self) -> bool {
         false
     }
@@ -374,6 +375,8 @@ pub unsafe trait Disk {
     /// Other threads use the handle to observe the device loss the driver latched.
     /// When the driver latches device loss, it sets the flag exposed by `loss_word`.
     /// When a driver exposes a loss flag, it latches loss with a release store of `true`, and the flag stays `true` for the driver's lifetime.
+    /// A driver with a loss latch overrides `loss_word`.
+    /// An implementation reads only data it owns and stays callable after a proven stop.
     fn loss_word(&self) -> Option<LossWord> {
         None
     }

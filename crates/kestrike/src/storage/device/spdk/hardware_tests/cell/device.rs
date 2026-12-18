@@ -561,15 +561,13 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             limits: None,
         };
         let ended = run.stretch(&mut rig, stretch);
+        self.unstopped = !rig.idle();
         let Spdk {
-            registration,
             authorities,
-            unstopped,
             io,
             started,
             ..
         } = rig;
-        self.unstopped = unstopped || registration.is_some();
         self.io = io.or(self.io.take());
         (self.sessions.drawn, self.started) = (authorities, started);
         ended
@@ -591,7 +589,14 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
 
 /// Ends the environment, then releases the arena.
 pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Result<(), String> {
-    unbound(env)?;
+    finish_by((env, arena), unbound)
+}
+
+pub(crate) fn finish_by(
+    (env, arena): Teardown,
+    ended: impl FnOnce(Environment) -> Result<(), String>,
+) -> Result<(), String> {
+    ended(env)?;
     match arena.release() {
         Ok(crate::storage::Released::Complete) => Ok(()),
         Ok(partial) => {
@@ -605,7 +610,19 @@ pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Resu
     }
 }
 
+pub(crate) type Teardown = (Environment, BufferArena<TestPlatform>);
+
+/// When `idle` is false, `released_when` keeps the environment and arena alive because a driver may still access the arena or a registration may have retained native state.
+pub(crate) fn released_when(idle: bool, pair: Teardown) -> Option<Teardown> {
+    if idle {
+        return Some(pair);
+    }
+    std::mem::forget(pair);
+    None
+}
+
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
+/// `start_by` also sets `unstopped` where `register` fails with an error whose `retained` flag is set.
 pub(crate) struct Spdk<'a, 'l> {
     pub(crate) lock: &'l OwnerLock,
     pub(crate) host: Host,
@@ -640,12 +657,17 @@ pub(super) enum Medium {
 }
 
 impl<'a, 'l> Spdk<'a, 'l> {
+    pub(crate) fn idle(&self) -> bool {
+        self.registration.is_none() && !self.unstopped
+    }
+
     fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {
         let halted = self.halted(disk);
         self.unstopped |= halted.is_err();
         halted
     }
 
+    /// `start_under` passes the pair returned by `admitted` to `start_by`. `admitted` requires `binding::authority_pair(authority)` to equal `Some(self.pair)`; otherwise `admitted` returns `Err(Refused::new("pair"))`.
     pub(super) fn admitted(&self, authority: &ServingAuthority) -> Result<Pair, Refused> {
         let pair = self.pair;
         if super::binding::authority_pair(authority) != Some(pair) {
@@ -715,6 +737,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         self.start_by((pair, Medium::Gate), register, bind)
     }
 
+    /// If `medium` differs from `Medium::Gate`, `start_by` reads the canary with a five-second timeout. If `ready` or `Capped::new` returns an error, `start_by` calls `halt(disk)`.
     pub(super) fn start_by(
         &mut self,
         (pair, medium): (Pair, Medium),
@@ -887,20 +910,25 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
+        let Planner {
+            table_depth,
+            tick,
+            budget,
+        } = self.planner();
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        self.io = Some(io_shape(storage, self.arena, self.depth, reserved));
+        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));
         let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
-        let mut budget = EngineBudget::new(ENGINE_BUDGET);
+        let mut budget = EngineBudget::new(budget);
         match Volume::attach(
             storage,
             self.arena,
             disk,
             clock,
             authority,
-            self.depth,
-            TICK,
+            table_depth,
+            tick,
             &mut budget,
         ) {
             Ok(volume) => Ok(volume),
