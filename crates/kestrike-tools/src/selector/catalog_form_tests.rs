@@ -796,3 +796,23 @@ fn true_false_and_null_stand_in_the_form() {
     assert_ne!(beside, formed());
     assert_eq!(judged(&beside), None);
 }
+
+/// The order's refusal is written behind the second reading and not ahead of it. Two records out
+/// of order hold ids of 60 characters, of which a refusal shows 48, and the second record repeats
+/// a member. All but the first character of each id is U+E000, which a refusal writes as six
+/// characters, so the order's refusal with its two excerpts grows past 624 bytes and asks for
+/// 1,248. Under a limit of 1,024 bytes a request, both readings and the short refusal of the
+/// repeat fit and that text does not: a rule that wrote it ahead of the second reading would
+/// end the process here, where the refusal of the repeat comes back.
+#[test]
+fn the_order_s_refusal_is_written_behind_the_second_reading() {
+    let id = "\\ue000".repeat(59);
+    let text = format!(
+        "{{\"records\":[{{\"id\":\"b{id}\"}},{{\"id\":\"a{id}\",\"tests\":[],\"tests\":[]}}]}}"
+    );
+    assert_eq!(
+        refused_within(1024, &text),
+        "the catalog repeats the member 'tests' of one object; keep one of them by hand, since \
+         `jq` keeps the last and drops the others"
+    );
+}
