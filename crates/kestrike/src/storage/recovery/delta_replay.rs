@@ -388,7 +388,10 @@ impl Patch {
     /// `Kept`: the fate ONE-OWNER gives a checkpoint entry that shares no key, slot or unit with another checkpoint
     /// entry. A caller passes a run of entries with one `seek`, which makes the slot searches of entries in
     /// ascending slot order one forward walk; the fate is the same under any `seek` that only this patch's searches
-    /// have moved.
+    /// have moved. The slot is searched only for an entry that no record excluded and whose key no suffix entry
+    /// holds. A capture pass's side list comes in removal order, and the suffix's record of each removal excludes
+    /// its entry: a search of every entry would walk, for each such entry on a slot above the one before, every
+    /// held slot between the two.
     pub fn fate(&self, seek: &mut Seek, entry: &Identity, extents: &[u64]) -> Fate {
         let meets = |&bits: &u64| {
             let (start, end) = span(bits);
@@ -402,11 +405,10 @@ impl Patch {
                 && self.span_past(start).is_some_and(|span| span.0 < end)
         };
         let key = self.hits(key_word(&entry.key));
-        let slot = self.names(seek, slot_of(entry));
         if key && self.excluded.holds(&fields(*entry), &entry.key) {
             Fate::Excluded
         } else if key && self.keys.holds(&entry.key, &entry.key)
-            || slot
+            || self.names(seek, slot_of(entry))
             || extents.iter().any(meets)
         {
             Fate::Superseded

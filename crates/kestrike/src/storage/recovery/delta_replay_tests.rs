@@ -1513,6 +1513,96 @@ fn a_seek_over_entries_in_any_slot_order_gives_each_its_own_fate() {
     }
 }
 
+/// Every run of three entries passed with one seek gets the fates of this test's own lists, under the shared seek
+/// and under a new one. The first and the last entry are ones only the slot decides, on every pair of nine slots:
+/// ascending, repeated and falling. The entry between them stands on each of the slots in turn and is one a record
+/// excluded, one with a suffix entry's key, one with the key of an identity excluded under another allocation, or
+/// one only the slot decides. The patch holds slot 7 twice. So a `fate` that searches no slot for an entry the
+/// excluded identity or the key decides leaves the next search exact wherever that entry stands: a skipped slot
+/// recorded in the seek, or a cursor the skipped entry moved, would keep the run's last entry on a held slot. A
+/// search skipped wherever the key filter hits would keep the entry with the other allocation's key on a held
+/// slot, and a filter hit taken for a held key would supersede it on a free one.
+#[test]
+fn a_seek_over_entries_decided_ahead_of_their_slot_gives_each_its_own_fate() {
+    let held = [3, 7, 7, 20, 41];
+    let live: Vec<CaptureEntry> = (held.iter().zip(0..))
+        .map(|(&slot, at)| owner(slot, &[(5000 + 8 * at, 1)]))
+        .collect();
+    // Each held slot, and free slots below, between and above them.
+    let slots = [1, 3, 5, 7, 10, 20, 30, 41, 60];
+    let gone: Vec<CaptureEntry> = (slots.iter().zip(0..))
+        .map(|(&slot, at)| owner(slot, &[(7000 + 8 * at, 1)]))
+        .collect();
+    let mut records: Vec<Record> = live.iter().cloned().map(Record::Insert).collect();
+    records.extend(gone.iter().map(|entry| remove(entry, Cause::Evict)));
+    let mut medium = Medium::default();
+    let end = medium.write(0, packed(0, &records));
+    let (_, report, patch) = medium.patch(0, &[suffix(0, end, end)]);
+    assert_eq!(report.excluded, ids(&gone));
+    assert_eq!(
+        report.withheld,
+        ids(&live[1..3]),
+        "premise: both entries of slot 7 stay in the patch"
+    );
+    // An entry with a key and a unit no suffix entry holds, so only its slot decides.
+    let plain = |slot: usize| {
+        let mut entry = owner(slot, &[(100, 1)]);
+        entry.key[17] = 1;
+        entry
+    };
+    // The entries passed between two slot-decided ones, on each slot: the entry a record excluded, one with a suffix
+    // entry's key, one with the key of the identity excluded on the next slot, and one only the slot decides.
+    let between = (0..slots.len()).flat_map(|at| {
+        let (mut keyed, mut other) = (plain(slots[at]), plain(slots[at]));
+        keyed.key = live[0].key;
+        other.key = gone[(at + 1) % gone.len()].key;
+        let kinds = [
+            ("excluded", gone[at].clone()),
+            ("suffix key", keyed),
+            ("excluded key", other),
+            ("slot alone", plain(slots[at])),
+        ];
+        kinds.map(|(kind, entry)| (kind, slots[at], entry))
+    });
+    let between: Vec<(&str, usize, CaptureEntry)> = between.collect();
+    let mut fates = [0; 3];
+    for first in slots {
+        for (kind, middle, entry) in &between {
+            for last in slots {
+                let run = [
+                    (first, &plain(first)),
+                    (*middle, entry),
+                    (last, &plain(last)),
+                ];
+                let mut seek = Seek::default();
+                for (place, (slot, probe)) in run.into_iter().enumerate() {
+                    let excluded = |entry| identity_of(entry) == identity_of(probe);
+                    let keyed = |entry: &CaptureEntry| entry.key == probe.key;
+                    let expected = if gone.iter().any(excluded) {
+                        Fate::Excluded
+                    } else if live.iter().any(keyed) || held.contains(&slot) {
+                        Fate::Superseded
+                    } else {
+                        Fate::Kept
+                    };
+                    let fate = patch.fate(&mut seek, &identity_of(probe), &probe.extents);
+                    assert_eq!(
+                        (fate, patch.fate_of(probe)),
+                        (expected, expected),
+                        "entry {place} of the run on slots {first}, {middle} ({kind}), {last}"
+                    );
+                    fates[fate as usize] += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        fates,
+        [4050, 729, 3969],
+        "kept, excluded and superseded entries"
+    );
+}
+
 /// An extent far longer than any valid one, which the load guard refuses as out of bounds, gets its exact fate: it
 /// meets the suffix's span and is superseded, or lies past it and is kept.
 #[test]

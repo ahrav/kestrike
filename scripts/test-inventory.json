@@ -4332,6 +4332,7 @@
             "storage::recovery::delta_replay_tests::a_remove_that_never_reached_the_medium_keeps_its_entry",
             "storage::recovery::delta_replay_tests::a_replace_on_another_extent_excludes_the_old_identity_and_installs_the_new_or_neither",
             "storage::recovery::delta_replay_tests::a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_hole_is_damage",
+            "storage::recovery::delta_replay_tests::a_seek_over_entries_decided_ahead_of_their_slot_gives_each_its_own_fate",
             "storage::recovery::delta_replay_tests::a_seek_over_entries_in_any_slot_order_gives_each_its_own_fate",
             "storage::recovery::delta_replay_tests::a_suffix_whose_first_block_continues_an_unseen_record_is_a_hole",
             "storage::recovery::delta_replay_tests::a_superseded_entry_bars_its_units_and_slot_from_earlier_levels",
