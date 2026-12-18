@@ -38,8 +38,10 @@ struct Rig {
 }
 
 fn rig(bdf: &str) -> Rig {
+    let setup = bound(bdf);
+    SCRIPT.with_borrow_mut(|script| script.feature_host_id = [0; 16]);
     Rig {
-        setup: bound(bdf),
+        setup,
         env: Environment::detached(),
         arena: crate::storage::gate_fixture::arena(),
     }
@@ -124,7 +126,7 @@ fn commanded() -> bool {
 #[test]
 fn the_withheld_attach_connects_with_both_host_identifiers_zero_and_commands_nothing_behind_the_connect()
  {
-    let rig = rig("0000:ac:01.0");
+    let rig = rig("0000:b7:01.0");
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let pending = rig.checked(&mut registration);
     let connected = SCRIPT.with_borrow(|script| {
@@ -144,7 +146,7 @@ fn the_withheld_attach_connects_with_both_host_identifiers_zero_and_commands_not
         "the attach allocates its qpair and sends no identifier, reservation or medium command: {:?}",
         calls()
     );
-    assert_eq!(pending.acceptance().identity().address, "0000:ac:01.0");
+    assert_eq!(pending.acceptance().identity().address, "0000:b7:01.0");
     assert_eq!(registration.devices(), 1, "one controller lease");
     let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
     assert!(
@@ -163,7 +165,7 @@ fn the_withheld_attach_connects_with_both_host_identifiers_zero_and_commands_not
         "the check recorded the registration's range for the reservation gate, and nothing else"
     );
     released(Handed::Driver(disk), registration);
-    assert!(!attached().contains("0000:ac:01.0"));
+    assert!(!attached().contains("0000:b7:01.0"));
     assert!(
         super::disk::DeviceClaim::acquire(rig.setup.host(), &entry).is_ok(),
         "the detach released the device lock"
@@ -172,7 +174,7 @@ fn the_withheld_attach_connects_with_both_host_identifiers_zero_and_commands_not
 
 #[test]
 fn a_pending_driver_refuses_every_read_ahead_of_the_native_layer() {
-    let rig = rig("0000:ac:02.0");
+    let rig = rig("0000:b7:02.0");
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let mut disk = rig.checked(&mut registration).into_disk();
     let buffer = rig.arena.acquire(PoolKind::ReadResponse).unwrap();
@@ -187,7 +189,7 @@ fn a_pending_driver_refuses_every_read_ahead_of_the_native_layer() {
 
 #[test]
 fn a_pending_driver_refuses_every_write_ahead_of_the_native_layer() {
-    let rig = rig("0000:ac:03.0");
+    let rig = rig("0000:b7:03.0");
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let mut disk = rig.checked(&mut registration).into_disk();
     let buffer = rig.arena.acquire(PoolKind::ReceiveWrite).unwrap();
@@ -203,7 +205,7 @@ fn a_pending_driver_refuses_every_write_ahead_of_the_native_layer() {
 
 #[test]
 fn a_pending_driver_refuses_every_reservation_command_a_report_included() {
-    let rig = rig("0000:ac:04.0");
+    let rig = rig("0000:b7:04.0");
     let own = rig.local().pair();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let mut disk = rig.checked(&mut registration).into_disk();
@@ -232,7 +234,7 @@ fn a_pending_driver_refuses_every_reservation_command_a_report_included() {
 
 #[test]
 fn a_gate_pass_for_the_record_s_pair_leaves_a_pending_driver_s_medium_withheld() {
-    let rig = rig("0000:ac:05.0");
+    let rig = rig("0000:b7:05.0");
     let own = rig.local().pair();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let mut disk = rig.checked(&mut registration).into_disk();
@@ -294,12 +296,11 @@ fn install_refusal(unready: Option<Unready>) -> SpdkAttachError {
 
 #[test]
 fn a_restart_s_install_sets_and_confirms_the_record_s_identifier_on_the_one_attachment() {
-    let rig = rig("0000:ac:06.0");
+    let rig = rig("0000:b7:06.0");
     let record = rig.local();
     let own = record.pair();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let pending = rig.checked(&mut registration);
-    SCRIPT.with_borrow_mut(|script| script.feature_host_id = [0; 16]);
     let attached_calls = calls().len();
     let (mut disk, pair) = pending
         .install_restart(&registration, record)
@@ -349,7 +350,7 @@ fn a_restart_s_install_sets_and_confirms_the_record_s_identifier_on_the_one_atta
 /// it at the gate pass for its own.
 #[test]
 fn an_installed_driver_refuses_reads_and_writes_until_a_gate_pass_for_its_own_pair() {
-    let rig = rig("0000:ac:07.0");
+    let rig = rig("0000:b7:07.0");
     let record = rig.local();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let pending = rig.checked(&mut registration);
@@ -386,7 +387,7 @@ fn an_installed_driver_refuses_reads_and_writes_until_a_gate_pass_for_its_own_pa
 #[test]
 fn a_fresh_install_ahead_of_the_persisted_record_refuses_at_the_admission_and_sends_no_identifier()
 {
-    let rig = rig("0000:ac:08.0");
+    let rig = rig("0000:b7:08.0");
     let own = rig.local().pair();
     std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
@@ -410,17 +411,17 @@ fn an_install_over_a_mappings_file_changed_behind_the_attach_refuses_and_hands_t
     type Change = fn(&mut crate::bind::Mappings);
     let changes: [(&str, Change, SpdkAttachError); 3] = [
         (
-            "0000:ac:09.0",
+            "0000:b7:09.0",
             |mappings| mappings.nvme.as_mut().unwrap().capacity += 1 << 20,
             SpdkAttachError::Authority(AdmissionError::Binding),
         ),
         (
-            "0000:ac:0a.0",
-            |mappings| mappings.nvme.as_mut().unwrap().bdf = "0000:ac:1f.0".into(),
+            "0000:b7:0a.0",
+            |mappings| mappings.nvme.as_mut().unwrap().bdf = "0000:b8:1f.0".into(),
             SpdkAttachError::Authority(AdmissionError::Binding),
         ),
         (
-            "0000:ac:0b.0",
+            "0000:b7:0b.0",
             |mappings| mappings.boot = "6f2a9a1c-0000-4000-8000-000000000002".into(),
             SpdkAttachError::Authority(AdmissionError::Binding),
         ),
@@ -456,22 +457,22 @@ fn an_install_whose_controller_does_not_hold_the_identifier_set_refuses_ahead_of
     type Fault = fn(&mut super::disk_tests::Script);
     let faults: [(&str, Fault, SpdkAttachError); 4] = [
         (
-            "0000:ac:0c.0",
+            "0000:b7:0c.0",
             |script| script.set_feature_status = 4,
             SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Status(4)),
         ),
         (
-            "0000:ac:0d.0",
+            "0000:b7:0d.0",
             |script| script.set_feature_ignored = true,
             SpdkAttachError::HostIdMismatch,
         ),
         (
-            "0000:ac:0e.0",
+            "0000:b7:0e.0",
             |script| script.feature_status = 4,
             SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Status(4)),
         ),
         (
-            "0000:ac:0f.0",
+            "0000:b7:0f.0",
             |script| script.set_feature_rc = -12,
             SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Submit(-12)),
         ),
@@ -482,10 +483,7 @@ fn an_install_whose_controller_does_not_hold_the_identifier_set_refuses_ahead_of
         let own = record.pair();
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
         let pending = rig.checked(&mut registration);
-        SCRIPT.with_borrow_mut(|script| {
-            script.feature_host_id = [0; 16];
-            fault(script);
-        });
+        SCRIPT.with_borrow_mut(fault);
         let refused = pending
             .install_restart(&registration, record)
             .expect_err("the controller does not hold the identifier");
@@ -499,7 +497,7 @@ fn an_install_whose_controller_does_not_hold_the_identifier_set_refuses_ahead_of
 /// the registration the attach leased from.
 #[test]
 fn an_install_refuses_a_registration_the_check_did_not_record_or_that_is_not_the_attach_s() {
-    for (bdf, foreign_registration) in [("0000:ac:10.0", false), ("0000:ac:11.0", true)] {
+    for (bdf, foreign_registration) in [("0000:b7:10.0", false), ("0000:b7:11.0", true)] {
         let rig = rig(bdf);
         let record = rig.local();
         let own = record.pair();
@@ -532,7 +530,7 @@ fn an_install_refuses_a_registration_the_check_did_not_record_or_that_is_not_the
 
 #[test]
 fn an_install_refuses_a_controller_that_reads_not_ready_ahead_of_every_command() {
-    let rig = rig("0000:ac:12.0");
+    let rig = rig("0000:b7:12.0");
     let record = rig.local();
     let own = record.pair();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
@@ -551,7 +549,7 @@ fn an_install_refuses_a_controller_that_reads_not_ready_ahead_of_every_command()
 /// it, with the authority still withheld.
 #[test]
 fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_own_admin_polls() {
-    for (bdf, noticed) in [("0000:ac:13.0", false), ("0000:ac:14.0", true)] {
+    for (bdf, noticed) in [("0000:b7:13.0", false), ("0000:b7:14.0", true)] {
         let rig = rig(bdf);
         let record = rig.local();
         let own = record.pair();
@@ -629,13 +627,12 @@ fn a_restart_reaches_its_fencing_boundary_through_the_install_on_the_withheld_at
     use crate::host::fencer::{Fencer, Release};
     use crate::host::inputs::restart;
     use crate::storage::store_tests::client;
-    let rig = rig("0000:ac:15.0");
+    let rig = rig("0000:b7:15.0");
     let local = rig.local();
     let own = local.pair();
     let (records, inputs) = restart_records(&local);
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
-    SCRIPT.with_borrow_mut(|script| script.feature_host_id = [0; 16]);
     let clock = Ticking::default();
     let (held, leased) = (&slot, &registration);
     let connect = move || {
@@ -672,7 +669,7 @@ fn a_restart_reaches_its_fencing_boundary_through_the_install_on_the_withheld_at
     };
     assert!(slot.borrow().is_none() && disk.medium_withheld());
     released(Handed::Driver(disk), registration);
-    assert!(!attached().contains("0000:ac:15.0"));
+    assert!(!attached().contains("0000:b7:15.0"));
 }
 
 /// The wrong pair: a connect that installs under another record than the one the restart checked returns that
@@ -684,7 +681,7 @@ fn a_restart_whose_connect_installs_another_record_s_pair_refuses_at_its_host_id
     use crate::host::fencer::{Fencer, Release};
     use crate::host::inputs::restart;
     use crate::storage::store_tests::client;
-    let rig = rig("0000:ac:16.0");
+    let rig = rig("0000:b7:16.0");
     let local = rig.local();
     let (records, inputs) = restart_records(&local);
     let other =
@@ -783,7 +780,7 @@ fn a_fresh_volume_attached_with_no_local_record_is_promoted_behind_its_acknowled
         local_record, shard_now, shard_record, store, volume_record,
     };
     use crate::host::fencer::Release;
-    let rig = rig("0000:ac:17.0");
+    let rig = rig("0000:b7:17.0");
     std::fs::remove_file(rig.setup.state.join("authority")).unwrap();
     let store = store(shard_record(0), volume_record());
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
@@ -800,7 +797,7 @@ fn a_fresh_volume_attached_with_no_local_record_is_promoted_behind_its_acknowled
         SCRIPT.with_borrow(|script| (script.set_host_ids.clone(), script.connected.clone())),
         (
             vec![own.exhid.bytes()],
-            Some(([0; 16], "0000:ac:17.0".to_owned()))
+            Some(([0; 16], "0000:b7:17.0".to_owned()))
         ),
         "the one connect sent no identifier, and the install set the persisted record's"
     );
@@ -823,7 +820,7 @@ fn a_fresh_volume_attached_with_no_local_record_is_promoted_behind_its_acknowled
         "the fresh fencer's gate pass for the own pair admitted the activation unit"
     );
     released(Handed::Driver(disk), registration);
-    assert!(!attached().contains("0000:ac:17.0"));
+    assert!(!attached().contains("0000:b7:17.0"));
 }
 
 /// The rejected compare-and-swap, and the one of unknown outcome: a fresh sequence whose bump the store refuses,
@@ -836,8 +833,8 @@ fn a_fresh_sequence_whose_bump_is_refused_never_installs_and_leaves_the_handle_f
     use crate::host::fencer::Release;
     use crate::storage::store::sim::Arm;
     let bumps = [
-        ("0000:ac:18.0", Arm::Unsent, 0),
-        ("0000:ad:01.0", Arm::Timeout { commit: true }, 1),
+        ("0000:b7:18.0", Arm::Unsent, 0),
+        ("0000:b8:01.0", Arm::Timeout { commit: true }, 1),
     ];
     for (bdf, bump, attempts) in bumps {
         let rig = rig(bdf);
@@ -875,7 +872,7 @@ fn a_fresh_sequence_whose_bump_is_refused_never_installs_and_leaves_the_handle_f
 fn a_table_that_owns_a_command_is_handed_back_and_its_stop_is_proven() {
     use crate::failover::fresh::tests::{shard_record, store, volume_record};
     use crate::host::fencer::Release;
-    let rig = rig("0000:ac:19.0");
+    let rig = rig("0000:b7:19.0");
     let store = store(shard_record(0), volume_record());
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let slot = std::cell::RefCell::new(Some(rig.checked(&mut registration)));
@@ -889,7 +886,7 @@ fn a_table_that_owns_a_command_is_handed_back_and_its_stop_is_proven() {
         panic!("a Register that never completes keeps its table");
     };
     released(Handed::Table(table), registration);
-    assert!(!attached().contains("0000:ac:19.0"));
+    assert!(!attached().contains("0000:b7:19.0"));
 }
 
 /// The withheld attach is for a kind whose ownership mechanism is NVMe reservations. A locked mappings file that
@@ -899,7 +896,7 @@ fn a_table_that_owns_a_command_is_handed_back_and_its_stop_is_proven() {
 fn the_withheld_attach_refuses_a_kind_that_does_not_reserve_ahead_of_every_lock_and_native_call() {
     let local = (crate::bind::DeviceKind::Nvme, (0x1d0f, 0xcd01));
     let rig = Rig {
-        setup: super::connect_tests::bound_as("0000:ac:1a.0", Some(false), Some(local)),
+        setup: super::connect_tests::bound_as("0000:b7:1a.0", Some(false), Some(local)),
         env: Environment::detached(),
         arena: crate::storage::gate_fixture::arena(),
     };
@@ -911,7 +908,7 @@ fn the_withheld_attach_refuses_a_kind_that_does_not_reserve_ahead_of_every_lock_
     );
     assert!(calls().is_empty(), "the refusal precedes every native call");
     assert_eq!(registration.devices(), 0, "a refused attach leases nothing");
-    assert!(!attached().contains("0000:ac:1a.0"));
+    assert!(!attached().contains("0000:b7:1a.0"));
     let entry = rig.setup.lock.mappings().unwrap().nvme.unwrap();
     assert!(
         super::disk::DeviceClaim::acquire(rig.setup.host(), &entry).is_ok(),
@@ -924,7 +921,7 @@ fn the_withheld_attach_refuses_a_kind_that_does_not_reserve_ahead_of_every_lock_
 /// record with none, each ahead of every native call. The inventory the file holds then attaches.
 #[test]
 fn the_withheld_attach_refuses_an_inventory_the_locked_file_differs_from() {
-    let rig = rig("0000:ac:1f.0");
+    let rig = rig("0000:b7:1f.0");
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let host = rig.setup.host();
     let attach = |registration: &mut ArenaRegistration<'_>, inventory: &crate::bind::Mappings| {
@@ -946,7 +943,7 @@ fn the_withheld_attach_refuses_an_inventory_the_locked_file_differs_from() {
         assert!(calls().is_empty(), "the refusal precedes every native call");
         assert_eq!(registration.devices(), 0, "a refused attach leases nothing");
     }
-    assert!(!attached().contains("0000:ac:1f.0"));
+    assert!(!attached().contains("0000:b7:1f.0"));
     let pending = rig.checked(&mut registration);
     released(Handed::Pending(pending), registration);
 }
@@ -955,15 +952,12 @@ fn the_withheld_attach_refuses_an_inventory_the_locked_file_differs_from() {
 /// gives it no authority though both commands succeeded.
 #[test]
 fn an_install_whose_controller_fails_under_its_admin_commands_gives_no_authority() {
-    let rig = rig("0000:ac:1b.0");
+    let rig = rig("0000:b7:1b.0");
     let record = rig.local();
     let own = record.pair();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let pending = rig.checked(&mut registration);
-    SCRIPT.with_borrow_mut(|script| {
-        script.feature_host_id = [0; 16];
-        script.failed.extend([false, true]);
-    });
+    SCRIPT.with_borrow_mut(|script| script.failed.extend([false, true]));
     let refused = pending
         .install_restart(&registration, record)
         .expect_err("the controller failed");
@@ -985,7 +979,7 @@ fn an_install_whose_controller_fails_under_its_admin_commands_gives_no_authority
 /// the standing attach runs, and no identifier reaches the controller.
 #[test]
 fn a_fresh_install_over_a_record_of_another_key_than_the_assignment_s_refuses_at_the_admission() {
-    let mut rig = rig("0000:ac:1c.0");
+    let mut rig = rig("0000:b7:1c.0");
     let seeded = rig.local();
     let key = crate::failover::identity::Key::decode((1 << 32) | 2).unwrap();
     assert_ne!(
@@ -1010,7 +1004,7 @@ fn a_fresh_install_over_a_record_of_another_key_than_the_assignment_s_refuses_at
 /// last, with nothing held.
 #[test]
 fn an_unused_connect_s_handle_stops_with_its_proof_and_the_arena_releases_last() {
-    let rig = rig("0000:ac:1d.0");
+    let rig = rig("0000:b7:1d.0");
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let pending = rig.checked(&mut registration);
     assert_eq!(registration.devices(), 1);
@@ -1022,14 +1016,14 @@ fn an_unused_connect_s_handle_stops_with_its_proof_and_the_arena_releases_last()
     let mut stopped = stopped
         .detach(&other)
         .expect_err("the detach rests on the proof of its own registration's undo");
-    assert!(attached().contains("0000:ac:1d.0"));
+    assert!(attached().contains("0000:b7:1d.0"));
     registration
         .device_stopped(stopped.proof().expect("the proof"))
         .unwrap();
     assert_eq!(registration.devices(), 0);
     let undone = registration_tests::undone(registration);
     assert!(stopped.detach(&undone).is_ok());
-    assert!(!attached().contains("0000:ac:1d.0"));
+    assert!(!attached().contains("0000:b7:1d.0"));
     assert!(
         !commanded(),
         "the release sent no identifier, reservation or medium command"
@@ -1047,7 +1041,7 @@ fn an_unused_connect_s_handle_stops_with_its_proof_and_the_arena_releases_last()
 #[test]
 fn a_stop_that_stays_unproven_reports_its_cause_and_holds_the_controller_the_lease_and_the_arena() {
     use crate::native::RegistrationStep;
-    let rig = rig("0000:ac:1e.0");
+    let rig = rig("0000:b7:1e.0");
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let pending = rig.checked(&mut registration);
     SCRIPT.with_borrow_mut(|script| script.registers.extend([ready_masks(); 8]));
@@ -1061,7 +1055,7 @@ fn a_stop_that_stays_unproven_reports_its_cause_and_holds_the_controller_the_lea
         "the controller's stop stayed unproven"
     );
     assert!(matches!(unproven.held, Handed::Driver(_)));
-    assert!(attached().contains("0000:ac:1e.0"));
+    assert!(attached().contains("0000:b7:1e.0"));
     assert_eq!(registration.devices(), 1, "the lease stays counted");
     let watchdog = super::connect::teardown_watchdog().unwrap();
     let retained = registration
@@ -1074,7 +1068,7 @@ fn a_stop_that_stays_unproven_reports_its_cause_and_holds_the_controller_the_lea
     let Rig { arena, .. } = rig;
     let blocked = arena.release().expect_err("the arena stays mapped");
     assert_eq!(blocked.registrations, 1);
-    assert!(super::disk::attached().remove("0000:ac:1e.0"));
+    assert!(super::disk::attached().remove("0000:b7:1e.0"));
 }
 
 /// The text of one source of the driver's directory.
