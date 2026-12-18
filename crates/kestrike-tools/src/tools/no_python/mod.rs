@@ -34,7 +34,7 @@ pub use rule::{ENDINGS, Finding, bounded, faults, findings, listed, scanned, sta
 use tree::STALL;
 pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
-    output, output_within, read, read_within, rows, verdict,
+    output, output_of, output_within, read, read_within, rows, verdict,
 };
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};

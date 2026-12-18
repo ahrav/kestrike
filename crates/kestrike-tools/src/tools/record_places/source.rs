@@ -13,7 +13,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::tools::no_python::{Start, output};
+use crate::tools::no_python::{Start, output, output_of};
 use crate::tools::tracker_references::binary;
 
 #[cfg(test)]
@@ -118,7 +118,7 @@ pub(super) fn committed(
     if size > most {
         return Err(format!("{path}: the file holds more than {most} bytes"));
     }
-    let bytes = output(start, &["cat-file", "blob", id])?;
+    let bytes = output_of(start, &["cat-file", "blob", id], size)?;
     if u64::try_from(bytes.len()).ok() != Some(size) {
         return Err(format!(
             "{path}: git cat-file blob gives {} bytes of a file of {size}",

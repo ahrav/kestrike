@@ -263,6 +263,38 @@ pub fn output(start: Start<'_>, args: &[&str]) -> Result<Vec<u8>, String> {
 /// exceeds `limit`. After Git starts, `Git::refused` attempts to stop the child and appends
 /// the reason of a failed attempt to the error.
 pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+    held_within(start, args, limit, None)
+}
+
+/// `output_of` runs Git with `args` and returns at most `most` bytes of standard output on
+/// success.
+///
+/// # Errors
+///
+/// `output_of` returns an error if Git writes more than `most` bytes to standard output.
+pub fn output_of(start: Start<'_>, args: &[&str], most: u64) -> Result<Vec<u8>, String> {
+    held_within(start, args, STALL, Some(most))
+}
+
+/// When `most < u64::MAX`, `capped` reads up to one extra byte so `held_within` can detect
+/// output exceeding `most`.
+fn capped(stream: impl Read, most: u64) -> io::Result<Vec<u8>> {
+    let limit = most.saturating_add(1);
+    let mut bytes = Vec::new();
+    let fits = usize::try_from(limit).is_ok_and(|room| bytes.try_reserve_exact(room).is_ok());
+    if !fits {
+        return Err(io::ErrorKind::OutOfMemory.into());
+    }
+    stream.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn held_within(
+    start: Start<'_>,
+    args: &[&str],
+    limit: Duration,
+    most: Option<u64>,
+) -> Result<Vec<u8>, String> {
     let name = command(args);
     let failed = |error: io::Error| format!("{name}: {error}");
     let child = start(args, false).map_err(failed)?;
@@ -275,8 +307,13 @@ pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result
         let (send, taken) = mpsc::channel();
         let listing = send.clone();
         threaded(move || {
-            let mut bytes = Vec::new();
-            let read = listed.read_to_end(&mut bytes).map(|_| bytes);
+            let read = match most {
+                Some(most) => capped(listed, most),
+                None => {
+                    let mut bytes = Vec::new();
+                    listed.read_to_end(&mut bytes).map(|_| bytes)
+                }
+            };
             let _ = listing.send(Sign::Output(read));
         })
         .map_err(failed)?;
@@ -284,7 +321,17 @@ pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result
         let (mut output, mut words) = (None, None);
         while output.is_none() || words.is_none() {
             match sign(&taken, limit, &name)? {
-                Sign::Output(read) => output = Some(read.map_err(failed)?),
+                Sign::Output(read) => {
+                    let read = read.map_err(failed)?;
+                    let held = u64::try_from(read.len()).unwrap_or(u64::MAX);
+                    if let Some(most) = most.filter(|most| held > *most) {
+                        return Err(format!(
+                            "{name}: Git wrote more than {most} bytes to standard output and is \
+                             stopped"
+                        ));
+                    }
+                    output = Some(read);
+                }
                 Sign::Said(read) => words = Some(read.map_err(failed)?),
                 Sign::Asked(_) | Sign::Reply | Sign::Read(_) => {}
             }

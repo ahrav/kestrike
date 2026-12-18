@@ -207,9 +207,31 @@ fn the_size_git_states_decides_whether_a_blob_is_read() {
         let refused = blob(&sized(size, "exit 7"), u64::MAX);
         assert_eq!(refused, Err(unstated.clone()), "{size}");
     }
-    for size in ["4\\n", "6\\n"] {
-        let refused = blob(&sized(size, "printf words"), 9).expect_err(size);
-        let opening = "src/a.rs: git cat-file blob gives 5 bytes of a file of ";
-        assert!(refused.starts_with(opening), "{size}: {refused}");
-    }
+    let fewer = blob(&sized("6\\n", "printf words"), 9);
+    let short = "src/a.rs: git cat-file blob gives 5 bytes of a file of 6".to_owned();
+    assert_eq!(fewer, Err(short));
+    let more = blob(&sized("4\\n", "printf words"), 9);
+    assert_eq!(more, Err(past(4)));
+}
+
+fn past(size: u64) -> String {
+    format!(
+        "git cat-file blob {ID}: Git wrote more than {size} bytes to standard output and is stopped"
+    )
+}
+
+#[test]
+fn a_blob_read_ends_one_byte_past_the_size_git_states() {
+    let scratch = Scratch::new("record-places");
+    let whole = scratch.0.join("whole");
+    let script = format!(
+        "case $2 in -t) printf 'blob\\n';; -s) printf '5\\n';; \
+         blob) head -c 16777216 /dev/zero && : > '{}';; esac",
+        whole.display()
+    );
+    assert_eq!(blob(&script, 9), Err(past(5)));
+    assert!(
+        !whole.exists(),
+        "the stand-in wrote its 16,777,216 bytes to their end"
+    );
 }

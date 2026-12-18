@@ -54,7 +54,8 @@ and no more is an entry of the commit's tree whose object is a tag, a tree or a 
 
 The tool holds the bytes of the two records and of one cited file at a time, each of at most
 134,217,728 bytes. It reads a working-tree file up to that bound, and it takes a committed
-file's size from Git and refuses a larger file ahead of the read of its bytes.
+file's size from Git, refuses a larger file ahead of the read of its bytes, and ends that read
+one byte past the stated size.
 
 A reading holds for a tree that no other process changes while it runs: the tool reads each
 file once, at its own moment, and takes no lock.
