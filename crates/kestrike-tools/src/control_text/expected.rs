@@ -115,8 +115,11 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// the compiler reads there is then not known to be the one the reader selected. It gives the
 /// same answer where one of the two masks shows an `fn` or a `mod` keyword or the word
 /// `include` below that line that
-/// the other blanks: such a word can open a place of the function, a module on the way
-/// to it or an `include!` call of a root, that the reader did not take or took alone. The read
+/// the other blanks: such a keyword can open a place of the function or a module on the way
+/// to it that the reader did not take or took alone, and the word can open an `include!` call
+/// of a root that the reader did not take. A call that the reader took is spliced ahead of this
+/// read and leaves the word in neither mask, so a call that the reader alone takes is not seen
+/// here. The read
 /// holds the text of the selected
 /// scope: a place that such a line hides in the text of a module above it, behind a `mod` line
 /// or an `include!` call there, is not seen here.
