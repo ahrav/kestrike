@@ -632,8 +632,11 @@ fn generated_diff(workflow: &Workflow) {
     }
     // The event's base commit and `GITHUB_SHA`, the default branch's commit at the event, can both lag
     // the base branch. A deeper fetch with git's own merge base would be a second way to the diff's
-    // base. The search reads the body's commands: the frame holds the step's keys, and a comment runs
-    // nothing, so one that names such a text above the next step is no read.
+    // base. The search reads the body under `run: |` whole, its comment lines among it: the frame holds
+    // the step's keys, and a comment above the next step runs nothing, so one that names such a text
+    // there is no read, while a line of the body that starts with `#` can stand inside a quoted text
+    // that the shell expands.
+    let raw = after_run(&step);
     let other = [
         "BASE_SHA",
         "base.sha",
@@ -643,7 +646,7 @@ fn generated_diff(workflow: &Workflow) {
     ];
     let named: Vec<&str> = other
         .into_iter()
-        .filter(|text| body.contains(text))
+        .filter(|text| raw.contains(text))
         .collect();
     assert!(
         named.is_empty(),
@@ -659,7 +662,8 @@ fn generated_diff(workflow: &Workflow) {
         compiled(diff).is_match(&body),
         "the body diffs the merge base against the head: {body}"
     );
-    // Behind `--` git reads no revision as a path, whatever file the head holds under a commit's id.
+    // Without `--` git refuses a revision that is also the name of a file in the checkout, and the
+    // step would end with no diff.
     let stat =
         r#"git diff --stat "$merge_base" "$HEAD_SHA" -- > "$RUNNER_TEMP/review/pr.diffstat""#;
     assert!(
@@ -667,8 +671,8 @@ fn generated_diff(workflow: &Workflow) {
         "each diff ends its revisions with `--`: {body}"
     );
     assert!(body.contains("set -euo pipefail"));
-    assert!(!step.contains("--text"));
-    assert!(!step.contains("test -s"));
+    assert!(!raw.contains("--text"), "the body holds `--text`: {raw}");
+    assert!(!raw.contains("test -s"), "the body holds `test -s`: {raw}");
     assert!(
         workflow
             .prompt
@@ -1012,7 +1016,15 @@ fn a_base_ref_whose_name_the_endpoint_could_read_as_more_than_a_name_gets_no_req
         stdout: String::new(),
         stderr,
     };
-    for name in ["release#2/{repo}", "rel%41", "release 2", ""] {
+    for name in [
+        "release#2/{repo}",
+        "release#2",
+        "release/{repo}",
+        "rel%41",
+        "rel?1",
+        "release 2",
+        "",
+    ] {
         let named = format!("BASE_REF='{name}'");
         assert_eq!(
             ended(&named, &body),

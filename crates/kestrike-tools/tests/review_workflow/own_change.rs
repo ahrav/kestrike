@@ -57,7 +57,9 @@ fn history() -> History {
     repository.git(&["checkout", "-q", "-b", "landed"]);
     let landed = repository.commit(&[("landed.txt", "landed\n")]);
     repository.git(&["checkout", "-q", "-b", "head", &event_base]);
-    let alone = repository.commit(&[("head.txt", "head\n")]);
+    // The head's line ends in a blank and a carriage return, so a read of the review directory that
+    // trims or changes a line ending no longer equals git's own diff.
+    let alone = repository.commit(&[("head.txt", "head \r\n")]);
     repository.git(&["merge", "-q", "--no-ff", "-m", "merge", &landed]);
     let merged = repository.git(&["rev-parse", "HEAD"]);
     repository.git(&["checkout", "-q", BASE_REF]);
@@ -78,7 +80,8 @@ struct Review(Scratch);
 
 impl Review {
     /// `held` reads the file `name` of the review directory as it is written, with no line ending
-    /// changed: the format step passes the text of `merge-base` on to git less its last line feed.
+    /// changed: the format step's read of `merge-base` drops the line feeds at its end and passes the
+    /// rest on to git, a carriage return among it.
     fn held(&self, name: &str) -> String {
         let path = self.0.path().join("review").join(name);
         let text = std::fs::read_to_string(&path);
@@ -118,9 +121,11 @@ fn committed_body() -> String {
 }
 
 /// `reviewed` checks `head` out one commit deep from the history, as the workflow's checkout step
-/// does, and writes an empty file named `base`, the commit id the arm's diff starts from, at the
-/// checkout's top, as a head that holds a path of that name leaves one: git takes a revision that is
-/// also a file's name only ahead of `--`. It then runs the committed body of the diff step there as
+/// does, and writes an empty file named with the landed commit's id at the checkout's top, as a head
+/// that holds a path of that name leaves one: git refuses a revision that is also a file's name
+/// unless `--` stands behind the revisions. That id is the commit the diff starts from for the head
+/// that merged it, and no revision of the diff for the head that merged nothing. It then runs the
+/// committed body of the diff step there as
 /// `bash --noprofile --norc -eo pipefail -c <body>`, with the `gh` stand-in first on `PATH` and the
 /// step's variables set for an event whose base commit is `event_base` and whose base ref is
 /// `BASE_REF`. The child gets `PATH`, the Git variables of the history's repository, the step's
@@ -129,7 +134,7 @@ fn committed_body() -> String {
 /// # Panics
 ///
 /// `reviewed` panics where the checkout cannot be made or the body exits with another status than 0.
-fn reviewed(history: &History, head: &str, base: &str) -> Review {
+fn reviewed(history: &History, head: &str) -> Review {
     let scratch = Scratch::new();
     let root = scratch.path();
     let binaries = root.join("bin");
@@ -148,7 +153,7 @@ fn reviewed(history: &History, head: &str, base: &str) -> Review {
     repository.git(&["-C", &at, "remote", "add", "origin", &origin]);
     repository.git(&["-C", &at, "fetch", "-q", "--depth=1", "origin", head]);
     repository.git(&["-C", &at, "checkout", "-q", "--detach", "FETCH_HEAD"]);
-    write(&checkout.join(base), "");
+    write(&checkout.join(&history.landed), "");
     let isolated = repository.command("git");
     let git = isolated.get_envs().filter_map(|(name, value)| {
         let kept = name.as_encoded_bytes().starts_with(b"GIT_");
@@ -215,7 +220,7 @@ fn the_diff_holds_the_heads_own_change_whatever_commit_the_event_names_as_its_ba
         ),
     ];
     for (head, base, arm) in arms {
-        let review = reviewed(&history, head, base);
+        let review = reviewed(&history, head);
         assert_eq!(
             review.files(),
             [own(), own()],

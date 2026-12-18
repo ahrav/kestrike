@@ -47,12 +47,12 @@ fn gh() -> String {
          [ \"$#\" -eq 4 ] && [ \"$1\" = api ] && [ \"$3\" = --jq ] || refused \"$@\"\n\
          case \"$2\" in\n\
          'repos/{REPO}/git/ref/heads/{BASE_REF}')\n\
-         [ \"$4\" = .object.sha ] || refused \"$@\"; printf '%s\\n' {BASE_TIP} ;;\n\
+         [ \"$4\" = .object.sha ] || refused \"$@\"; printf '%s\\n' {BASE_TIP} || exit 1 ;;\n\
          'repos/{REPO}/compare/{BASE_TIP}...{HEAD_SHA}')\n\
-         [ \"$4\" = .merge_base_commit.sha ] || refused \"$@\"; printf '%s\\n' {MERGE_BASE} ;;\n\
+         [ \"$4\" = .merge_base_commit.sha ] || refused \"$@\"; printf '%s\\n' {MERGE_BASE} || exit 1 ;;\n\
          *) refused \"$@\" ;;\n\
          esac\n\
-         [ \"${{GH_FAILS-}}\" != \"$(( $(wc -l < \"$GH_CALLS\") ))\" ] || exit 1\n"
+         [ -z \"${{GH_FAILS-}}\" ] || [ \"$GH_FAILS\" != \"$(( $(wc -l < \"$GH_CALLS\") ))\" ] || exit 1\n"
     )
 }
 
@@ -64,8 +64,8 @@ fn gh() -> String {
 /// with `>|` to permit replacement under `noclobber`, and appends the record with one `cat` under
 /// `flock` on `$GIT_CALLS.lock`. It exits 1 before it appends the record if `grep` returns a status
 /// other than 0 or 1 or `od` or `tr` fails, and exits 1 after appending the record if it receives no
-/// arguments. It prints `$GIT_INFO` for `rev-parse`. Where `$GIT_FAILS` is its first argument, it exits
-/// 1 behind its record.
+/// arguments. It prints `$GIT_INFO` for `rev-parse`. Where `$GIT_FAILS` is set and is its first
+/// argument, it exits 1 behind its record.
 const GIT: &str = "#!/bin/sh\n\
 printf x >> \"$GIT_CALLS.started\" || exit 1\n\
 own=\"$GIT_CALLS.$$\"\n\
@@ -79,8 +79,8 @@ printf 'call\\nargs %s\\nconfig %s\\nend\\n' \"$args\" \"$config\" >| \"$own.rec
 flock \"$GIT_CALLS.lock\" cat \"$own.record\" >> \"$GIT_CALLS\" || exit 1\n\
 rm -f -- \"$own.config\" \"$own.args\" \"$own.hex\" \"$own.record\" || exit 1\n\
 [ \"$#\" -gt 0 ] || exit 1\n\
-if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\"; fi\n\
-[ \"${GIT_FAILS-}\" != \"$1\" ] || exit 1\n";
+if [ \"$1\" = rev-parse ]; then printf '%s\\n' \"$GIT_INFO\" || exit 1; fi\n\
+[ \"${GIT_FAILS+set}\" != set ] || [ \"$GIT_FAILS\" != \"$1\" ] || exit 1\n";
 
 /// The `python3` stand-in takes the validator's path from its own: a child that finds it on `PATH`
 /// starts it as `<root>/bin/python3`, and the validator is `<root>/chaos/tools/validate_contract.py`.
@@ -271,8 +271,9 @@ pub fn first(binaries: &Path, path: &OsStr, name: &str) {
 /// `fetch` runs `body` as `bash --noprofile --norc -eo pipefail -c <body>` in a scratch tree with the
 /// `gh` and `git` stand-ins first on `PATH`. The child gets `PATH`, the variables of the workflow's
 /// step set to one pull request, `GH_TOKEN` as `token`, the stand-ins' `GH_CALLS`, `GIT_CALLS` and
-/// `GIT_INFO`, and no other variable of the test process: noninteractive `bash` runs the file a caller's
-/// `BASH_ENV` names whatever its options, and a caller's `GIT_CONFIG_*` would stand in the record. A
+/// `GIT_INFO`, and no other variable of the test process: under these options noninteractive `bash`
+/// still runs the file a caller's `BASH_ENV` names, and a caller's `GIT_CONFIG_*` would stand in the
+/// record. A
 /// record of `git` that was never created reads as the error of its read, a missing file of starts as
 /// no start, and a missing record of `gh` as no request.
 pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
@@ -370,7 +371,8 @@ pub fn tree(claim: Claim) -> Scratch {
 }
 
 /// `render` runs `script` as `bash -c <script>` in `tree` with `FAIL` set to `1` or `0` and the tree's
-/// `bin/` first on `PATH`; the rest of the environment is the test process's.
+/// `bin/` first on `PATH`; the rest of the environment is the test process's less `BASH_ENV`, whose
+/// file noninteractive `bash` would run ahead of the script.
 pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
     let root = tree.path();
     let binaries = root.join("bin");
@@ -381,6 +383,7 @@ pub fn render(tree: &Scratch, script: &str, fail: bool) -> Run {
         .args(["-c", script])
         .current_dir(root)
         .env("FAIL", if fail { "1" } else { "0" })
+        .env_remove("BASH_ENV")
         .env("PATH", path);
     decoded(bounded(command, LIMIT))
 }
