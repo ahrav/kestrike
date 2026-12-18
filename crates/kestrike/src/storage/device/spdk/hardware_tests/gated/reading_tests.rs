@@ -9419,6 +9419,9 @@ fn a_short_read_of_a_held_piece_reads_torn_and_a_refused_one_leaves_the_reading_
     assert_eq!(printed, (false, UNREAD.to_owned()), "a refused read");
 }
 
+/// What a case does to one kept read of a report it states again.
+type Altering<'a> = &'a dyn Fn(&mut reading::Seen);
+
 /// A read the report keeps is held to what one read of its piece leaves: a count of at most one read's
 /// bytes, and one digest at each length of an image the record admits for the piece that the count
 /// reached, and at no other. The report's reader takes no read with a count past one read's bytes or
@@ -9452,7 +9455,7 @@ fn a_kept_read_that_no_read_of_its_piece_leaves_is_none_of_a_report_s() {
         (ok, reason.to_owned())
     };
     let unread = (false, UNREAD.to_owned());
-    let altered = |at: usize, alter: &dyn Fn(&mut reading::Seen)| {
+    let altered = |at: usize, alter: Altering<'_>| {
         let mut altered = report.clone();
         alter(&mut altered.observed.seen[at]);
         altered
@@ -9475,7 +9478,7 @@ fn a_kept_read_that_no_read_of_its_piece_leaves_is_none_of_a_report_s() {
         "a digest at a length the record does not admit"
     );
     let none = (0, sha256_of(b""));
-    let formless: [(&str, &dyn Fn(&mut reading::Seen)); 3] = [
+    let formless: [(&str, Altering<'_>); 3] = [
         ("a count past one read's bytes", &|seen| seen.given += 1),
         ("a digest past the count", &|seen| seen.given -= 1),
         ("a digest at no byte", &|seen| {
@@ -9494,7 +9497,7 @@ fn a_kept_read_that_no_read_of_its_piece_leaves_is_none_of_a_report_s() {
     let (report, (ok, reason)) = read_back(dir, (0, &image), None);
     assert_eq!((ok, reason.as_str()), (true, "Warm"), "{report:?}");
     let unit = report.held.clone().expect("the held unit");
-    let restated = |alter: &dyn Fn(&mut reading::Seen), class: &'static str| {
+    let restated = |alter: Altering<'_>, class: &'static str| {
         let mut seen = unit.seen.clone();
         alter(&mut seen[0]);
         Report {
