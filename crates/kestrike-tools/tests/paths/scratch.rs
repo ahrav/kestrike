@@ -229,9 +229,9 @@ impl Scratch {
     /// # Panics
     ///
     /// `new` panics as [`Scratch::within`] does, the refusal of a process whose effective user id
-    /// differs from its real one among its panics. Its refusals of an exposed lineage and of a
-    /// path that holds `:` name the parent as the temporary directory and advise a change of
-    /// `TMPDIR`; its other panics advise no change of `TMPDIR`.
+    /// differs from its real one among its panics. Its refusals of an exposed lineage, of a path
+    /// that holds `:` and of a path that is no UTF-8 text name the parent as the temporary
+    /// directory and advise a change of `TMPDIR`; its other panics advise no change of `TMPDIR`.
     pub(crate) fn new(label: &str) -> Self {
         let parent = std::env::temp_dir();
         Self::checked(&parent, label, "the temporary directory", "set TMPDIR to")
@@ -245,7 +245,9 @@ impl Scratch {
     /// `within` panics where [`exposed`] returns a member of the resolved parent's lineage: an
     /// account that renames the scratch directory's entry, or one above it, chooses what a case then
     /// writes and reads by name. `within` panics if the resolved path contains `:`, which splits a
-    /// `PATH` entry, if `parent` does not resolve, and where [`exposed`] panics. It panics, ahead
+    /// `PATH` entry, or is no UTF-8 text, which reads as another path where a case writes it into
+    /// a `PATH` value or other text, if `parent` does not resolve, and where [`exposed`] panics.
+    /// It panics, ahead
     /// of any `mkdir`, for a process whose effective user id differs from its real one, by the
     /// sentence of [`one_user`]. Behind those checks it panics as [`Scratch::unchecked`] does,
     /// which makes the directory, and with the text of an error that entry returns.
@@ -253,9 +255,9 @@ impl Scratch {
         Self::checked(parent, label, "the scratch parent", "use")
     }
 
-    /// `checked` is [`Scratch::within`] with the words by which its resolution failure and its two
-    /// refusals name `parent`, and the words those two refusals begin their advice with. Its other
-    /// panics, of the lineage's read, of the label and of the making, take neither.
+    /// `checked` is [`Scratch::within`] with the words by which its resolution failure and its
+    /// three refusals name `parent`, and the words those refusals begin their advice with. Its
+    /// other panics, of the lineage's read, of the label and of the making, take neither.
     fn checked(parent: &Path, label: &str, named: &str, advice: &str) -> Self {
         let parent = parent
             .canonicalize()
@@ -274,6 +276,14 @@ impl Scratch {
             panic!(
                 "{named} {} holds ':', which splits a PATH value into two entries; {advice} a \
                  directory whose path holds no ':'",
+                parent.display()
+            );
+        }
+        if parent.to_str().is_none() {
+            panic!(
+                "{named} {} is no UTF-8 text, and cases write a scratch's path into a PATH value \
+                 and other text, where it would read as another path; {advice} a directory whose \
+                 path is UTF-8 text",
                 parent.display()
             );
         }
