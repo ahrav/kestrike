@@ -151,9 +151,7 @@ fn copied(change: impl FnOnce(&Path)) -> Scratch {
     let scratch = Scratch::new("detect-witness-recorded");
     for entry in fs::read_dir(fixtures()).unwrap() {
         let entry = entry.unwrap();
-        let file = entry.file_name();
-        let file = file.to_str().expect("a UTF-8 fixture name");
-        sweep_tests::staged(&fixtures(), file, &scratch.0).unwrap();
+        sweep_tests::staged(&fixtures(), entry.file_name(), &scratch.0).unwrap();
     }
     change(&scratch.0);
     scratch

@@ -167,9 +167,8 @@ fn the_replay_binding_matches_each_recorded_refusal() {
         for entry in fs::read_dir(&fixtures).unwrap() {
             let entry = entry.unwrap();
             if entry.file_name() != leaf {
-                let file = entry.file_name();
-                let file = file.to_str().expect("a UTF-8 fixture name");
-                crate::quint_check::sweep_tests::staged(&fixtures, file, &staged).unwrap();
+                crate::quint_check::sweep_tests::staged(&fixtures, entry.file_name(), &staged)
+                    .unwrap();
             }
         }
         if rule != "name" {

@@ -155,24 +155,27 @@ pub(super) fn source_text(top: &Path, path: &str) -> String {
 
 /// `staged` copies a checkout file into scratch through the bounded reader: it refuses a FIFO, a
 /// symbolic link or a file past [`LIMIT`] at `from/file` before attempting to create `into/file`.
-pub(super) fn staged(from: &Path, file: &str, into: &Path) -> Result<(), String> {
+pub(super) fn staged(from: &Path, file: impl AsRef<OsStr>, into: &Path) -> Result<(), String> {
+    let file = file.as_ref();
+    let name = Path::new(file).to_string_lossy();
     let entry =
-        fs::symlink_metadata(from.join(file)).map_err(|error| format!("{file}: {error}"))?;
+        fs::symlink_metadata(from.join(file)).map_err(|error| format!("{name}: {error}"))?;
     if !entry.is_file() {
-        return Err(format!("{file}: not a regular file"));
+        return Err(format!("{name}: not a regular file"));
     }
     unfollowed(from, file, into)
 }
 
 /// The entry at `from/file` can change between [`staged`]'s regular-file check and the open.
-fn unfollowed(from: &Path, file: &str, into: &Path) -> Result<(), String> {
+fn unfollowed(from: &Path, file: &OsStr, into: &Path) -> Result<(), String> {
     let full = from.join(file);
+    let name = Path::new(file).to_string_lossy();
     let opened = match super::traces::open_for_read(&full) {
         Ok(opened) => Ok(Opened::File(opened)),
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Ok(Opened::Other),
         Err(error) => Err(PathError::new(&full, error)),
     };
-    let bytes = held(&full, file, opened, |_| None, |bytes| bytes)?;
+    let bytes = held(&full, &name, opened, |_| None, |bytes| bytes)?;
     let target = into.join(file);
     let mut copy = OpenOptions::new()
         .write(true)
@@ -454,7 +457,7 @@ fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
     assert!(!into.join("link.qnt").exists());
     // The source entry can change between `staged`'s regular-file check and `unfollowed`'s open.
     assert_eq!(
-        unfollowed(&scratch.0, "link.qnt", &into),
+        unfollowed(&scratch.0, OsStr::new("link.qnt"), &into),
         Err("link.qnt: not a regular file".into())
     );
     assert!(!into.join("link.qnt").exists());
