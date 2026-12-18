@@ -2009,7 +2009,7 @@ fn a_capture_arm_withheld_as_share_beside_one_span_a_microsecond_under_95_percen
     }
 }
 
-/// When `cut` is null, a `share` record requires a `steady` span followed by a `saturation` span, each with `length_us`, `in_flight_us`, and `released_us`. If either span has `length_us == 0` or `released_us > 0`, `shared` returns `share_withheld()`.
+/// When `cut` is null, a `share` record requires a `steady` span followed by a `saturation` span, each with `length_us`, `in_flight_us`, and `released_us`. If either span has `length_us == 0` or `released_us > 0`, `shared` returns `share_withheld()`: the span that released states one microsecond released and the rest of its length in flight, so its two parts lie inside it.
 #[test]
 fn a_capture_arm_withheld_as_share_states_the_two_spans_of_a_tenure_with_no_cut() {
     let unstated = |span: &mut Value, member: &str| {
@@ -2054,6 +2054,7 @@ fn a_capture_arm_withheld_as_share_states_the_two_spans_of_a_tenure_with_no_cut(
         let released = shared(&|record| {
             spanned(record, 0, 2_000_000, 2_000_000);
             spanned(record, 1, 2_000_000, 2_000_000);
+            spanned(record, at, 2_000_000, 1_999_999);
             record["capture"]["spans"][at]["released_us"] = 1.into();
         });
         assert_eq!(released, share_withheld(), "{at}: a span that released");
