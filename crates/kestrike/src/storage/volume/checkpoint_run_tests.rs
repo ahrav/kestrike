@@ -5,7 +5,7 @@ use super::super::checkpoint::{
     Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, publish,
 };
 use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
-use super::super::device::{BlockWrite, Operation, QuiesceProgress};
+use super::super::device::{BlockWrite, Classification, Operation, QuiesceProgress};
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::recovery::checkpoint::UNIT_LEN;
@@ -969,8 +969,13 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
                     None,
                     "{case}: premise: the command is outstanding"
                 );
+                dev.control.clear_capture();
                 dev.control.release(token);
                 dev.control.tick(64);
+                let (done, failed) = (
+                    dev.volume.report.metadata_done,
+                    dev.volume.report.metadata_failed,
+                );
                 let mut out = Vec::with_capacity(16);
                 let unwound = catch_unwind(AssertUnwindSafe(|| {
                     if terminals {
@@ -992,7 +997,25 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
                     !dev.volume.table.recorded_loss(),
                     "{case}: premise: the table's poll recorded no loss"
                 );
-                let mut ended: Vec<UnitDone> = dev.volume.take_unit().into_iter().collect();
+                let len = if read { UNIT_LEN as u32 } else { JOIN };
+                let delivered = (dev.control.capture().events.iter()).any(|event| {
+                    matches!(event, Captured::Delivered { token: at, status }
+                        if *at == token && status.classify(len) == Classification::Success)
+                });
+                assert!(
+                    delivered,
+                    "{case}: premise: the device delivered the held command's success"
+                );
+                assert_eq!(
+                    (
+                        dev.volume.report.metadata_done - done,
+                        dev.volume.report.metadata_failed - failed
+                    ),
+                    (1, 0),
+                    "{case}: premise: the poll applied that success alone"
+                );
+                let mut ended: Vec<UnitDone> =
+                    dev.volume.take_unit_for(&mut stage).into_iter().collect();
                 assert_eq!(
                     ended.len(),
                     1,
@@ -1000,8 +1023,13 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
                 );
                 for _ in 0..16 {
                     step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
-                    ended.extend(dev.volume.take_unit());
+                    ended.extend(dev.volume.take_unit_for(&mut stage));
                 }
+                assert_eq!(
+                    stage.unit_verified(0),
+                    read && act.is_none(),
+                    "{case}: the read-back's verification of the unit"
+                );
                 let expected = match (act, read) {
                     (None, false) => UnitDone::Written {
                         slot,
