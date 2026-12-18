@@ -1,6 +1,6 @@
 //! A sweep cuts power at the start of each round of one serving tenure and judges what a restart behind the cut
 //! serves against the tenure's ledger of acknowledged mutations. A cut's line carries the name of each rule its
-//! restart breaks:
+//! tenure or its restart breaks:
 //!
 //! - PREFIX: the restart serves exactly the objects that stand after some prefix of the ledger.
 //! - PENDING: the restart serves only FILLs published by the cut.
@@ -11,8 +11,16 @@
 //! - COVERED: an object whose INVALIDATE the tenure acknowledged behind its coverage page reads missing.
 //! - OPENS: the restart reaches `Live`.
 //! - HELD: behind a restart short of `Live`, the fallback drops the checkpoint and the next restart reaches `Live`.
+//! - PATH: a restart that reaches `Live` opens warm where the store record it reads names a checkpoint, and cold
+//!   otherwise.
+//! - PANIC: each restart runs to its return.
+//! - SERVED: behind a cut inside a warm restart the next restart serves the volume's objects with their bytes, and
+//!   behind a cut inside a cold open it answers every GET missing.
+//! - ENDED: each tenure of a chain runs to its cut, or to its clean stop ahead of the cut's round.
 //! - RETURNED: a displaced owner's restart behind a takeover ends short of `Live`.
-//! - WROTE: that restart leaves the store's commits and the media bytes as it found them.
+//! - UNDEPOSED: that restart ends `Deposed`.
+//! - WROTE: that restart leaves the store's commits, the media bytes, the reservation table and the count of
+//!   reservation commands as it found them.
 //! - SECOND: the standby's tenure behind the displaced owner's restart serves the set its first tenure served.
 //! - STALE: a restart over an older image of the media serves at least the certified prefix, the ledger's length at
 //!   the last idle turn whose store record certified the log's durable end.
