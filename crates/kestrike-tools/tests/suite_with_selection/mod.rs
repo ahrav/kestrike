@@ -4398,22 +4398,32 @@ fn a_work_directory_that_cannot_be_removed_ends_the_tool_1_with_its_line() {
 /// stands, behind the streams and the listings. The tool ends 128 plus the signal behind the stop's
 /// line, standard output holds the run's text and no report, `uname` recorded the signal, and no file
 /// is left. A tool that waited for `uname` with no look at the stop record would send it nothing.
+/// The two marks stand under a directory whose name holds an apostrophe and a dollar word, and the
+/// stand-in reads their paths from its environment: a stand-in whose text held the paths would
+/// mark another place, or none, under such a name.
 #[test]
 fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
     let case = Case::new();
-    let [begun, signals] = ["uname-started", "uname-signals"].map(|name| case.dir.join(name));
-    case.stand_in(
-        "uname",
-        &format!(
-            "#!/bin/bash\ntrap 'printf \"TERM\\n\" >> \"{signals}\"; exit 0' TERM\n: > \"{begun}\"\n\
-             end=$((SECONDS + 20))\nwhile [ \"$SECONDS\" -lt \"$end\" ]; do sleep 0.05; done\n\
-             echo {ARCH}\n",
-            signals = signals.display(),
-            begun = begun.display(),
-        ),
+    let marks = case.dir.join("it's $HOME");
+    fs::create_dir(&marks).expect("the marks' directory is made");
+    let [begun, signals] = ["uname-started", "uname-signals"].map(|name| marks.join(name));
+    // The script's text holds neither path. It takes both from variables of its environment, each
+    // expanded inside double quotes, so a path is data to it whatever characters the path holds.
+    let script = format!(
+        "#!/bin/bash\ntrap 'printf \"TERM\\n\" >> \"$UNAME_SIGNALS\"; exit 0' TERM\n\
+         : > \"$UNAME_STARTED\"\n\
+         end=$((SECONDS + 20))\nwhile [ \"$SECONDS\" -lt \"$end\" ]; do sleep 0.05; done\n\
+         echo {ARCH}\n"
     );
+    case.stand_in("uname", &script);
     let planned = passing();
-    let mut started = case.start(&planned, &[]);
+    let mut command = case.command(&tree(), &planned, &[]);
+    command
+        .env("UNAME_STARTED", &begun)
+        .env("UNAME_SIGNALS", &signals)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut started = Tool(command.spawn().expect("the tool starts"));
     let out = started.stdout.take().expect("standard output is a pipe");
     let err = started.stderr.take().expect("standard error is a pipe");
     let read = std::thread::spawn(move || drained(out, err));
