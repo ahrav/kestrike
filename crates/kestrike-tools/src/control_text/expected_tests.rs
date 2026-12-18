@@ -591,6 +591,11 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             Unreadable,
         ),
         (
+            "in an inner attribute of a body behind a function pointer whose `fn` white space parts from its list",
+            "#[test]\nfn t() -> fn () {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
             "in an inner attribute of a body behind a const argument of the return type",
             "#[test]\nfn t() -> Result<(), Fault<{ 1 }>> {\n    #![should_panic]\n}\n",
             Unreadable,
