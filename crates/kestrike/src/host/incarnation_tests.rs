@@ -391,8 +391,9 @@ struct Ran {
     opened: Option<Opening>,
     events: Vec<&'static str>,
     opening: Vec<&'static str>,
-    /// The incarnation's trace: every entry of `events` in its place among the lane's start (`start`) and every
-    /// reading of the turn clock (`clock`), from the incarnation's first reading to its last.
+    /// The incarnation's trace: every entry of `events` in its place among the lane's start (`start`), every
+    /// reading of the turn clock (`clock`) and every call of the record writer (`record`) and of the sink
+    /// (`sink`), from the incarnation's first reading to its last.
     order: Vec<&'static str>,
     status: RecoveryStatus,
     recorder: Recorder,
@@ -536,6 +537,37 @@ impl std::io::Write for Opens {
     }
 }
 
+/// The record writer and the sink of the harness. Each takes what it is given whole and adds its name to the
+/// incarnation's trace at each `write` call, so the trace orders a call of either among the open's offer and
+/// the caller's report.
+struct Traced {
+    name: &'static str,
+    bytes: Vec<u8>,
+    order: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Traced {
+    fn new(name: &'static str, order: &Rc<RefCell<Vec<&'static str>>>) -> Self {
+        Self {
+            name,
+            bytes: Vec::new(),
+            order: Rc::clone(order),
+        }
+    }
+}
+
+impl std::io::Write for Traced {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.order.borrow_mut().push(self.name);
+        self.bytes.extend_from_slice(line);
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Gives a closure the signature of an incarnation's hook, so its owner's lifetimes are the incarnation's.
 fn as_hook<'s, 'a, 'm, 'l, F>(hook: F) -> F
 where
@@ -620,9 +652,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
     let stop = AtomicBool::new(false);
-    let (mut record, mut sink) = (Vec::new(), Vec::new());
     let events = Rc::new(RefCell::new(Vec::new()));
     let order = Rc::new(RefCell::new(Vec::new()));
+    let (mut record, mut sink) = (Traced::new("record", &order), Traced::new("sink", &order));
     let mut opens = Opens::new(&order, opens_refuse);
     if beside {
         let took = std::io::Write::write(&mut opens, BESIDE);
@@ -915,7 +947,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         custody: custody.get(),
         readings,
         waits,
-        lines: (record, sink),
+        lines: (record.bytes, sink.bytes),
         opens: opens.bytes,
         offered: opens.offered,
         flushes: opens.flushes,
@@ -2074,7 +2106,8 @@ fn a_fall_back_whose_clear_is_refused_returns_the_unpublished_final_status_to_th
 
 /// A bring-up held on a clock refusal leaves its one line in the caller's sink, and the tenure's record writer
 /// takes nothing: the incarnation keeps its two writers apart. The attachment's physical clock gives an
-/// untrusted reading here, so the warm load refuses on the clock and the bring-up holds.
+/// untrusted reading here, so the warm load refuses on the clock and the bring-up holds. The incarnation's
+/// trace holds the sink's one call, ahead of the caller's report, and no call of the record writer.
 #[test]
 fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to_the_record() {
     let (world, link) = (World::warm(false), Link::default());
@@ -2107,6 +2140,13 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
         ),
         "the load refused on the clock: {:?}",
         ending.open
+    );
+    let traced = ["record", "sink", "told"];
+    let calls = ran.order.iter().filter(|entry| traced.contains(entry));
+    assert_eq!(
+        calls.collect::<Vec<_>>(),
+        [&"sink", &"told"],
+        "the trace holds the sink's one call ahead of the report, and no call of the record writer"
     );
     let (record, sink) = ran.lines;
     let line = String::from_utf8(sink).expect("the line is text");
@@ -2613,9 +2653,10 @@ fn open_lines(ran: &Ran) -> Vec<&str> {
 /// whose open was accepted or refused, and none for a run that returned that its role waits; a line of another
 /// tag is no open. The caller's reports are as many as those calls, so a run that waits and told its caller of
 /// an open fails with no line offered. The driver calls no flush. The open's offer stands directly ahead of
-/// the caller's report in the incarnation's trace, which holds the lane's start and each reading of the turn
-/// clock beside the calls of the caller's closures. And its line is the line of the open the result carries,
-/// which is the open the caller was told of.
+/// the caller's report in the incarnation's trace, which holds the lane's start, each reading of the turn
+/// clock and each call of the record writer and of the sink beside the calls of the caller's closures, so a
+/// call of either writer between the offer and the report fails as a second call of the open writer there
+/// does. And its line is the line of the open the result carries, which is the open the caller was told of.
 fn one_line(ran: &Ran) -> Result<(), &'static str> {
     let whole = |offer: &Offer| {
         let feeds = offer.bytes.iter().filter(|byte| **byte == b'\n').count();
@@ -3104,9 +3145,10 @@ fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
 /// the count of reports. A line and its line feed in two calls, a line without its line feed, a call whose
 /// bytes are no text and a flush each fail their clause. An offer behind the report, one ahead of the lane's
 /// start and one ahead of the teardown that stands between a failed start and the report fail the clause on
-/// its point. A line of another open than the result carries, and a report of another, fail the last clause.
-/// A whole line of another tag, ahead of the open's line and behind the report, fails nothing and is no open
-/// line, and the reader of the open's lines passes over one whose bytes are no text.
+/// its point, and so does a line of another tag that the record writer or the sink takes between the open's
+/// offer and the report. A line of another open than the result carries, and a report of another, fail the
+/// last clause. A whole line of another tag, ahead of the open's line and behind the report, fails nothing
+/// and is no open line, and the reader of the open's lines passes over one whose bytes are no text.
 #[test]
 fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     let count = Err("an open wrote another count of open lines than one");
@@ -3239,6 +3281,19 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     assert_eq!(one_line(&beside), point, "{between}");
     beside.offered.remove(after);
     assert_eq!(one_line(&beside), Ok(()));
+    // The record writer and the sink each add an entry to the trace they are given at a call. A line of another
+    // tag that either takes between the open's offer and the report stands between the two in the trace.
+    for name in ["record", "sink"] {
+        let trace = Rc::default();
+        let mut writer = Traced::new(name, &trace);
+        let took = std::io::Write::write(&mut writer, BESIDE).ok();
+        assert_eq!(took, Some(BESIDE.len()), "{name}: a line of another tag");
+        beside.order = [&beside.order[..told], &trace.take(), &beside.order[told..]].concat();
+        let strays = "took a line of another tag between the open's offer and the report";
+        assert_eq!(one_line(&beside), point, "the {name} writer {strays}");
+        beside.order.remove(told);
+        assert_eq!(one_line(&beside), Ok(()));
+    }
     let copy = warm.as_bytes();
     beside.lines.0.extend_from_slice(copy);
     let stray = Err("an open line stands in the record writer or in the sink");
