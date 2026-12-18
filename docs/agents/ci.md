@@ -227,15 +227,15 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 11, 11,
-   15, 18 and 18
+   target directory holds none. The steps have deadlines of 8, 15, 10, 11,
+   16, 18 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-library.txt`,
    `build-tools-library.txt` and
-   `build.txt` in the evidence. The 11, 11 and 15 minutes of
+   `build.txt` in the evidence. The 10, 11 and 16 minutes of
    `build-failover`, `build-storage` and `build-library` sum to the 37
    minutes the three had and are set from the read of 2026-12-18 below,
-   each at one and a half times its 391, 399 and 557 s or more, and
+   each at one and a half times its 392, 399 and 610 s or more, and
    the 18 minutes of each of
    `build-tools-library` and `build` are twice the
    534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
@@ -333,18 +333,20 @@ Pull requests and pushes to `main` run, in dependency order:
    run started each step's Cargo with `--timings` and ran outside the
    lane, with no lint ahead of the steps.
    In a read on 2026-12-18, on such a host and in such a cgroup, from an
-   empty target directory, at commit `1e96bdb2b688`, where the tests of
+   empty target directory, at commit `cee48050eb42`, where the tests of
    `host` build in `failover_unit` and thirteen test files of the
    measurement cell in `storage_unit`, `build-failover`, `build-storage`
-   and `build-library` took 391, 399 and 557 seconds behind a
-   `build-worker` of 281 and a `build-net` of 433 and ahead of a
-   `build-tools-library` of 618 and a `build` of 603, and the seven
-   largest processes read 6,712, 10,079, 9,533, 9,531, 10,896, 10,200 and
-   4,563 MiB.
+   and `build-library` took 392, 399 and 610 seconds behind a
+   `build-worker` of 278 and a `build-net` of 440 and ahead of a
+   `build-tools-library` of 629 and a `build` of 607, and the seven
+   largest processes read 6,906, 10,305, 9,649, 9,710, 11,981, 10,406 and
+   4,611 MiB: the library's test compiler stood 717 MiB above the bound
+   of `compiler_bound` in that read, so the lane ends at that step's
+   figure on that tree.
    The deadlines of `build-failover`, `build-storage` and `build-library`
    each hold one and a half times those seconds of 2026-12-18 or more and
    at most three times them; the smallest of the three multiples is the
-   1.62 of `build-library`. The four other build steps keep the rule of
+   1.53 of `build-failover`. The four other build steps keep the rule of
    twice the build and at most three times it against their figures of
    2026-12-11; `build-worker` and `build-net` stood under twice their
    seconds in the frame at commit `f173f41a851b`, and in the read of
@@ -5670,12 +5672,18 @@ empty target directory, it read 12,813 MiB, and the lane failed at that
 step's figure. The unit tests of `host` then moved to `failover_unit` and
 thirteen test files of the measurement cell to `storage_unit`; on that host
 the library's compiler read 11,555 MiB with the first move alone and
-10,893 MiB with both. In the lane's frame, at commit `1e96bdb2b688`, the
-seven steps read 6,712 MiB for the worker's target, 10,079 MiB for
-`net_unit`, 9,533 MiB for `failover_unit`, 9,531 MiB for `storage_unit`,
-10,896 MiB for the library's test target, 368 MiB under the bound, 10,200
-MiB for the tools library's and 4,563 MiB for `build`, with no
-kill. The two moves do not bring the library's compiler to 10,240 MiB.
+10,893 MiB with both. The tree the two moves landed on had grown by then,
+most of all under the keeper `storage/device/spdk/hardware_tests/`, whose
+tests build in the library's target: on that host the library's compiler
+read 13,702 MiB on that tree without the moves and 11,999 MiB with them.
+In the lane's frame, at commit `cee48050eb42`, the seven steps read 6,906
+MiB for the worker's target, 10,305 MiB for `net_unit`, 9,649 MiB for
+`failover_unit`, 9,710 MiB for `storage_unit`, 11,981 MiB for the library's
+test target, 10,406 MiB for the tools library's and 4,611 MiB for `build`,
+with no kill. The two moves are a gain of some 1,700 MiB and no cure: the
+library's test compiler stands 717 MiB above the bound there, the lane
+ends at `build-library`'s figure, and neither 11,264 MiB nor 10,240 MiB
+is reached until further tests leave the library's target.
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
