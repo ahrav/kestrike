@@ -895,7 +895,7 @@ fn a_run_whose_lines_were_not_delivered_reads_judged_cut() {
     }
 }
 
-/// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond. The first hit is printed only where the record states its event as seen: a record that states it as not seen, or as null, prints null beside the figure its own member reads.
+/// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond. The first hit is printed only where the record states its event as seen: a record that states it as not seen, or as null, prints null beside the figure its own member reads. A record states the hit as not seen only beside a figure of whole seconds, 1 or more, as the relay states it where the figure equals the restart span: the flag false is refused beside the whole record's 60.250999 s, beside a fraction, beside 0 and beside null.
 #[test]
 fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
     let whole = whole();
@@ -914,24 +914,34 @@ fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
     assert_eq!(figures(json!(0.000999), json!(60)), (json!(0), json!(60.0)));
 
     // The record's figures stand, 60.250999 s and 412.5 s, and what it states of their events changes.
-    let seen = |hit: Value, refill: Value| {
+    let seen = |hit: Value, refill: Value, first: Option<Value>| {
         let mut record = whole.clone();
         record["seen"] = json!({"first_recovered_hit": hit, "refill_time": refill});
-        let result = resulted(&record.to_string(), ("made-run-1", 1), "made").unwrap();
-        (result["first_hit_ms"].clone(), result["refill_s"].clone())
+        if let Some(first) = first {
+            record["first_recovered_hit"] = first;
+        }
+        let figures = |result: Value| (result["first_hit_ms"].clone(), result["refill_s"].clone());
+        resulted(&record.to_string(), ("made-run-1", 1), "made").map(figures)
     };
     let (yes, no) = (json!(true), json!(false));
-    assert_eq!(seen(yes.clone(), yes.clone()), (json!(60250), json!(412.5)));
+    let both = Ok((json!(60250), json!(412.5)));
+    assert_eq!(seen(yes.clone(), yes.clone(), None), both);
+    let unseen = Ok((Value::Null, json!(412.5)));
     assert_eq!(
-        seen(Value::Null, yes.clone()),
-        (Value::Null, json!(412.5)),
+        seen(Value::Null, yes.clone(), None),
+        unseen,
         "no word on the recovered hit"
     );
-    assert_eq!(
-        seen(no.clone(), yes.clone()),
-        (Value::Null, json!(412.5)),
-        "a recovered hit not seen"
-    );
+    // The relay states a hit as not seen only where the figure equals the restart span, a whole number of seconds, 1 or more.
+    for whole in [json!(120), json!(120.0), json!(1)] {
+        let read = seen(no.clone(), yes.clone(), Some(whole.clone()));
+        assert_eq!(read, unseen, "a recovered hit not seen beside {whole} s");
+    }
+    let fractions = [None, Some(json!(0.5)), Some(json!(0)), Some(Value::Null)];
+    for other in fractions {
+        let read = seen(no.clone(), yes.clone(), other.clone());
+        assert!(read.is_err(), "not seen beside {other:?}: {read:?}");
+    }
     for (what, stated) in [
         ("no seen", None),
         ("a seen that is no object", Some(json!(true))),

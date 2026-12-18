@@ -134,7 +134,10 @@ Exit 1 as well, at every exit, for a record whose seen contradicts its own membe
 targets_sha256 that is not null, beside a figure that is null, or with the id of its line, first-recovered-hit
 or refill-time behind the kind's word and a dot, absent from arms.none.targets; a flag of false beside a
 targets_sha256 that is not null; where targets_sha256 is null, a refill_time that is a number beside the
-id of its line in arms.none.targets and a seen.refill_time that is not true; and a seen.first_recovered_hit of
+id of its line in arms.none.targets and a seen.refill_time that is not true, and a seen.first_recovered_hit
+of false beside the id of its line in arms.none.targets and a first_recovered_hit that is no whole number of
+seconds, 1 or more, since the measure states a hit as not seen only where the figure equals the restart span,
+which the record does not state; and a seen.first_recovered_hit of
 true beside an entry of the record's spans whose phase is restart and whose hits is 0. The judge reads a
 recovered hit from a get of the restart span that hit, and the measure counts that row under the entry's hits.
 This rule reads the restart entry of spans alone, where the record holds one. The record states
@@ -411,7 +414,7 @@ fn cut_span_stands(record: &Value) -> Result<(), String> {
     }
 }
 
-/// At every exit, a non-null `targets_sha256` requires both `seen` flags to be null. With `targets_sha256` null, a true flag requires a numeric figure and its `<kind>.<line>` ID in `arms.none.targets`. Those conditions require `seen.refill_time` to be true but permit `seen.first_recovered_hit` to be true, false, or null. A `restart` entry of the record's `spans` with `hits` of 0 requires `seen.first_recovered_hit` to be false or null: the judge prints a figure below the restart span only for a get of that span's rows that hit, and the measure case counts the same samples text's rows under the entry's `hits`.
+/// At every exit, a non-null `targets_sha256` requires both `seen` flags to be null. With `targets_sha256` null, a true flag requires a numeric figure and its `<kind>.<line>` ID in `arms.none.targets`. Those conditions require `seen.refill_time` to be true but permit `seen.first_recovered_hit` to be true or null, and to be false only beside a figure that is a whole number of seconds, 1 or more: the measure case states a recovered hit as not seen only where the figure equals the plan's restart span, which is such a number. The record states no restart span, so a false flag's figure is held to that form and to no span. A `restart` entry of the record's `spans` with `hits` of 0 requires `seen.first_recovered_hit` to be false or null: the judge prints a figure below the restart span only for a get of that span's rows that hit, and the measure case counts the same samples text's rows under the entry's `hits`.
 fn seen_stands(record: &Value, kind: &str) -> Result<(), String> {
     let targeted = !stated(record, "targets_sha256")?.is_null();
     let relayed = record["arms"]["none"]["targets"].as_array();
@@ -421,11 +424,16 @@ fn seen_stands(record: &Value, kind: &str) -> Result<(), String> {
     ] {
         let id = format!("{kind}.{line}");
         let listed = relayed.is_some_and(|ids| ids.iter().any(|relayed| *relayed == id));
-        let shown = !targeted && listed && stated(record, member)?.is_number();
+        let figure = stated(record, member)?;
+        let shown = !targeted && listed && figure.is_number();
         let owed = shown && member == "refill_time";
+        // The relay states a recovered hit as not seen only where its figure equals the restart span, a whole number of seconds, 1 or more.
+        let whole = |seconds: f64| seconds >= 1.0 && seconds.fract() == 0.0;
+        let spanned = figure.as_f64().is_some_and(whole);
+        let unspanned = !targeted && listed && member == "first_recovered_hit" && !spanned;
         let contradicted = match seen(record, member)? {
             Some(true) => !shown,
-            Some(false) => targeted || owed,
+            Some(false) => targeted || owed || unspanned,
             None => owed,
         };
         if contradicted {
