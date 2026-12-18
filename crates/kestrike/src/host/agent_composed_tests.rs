@@ -1245,3 +1245,6 @@ fn the_control_whose_held_restart_takes_every_store_class_reports_the_denied_bum
         );
     }
 }
+
+#[path = "agent_rollout_grade_tests.rs"]
+mod rollout_grade_tests;
