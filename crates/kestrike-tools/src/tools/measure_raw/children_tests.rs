@@ -485,7 +485,8 @@ fn the_last_wait_calls_no_wait_while_a_left_start_s_thread_runs_and_refuses_one_
     let starts = Starts::default();
     let (release, gate) = mpsc::channel::<()>();
     let held = move || {
-        let _ = gate.recv();
+        // The limit is below the launch's bound: a launch that waits on this start fails the case.
+        let _ = gate.recv_timeout(Duration::from_secs(45));
         Err(io::Error::from_raw_os_error(libc::ENOENT))
     };
     let Err(_) = launched(held, "own", later(), &interrupt, &PATIENT, &starts) else {
