@@ -41,7 +41,7 @@
 //!
 //! The suffix cases add a tenure before A: it runs the volume, captures the cut and publishes a replacement, whose
 //! one suffix block the test places on its delta unit. A, the owner the record then names, runs no volume: the store
-//! records A's suffix by `checkpoint::reserve_suffix`, the test appends A's removal records to a bare `SuffixLog`,
+//! records A's suffix by `checkpoint::reserve_unbound`, the test appends A's removal records to a bare `SuffixLog`,
 //! takes each sealed block and marks it written with no device write, `checkpoint::certify` certifies it, and the
 //! test copies the blocks' bytes onto the media, since the owner runs no suffix writer. An acknowledged INVALIDATE
 //! before the loss is a coverage page write by the store client.
@@ -4132,7 +4132,7 @@ enum Suffix {
 /// captured objects `1..=4` and then published a second label of object 2; the test places its suffix's one
 /// block, the replacement's record, on the lap's first unit. `chain` says which suffixes the record names. A, the owner the record names,
 /// then evicts objects `3..3 + evictions`, one removal record a block, from the lap's last unit on: the store
-/// records the suffix by `reserve_suffix`, a `SuffixLog` over the record's floor seals the blocks, and `suffix`
+/// records the suffix by `reserve_unbound`, a `SuffixLog` over the record's floor seals the blocks, and `suffix`
 /// says whether they land and are certified. An eviction the store or the log refused happened to no entry and
 /// enters no history. Returns the shard and what A's appender did.
 fn suffixed(evictions: u8, suffix: Suffix, chain: Chain) -> (World, Appended) {

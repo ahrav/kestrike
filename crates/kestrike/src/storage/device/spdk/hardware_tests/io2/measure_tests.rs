@@ -175,7 +175,7 @@ impl Run {
     fn new(abandon_us: Option<u64>) -> Self {
         let (state, device) = (Dir::new(), Dir::new());
         let hook = |storage: &crate::storage::Storage<TestPlatform>| {
-            storage.pool().capture_membership_lock().unwrap().abandon();
+            storage.pool().capture_membership_guard().unwrap().abandon();
         };
         let (capture, _) = match abandon_us {
             Some(at_us) => hooked(&plan(), &device, at_us, hook),

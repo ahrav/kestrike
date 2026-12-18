@@ -13,9 +13,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::launcher;
+use crate::paths::tests::Scratch;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 
@@ -319,22 +319,9 @@ fn head_holds(document: &Value) -> Result<(), String> {
     Ok(())
 }
 
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn replay(top: &Path, inputs: &Object, row: &Value) {
     let name = string(row, "name", "a row");
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let case = Scratch(
-        make_temp_dir("hardware-lane-command-", &root).expect("the case's directory is made"),
-    );
+    let case = Scratch::within(scratch_root(), "hardware-lane-command");
     let input = case.0.join("input");
     let mut builder = DirBuilder::new();
     builder.mode(0o700).recursive(true);
@@ -483,10 +470,7 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
 }
 
 fn laid(label: &str, files: &[(&str, &str)]) -> (Scratch, PathBuf, BTreeMap<String, String>) {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let case = Scratch(make_temp_dir(label, &root).expect("the case's directory is made"));
+    let case = Scratch::within(scratch_root(), label);
     let input = case.0.join("input");
     let mut builder = DirBuilder::new();
     builder.mode(0o700).recursive(true);
@@ -505,7 +489,7 @@ fn laid(label: &str, files: &[(&str, &str)]) -> (Scratch, PathBuf, BTreeMap<Stri
 #[test]
 fn a_laid_file_that_no_longer_stands_is_an_entry_of_what_the_command_left() {
     let marker = "custody/marker.json";
-    let (_case, input, files) = laid("hardware-lane-laid-", &[(marker, "{}\n"), ("kept", "a\n")]);
+    let (_case, input, files) = laid("hardware-lane-laid", &[(marker, "{}\n"), ("kept", "a\n")]);
     assert_eq!(written(&input, &files), []);
     fs::remove_file(input.join(marker)).expect("the laid file is removed");
     assert_eq!(written(&input, &files), [(marker.to_owned(), Left::Gone)]);
@@ -515,7 +499,7 @@ fn a_laid_file_that_no_longer_stands_is_an_entry_of_what_the_command_left() {
 
 #[test]
 fn a_fifo_and_a_link_are_entries_of_their_kind_and_stay_unopened() {
-    let (case, input, files) = laid("hardware-lane-kinds-", &[("kept", "a\n")]);
+    let (case, input, files) = laid("hardware-lane-kinds", &[("kept", "a\n")]);
     let outside = case.0.join("outside");
     fs::write(&outside, "another file's text\n").expect("the outside file is written");
     std::os::unix::fs::symlink(&outside, input.join("link")).expect("the link is made");
