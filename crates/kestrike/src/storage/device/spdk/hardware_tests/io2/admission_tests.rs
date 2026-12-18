@@ -6,7 +6,7 @@ use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock, mappi
 use super::super::cell::measure::{Reads, Steps, device};
 use super::admission::{KIND, admitted};
 use super::measure::entered;
-use super::measure_tests::inputs;
+use super::measure_tests::{LOCK_BUSY, inputs};
 use super::tenure_tests::Dir;
 
 fn unset(_: &str) -> Option<std::ffi::OsString> {
@@ -114,9 +114,7 @@ fn a_mark_of_an_unproven_stop_refuses_the_kind_s_measure_at_its_admission() {
     let asked = std::time::Instant::now();
     let refused = loop {
         match entry() {
-            Err(held)
-                if held.contains("the owner lock") && asked.elapsed() < Duration::from_secs(10) =>
-            {
+            Err(held) if held == LOCK_BUSY && asked.elapsed() < Duration::from_secs(10) => {
                 std::thread::sleep(Duration::from_millis(1));
             }
             answered => break answered.expect_err("the mark refuses the entry"),

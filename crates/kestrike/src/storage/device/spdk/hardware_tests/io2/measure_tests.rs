@@ -1299,7 +1299,50 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
     );
 }
 
-/// The admission of `given` in its state directory with `device` as the read of its device, inside the input checks of [`probing`], which keep the variable they refuse in `refused`. It is asked again for up to ten seconds while its refusal names the owner lock: a child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
+/// The cell returns `LOCK_BUSY` when another descriptor holds the state directory's owner lock. Tests retry admission because a child process can retain an inherited lock descriptor until `exec` after the parent closes its copy.
+pub(super) const LOCK_BUSY: &str = "KESTRIKE_CELL_STATE: the owner lock: WouldBlock";
+
+pub(super) fn lock_busy<T>(entry: &Result<T, String>) -> bool {
+    entry.as_ref().is_err_and(|held| held == LOCK_BUSY)
+}
+
+/// The admission retry contract depends on the cell's exact `LOCK_BUSY` diagnostic: other errors that mention the owner lock end the retry loop.
+#[test]
+fn the_owner_lock_s_refusal_is_asked_again_only_where_another_descriptor_holds_the_lock() {
+    use super::measure::{CLAIM_UNREAD, GUARDED_ELSEWHERE};
+    let (state, other, apart) = (Dir::new(), Dir::new(), Dir::new());
+    let given = inputs(state.path(), false);
+    let (base, user) = (given.base(), owner(state.path()));
+    let probes = Cell::new(0u32);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&given))
+    };
+    let holder = OwnerLock::acquire(state.path()).expect("another holder's owner lock");
+    let held = admitted_held(&base, user, probe).map(drop);
+    drop(holder);
+    assert_eq!(held, Err(LOCK_BUSY.to_owned()), "the cell's words");
+    assert!(lock_busy(&held));
+    let free = inputs(apart.path(), false).base();
+    let elsewhere = AdmittedDir::at(other.path()).expect("a guard on another directory");
+    let guarded = elsewhere.admitting(&free, user, probe).map(drop);
+    assert_eq!(guarded, Err(GUARDED_ELSEWHERE.to_owned()));
+    assert!(!lock_busy(&guarded), "{GUARDED_ELSEWHERE}");
+    assert_eq!(probes.get(), 0, "premise: no probe was reached");
+    let finals = [
+        IDENTITY_ELSEWHERE.to_owned(),
+        format!("{CLAIM_UNREAD}: NotADirectory"),
+        LOCK_BUSY.replace("WouldBlock", "PermissionDenied"),
+        format!("{LOCK_BUSY}; {IDENTITY_ELSEWHERE}"),
+    ];
+    for last in finals {
+        assert!(last.contains("the owner lock"), "premise: {last}");
+        assert!(!lock_busy(&Err::<(), _>(last.clone())), "{last}");
+    }
+    assert!(!lock_busy(&Ok::<_, String>(())));
+}
+
+/// The input checks retry admission on `LOCK_BUSY` for up to ten seconds because a child process can retain an inherited owner-lock descriptor until `exec`.
 fn probing_once_free(
     given: &Inputs,
     refused: &Cell<Option<&'static str>>,
@@ -1310,8 +1353,7 @@ fn probing_once_free(
         let probe = probing(&unset, given, refused, device);
         match admitted_held(&given.base(), owner(&given.state), probe) {
             Err(held)
-                if held.contains("the owner lock")
-                    && asked.elapsed() < std::time::Duration::from_secs(10) =>
+                if held == LOCK_BUSY && asked.elapsed() < std::time::Duration::from_secs(10) =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -2618,9 +2660,7 @@ fn a_second_run_is_refused_by_the_guard_with_no_owner_lock_taken() {
     // An attempt that another case's child process holds off for a moment, by its copy of a descriptor this case released, is made again.
     let free = |entry: &Result<(AdmittedDir, Admission), String>| match entry {
         Err(held) => {
-            held != HELD_BY_A_RUN
-                && !held.contains("the owner lock")
-                && !held.ends_with(super::measure::BUSY)
+            held != HELD_BY_A_RUN && held != LOCK_BUSY && !held.ends_with(super::measure::BUSY)
         }
         Ok(_) => true,
     };
@@ -2672,7 +2712,7 @@ fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
     let left: Vec<_> = left.iter().map(|(name, ..)| name.as_path()).collect();
     assert_eq!(left, [Path::new("bind.lock")], "the lock file alone");
 
-    // The refused admission released its owner lock, and each try of the admission below takes the run's guard anew. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the released lock's and an earlier try's guard's among them, and each reads as held until then. So the guard is asked again while its refusal reads that another run holds the directory, and the admission while its refusal names the owner lock, both inside ten seconds; a refusal of the guard with other words fails the case at once.
+    // The refused admission released its owner lock, and each try of the admission below takes the run's guard anew. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the released lock's and an earlier try's guard's among them, and each reads as held until then. So the guard is asked again while its refusal reads that another run holds the directory, and the admission while its refusal is `LOCK_BUSY`, both inside ten seconds; a refusal of the guard with other words fails the case at once.
     let later = Inputs {
         cycle: inputs.cycle + 1,
         ..inputs.clone()
@@ -2689,11 +2729,7 @@ fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
         }
     };
     let mut entry = guarded().admitting(&later, user, probe);
-    while entry
-        .as_ref()
-        .is_err_and(|held| held.contains("the owner lock"))
-        && within()
-    {
+    while lock_busy(&entry) && within() {
         entry = guarded().admitting(&later, user, probe);
     }
     let (guard, admitted) =
@@ -3255,7 +3291,7 @@ fn an_input_at_a_name_of_the_locked_directory_refuses_the_run_inside_the_admissi
     assert_eq!(names(&after), names(&before), "no entry made or removed");
 
     std::fs::remove_file(&mark).unwrap();
-    // The refused admission released its owner lock. A child process that another case of this test process starts holds a copy of that lock's descriptor until its `exec`, and the lock reads as held until then, so the second admission is asked again while its refusal names the owner lock, for up to ten seconds. A try that the lock refuses never reaches its probe.
+    // The refused admission released its owner lock. A child process that another case of this test process starts holds a copy of that lock's descriptor until its `exec`, and the lock reads as held until then, so the second admission is asked again while its refusal is `LOCK_BUSY`, for up to ten seconds. A try that the lock refuses never reaches its probe.
     let refused = Cell::new(None);
     let admission = || {
         let probe = probing(&unset, &free, &refused, device);
@@ -3263,11 +3299,7 @@ fn an_input_at_a_name_of_the_locked_directory_refuses_the_run_inside_the_admissi
     };
     let asked = std::time::Instant::now();
     let mut entry = admission();
-    while entry
-        .as_ref()
-        .is_err_and(|held| held.contains("the owner lock"))
-        && asked.elapsed() < std::time::Duration::from_secs(10)
-    {
+    while lock_busy(&entry) && asked.elapsed() < std::time::Duration::from_secs(10) {
         std::thread::sleep(std::time::Duration::from_millis(1));
         entry = admission();
     }
