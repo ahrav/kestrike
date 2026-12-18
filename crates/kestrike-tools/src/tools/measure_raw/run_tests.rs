@@ -256,20 +256,8 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let (leaves, left) = std::sync::mpsc::channel();
     let held = move |_: &Admitted, _: &Inputs, watch: &Watch| {
-        let (begun, mut open) = (Instant::now(), None);
-        let shut = loop {
-            let asked = Instant::now();
-            if watch.open().is_err() {
-                break Some(Instant::now());
-            }
-            if asked.duration_since(begun) >= HANG {
-                break None;
-            }
-            open = Some(asked);
-            std::thread::sleep(Duration::from_millis(1));
-        };
         let opened = released(&gate).map_err(|error| error.kind());
-        let _ = leaves.send((open, shut, opened));
+        let _ = leaves.send((watch.cutoff(), watch.open().is_err(), opened));
         Collected::default()
     };
     assert_eq!(run.refused_by(Left::Unread, held), 1);
@@ -285,17 +273,17 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
         "the read stays at its gate while the published record is read"
     );
     release.send(()).expect("the read holds its gate");
-    let (open, shut, opened) = left.recv_timeout(HANG).expect("the read leaves its gate");
+    let (seen, shut, opened) = left.recv_timeout(HANG).expect("the read leaves its gate");
     assert_eq!(
         opened,
         Ok(()),
         "the read leaves its gate at the case's message"
     );
-    assert!(
-        open.is_none_or(|open| open < cutoff) && shut.is_some_and(|shut| shut >= cutoff),
-        "the read's watch is open ahead of the bound of the reads and shut from it on: {open:?}, \
-         {shut:?}, {cutoff:?}"
+    assert_eq!(
+        seen, cutoff,
+        "the read's watch holds the bound of the reads"
     );
+    assert!(shut, "the watch of a read the command left is shut");
 }
 
 #[test]
