@@ -202,10 +202,13 @@ Pull requests and pushes to `main` run, in dependency order:
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
-   lane's output and its summary state the seven figures. On two Cargo
+   lane's output and its summary state the steps' figures in the lane's
+   order. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
-   in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row; on
+   in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row, and
+   its summary ends at the first figure above the bound, in a red line,
+   with no figure of a step behind that one; on
    another count it states the figure and goes on.
    [Runner capacity and isolation](#runner-capacity-and-isolation) states
    what the bound is for. The listing judge refuses a listing in which

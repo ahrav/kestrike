@@ -21,8 +21,11 @@ block device.
   64-bit Linux alone, so a writer on another host runs them on a Linux host on the same tree; an edit under
   `host/` that changes text a case of the library's target asserts runs that case too, as
   `gates_closed_tests` reads each source of the crate for a gate's construction and the lab cfg's name, the
-  owner cases of the gated hardware tests include `host/incarnation.rs` and a case of
-  `bind::authority_tests` reads `host/fencer.rs`), and add the tests of any module whose
+  owner cases of the gated hardware tests include `host/incarnation.rs`, a case of
+  `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
+  `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
+  attempt, of which its table of declined attempts names one in `host/link.rs` and one in
+  `host/lane.rs`), and add the tests of any module whose
   callers the change reaches. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
@@ -68,7 +71,9 @@ block device.
   comment and in a string of the keyops driver, and requires in
   the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`
   each test of that target a `workspace` record cites; the pre-push hook
-  starts it for none of these changes.
+  starts it for a change at or under
+  `crates/kestrike-tools/src/quint_check/`, the keyops driver's directory,
+  and for none of the other changes.
   `check` and `admit` run on Linux alone: from another host,
   run them on a Linux host before the push. `check` runs the selector's rules and none of
   its library's cases, which compare the inventory with the sources: after a
