@@ -5676,9 +5676,10 @@ impl<'c> Fleet<'c> {
         let returned = std::rc::Rc::default();
         let acked = super::owners::Acked::default();
         let zone = self.zone_of(at);
-        // When `fresh` is true and `self.double(zone)` is `None`, the fleet fences the lost owner on the zone loop's
-        // behalf before the takeover.
-        let fence = (fresh && self.double(zone).is_none())
+        // When the witness is live at `read_at` and `self.double(zone)` is `None`, the fleet fences the lost owner on
+        // the zone loop's behalf before the takeover.
+        let acts = read_at < witness.until_us;
+        let fence = (acts && self.double(zone).is_none())
             .then(|| (self.store.clone(), shard, of.host, witness.target));
         let fenced = std::rc::Rc::default();
         let logged = super::owners::AckLogged {

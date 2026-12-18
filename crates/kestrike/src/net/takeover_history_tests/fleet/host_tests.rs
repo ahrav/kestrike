@@ -1290,6 +1290,8 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
     let mut client =
         crate::storage::store::Client::open(store, log).expect("a host's store client");
     let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
+    let standby = fleet.topology.members[member].host;
+    assert!(super::super::fence_ahead(&fleet.store, cell.placement.shard, standby));
     let _ = owners::stand_by(
         (cell, fleet.topology.members[member], pair),
         (fleet.round, &fleet.store),
