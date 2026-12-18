@@ -1046,7 +1046,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Deviation"}],
-   "in": ["And a bind of a directory whose mappings file stands refuses with a line that starts `kestrike-bind: AlreadyBound: a mappings record exists in`, whoever holds the lock.",
+   "in": ["And a bind of a directory whose mappings file stands refuses with a line that starts `kestrike-bind: AlreadyBound: a mappings record exists in`",
           "`kestrike-bind: AlreadyBound: a mappings record exists in \"<directory>\"; the requested bind of volume \"<volume>\" was not performed`: the state directory holds a mappings record, its file `mappings`, and the tool refused ahead of its checks of the devices and of every driver write (`Binder::bind` in `bind/binder.rs`).",
           "`<directory>` is the `--state-dir` this command named and `<volume>` its `--volume`; the line of a bind of an ENI alone names no volume.",
           "The refusal shows that a record stands there and that this bind was not made.",

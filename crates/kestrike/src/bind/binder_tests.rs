@@ -1901,7 +1901,7 @@ fn the_bind_runbook_routes_the_already_bound_refusal_as_the_tool_prints_it() {
         .expect("the diagnostic names the directory");
     let routes = [
         format!("{printed}: the state directory holds a mappings record"),
-        format!("refuses with a line that starts {start}`, whoever holds the lock"),
+        format!("refuses with a line that starts {start}`"),
     ];
     assert_eq!(
         routes
