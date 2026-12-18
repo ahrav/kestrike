@@ -1,6 +1,8 @@
 #![cfg(target_os = "linux")]
 //! These tests compare `quint-check cases` with the listing that `quint/check.py` gave at the commit
 //! `sweep_listing_recorded.json` names: each case's name in order and the SHA-256 of its JSON text.
+//! One row is the tool's own: the capture family declares its replay case, `capture-replay`, which
+//! the script never listed, and the positions of the join cases behind it count that row.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +16,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORD: &str = include_str!("../src/quint_check/sweep_listing_recorded.json");
-const RECORD_SHA256: &str = "978e395549f06558b46737b1e6dceb558e7d31a96ca47812b58e5afa368e377b";
+const RECORD_SHA256: &str = "076f5a24fe2a3acbb1fbb313da152bd006a39dc8becaeb5fcb0b46cc848105f3";
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -137,7 +139,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     };
     let listed = recorded_only(listed);
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2721);
+    assert_eq!(recorded.len(), 2722);
     assert_eq!(listed.len(), recorded.len());
     let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
     let mut departed = 0;

@@ -83,7 +83,7 @@ fn top() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-const LISTING_SHA256: &str = "978e395549f06558b46737b1e6dceb558e7d31a96ca47812b58e5afa368e377b";
+const LISTING_SHA256: &str = "076f5a24fe2a3acbb1fbb313da152bd006a39dc8becaeb5fcb0b46cc848105f3";
 
 fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
     use crate::quint_check::case_tests::{object, text};
@@ -107,7 +107,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     let projections = recorded_tests::rows(RECORD, "joins").unwrap();
     let digests = recorded_tests::rows(RECORD, "rows").unwrap();
     assert_eq!(projections.len(), 25);
-    assert_eq!(digests.len(), 2721);
+    assert_eq!(digests.len(), 2722);
 
     let listing = recorded_only(listed(top(), RUN_TABLE).unwrap());
     let names: Vec<_> = listing

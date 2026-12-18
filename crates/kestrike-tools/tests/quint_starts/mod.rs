@@ -3,7 +3,8 @@
 //! board, capture or claims, recorded at the commit its head names: one start for each case, one that
 //! names every case, one for each probe of [`probes::PROBES`], whose report or signal makes the case
 //! fail, and for capture, whose mutants declare the length of an earlier trace, one for each probe of
-//! [`probes::TRACED`]. The rows use the `tests/quint_replay/` schema. A case starts
+//! [`probes::TRACED`]. A case whose command is `replay` has no start: the rows were recorded before
+//! the capture family declared one, and the corpus passes over it. The rows use the `tests/quint_replay/` schema. A case starts
 //! `bash scripts/tool.sh quint-check` on the same words in a Git tree of its own, whose launcher
 //! execs the `kestrike-tools` binary of this build, and compares the exit code, standard output,
 //! standard error and every entry under the output directory with the row.
@@ -11,7 +12,8 @@
 //! The tree uses the model recorded in the head, so the rows remain valid when the checkout's model
 //! changes. [`corpus::checked`] requires the head to name the pinned commit, the family's declared
 //! recording blobs and the pinned programs. It requires the model text to match the recorded blob.
-//! It checks for one row per family case, the all-cases run and the probes, in that order, each with
+//! It checks for one row per family case but a replay, the all-cases run and the probes, in that
+//! order, each with
 //! the reports of its position.
 //!
 //! The recordings of `quint/check.py` cover the families outside `born_in_rust.json`. Each family in
@@ -333,6 +335,29 @@ fn files(value: &mut Value) -> &mut Object {
         panic!("files is an object");
     };
     files
+}
+
+/// The capture family's declared recording holds its replay case, which the recorded runner never
+/// started. The corpus passes over it, and the same case declared as a check wants a row of its own
+/// at its place.
+#[test]
+fn a_declared_replay_case_has_no_row_and_the_same_case_as_a_check_wants_one() {
+    let family = named("capture");
+    let document = parsed(family);
+    let replay = r#"{"name": "capture-replay", "command": "replay","#;
+    assert_eq!(family.declared.matches(replay).count(), 1);
+    let corpus = checked(family, &document).expect("the document is the family's corpus");
+    assert_eq!(corpus.rows.len(), family.rows);
+    assert!(corpus.rows.iter().all(|row| row.label != "capture-replay"));
+    let check = r#"{"name": "capture-replay", "command": "tlc","#;
+    let checking = Family {
+        declared: family.declared.replace(replay, check).leak(),
+        ..*family
+    };
+    assert_eq!(
+        refusal(&checking, &document),
+        "capture: row 18 is capture/every-case, where capture-replay stands"
+    );
 }
 
 #[test]
