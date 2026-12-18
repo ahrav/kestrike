@@ -490,8 +490,11 @@ fn a_text_at_the_depth_the_check_loads_keeps_the_line_of_the_cure() {
     assert!(found.ends_with(&cure()), "{found}");
 }
 
-/// One level deeper, a build of `jq` writes a marker in a value's place and exits 0, so the same
-/// text gets a refusal that names the depth and holds no line. Written in the layout it passes:
+/// A text one level deeper than the check loads can hold a value that a build of `jq` replaces by
+/// a marker while it exits 0: a text at the 257th level, or a list nested one level deeper still.
+/// This text's own innermost value is an empty list at that level, which such a build still
+/// writes whole. The rule holds every text past the depth alike, so the same text gets a refusal
+/// that names the depth and holds no line. Written in the layout it passes:
 /// the depth is refused only where the line would be given.
 #[test]
 fn a_text_one_level_deeper_than_the_check_loads_gets_no_line_of_the_cure() {
