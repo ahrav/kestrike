@@ -45,9 +45,12 @@
 //! predecessor's late one, by the incarnation order of `host::agent`; where the successor published none, the
 //! agent reads the predecessor's.
 //!
-//! That cell is the one every incarnation of the volume's process on the host publishes to ([`Wire`]): `begin`
+//! That cell is the one the volume's process on the host publishes to through its link ([`Wire`]) where an
+//! incarnation runs `begin` or settles a bring-up, and the one its supervisor's hand-overs publish to: `begin`
 //! its `Starting` status and the held status of a restart held behind its bump, and a short bring-up its held
-//! final status, at its end or at `settle`'s try. The link side takes a `Starting` status inside the wait of
+//! final status, at its end or at `settle`'s try. A view period of a wait and a nominated takeover's period
+//! publish to a status cell of the period, and the fleet builds the wait's status from what that cell held
+//! ([`Fleet::statuses`]). The link side takes a `Starting` status inside the wait of
 //! the `begin` that published it, and the agent's next turn receives it with whatever the cell holds then,
 //! each volume's statuses in the order the volume published them and ahead of the status the fleet makes for
 //! the volume that turn ([`Fleet::announced`]). A status that the volume's next start finds untaken is not
@@ -200,11 +203,13 @@ struct Child {
     waited: bool,
 }
 
-/// One volume's link on one host, as the fleet holds its two sides. Every incarnation of the volume's process
-/// on the host announces on `link`, whose status cell is the volume's one cell there: an incarnation's `begin`
-/// and a short bring-up's settlement publish to it, and so does each publish try of the supervisor's
-/// hand-overs. The link side takes the cell at the agent's turn, and ahead of that turn where an incarnation
-/// waits on the take of its `Starting` status ([`Wire::take`]).
+/// One volume's link on one host, as the fleet holds its two sides. An incarnation of the volume's process
+/// that the fleet starts for its role read ([`Fleet::start`]) announces on `link`, whose status cell is the
+/// volume's one cell there: the incarnation's `begin` and a short bring-up's settlement publish to it, and so
+/// does each publish try of the supervisor's hand-overs. A view period of a wait and a nominated takeover's
+/// period run no `begin` and publish to a cell of their own. The link side takes the cell at the agent's
+/// turn, and ahead of that turn where an incarnation waits on the take of its `Starting` status
+/// ([`Wire::take`]).
 #[derive(Default)]
 pub(super) struct Wire {
     pub(super) link: Link,
