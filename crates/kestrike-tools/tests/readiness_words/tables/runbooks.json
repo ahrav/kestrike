@@ -1174,7 +1174,7 @@
    "document": "crates/kestrike/tests/bind_cli.rs",
    "region": [{"flat": true}],
    "count": {"let forms = [ \"kernel=<release>\\n\", \"config_sha256=<hex>\\n\", \"patch=<text>\\n\", \"module=<name>:<file>:<sha256>:<srcversion>\\n\", ];": 1,
-             "for form in forms { assert!(stdout.contains(form), \"{args:?}: {form}\"); }": 1}},
+             "for fragment in forms.iter().chain(&synopsis) { assert!(stdout.contains(fragment), \"{args:?}: {fragment}\"); }": 1}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bind/binder.rs",
    "region": [{"flat": true}],
