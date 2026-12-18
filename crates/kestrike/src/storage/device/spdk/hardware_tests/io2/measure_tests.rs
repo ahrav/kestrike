@@ -5305,6 +5305,46 @@ fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_b
     }
 }
 
+/// A release that finds the state directory's owner lock held is asked again inside its bound. The binder asks for that lock ahead of every read and change, and a run of this entry whose state name was led to this directory holds it from its admission's acquisition to the refusal inside its probe. With no holder the release is asked once and waits for nothing. With a holder that frees the lock at the third wait, the fourth ask goes through to the binder, which answers for a directory with no mappings record. With a holder that keeps the lock, the answer is the cell's own for a held lock, behind the bound of asks, and the directory holds the lock file alone. The case runs in a child of its own, where no other case's child holds a copy of a lock it released.
+#[test]
+fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
+    use super::measure::{RELEASE_ASKS, RELEASE_BUSY, released_in_by};
+    let id = concat!(
+        module_path!(),
+        "::a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let (root, state) = (Dir::new(), Dir::new());
+        let host = Host::rooted(root.path(), INSTANCE, BOOT);
+        let binder = Io2::over(Binder::new(host, state.path().to_owned()));
+        let admitted = AdmittedDir::at(state.path()).unwrap();
+        let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+        let unrecorded = Err("release: the mappings file: mappings".to_owned());
+        let asked = |held: Option<OwnerLock>, frees_at: u32| {
+            let (held, waits) = (std::cell::RefCell::new(held), Cell::new(0u32));
+            let pause = || {
+                waits.set(waits.get() + 1);
+                if waits.get() == frees_at {
+                    drop(held.borrow_mut().take());
+                }
+            };
+            let lent: (&dyn Steps, _) = (&binder, &admitted);
+            let released = released_in_by("vol0abc", Some(&binding), lent, u64::MAX, pause);
+            (released, waits.get())
+        };
+        let holder = || Some(OwnerLock::acquire(state.path()).expect("the holder's lock"));
+        assert_eq!(asked(None, 0), (unrecorded.clone(), 0), "no holder");
+        assert_eq!(asked(holder(), 3), (unrecorded, 3), "a holder that frees");
+        let kept = asked(holder(), u32::MAX);
+        let busy = Err(RELEASE_BUSY.to_owned());
+        assert_eq!(kept, (busy, RELEASE_ASKS - 1), "a holder that keeps");
+        let left = entries(state.path());
+        let left: Vec<_> = left.iter().map(|(name, ..)| name.as_path()).collect();
+        assert_eq!(left, [Path::new("bind.lock")], "the lock file alone");
+    });
+}
+
 /// Behind the admission the driver builds the steps of the bind, the tenure, the release and the hand-back over the path the admission's lock resolved (`steps_behind`), so a directory that takes the given state path behind the admission is neither bound nor released in. The given path here leads through a link, which is pointed at another private directory behind the admission: the bind, the release and the hand-back take their lock in the admitted directory, the bind writes no mapping, and the other directory keeps every entry, where the gate's own steps, built from the given path, are refused the release and take their lock in the other directory. The driver's source holds the order: the gate, the admission, the resolved path, the steps behind it, and each use of them.
 #[test]
 fn a_directory_at_the_given_state_path_behind_the_admission_is_neither_bound_nor_released_in() {
