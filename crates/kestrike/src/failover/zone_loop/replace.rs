@@ -1030,15 +1030,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 timing,
             } => (first, second, timing),
             Fenced::Listed { due, overdue } => {
-                if !due.is_empty() {
-                    witness = match self.bar(gate, &witness, overdue) {
-                        Ok(barred) => barred,
-                        Err(verdict) => {
-                            self.fence_waited(tick, shard);
-                            return (verdict, None);
-                        }
-                    };
-                }
+                witness = match self.bar(gate, &witness, overdue) {
+                    Ok(barred) => barred,
+                    Err(verdict) => {
+                        self.fence_waited(tick, shard);
+                        return (verdict, None);
+                    }
+                };
                 let (mut replied, mut spent) = (None, false);
                 for instance in due {
                     let Some(bound) = witness.bound(instance.as_str()) else {

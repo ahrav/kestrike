@@ -665,13 +665,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let rows = tick.view.volumes.as_ref().ok().into_iter().flatten();
                 let mut rows = rows.filter(|row| row.volume == volume);
                 let sighted = tick.fresh.get(&volume).into_iter().flatten();
-                let mut ids = sighted.chain(rows.by_ref().flat_map(|row| &row.attachments));
+                let ids = sighted.chain(rows.by_ref().flat_map(|row| &row.attachments));
+                let ids: Vec<&String> = ids.collect();
                 let unbound =
-                    |id: &String| InstanceId::new(id).is_some() && witness.bound(id).is_none();
-                if ids.any(unbound) {
+                    |id: &&String| InstanceId::new(id).is_some() && witness.bound(id).is_none();
+                if ids.iter().any(unbound) {
                     fencing.reach(reached);
                     fencing.kept = None;
                     return Fenced::Stop(Verdict::Alarm(Reason::Foreign));
+                }
+                if ids.iter().any(|id| witness.bound(id).is_some()) {
+                    fencing.kept = None;
+                    return Fenced::Listed {
+                        due: Vec::new(),
+                        overdue,
+                    };
                 }
                 return stopped(fencing, Reason::Unlisted);
             }
