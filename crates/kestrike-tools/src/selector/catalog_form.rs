@@ -11,7 +11,11 @@
 //! document the check loaded. A text out of order or off the layout is refused at the first record
 //! that stands behind a record of a larger id, or at the first line that differs from the writing,
 //! and that refusal holds [`REWRITE`], the line that writes the file in its form, so its reader
-//! needs no other text to cure it. The line names the catalog by a path relative to the directory
+//! needs no other text to cure it. `jq` reads a file `.jq` of its user's home directory ahead of
+//! the line's program, where a definition of `sort_by/1` replaces the built-in while `jq` exits 0,
+//! so a refusal that holds the line also says to run it with `HOME` set, for that one call, to a
+//! directory that holds no `.jq`, and otherwise not to run it. The line names the catalog by a
+//! path relative to the directory
 //! it runs in, so the rule's refusal names the top whose catalog it read: the line is run in that
 //! tree and in no other. The rule gives the line only for a file whose text still reads
 //! as the document the check loaded: a catalog that changed since the load is refused with no line
@@ -53,6 +57,14 @@ const SURROGATE: &str =
 /// changed behind the check's load. It holds no line of [`REWRITE`], since no value of that text
 /// has been judged against what the line writes.
 const CHANGED: &str = "the catalog changed since `check` loaded it; run `check` again";
+
+/// The instruction that every refusal holds beside the line of [`REWRITE`]. `jq` reads a file
+/// `.jq` of its user's home directory ahead of the line's program: a definition of `sort_by/1`
+/// there replaces the built-in while `jq` exits 0, and the line can then drop a record. The
+/// instruction sets `HOME` for the one call and asks for no change to a file of that home.
+const CLEAN_HOME: &str = "run this command with `HOME` set for this invocation to a directory \
+                          containing no `.jq`; if you cannot ensure that, do not run it or \
+                          install its output";
 
 /// `catalog_form` reads the catalog under the top with no change to its bytes, where the loaders
 /// of [`Loaded`](super::check::Loaded) read `\r\n` and `\r` as `\n`, and judges those bytes against
@@ -275,10 +287,11 @@ fn shown(line: &str, skipped: usize) -> String {
     out
 }
 
-/// `cured` puts the form's rule and the line that restores it behind `found`, and then where the
-/// line is run: in `tree`, the top whose catalog the check read, or on the text that was judged
-/// where the caller named no tree. The line names the catalog by a path relative to the directory
-/// it runs in, so in another tree it reads that tree's catalog, which no check has judged.
+/// `cured` puts the form's rule and the line that restores it behind `found`, then the instruction
+/// of [`CLEAN_HOME`], and then where the line is run: in `tree`, the top whose catalog the check
+/// read, or on the text that was judged where the caller named no tree. The line names the
+/// catalog by a path relative to the directory it runs in, so in another tree it reads that
+/// tree's catalog, which no check has judged.
 fn cured(found: Text, tree: Option<&Path>) -> Text {
     let cured = text!(
         found,
@@ -288,7 +301,8 @@ fn cured(found: Text, tree: Option<&Path>) -> Text {
          its own: write the output of `",
         REWRITE,
         "` to a separate new file, never onto its own input and with no option that sorts keys, \
-         and move that file into the catalog's place once `jq` has exited 0"
+         and move that file into the catalog's place once `jq` has exited 0; ",
+        CLEAN_HOME
     );
     match tree {
         Some(tree) => text!(

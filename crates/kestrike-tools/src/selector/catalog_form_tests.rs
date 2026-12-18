@@ -44,6 +44,11 @@ fn formed() -> String {
     catalog(&[FIRST, SECOND, THIRD, FOURTH])
 }
 
+/// The instruction that stands beside the line in every refusal that holds it.
+const CLEAN_HOME: &str = "run this command with `HOME` set for this invocation to a directory \
+                          containing no `.jq`; if you cannot ensure that, do not run it or \
+                          install its output";
+
 /// The words of a refusal of the order or of the layout behind what it found. `form_problem` is
 /// given no tree, so they end with the text the line is run on.
 fn cure() -> String {
@@ -51,7 +56,8 @@ fn cure() -> String {
         "; {CATALOG} holds its records in the order of their ids, each member and each item on a \
          line of its own: write the output of `{REWRITE}` to a separate new file, never onto its \
          own input and with no option that sorts keys, and move that file into the catalog's \
-         place once `jq` has exited 0; run the line on the text that was judged and on no other"
+         place once `jq` has exited 0; {CLEAN_HOME}; run the line on the text that was judged \
+         and on no other"
     )
 }
 
@@ -205,6 +211,28 @@ fn a_catalog_without_its_final_line_feed_or_with_two_is_refused() {
             cure()
         )
     );
+}
+
+/// `jq` reads a file `.jq` of its user's home directory ahead of the line's program, and a
+/// definition of `sort_by/1` there replaces the built-in while `jq` exits 0, so the line can drop
+/// a record. A refusal that holds the line therefore holds, right behind the sentence of the line,
+/// the instruction to run it under a home with no such file: the order's refusal and the layout's.
+#[test]
+fn a_refusal_that_holds_the_line_says_to_run_it_with_a_home_that_holds_no_jq_file() {
+    let beside = format!(
+        "`{REWRITE}` to a separate new file, never onto its own input and with no option that \
+         sorts keys, and move that file into the catalog's place once `jq` has exited 0; run \
+         this command with `HOME` set for this invocation to a directory containing no `.jq`; \
+         if you cannot ensure that, do not run it or install its output; "
+    );
+    let line = r#"    {"id": "c-third", "tests": []}"#;
+    for text in [
+        catalog(&[FIRST, THIRD, SECOND, FOURTH]),
+        catalog(&[FIRST, SECOND, line, FOURTH]),
+    ] {
+        let found = refusal(&text);
+        assert!(found.contains(&beside), "{found}");
+    }
 }
 
 /// The layout writes U+00E9 as its escape, so the character itself is a difference of its line.

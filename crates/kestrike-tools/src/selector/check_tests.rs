@@ -212,7 +212,9 @@ fn a_catalog_replaced_behind_the_load_gets_no_line_of_the_cure() {
 
 /// The line names the catalog by a path relative to the directory it runs in, so in another tree
 /// it reads that tree's catalog. A refusal of the rule that holds the line therefore names the
-/// top whose catalog the check read, as the tree the line is run in.
+/// top whose catalog the check read, as the tree the line is run in. Between the line and the
+/// tree it holds the instruction to run the line with a home that holds no `.jq`, as every
+/// refusal that holds the line does.
 #[test]
 fn a_refusal_that_holds_the_line_names_the_top_the_check_read() {
     let scratch = Top::new();
@@ -222,7 +224,9 @@ fn a_refusal_that_holds_the_line_names_the_top_the_check_read() {
     let found = rule(&scratch, catalog_form);
     let tree = format!(
         "`{REWRITE}` to a separate new file, never onto its own input and with no option that \
-         sorts keys, and move that file into the catalog's place once `jq` has exited 0; this \
+         sorts keys, and move that file into the catalog's place once `jq` has exited 0; run \
+         this command with `HOME` set for this invocation to a directory containing no `.jq`; \
+         if you cannot ensure that, do not run it or install its output; this \
          check read the tree {}: run the line there and in no other tree, and where your own \
          tree is another one, run `check` in it first",
         scratch.scratch.0.display()
