@@ -4,10 +4,11 @@
 //! outcome of a row over a record of the lane, from a judgment of the lane's run built as a
 //! value.
 //!
-//! The listing holds a model `m` with a type check, a passing property and its controls: one
+//! The listing holds a model `m` with a type check, a sampled run, a passing property, a check
+//! of what the model reaches, which declares no replacement, and the model's controls: one
 //! that drops what the model keeps, a second case of the same replacement, one that makes a
-//! further replacement beside it, one whose replacement the property survives, and one that
-//! the listing holds twice. A model `n` and the joined model hold a control of the first
+//! further replacement beside it, one whose declared outcome is a check that passes, and one
+//! that the listing holds twice. A model `n` and the joined model hold a control of the first
 //! replacement each.
 
 use std::fs;
@@ -48,7 +49,17 @@ fn cases() -> String {
     let drop = mutant(DROP[0], DROP[1]);
     let listed = [
         case("m-typecheck", "m", r#""command": "typecheck""#),
+        case(
+            "m-sampled",
+            "m",
+            r#""command": "simulate", "invariant": "Safe""#,
+        ),
         case("m-safe", "m", r#""invariant": "Safe""#),
+        case(
+            "m-reach",
+            "m",
+            r#""expected": "violation", "invariant": "Unreached""#,
+        ),
         case("m-mutant-drop", "m", &drop),
         case("m-mutant-drop-again", "m", &drop),
         case(
@@ -71,7 +82,9 @@ fn cases() -> String {
 
 /// `catalog` is the fixture's catalog: one record for each control of the listing, each with
 /// the model's passing cases as its tests, and records whose controls name a control twice,
-/// two controls of one replacement, a case the listing lacks and no case.
+/// two controls of one replacement, a control that declares no replacement alone and ahead of
+/// the controls of other replacements and of the first one, a case the listing lacks and no
+/// case.
 fn catalog() -> Value {
     let record = |id: &str, controls: &[&str]| {
         let controls: Vec<String> = controls
@@ -91,6 +104,11 @@ fn catalog() -> Value {
         record("m-two", &["m-mutant-two"]),
         record("n-model", &["n-mutant-drop"]),
         record("m-kept", &["m-mutant-kept"]),
+        record("m-reached", &["m-reach"]),
+        record(
+            "m-later",
+            &["m-reach", "m-mutant-two", "m-mutant-kept", "m-mutant-drop"],
+        ),
         record("join-model", &["join-mutant-drop"]),
         record("m-unlisted", &["m-mutant-gone"]),
         record("m-listed-twice", &["m-mutant-twice"]),
@@ -159,30 +177,42 @@ fn the_arm_serves_the_quint_job_and_judges_records_alone() {
     assert!(!Quint.exact());
 }
 
-/// A case's entry is its name with the outcome the runner declares for it: the expected word
-/// and the property, `None` for a case that names none. A name the runner does not list has
-/// no entry, so no detail holds a case that the checkout's runner does not declare.
+/// A case's entry is its name with the outcome the lane pins for it: the expected word, and
+/// for a case that TLC checks that word with the case's property, so a type check and a
+/// sampled run read `ok` and no more. A name the runner does not list has no entry, and
+/// neither has a name it lists twice, so no detail holds a case that the checkout's runner
+/// does not declare once.
 #[test]
 fn a_case_s_entry_is_its_name_with_its_declared_outcome() {
     let scratch = Scratch::new("row-quint-entry");
     let checkout = checkout(&scratch.0, listing(&scratch, &cases()));
     for (name, entry) in [
-        ("m-typecheck", "m-typecheck: ok None"),
+        ("m-typecheck", "m-typecheck: ok"),
+        ("m-sampled", "m-sampled: ok"),
         ("m-safe", "m-safe: ok Safe"),
+        ("m-reach", "m-reach: violation Unreached"),
         ("m-mutant-drop", "m-mutant-drop: violation Safe"),
+        ("m-mutant-kept", "m-mutant-kept: ok Safe"),
     ] {
         let read = Quint.entry(&checkout, name);
         let read = read.map_err(|refused| refused.reason().to_string());
         assert_eq!(read.as_deref(), Ok(entry));
     }
-    let refused = Quint
-        .entry(&checkout, "m-mutant-gone")
-        .expect_err("no entry");
-    let reason = refused.reason().to_string();
-    assert!(
-        reason.starts_with("the Quint runner lists no case m-mutant-gone"),
-        "{reason}"
-    );
+    for (name, how) in [
+        (
+            "m-mutant-twice",
+            "which the Quint runner lists more than once",
+        ),
+        ("m-mutant-gone", "which the Quint runner does not list"),
+    ] {
+        let refused = Quint.entry(&checkout, name).expect_err("no entry");
+        let reason = refused.reason().to_string();
+        assert!(
+            reason.starts_with("a detail holds no declared outcome of a case of the row's record")
+                && reason.ends_with(how),
+            "{name}: {reason}"
+        );
+    }
     assert_eq!(starts(&scratch), [start("--fields")], "one listing");
 }
 
@@ -197,20 +227,28 @@ type Row = (
 );
 
 /// The table of a mutant's control. A row's mutant is the one control of its record whose case
-/// declares the row's one replacement in the model at the mutant's path and expects a
-/// violation; with no such control, or with two, the arm refuses the row.
+/// declares the row's one replacement in the model at the mutant's path; with no such control,
+/// or with two, the arm refuses the row. The control's declared outcome is the rejection
+/// whatever its word, and the row's expected text stands in the control's line and holds that
+/// outcome whole.
 #[rustfmt::skip]
 const CONTROLS: &[Row] = &[
     ("the control selected: the one control of the record that declares the replacement",
         "m-model", [MODEL, DROP[0], DROP[1], "violation Safe"], Ok(REJECTION)),
     ("an expected text that is the whole line",
         "m-model", [MODEL, DROP[0], DROP[1], REJECTION], Ok(REJECTION)),
+    ("an expected text that runs from the control's name through its outcome",
+        "m-model", [MODEL, DROP[0], DROP[1], "drop: violation Safe"], Ok(REJECTION)),
     ("a control that the record names twice is one control",
         "m-named-twice", [MODEL, DROP[0], DROP[1], "violation Safe"], Ok(REJECTION)),
+    ("the control selected behind a control of no replacement and controls of other replacements",
+        "m-later", [MODEL, DROP[0], DROP[1], "violation Safe"], Ok(REJECTION)),
     ("a control of another model, at that model's path",
-        "n-model", ["quint/n.qnt", DROP[0], DROP[1], "n-mutant-drop"], Ok("control n-mutant-drop: violation Safe")),
+        "n-model", ["quint/n.qnt", DROP[0], DROP[1], "violation Safe"], Ok("control n-mutant-drop: violation Safe")),
     ("a control of a projection, at the joined model's path",
-        "join-model", ["quint/joins.qnt", DROP[0], DROP[1], "violation"], Ok("control join-mutant-drop: violation Safe")),
+        "join-model", ["quint/joins.qnt", DROP[0], DROP[1], "violation Safe"], Ok("control join-mutant-drop: violation Safe")),
+    ("a control whose declared outcome is a check that passes: that outcome is the rejection",
+        "m-kept", [MODEL, "hold(x)", "held(x)", "ok Safe"], Ok("control m-mutant-kept: ok Safe")),
     ("the control missing: no control declares the mutant's old text",
         "m-model", [MODEL, "keep(y)", DROP[1], "violation Safe"], Err("no control of the record m-model declares the replacement")),
     ("the control missing: the control declares another new text",
@@ -221,6 +259,8 @@ const CONTROLS: &[Row] = &[
         "m-bare", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("no control of the record m-bare declares the replacement")),
     ("the control missing: the one control makes a further replacement, another mutant than the row's line",
         "m-two", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("no control of the record m-two declares the replacement")),
+    ("the control missing: the one control declares no replacement",
+        "m-reached", [MODEL, DROP[0], DROP[1], "violation Unreached"], Err("no control of the record m-reached declares the replacement")),
     ("the control missing: the control's model is another file than the mutant's path",
         "n-model", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("and no other, in quint/m.qnt")),
     ("the control missing: a projection's control is no control of a file of its family's name",
@@ -228,8 +268,8 @@ const CONTROLS: &[Row] = &[
     ("the control doubled: two controls of the record declare the replacement",
         "m-doubled", [MODEL, DROP[0], DROP[1], "violation Safe"],
         Err("2 controls of the record m-doubled declare the mutant's replacement in quint/m.qnt, m-mutant-drop and m-mutant-drop-again among them")),
-    ("a control whose case expects no violation rejects nothing",
-        "m-kept", [MODEL, "hold(x)", "held(x)", "ok Safe"], Err("the control m-mutant-kept of the record m-kept declares the mutant's replacement and expects ok, no violation")),
+    ("a control whose declared outcome is a check that passes, under a row that expects a violation",
+        "m-kept", [MODEL, "hold(x)", "held(x)", "violation Safe"], Err("does not stand in the line by which the lane's run rejects the mutant: control m-mutant-kept: ok Safe")),
     ("a control whose case the runner does not list",
         "m-unlisted", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("which the Quint runner does not list")),
     ("a control whose case the runner lists twice",
@@ -238,6 +278,16 @@ const CONTROLS: &[Row] = &[
         "m-unnamed", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("a control of the record m-unnamed names no case")),
     ("an expected text that the rejection's line does not hold",
         "m-model", [MODEL, DROP[0], DROP[1], "violation Order"], Err("does not stand in the line by which the lane's run rejects the mutant: control m-mutant-drop: violation Safe")),
+    ("an expected text that the control's name alone holds",
+        "m-model", [MODEL, DROP[0], DROP[1], "m-mutant-drop"], Err("does not hold the declared outcome of the mutant's control whole, so it does not state the outcome by which the lane's run rejects the mutant: control m-mutant-drop: violation Safe")),
+    ("an expected text that is the word ahead of the control's name",
+        "m-model", [MODEL, DROP[0], DROP[1], "control"], Err("does not hold the declared outcome of the mutant's control whole")),
+    ("an expected text that is the outcome's word without its property",
+        "m-model", [MODEL, DROP[0], DROP[1], "violation"], Err("does not hold the declared outcome of the mutant's control whole")),
+    ("an expected text that is the property without the outcome's word",
+        "m-model", [MODEL, DROP[0], DROP[1], "Safe"], Err("does not hold the declared outcome of the mutant's control whole")),
+    ("an expected text that ends inside the property",
+        "m-model", [MODEL, DROP[0], DROP[1], "drop: violation Saf"], Err("does not hold the declared outcome of the mutant's control whole")),
     ("a record the catalog lacks",
         "m-gone", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("holds no record m-gone")),
 ];
@@ -300,8 +350,8 @@ fn a_mutant_s_control_is_the_one_that_declares_the_row_s_replacement() {
 /// `EVIDENCE`, starts no listing and leaves no evidence directory, and the copy's removal
 /// leaves the temporary directory empty. The temporary directory stands beside the test
 /// executable, since a copy is made only under a directory the caller alone controls; where
-/// the build's directory is one another user can write, no copy is made there and the case
-/// ends.
+/// the build's directory is one another user can write, no copy is made there, which the case
+/// holds the copy's own refusal to.
 #[test]
 fn the_arm_runs_no_recipe_and_names_the_stored_lane_run_a_row_needs() {
     let repository = repository("row-quint-recipe", &[("a.txt", b"a\n")]);
@@ -310,14 +360,18 @@ fn the_arm_runs_no_recipe_and_names_the_stored_lane_run_a_row_needs() {
     let beside = std::env::current_exe().expect("the test executable's path");
     let beside = beside.parent().expect("the executable's directory");
     let scratch = Scratch(make_temp_dir("row-quint-tmp-", beside).expect("a directory beside it"));
-    if !foreign_toolchain_paths(&scratch.0)
-        .expect("the directory's owners read")
-        .is_empty()
-    {
-        return;
-    }
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
+    if !shared.is_empty() {
+        let refused = Worktree::within(top, &environ, &head, |_| Ok(()));
+        let reason = refused.expect_err("no copy").reason().to_string();
+        assert!(
+            reason.starts_with("no scratch copy: another user owns or can write "),
+            "{reason}"
+        );
+        return;
+    }
     let listed = Scratch::new("row-quint-recipe-listing");
     let checkout = checkout(top, listing(&listed, &cases()));
     let judge = judge(Selection::Record("m-model"));
@@ -345,10 +399,11 @@ fn the_arm_runs_no_recipe_and_names_the_stored_lane_run_a_row_needs() {
     assert_eq!(held.count(), 0, "the copy is removed behind the refusal");
 }
 
-/// One case for each outcome of a row over a record of the lane, each from a judgment of the
-/// lane's run as `credit` returns one. A run that judged the record with no refusal credits
-/// the row, its detail the record's cases with their declared outcomes, each control behind
-/// the word `control`, and each record the row assumes. A case of the record with no `ok`
+/// One case for each outcome of a row over a record of the lane, each from a judgment built
+/// as a value of the kind `credit` returns, with the refusals the case states: the command's
+/// one judgment reads them for every lane alike. A run that judged the record with no refusal
+/// credits the row, its detail the record's cases with their declared outcomes, each control
+/// behind the word `control`, and each record the row assumes. A case of the record with no `ok`
 /// outcome is a mismatch, behind the refusals the judgment passes over; a lane that timed out
 /// is an incomplete run, whose detail ends at the code; and a run that did not judge the
 /// record, one with passed-over refusals alone and one with refusals under another record
@@ -376,7 +431,7 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
     };
     let missing = "the control m-mutant-drop has no ok outcome";
     let credited = format!(
-        "m-model: quint credited at {COMMIT}; m-typecheck: ok None; m-safe: ok Safe; {REJECTION}"
+        "m-model: quint credited at {COMMIT}; m-typecheck: ok; m-safe: ok Safe; {REJECTION}"
     );
     let passed_over = || {
         vec![
@@ -457,7 +512,7 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
     let unlisted = verdict(&run, &Quint, &lane(&["m-unlisted"], Vec::new()), &[]);
     let reason = unlisted.err().expect("no detail").reason().to_string();
     assert!(
-        reason.starts_with("the Quint runner lists no case m-mutant-gone"),
+        reason.ends_with("\"m-mutant-gone\", which the Quint runner does not list"),
         "{reason}"
     );
 }

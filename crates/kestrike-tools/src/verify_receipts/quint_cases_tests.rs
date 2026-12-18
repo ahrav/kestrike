@@ -440,6 +440,14 @@ fn an_output_that_lists_no_cases_is_a_crash() {
             &case("a", "a", r#""mutations": ["old", "new"]"#),
             "a case's mutations hold a value that is no pair of texts",
         ),
+        (
+            &case("a", "a", r#""mutations": [["old", "new", "newer"]]"#),
+            "a case's mutations hold a value that is no pair of texts",
+        ),
+        (
+            &case("a", "a", r#""mutations": [[]]"#),
+            "a case's mutations hold a value that is no pair of texts",
+        ),
     ];
     for (cases, reason) in rows {
         let scratch = Scratch::new("quint-cases");

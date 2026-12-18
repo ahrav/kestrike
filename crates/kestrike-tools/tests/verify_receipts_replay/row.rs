@@ -15,7 +15,7 @@
 //! the command changed.
 //!
 //! A row of the Quint lane builds its checkout over the checkout's own Quint models, the lane's
-//! expected outcomes and two records of the catalog as well, so the built tool lists its
+//! expected outcomes and three records of the catalog as well, so the built tool lists its
 //! runner's cases as the tree declares them and a row's control is a case of the tree.
 //!
 //! Every case holds the run to its one write: the checkout's files, its index and the evidence
@@ -119,17 +119,26 @@ const OF_OTHER: &str = "e-selects-a-test-that-another-target-passes";
 /// The rows of the Quint lane: three over the binder's record of the checkout's own catalog,
 /// whose mutant is the replacement of one control of that record, a line that no control of
 /// the record declares, and the first with another expected text; one over the coverage
-/// record, whose mutant is a replacement that two controls of that record declare; and one
-/// that selects exact tests.
+/// record, whose mutant is a replacement that two controls of that record declare; one over
+/// the handshake's record of what its model reaches, whose mutant is the replacement of that
+/// record's one control; and one that selects exact tests.
 const MODEL_ROW: &str = "e-release-restores-the-network";
 const MODEL_MISSING: &str = "e-names-a-line-no-control-declares";
 const MODEL_EXPECTS: &str = "e-expects-another-violation";
 const MODEL_DOUBLED: &str = "e-names-a-line-two-controls-declare";
+const MODEL_REACH: &str = "e-the-handshake-reaches-a-reboot";
 const MODEL_EXACT: &str = "e-selects-exact-tests-of-the-quint-lane";
 /// The rows whose checkout holds the checkout's own Quint models and records, by [`modelled`].
-const MODELLED: [&str; 4] = [MODEL_ROW, MODEL_MISSING, MODEL_EXPECTS, MODEL_DOUBLED];
+const MODELLED: [&str; 5] = [
+    MODEL_ROW,
+    MODEL_MISSING,
+    MODEL_EXPECTS,
+    MODEL_DOUBLED,
+    MODEL_REACH,
+];
 const BINDER: &str = "binder-unlink-only-after-restores-model";
 const COVERAGE: &str = "coverage-fence-and-acknowledgment-model";
+const HANDSHAKE: &str = "q1-handshake-reachable-actions-and-outcomes";
 const CATALOG: &str = "verification/obligations.json";
 /// The project file the rows of the Quint lane name, which freezes the models' directory.
 const MODELS: &str = "verification/models.yaml";
@@ -146,6 +155,13 @@ const ROLLBACK: [&str; 2] = [
 /// The replacement that the coverage record's controls `coverage-mutant-fence-on-read` and
 /// `coverage-mutant-fence-on-read-order` both declare.
 const READ_ADOPTS: [&str; 2] = ["val readAdopts = false", "val readAdopts = true"];
+/// The replacement of the handshake record's one control, `mutant-step-drops-reboot`, whose
+/// declared outcome is a check that passes: with no reboot among the model's steps the search
+/// ends with the reboot's witness unreached.
+const DROPS_REBOOT: [&str; 2] = [
+    "          reboot(peer), reopen(peer) },",
+    "          reopen(peer) },",
+];
 /// A statement file that the checkout holds behind its commit, in no commit.
 const LATER: &str = "verification/e/later.md";
 const ASSUMED: &str = r#"["one caller", "verification/obligations.json, record ledger-one"]"#;
@@ -275,6 +291,13 @@ fn ledger(mutant: [&str; 2]) -> String {
             "quint/coverage.qnt",
             READ_ADOPTS,
             "violation FencedCoverageComplete",
+        ),
+        model_row(
+            MODEL_REACH,
+            HANDSHAKE,
+            "quint/session.qnt",
+            DROPS_REBOOT,
+            "ok unreached",
         ),
         plain(MODEL_EXACT, tests(MODEL_EXACT, "--test unit::one"))
             .replace("--job workspace", "--job quint"),
@@ -585,8 +608,8 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
 }
 
 /// `modelled` adds to the checkout under `top` what a row of the Quint lane reads of the
-/// checkout's own tree: the Quint models, the lane's expected outcomes, and the binder's and
-/// the coverage record of the catalog behind the recorded ones, with the steps of the
+/// checkout's own tree: the Quint models, the lane's expected outcomes, and the binder's, the
+/// coverage and the handshake record of the catalog behind the recorded ones, with the steps of the
 /// workflow's `quint` job by which the gate takes the job. The built tool lists the runner's
 /// cases from its own declarations over those models, so a control of such a row is a case as
 /// the tree declares it, with the replacement the tree's runner makes.
@@ -618,7 +641,7 @@ fn modelled(top: &Path) {
     let Some(Value::Array(held)) = members.get_mut("records") else {
         panic!("the recorded catalog holds its records");
     };
-    for id in [BINDER, COVERAGE] {
+    for id in [BINDER, COVERAGE, HANDSHAKE] {
         let record = records
             .iter()
             .find(|record| text(member(record, "id")) == id);
@@ -1548,6 +1571,9 @@ const QUINT: &[Case] = &[
     Case { name: "the control selected, with no stored lane run",
         shows: "the Quint arm's mutant: the one control of the record that declares the row's replacement in the model at the mutant's path is the row's mutant, so the plan stands and the run ends at the next refusal, the recipe's; exit 2",
         row: MODEL_ROW, stored: false, said: "the arm of the job quint runs no recipe of its lane", ..UNJUDGED },
+    Case { name: "the control of a check of what the model reaches selected, with no stored lane run",
+        shows: "the Quint arm's mutant: the record's one control declares the row's replacement and, as its outcome, a check that passes, the search that ends with the witness unreached; that outcome is the rejection the row expects, so the plan stands and the run ends at the next refusal, the recipe's; exit 2",
+        row: MODEL_REACH, stored: false, said: "the arm of the job quint runs no recipe of its lane", ..UNJUDGED },
     Case { name: "the control missing",
         shows: "RW3: a mutant receipt from a line that no control of the row's record declares: the line stands once in the model and is the replacement of a control of another record; exit 2 ahead of the lane's judgment",
         row: MODEL_MISSING, stored: false,

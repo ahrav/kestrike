@@ -3,21 +3,30 @@
 //! one control of the record that declares the mutant's replacement.
 //!
 //! The entry of a case in a credited detail line is `<case>: <declared outcome>`, the outcome
-//! as the checkout's Quint runner declares it for the case, which is the text the catalog holds
-//! a control's violation to. The arm runs no recipe of its lane, so a row of the lane names
-//! its lane run's evidence with `EVIDENCE`.
+//! that the lane pins for the case and holds its run to: `ok` or `violation`, and for a case
+//! that TLC checks that word, a space and the case's property, which is the text the catalog
+//! holds a control's violation to. The arm reads a case from the listing of the runner's cases
+//! that the command's own image prints over the checkout's models, as the admission and
+//! `credit` read it. The arm runs no recipe of its lane, so a row of the lane names its lane
+//! run's evidence with `EVIDENCE`.
 //!
-//! The lane's own run is the mutant's run: each control of a Quint record is a case that makes
-//! its replacements in a copy of its model and expects the violation they cause. Behind a
+//! The lane's own run is the mutant's run: a control of a Quint record whose case declares
+//! replacements is run by the lane on a copy of its model with those replacements made, and
+//! its declared outcome is what they cause: a violation of the property they break or, for a
+//! check of what the model reaches, a search that ends with the witness unreached. Behind a
 //! live judgment that credited the record, the lane's run gave every control of the record its
 //! declared outcome. So the arm reruns nothing: it names the control whose case is the row's
-//! mutant.
+//! mutant. Which outcome of a control rejects its replacements is the record's own statement,
+//! which the admission holds to the runner's declaration; the arm takes it as the catalog
+//! holds it.
 //!
 //! Invariants: the arm starts no child but the listing of the runner's cases and makes no
-//! copy. A rejection names a control of the row's record whose case the runner lists once,
-//! declares the row's replacement and no other, makes it in the file at the mutant's path and
-//! expects a violation, and the rejection's line holds the row's expected text. A row with
-//! no such control, or with two, is refused: the arm guesses at no control.
+//! copy. The controls of the row's record that the arm counts are the distinct ones whose case
+//! the runner lists once, declares the row's replacement and no other, and makes it in the
+//! file at the mutant's path: with none of them, or with two, the row is refused, and the arm
+//! guesses at no control. The one such control is the rejection only where the row's expected
+//! text stands in its line and holds its declared outcome whole, so a rejection states the
+//! outcome the row expects of its mutant, and the expected text chooses among no controls.
 
 use std::path::Path;
 
@@ -32,13 +41,11 @@ use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use crate::json::Value;
+use crate::text::Text;
 
 #[cfg(test)]
 #[path = "row_quint_tests.rs"]
 mod tests;
-
-/// The outcome a case expects where its replacements break the property it is judged by.
-const VIOLATION: &str = "violation";
 
 /// The arm of the Quint lane.
 pub(super) struct Quint;
@@ -48,14 +55,19 @@ pub(super) struct Quint;
 /// is the mutant where its case declares one replacement, of the mutant's old text by its new
 /// text, and the model file its family names is the mutant's path. A case that declares a
 /// further replacement is another mutant than the row's one line, and a control that the
-/// record names twice is one control.
+/// record names twice is one control. The control's declared outcome is the rejection
+/// whatever its word: a control of a check of what the model reaches declares `ok`, the
+/// search that ends with its witness unreached. The row's expected text states that outcome:
+/// it stands in the line and holds the declared outcome whole, so a text that the control's
+/// name or a part of its outcome alone holds, which the line of another control or of another
+/// property would hold as well, is no rejection.
 ///
 /// # Errors
 ///
 /// The judge selects no record, or the catalog holds none of that id; a control of the record
 /// names no case, or a case that the runner lists not once; no control is the mutant, or two
-/// are; the mutant's control expects no violation, so the lane's run rejects nothing by it; and
-/// the line does not hold the row's expected text.
+/// are; and the row's expected text does not stand in the line, or does not hold the
+/// control's declared outcome whole.
 fn rejection(run: &Run<'_>) -> Result<String, Fault> {
     let (path, old, new) = (run.mutant.path, run.mutant.old, run.mutant.new);
     let Some(id) = run.judge.record() else {
@@ -111,16 +123,16 @@ fn rejection(run: &Run<'_>) -> Result<String, Fault> {
             )));
         }
     };
-    if found.expected != VIOLATION {
-        return Err(refusal(format!(
-            "the control {} of the record {id} declares the mutant's replacement and expects {}, no violation, so the lane's run rejects nothing by it",
-            found.name, found.expected
-        )));
-    }
-    let line = format!("control {}", Quint.entry(run.checkout, &found.name)?);
-    if !line.contains(run.mutant.expect) {
+    let (outcome, expect) = (found.outcome.as_str(), run.mutant.expect);
+    let line = format!("control {}: {outcome}", found.name);
+    if !line.contains(expect) {
         return Err(refusal(format!(
             "the row's expected text, its mutant.expect, does not stand in the line by which the lane's run rejects the mutant: {line}"
+        )));
+    }
+    if !expect.contains(outcome) {
+        return Err(refusal(format!(
+            "the row's expected text, its mutant.expect, does not hold the declared outcome of the mutant's control whole, so it does not state the outcome by which the lane's run rejects the mutant: {line}"
         )));
     }
     Ok(line)
@@ -131,17 +143,18 @@ impl Arm for Quint {
         &[QUINT]
     }
 
-    /// The entry is `<case>: <declared outcome>`, the outcome being the case's expected word
-    /// and its property as the checkout's runner declares them.
+    /// The entry is `<case>: <declared outcome>`, the outcome that the lane pins for the case:
+    /// its expected word, and for a case that TLC checks that word with the case's property.
     ///
     /// # Errors
     ///
-    /// The runner's cases cannot be listed, or the runner lists no case `name`.
+    /// The runner's cases cannot be listed, or the runner lists `name` not once: a detail
+    /// holds the declared outcome of one case, and of no one of two under a name.
     fn entry(&self, checkout: &Checkout<'_>, name: &str) -> Result<String, Fault> {
-        match checkout.quint.outcomes()?.get(name) {
-            Some(outcome) => Ok(format!("{name}: {outcome}")),
-            None => Err(refusal(format!(
-                "the Quint runner lists no case {name}, so a detail holds no declared outcome of it"
+        match listed_case(checkout.quint.cases()?, &Text::from(name)) {
+            Ok(found) => Ok(format!("{name}: {}", found.outcome)),
+            Err(reason) => Err(refusal(format!(
+                "a detail holds no declared outcome of a case of the row's record: {reason}"
             ))),
         }
     }
@@ -170,7 +183,7 @@ impl Arm for Quint {
     }
 
     /// The verdict is a mismatch with [`rejection`]'s line: the live judgment credited the
-    /// record, so the lane's run gave the mutant's control its declared violation.
+    /// record, so the lane's run gave the mutant's control its declared outcome.
     fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
         Ok(Verdict {
             outcome: Outcome::Mismatch,
