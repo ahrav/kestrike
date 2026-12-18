@@ -916,8 +916,16 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
         shard.contains("    strategy:\n      fail-fast: false\n"),
         "one shard's failure leaves the other's cases running"
     );
+    // The shard job's upload names each raw run for its shard's index, the run and the attempt
+    // and takes the shard's one evidence directory, so the join's download matches both runs
+    // and gives each the directory name the Quint judge asks under `shards/`.
     assert_in(
-        "      - name: Raw shard evidence\n        if: always() && steps.prepare.outputs.path != ''\n",
+        "      - name: Raw shard evidence\n        if: always() && steps.prepare.outputs.path != ''\n        \
+         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        \
+         with:\n          name: >-\n            \
+         quint-shard-${{ matrix.shard }}-${{ github.run_id\n            \
+         }}-${{ github.run_attempt }}\n          \
+         path: ${{ steps.prepare.outputs.path }}\n",
         shard,
     );
     assert_in(
@@ -997,6 +1005,13 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     // files alone, so the artifact holds the five files beside `shards/`.
     assert_in(
         "\n        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n",
+        upload,
+    );
+    // The gate's download matches the join's artifact by its whole name, and the aggregate
+    // reads the lane from the directory of that name.
+    assert_in(
+        "\n        with:\n          name: >-\n            evidence-quint-${{ github.run_id\n            \
+         }}-${{ github.run_attempt }}\n          path: |\n",
         upload,
     );
 }
