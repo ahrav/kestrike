@@ -12,7 +12,7 @@
 //! Not shown here: the rows of the oracle (`crate::oracle`) for the same history.
 
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
 };
 use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
@@ -71,6 +71,7 @@ fn recovered(invalidated: Option<u8>) -> Recovered {
         acknowledged_invalidation(&records, object_key(n));
     }
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");

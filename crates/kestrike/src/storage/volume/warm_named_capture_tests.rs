@@ -22,7 +22,7 @@
 
 use crate::failover::records::FIRST_SLOT_UNIT;
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
 };
 use crate::oracle::{
     CutId, Failure, History, Hypothesis, KeyId, Label, MAX_KEYS, NoInformation, Outcome, Recorder,
@@ -263,6 +263,7 @@ fn recovered(landing: bool) -> Seen {
 
     let records = shard_store(a.named, false);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");
