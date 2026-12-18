@@ -666,21 +666,20 @@ const TABLE: u64 = 1 << 20;
 
 /// `whole` accepts the mount table `table` where its last entry at `/proc` is of type `proc` and
 /// every `hidepid` option of that entry is `0`, `off`, `1` or `noaccess`. Under each of the four
-/// values the listing of `/proc` names every process of the PID namespace. Under `1` and
-/// `noaccess` the mount returns `EPERM` for a denied `stat` read, and [`live`] returns that error
-/// when `getpgid` names the scanned group for the PID.
+/// values the listing of `/proc` names every process of the PID namespace. With `hidepid=1` or
+/// `hidepid=noaccess`, `/proc` can list a PID even when the reader lacks permission to read
+/// `/proc/<pid>/stat`.
 fn whole(table: &Path) -> io::Result<()> {
     let refused = |text: String| io::Error::new(io::ErrorKind::InvalidData, text);
-    let mut text = String::new();
-    File::open(table)?
-        .take(TABLE + 1)
-        .read_to_string(&mut text)?;
-    if text.len() > usize::try_from(TABLE).unwrap_or(usize::MAX) {
+    let mut bytes = Vec::new();
+    File::open(table)?.take(TABLE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > usize::try_from(TABLE).unwrap_or(usize::MAX) {
         return Err(refused(format!(
             "{} holds more than {TABLE} bytes",
             table.display()
         )));
     }
+    let text = String::from_utf8_lossy(&bytes);
     let mut last = None;
     for line in text.lines() {
         let fields: Vec<&str> = line.split(' ').collect();

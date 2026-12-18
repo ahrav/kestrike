@@ -2749,16 +2749,20 @@ every 0.1 seconds. A scan can miss a process that a member started behind the sc
 `/proc`, so the group takes SIGKILL behind the first scan that finds no running member, and at the
 latest where a member runs 60 seconds behind that second stop signal. A process that SIGKILL ends
 starts no other, so a scan behind that SIGKILL that finds no running member shows the group's end.
-The tool writes 125 where a member runs 10 seconds behind the SIGKILL or where the SIGKILL was not
+The tool writes 125 where no scan of the 10 seconds behind the SIGKILL reads the group whole and
+finds no running member, as where a member still runs or each scan fails, or where the SIGKILL was not
 sent, else its answer
 by the command's own status, so that answer comes behind the end of every member;
 `timeout --foreground` leaves each batch worker in that group. A scan counts only where the last
 entry at `/proc` of the tool's mount table is a procfs whose `hidepid` option, where it has one,
 reads `0`, `off`, `1` or `noaccess`: a procfs mounted with `2`, `invisible`, `4` or `ptraceable`
 can leave a member out of its listing,
-so under it the drain gives the group its 60 seconds and its SIGKILL and writes 125. Under `1` or
-`noaccess` the listing holds every process of the PID namespace, and the read of a member's record
-that the mount refuses fails with `EPERM`, which fails that scan. The two paths where the tool cannot
+so under it the drain gives the group its 60 seconds and its SIGKILL and writes 125. By the
+kernel's source, under `1` or `noaccess` the listing holds every process of the PID namespace and
+the read of a record that the mount refuses fails with `EPERM`. A scan that fails at a member's
+record is no empty scan: the group keeps its 60 seconds, and the tool writes 125 where the scans
+still fail 10 seconds behind the SIGKILL. The case of that mount runs a tool that may read every
+record of its namespace, and no case runs a member whose record the mount refuses. The two paths where the tool cannot
 hold the child by a process descriptor, or its wait on that descriptor fails, wait for the leader's
 end unreaped and drain its group the same way ahead of their 125; a read of the child's state that
 fails there reads as no end, so they still send the SIGKILL at 60 seconds. Each read of a child's

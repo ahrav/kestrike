@@ -1868,11 +1868,9 @@ fn a_group_drain_under_a_procfs_that_hides_processes_reads_125() {
     assert_eq!(code, Some(125), "{log}");
 }
 
-/// A procfs mounted with `hidepid=noaccess` lists every process of its PID namespace, so a scan
-/// that finds no running member there ends the drain with the command's status.
 #[test]
 fn a_group_drain_under_a_noaccess_procfs_reads_the_command_s_status() {
-    let Some((line, took, log, code)) = drained_under("hidepid=noaccess") else {
+    let Some((line, took, log, code)) = drained_under("hidepid=1") else {
         return;
     };
     assert!(
