@@ -5579,8 +5579,8 @@ impl<'c> Fleet<'c> {
 
     /// The queueing of [`Fleet::queue_rerun`] alone, with no note of `exit`. A park's end calls it with the exit
     /// of the park's last view period, which tells how the park ended and is not the exit of the incarnation
-    /// that parked: that incarnation noted its one exit where it parked, and the supervisor reads its end under
-    /// that label.
+    /// that parked: that incarnation noted its one exit where it parked, the supervisor reads its end under
+    /// that label, and the park's end marks its child ended with the label kept ([`Fleet::leave_park`]).
     pub(super) fn schedule_rerun(
         &mut self,
         at: usize,
@@ -5600,7 +5600,8 @@ impl<'c> Fleet<'c> {
     /// Drops each queued next incarnation whose cell and member `ended` selects and counts it among the dropped
     /// reruns: the rerun of an ended tenure ([`Fleet::reruns`]), and the next incarnation of a process that refused
     /// ([`Fleet::refused`]) with its return marker, its start round and its mark of a refusal that recurred. The
-    /// process it was queued for ended, or a new incarnation of that process starts.
+    /// process it was queued for ended, or a new incarnation of that process starts: either way no incarnation
+    /// of the queue is left to take a start that a turn reserved for it ([`Fleet::release_start`]).
     pub(super) fn drop_queued(&mut self, ended: impl Fn(usize, usize) -> bool) {
         let queued = self.reruns.len() + self.refused.len();
         self.reruns.retain(|&at, (member, ..)| !ended(at, *member));
@@ -5612,6 +5613,12 @@ impl<'c> Fleet<'c> {
         self.rerun_starts
             .retain(|&(at, member), _| !ended(at, member));
         self.recurred.retain(|&(at, member)| !ended(at, member));
+        let supervised: Vec<(usize, usize)> = self.supervisors.borrow().keys().copied().collect();
+        for (member, at) in supervised {
+            if ended(at, member) {
+                self.release_start(member, at);
+            }
+        }
     }
 
     /// The device of cell `at`'s volume completes commands again, and each process that holds the shard
@@ -5810,7 +5817,10 @@ impl<'c> Fleet<'c> {
 
     /// The first cell of [`Fleet::refused`] whose next incarnation is due: its incarnation ended before this round and
     /// its host is not paused. The next incarnation of a serving tenure's rerun ([`Fleet::rerun_starts`]) waits, as
-    /// that rerun did, until each open loss has sent its drawn GETs, so its load takes no round from them.
+    /// that rerun did, until each open loss has sent its drawn GETs, so its load takes no round from them. The
+    /// entry leaves the queue here, and the start behind the exit of a process that ended stays reserved for
+    /// its incarnation until that incarnation starts or its turn drops it ([`Fleet::reserve_start`]): the turn
+    /// may take rounds ahead of the start, as while it waits for the GETs in flight to its cell.
     pub(super) fn refused_due(&mut self) -> Option<(usize, usize, bool)> {
         let round = self.round;
         let sent = self.losses.iter().all(|loss| loss.episode.due.is_empty());
@@ -5823,6 +5833,7 @@ impl<'c> Fleet<'c> {
             })
             .map(|(&key, _)| key)?;
         let (_, after_loss) = self.refused.remove(&key)?;
+        self.reserve_start(key.1, key.0);
         Some((key.0, key.1, after_loss))
     }
 
@@ -5846,7 +5857,9 @@ impl<'c> Fleet<'c> {
     /// `Rerun::Takeover`, the process's next incarnation, which reads its role and recovers. A host that does not
     /// run or that holds the cell starts no period, and neither does one whose records no longer name it standby of
     /// the shard on `volume` ([`Fleet::addressed`]). A process that ended at a rerun exit and whose next
-    /// incarnation is queued starts none either ([`Fleet::awaits_rerun`]): no period reads the witness, as none
+    /// incarnation is queued starts none either ([`Fleet::awaits_rerun`]), whether it stood so when the witness
+    /// was taken or came to stand so in a turn of the period's wait for the cell's GETs: no period reads the
+    /// witness, as none
     /// reads one that a host receives while it does not run, and the agent's next witness reaches the wait that
     /// the queued incarnation's role read starts.
     ///
@@ -5913,6 +5926,12 @@ impl<'c> Fleet<'c> {
         // The tenure the takeover deposes keeps serving the GETs in flight to it until each has its outcome, as
         // `serve::teardown` holds an ended tenure: the takeover waits for them.
         self.drain_cell(live, at)?;
+        // The wait's turns ran the host's other work for the cell. Where one of them ended the process at a
+        // rerun exit and queued its next incarnation, that incarnation takes the one start behind the exit,
+        // and the period starts no more than it would have with the incarnation queued ahead of the wait.
+        if self.awaits_rerun(member, at) {
+            return Ok(());
+        }
         // The stale-view cell's predecessor takes its turn before the attempt's command window opens, as it does
         // before the incarnation's: a Report its owner submits in that turn is no command of this period.
         self.stale_report_answered(live, at);

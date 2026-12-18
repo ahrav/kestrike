@@ -860,6 +860,9 @@ impl Fleet<'_> {
     /// has the cell's restart queued as its return, and one with no free slot, runs no incarnation and is counted, as
     /// [`Fleet::rerun`] counts its own. A held process's rerun that finds no free slot stays queued, with its return
     /// marker and the round its recovery counts from, and is counted again in each later round it finds none.
+    /// The turn took the entry from the queue with the start behind the process's exit reserved for it
+    /// ([`Fleet::refused_due`]): the incarnation takes that start, a turn that drops the entry for good releases
+    /// it ([`Fleet::release_start`]), and an entry the turn queues again keeps it.
     pub(super) fn rerun_refused<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -882,6 +885,9 @@ impl Fleet<'_> {
         let returns = self.returns.contains(&(at, member));
         if self.hosts[member].up != Up::Running || serves || returns {
             self.log.rerun_dropped += 1;
+            // The entry left the queue and none follows it: the start its turn reserved is the process's
+            // next run's again.
+            self.release_start(member, at);
             return Ok(());
         }
         // Under the plant a restart cell's queued rerun runs no incarnation. The plant changes the run where it
@@ -891,12 +897,14 @@ impl Fleet<'_> {
         {
             self.planted = true;
             self.log.rerun_dropped += 1;
+            self.release_start(member, at);
             return Ok(());
         }
         if !slots.free(member) {
             self.log.unslotted += 1;
             // A held process's rerun stays due, with its return marker, until a slot is free and its incarnation
-            // starts.
+            // starts. Every other rerun that finds no slot left the queue for good, and its reserved start
+            // with it.
             if (self.cells[at].held.iter()).any(|(of, _)| *of == member) {
                 self.refused.insert((at, member), (self.round, after_loss));
                 if returning {
@@ -905,6 +913,8 @@ impl Fleet<'_> {
                 if let Some(ended) = ended {
                     self.rerun_starts.insert((at, member), ended);
                 }
+            } else {
+                self.release_start(member, at);
             }
             return Ok(());
         }

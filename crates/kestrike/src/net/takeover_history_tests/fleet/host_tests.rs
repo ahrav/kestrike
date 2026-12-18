@@ -9962,6 +9962,127 @@ fn a_witness_runs_no_period_for_a_process_whose_next_incarnation_is_queued_and_t
     );
 }
 
+/// The turn of a queued incarnation keeps the start behind its process's exit through the rounds it waits for
+/// the GETs in flight to its cell. On the host-loss layout with no fault scripted, the shard read of the period
+/// of s5's standby, H1, that carries a witness returns the version before the record's last one: the regression
+/// withdraws the period's store client, and the period ends `Rerun(Records)` at its role read and queues the
+/// process's next incarnation. The record stands as it stood, so s5's owner serves on. A GET is then in flight
+/// to s5, and the incarnation's turn
+/// comes in the round of a view period: the turn takes the incarnation from the queue and, ahead of its start,
+/// takes turns until the GET has its outcome. The wait's view round in those turns runs no period for H1: the
+/// start behind the exit is the queued incarnation's from its queueing until it takes it. The incarnation then
+/// reads the one end of the child that exited and takes the one start behind it, both under the label `Rerun`.
+/// A period inside the turn's wait would have read that end and taken that start, and the incarnation would
+/// have ended the period's child under no label and started under none.
+#[test]
+fn a_queued_incarnation_s_turn_keeps_its_start_through_a_view_round_of_its_wait_for_the_cell_s_gets()
+ {
+    use super::supervised::Supervised;
+    use crate::failover::detect::host::Revalidated;
+    use crate::failover::report::Ended;
+    let (at, member) = (5, 1);
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut read = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        assert!(fleet.cells[at].waiting.is_some_and(|(of, ..)| of == member));
+        let host = fleet.topology.members[member].host;
+        let record = fleet.record_now(at);
+        // The period's volume read passes and its shard read returns the version before the record's last.
+        for arm in [Arm::Pass, Arm::StaleRead] {
+            fleet.faults.store.borrow_mut().arm(member as u32, arm);
+        }
+        let witness = Revalidated {
+            shard: record.shard,
+            target: crate::failover::retire::Target::of(&record),
+            until_us: u64::MAX,
+        };
+        fleet.take_over(live, slots, member, (record.active, witness, 0))?;
+        let refused = fleet.log.takeovers.last().and_then(|of| of.refused.clone());
+        assert_eq!(refused.as_deref(), Some("Rerun(Records)"));
+        assert!(
+            fleet.refused.contains_key(&(at, member)),
+            "the next incarnation is queued"
+        );
+        let ended = supervised_on(fleet, at, member);
+        // The incarnation's turn comes in a view period's round, with a GET in flight to the cell.
+        fleet.turn(live);
+        let period = DUTY_VIEW_US / ROUND_US;
+        while !fleet.round.is_multiple_of(period) {
+            fleet.turn(live);
+        }
+        let n = fleet.cells[at].world.objects[0].n;
+        fleet.cells[at].requested.push(n);
+        fleet.send(live, at, n, Purpose::Neighbour);
+        assert!(fleet.flights.iter().any(|flight| flight.at == at));
+        let (view, periods) = (fleet.round, fleet.cells[at].waits.len());
+        let due = fleet.refused_due().expect("the queued incarnation is due");
+        assert_eq!((due.0, due.1), (at, member));
+        assert!(
+            !fleet.refused.contains_key(&(at, member)),
+            "the turn took the incarnation from the queue"
+        );
+        fleet.rerun_refused(live, slots, due)?;
+        assert!(
+            fleet.round > view,
+            "the turn waited for the GET through the view period's round"
+        );
+        let waited = fleet.cells[at].waits.len();
+        let rerun = supervised_on(fleet, at, member);
+        read = Some((host, ended, rerun, (periods, waited)));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    let (host, ended, rerun, (periods, waited)) = read.expect("the script ran");
+    let Some(&Supervised::Start {
+        incarnation: first, ..
+    }) = ended.last()
+    else {
+        panic!("the start of the wait's child: {ended:?}");
+    };
+    let end = Supervised::End {
+        host,
+        incarnation: first,
+        label: Some(Ended::Rerun),
+        unpublished: false,
+    };
+    let [
+        read,
+        Supervised::Start {
+            incarnation: next,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Starting {
+            run: announced,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Recovered { .. },
+    ] = rerun[ended.len()..]
+    else {
+        panic!(
+            "one end and one start behind the exit, each under its label, the queued incarnation's: {:?}",
+            &rerun[ended.len()..]
+        );
+    };
+    assert_eq!(read, end, "the exit is its child's one end");
+    assert!(next > first, "{next:?} follows {first:?}");
+    assert_eq!(announced.1, next);
+    assert_eq!(
+        waited, periods,
+        "the view round inside the turn's wait ran no period for the process"
+    );
+}
+
 /// The exit and phase table: a waiting phase holds no device. In the host-loss case every view period of
 /// each standby's wait ends `Exit::Stopped` and its fencer never connects (the standby-wait test checks the
 /// exits). Under plant `WaitDevice` (code 41) the wait of s4's standby starts its fencer's device before each period:

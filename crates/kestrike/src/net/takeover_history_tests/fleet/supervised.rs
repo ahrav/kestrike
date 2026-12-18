@@ -22,8 +22,12 @@
 //! wait whose view period ended with another exit than `Stopped` is a process that ended: the next period of
 //! the wait is its next incarnation, and the supervisor reads the end there and starts a child for it
 //! ([`Fleet::note_waited`], [`Fleet::run_or_start`]). A process that ended at a rerun exit whose next
-//! incarnation the fleet queued is marked the same way. Where that incarnation is queued as the process's next
-//! role read ([`Fleet::queue_rerun`]), its wait runs no period ahead of it ([`Fleet::awaits_rerun`]): one start
+//! incarnation the fleet queued is marked the same way, and so is a parked process whose park ended at such an
+//! exit ([`Fleet::mark_ended`]). Where that incarnation is queued as the process's next
+//! role read ([`Fleet::queue_rerun`]), its wait runs no period ahead of it ([`Fleet::awaits_rerun`]): the start
+//! behind the exit is reserved for that incarnation from its queueing, through the turn that takes it from the
+//! queue and the rounds that turn waits for its cell's GETs, until it takes the start or its turn drops it for
+//! good, so one start
 //! follows the exit. Where it is the rerun of a tenure the fleet tore down, which runs as the owner's restart
 //! alone, a wait the host runs ahead of its turn is the process's next incarnation and takes that start. A
 //! host's stop ends its supervisors with its processes: its boot builds idle cores that assigned no incarnation
@@ -199,9 +203,14 @@ struct Child {
     /// runs, and none at its end for a child a kill ended.
     exit: Option<Ended>,
     /// Whether the process ended at the exit noted, at a view period of the child's wait or at a rerun exit
-    /// whose next incarnation the fleet queued ([`Fleet::note_waited`]): the host's next run of the process
-    /// takes a start of its own.
+    /// whose next incarnation the fleet queued ([`Fleet::note_waited`]), or at the end of its park
+    /// ([`Fleet::mark_ended`]): the host's next run of the process takes a start of its own.
     waited: bool,
+    /// Whether the turn of the process's queued next incarnation took it from the queue
+    /// ([`Fleet::reserve_start`]): the start behind this child's end stays that incarnation's until it takes
+    /// it, where the supervisor reads this child's end, or until its turn drops it for good
+    /// ([`Fleet::release_start`]).
+    reserved: bool,
 }
 
 /// One volume's link on one host, as the fleet holds its two sides. An incarnation of the volume's process
@@ -454,6 +463,7 @@ impl Fleet<'_> {
             behind,
             exit: None,
             waited: false,
+            reserved: false,
         });
         drop(supervisors);
         // The log keeps what the core gave, and each status of the child the stamp: the oracle holds the two
@@ -519,20 +529,64 @@ impl Fleet<'_> {
         }
     }
 
-    /// Whether `member`'s process for cell `at` ended at an exit and its next incarnation waits in the queue
-    /// for its turn ([`Fleet::refused`]): the supervisor's child is marked ended ([`Fleet::note_waited`]) and
-    /// the incarnation is queued. Such a process runs no period of a wait until that turn, an idle one
+    /// Whether `member`'s process for cell `at` ended at an exit and the start behind that exit is reserved for
+    /// its next incarnation, the process's next role read: the supervisor's child is marked ended
+    /// ([`Fleet::note_waited`], [`Fleet::mark_ended`]), and the incarnation waits in the queue for its turn
+    /// ([`Fleet::refused`]) or its turn took it from the queue and has yet to start it
+    /// ([`Fleet::reserve_start`]), as while that turn waits for the GETs in flight to its cell. The reservation
+    /// stands from the queueing until the incarnation takes the start, where the supervisor reads the child's
+    /// end, or until its turn drops it for good ([`Fleet::release_start`]); an incarnation its turn queues
+    /// again keeps it. Such a process runs no period of a wait meanwhile, an idle one
     /// ([`Fleet::standby_waits`], [`Fleet::unnamed_waits`]) or one that carries a witness
     /// ([`Fleet::take_over`]). The queued
     /// incarnation is its next run: it reads the child's end and takes the one start that follows it, under
     /// that exit's label, and its role read starts the wait again. A period ahead of it would take that start,
-    /// and the queued incarnation a second one, behind an end that no exit produced and under no label.
+    /// and the queued incarnation a second one, behind an end that no exit produced and under no label. The
+    /// rerun of a tenure the fleet tore down reserves nothing: a wait the host runs ahead of its turn is the
+    /// process's next incarnation.
     pub(super) fn awaits_rerun(&self, member: usize, at: usize) -> bool {
         let supervisors = self.supervisors.borrow();
         let child = supervisors
             .get(&(member, at))
             .and_then(|of| of.child.as_ref());
-        child.is_some_and(|child| child.waited) && self.refused.contains_key(&(at, member))
+        let queued = self.refused.contains_key(&(at, member));
+        child.is_some_and(|child| child.waited && (child.reserved || queued))
+    }
+
+    /// Marks the child of `member`'s supervisor for cell `at` ended with the exit the fleet already noted for
+    /// it: the process's park ended at an exit that names a rerun, and its next incarnation is queued
+    /// ([`Fleet::leave_park`]). The exit that parked the incarnation stays the label of its end, and nothing
+    /// the host runs for the cell ahead of the queued incarnation runs under the parked child
+    /// ([`Fleet::awaits_rerun`]). A supervisor that holds no child marks nothing.
+    pub(super) fn mark_ended(&self, member: usize, at: usize) {
+        let mut supervisors = self.supervisors.borrow_mut();
+        let child = supervisors.get_mut(&(member, at));
+        if let Some(child) = child.and_then(|of| of.child.as_mut()) {
+            child.waited = true;
+        }
+    }
+
+    /// Keeps the start behind the end of `member`'s child for cell `at` for the process's queued next
+    /// incarnation, whose turn took it from the queue ([`Fleet::refused_due`]): the reservation that the
+    /// queue's entry stood for goes on until that incarnation starts ([`Fleet::awaits_rerun`]). A child that
+    /// is not marked ended reserves nothing: its process runs on until the incarnation's start.
+    pub(super) fn reserve_start(&self, member: usize, at: usize) {
+        let mut supervisors = self.supervisors.borrow_mut();
+        let child = supervisors.get_mut(&(member, at));
+        if let Some(child) = child.and_then(|of| of.child.as_mut()) {
+            child.reserved = child.waited;
+        }
+    }
+
+    /// Releases the start [`Fleet::reserve_start`] kept for the queued next incarnation of `member`'s process
+    /// for cell `at`: its turn dropped it and queued it no more, so no incarnation of the queue follows the
+    /// child's exit, and the host's next run of the process, a period of its wait, takes the start.
+    pub(super) fn release_start(&self, member: usize, at: usize) {
+        let mut supervisors = self.supervisors.borrow_mut();
+        let child = supervisors.get_mut(&(member, at));
+        if let Some(child) = child.and_then(|of| of.child.as_mut()) {
+            child.reserved = false;
+        }
     }
 
     /// Forgets the exit noted for the child of `member`'s supervisor for cell `at`: the end of a process a kill

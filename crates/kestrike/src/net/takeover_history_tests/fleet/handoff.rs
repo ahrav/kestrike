@@ -416,7 +416,10 @@ impl<'c> Fleet<'c> {
     /// park whose last period ended with an exit that names a rerun queues the process's next incarnation as a first
     /// refusal ([`Fleet::schedule_rerun`]) from the round before this one, so the host loop runs it in this round.
     /// The period's exit tells how the park ended and is no exit of the process: the supervisor reads the end of
-    /// the incarnation that parked under the exit that parked it. Its
+    /// the incarnation that parked under the exit that parked it. The parked process ended with its park, so its
+    /// child is marked ended with that label kept ([`Fleet::mark_ended`]): no period of a wait runs under the
+    /// parked child between the park's end and the queued incarnation's role read, which takes the one start
+    /// behind the end ([`Fleet::awaits_rerun`]). Its
     /// recovery counts its rounds from this round, the round the park ended, as a standby wait's does
     /// ([`Fleet::standby_waits`]).
     pub(super) fn leave_park(&mut self, index: usize, exit: Option<Exit>) {
@@ -429,6 +432,7 @@ impl<'c> Fleet<'c> {
                 let before = self.round.saturating_sub(1);
                 self.refused.insert(key, (before, false));
                 self.rerun_starts.insert(key, self.round);
+                self.mark_ended(parked.member, parked.at);
             }
         }
         self.log.parks[parked.entry].left = Some((self.round - self.host_start, exit));
