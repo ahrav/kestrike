@@ -823,10 +823,12 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// a line it cannot hold whole, or a handoff that takes or refuses the line without a wait and is drained
     /// on another thread; [`serve`] asks a sink that never blocks of `record`. An unwind of the call or of that
     /// drop is caught, and the boundary that catches it drops the unwind's payload on the owner's thread
-    /// before it returns: the payload's drop owes the same. A descriptor of the process, its
-    /// standard output among them, is no such writer on its own. A pipe, a terminal or a socket that is full,
-    /// as behind a reader that stalls, holds the write, and with it the first serving turn, the stop read and
-    /// the caller's stop, and a stop request whose signal handler restarts the call does not end that write. A
+    /// before it returns: the payload's drop owes the same. A descriptor of the process, its standard output
+    /// among them, is no such writer on its own. In blocking mode a pipe, a terminal or a socket that is
+    /// full, as behind a reader that stalls, holds the write, and with it the first serving turn, the stop
+    /// read and the caller's stop, and a stop request whose signal handler restarts the call does not end
+    /// that write. In non-blocking mode a full one answers `WouldBlock` and takes nothing, and one with room
+    /// for a part of the line can take that part, a pipe of a line longer than `PIPE_BUF` alone. A
     /// write that starts at or past the process's file size limit is answered with `SIGXFSZ`, and a write to a
     /// pipe whose reader closed with `SIGPIPE`; the default action of each ends the process with its custody
     /// held, outside every unwind boundary. A write to the controlling terminal from a background job, while
