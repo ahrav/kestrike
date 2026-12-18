@@ -563,11 +563,16 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// table (`dup2` then `close`), away from the numbers the pass has yet
     /// to read. The table is therefore read at least twice, so a ring that
     /// moved during one pass alone is read by the other. The passes go on
-    /// while one shows a sign of a move: a number that reads as vanished for
-    /// the first time, or rings at other numbers than the pass before found
-    /// them at. A number that vanishes again is no sign, so a process that
-    /// opens and closes files at the same numbers throughout does not fail
-    /// the pass.
+    /// while one shows a sign of a move: a number whose link reads as
+    /// vanished for the first time, a ring whose `fdinfo` is missing while
+    /// its number's link still reads as a ring's, or rings at other
+    /// numbers than the pass before found them at. A number whose link
+    /// vanishes again is no sign, so a process that opens and closes files
+    /// at the same numbers throughout does not fail the pass. A ring's
+    /// missing `fdinfo` under a link that stands is a sign at every pass
+    /// that meets it: the ring's table is unread there, so the passes go
+    /// on until one reads it or finds the link gone, and a ring whose
+    /// `fdinfo` stays missing through the passes fails the reading.
     ///
     /// # Errors
     ///
@@ -593,9 +598,17 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// Lists the descriptor table of the task whose procfs directory is
     /// `task` once, through one open of its `fd` directory, adds to the
     /// reader's names the registered files of every ring it lists, and adds
-    /// to `gone` each number whose link or ring `fdinfo` had vanished. Each
-    /// link is read as the listing returns its name, relative to the open
-    /// directory. `None` when the table itself vanished.
+    /// to `gone` each number whose link had vanished. Each link is read as
+    /// the listing returns its name, relative to the open directory. `None`
+    /// when the table itself vanished.
+    ///
+    /// Where a ring's `fdinfo` is missing, as
+    /// [`ring_names`](Self::ring_names) states, the pass reads the number's
+    /// link again through the open table. A link that has vanished, or
+    /// that names no ring any more, is a ring that left the number, and
+    /// the number joins `gone`. A link that still reads as a ring's is a
+    /// ring whose table the pass did not read: the pass counts as moved
+    /// whatever `gone` holds, so [`files`](Self::files) makes another.
     ///
     /// # Errors
     ///
@@ -630,21 +643,32 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
             if !numeric(fd) {
                 return;
             }
-            // The buffer holds twice a ring's text, so a longer text
-            // reads longer than a ring's and differs from it.
-            let mut target = [0u8; 2 * RING.len()];
-            let ring = table
-                .link(name, &mut target)
-                .map(|length| &target[..length] == RING.as_bytes());
-            match present(task, ring) {
+            // Whether the number's link reads as a ring's. The buffer holds
+            // twice a ring's text, so a longer text reads longer than a
+            // ring's and differs from it.
+            let ring = || {
+                let mut target = [0u8; 2 * RING.len()];
+                let ring = table
+                    .link(name, &mut target)
+                    .map(|length| &target[..length] == RING.as_bytes());
+                present(task, ring)
+            };
+            match ring() {
                 Err(cause) => failed = Some(cause),
                 Ok(None) => pass.moved |= gone.insert(fd.to_owned()),
                 Ok(Some(false)) => {}
                 Ok(Some(true)) => match self.ring_names(task, &task.join("fdinfo").join(fd)) {
                     Err(cause) => failed = Some(cause),
-                    Ok(read) => {
-                        if read.is_none() {
-                            pass.moved |= gone.insert(fd.to_owned());
+                    Ok(Some(())) => pass.rings.push(fd.to_owned()),
+                    // The record is missing. A link that still reads as a
+                    // ring's is a ring this pass did not read, at each pass
+                    // that finds it so; any other is a ring that left the
+                    // number.
+                    Ok(None) => {
+                        match ring() {
+                            Err(cause) => failed = Some(cause),
+                            Ok(Some(true)) => pass.moved = true,
+                            Ok(Some(false) | None) => pass.moved |= gone.insert(fd.to_owned()),
                         }
                         pass.rings.push(fd.to_owned());
                     }
@@ -664,8 +688,11 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
 
     /// Adds matching registered file names listed in the ring's `fdinfo` at
     /// `info`, copying names only when the reader has not kept them. `task`
-    /// identifies the task's procfs directory. Returns `None` if the ring
-    /// vanished.
+    /// identifies the task's procfs directory. Returns `None` where the
+    /// record is missing: its open or a read of it reports `ENOENT`, or
+    /// the task itself has vanished. The record of a ring that left its
+    /// number is missing so, and so can be a record whose descriptor
+    /// stands, which [`pass`](Self::pass) tells apart by the number's link.
     ///
     /// # Errors
     ///
@@ -739,8 +766,10 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
 struct Pass {
     /// The numbers whose link read as a ring's, in ascending order.
     rings: Vec<OsString>,
-    /// Whether a descriptor vanished whose number no earlier pass found
-    /// vanished.
+    /// Whether the pass showed a sign of a move beside its rings' numbers:
+    /// a descriptor vanished whose number no earlier pass found vanished,
+    /// a ring's `fdinfo` was missing while its number's link still read as
+    /// a ring's, or the listing itself vanished.
     moved: bool,
 }
 

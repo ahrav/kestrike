@@ -2610,7 +2610,9 @@ fn a_namespace_registered_with_an_io_uring_and_closed_is_in_use() {
 /// A ring's registered-file table the check cannot read whole leaves the
 /// namespace unverifiable, not unused: a kernel that cannot take the ring's
 /// lock prints the table's count and no slot, so a count with no slot line
-/// after it, or a ring with no count, may hide the namespace. A ring that
+/// after it, or a ring with no count, may hide the namespace. So may a ring
+/// whose `fdinfo` is missing while its descriptor stands: no pass read its
+/// table, and the check refuses under the rings' passes label. A ring that
 /// vanished with its `fdinfo` holds nothing.
 #[test]
 fn a_ring_whose_table_is_not_listed_whole_is_unverifiable() {
@@ -2636,7 +2638,16 @@ fn a_ring_whose_table_is_not_listed_whole_is_unverifiable() {
     let fixture = Fixture::new(4096);
     hold_ring(&fixture, "4242", 5, &whole);
     fs::remove_file(fixture.root.join("proc/4242/fdinfo/5")).unwrap();
-    assert!(fixture.host.check_unused("nvme1n1").is_ok());
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("rings-passes")),
+        "a ring's link with no record"
+    );
+    fs::remove_file(fixture.root.join("proc/4242/fd/5")).unwrap();
+    assert!(
+        fixture.host.check_unused("nvme1n1").is_ok(),
+        "a ring that vanished with its record"
+    );
 }
 
 /// Linux 6.12 prints a registered file's name as it is, a line break

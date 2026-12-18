@@ -740,6 +740,83 @@ fn a_ring_listed_short_at_every_read_refuses_under_the_reads_label() {
     }
 }
 
+/// A ring whose `fdinfo` is missing while its descriptor's link still
+/// reads as a ring's is a ring whose table no pass read, so every pass
+/// over its task's table counts as moved, and the reading refuses at its
+/// bound of passes under the rings' passes label, with closing passes and
+/// without. A reading that took the missing record for a ring that had
+/// vanished would answer without the ring's table, which here holds the
+/// namespace. Controls: with the link gone as well, the ring has left the
+/// table and the reading answers without it; and a record that is missing
+/// in one pass and stands in the next is read with its names. For the
+/// second control the table holds two rings: the predicate writes the
+/// record of the ring listed first as the pass reads the ring listed
+/// behind it, so that record is missing through the first pass alone.
+#[test]
+fn a_ring_whose_record_is_missing_while_its_link_stands_refuses_under_the_passes_label() {
+    let fixture = Fixture::new(4096);
+    hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
+    assert_eq!(
+        fixture.host.registered_through(|_| true, false),
+        Ok(vec!["nvme1n1".to_owned()]),
+        "premise: the ring's table is read while its record stands"
+    );
+    fs::remove_file(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
+    for closing in [false, true] {
+        let refused = fixture.host.registered_through(|_| true, closing);
+        assert_eq!(
+            refused,
+            Err(Unanswered::Passes),
+            "a ring's link with no record, closing passes: {closing}"
+        );
+        assert_eq!(
+            refused.map_err(|cause| printed(ring_label(cause))),
+            Err("kestrike-bind: identity: unverifiable what=rings-passes".to_owned())
+        );
+    }
+    fs::remove_file(fixture.host.proc.join("4242/fd/5")).unwrap();
+    for closing in [false, true] {
+        assert_eq!(
+            fixture.host.registered_through(|_| true, closing),
+            Ok(Vec::new()),
+            "control: a ring that left the table with its record, closing passes: {closing}"
+        );
+    }
+
+    let fixture = Fixture::new(4096);
+    for fd in [5, 9] {
+        hold_ring(&fixture, "4242", fd, &ring_info(&["listed-behind"]));
+    }
+    let listed: Vec<String> = fs::read_dir(fixture.host.proc.join("4242/fd"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+        .collect();
+    let [first, _behind] = <[String; 2]>::try_from(listed).unwrap();
+    let record = fixture.host.proc.join("4242/fdinfo").join(first);
+    fs::remove_file(&record).unwrap();
+    let written = AtomicBool::new(false);
+    let appearing = |name: &str| {
+        if name == "listed-behind" && !written.swap(true, Ordering::SeqCst) {
+            assert!(
+                !record.exists(),
+                "premise: the record is missing as the pass reads the ring behind it"
+            );
+            fs::write(&record, ring_info(&["listed-first"])).unwrap();
+        }
+        true
+    };
+    assert_eq!(
+        fixture.host.registered_through(appearing, false),
+        Ok(vec!["listed-behind".to_owned(), "listed-first".to_owned()]),
+        "control: a record that is missing in one pass and stands in the next"
+    );
+    assert!(
+        written.load(Ordering::SeqCst),
+        "premise: a pass read the ring listed behind the missing record"
+    );
+}
+
 /// A run of the ring pass whose every round lists a process no earlier
 /// round listed does not settle, so the pass fails once the run has made
 /// its sixteen listings, and the check prints that cause under the rings'
