@@ -3,6 +3,7 @@
 //! items, the option reader's abbreviations with the option `--ledger` in its table, and the
 //! rule's reads of a commit through a stand-in for Git.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
@@ -13,7 +14,7 @@ use super::fault::Fault;
 use super::pointer::{judgment, shown};
 use super::pointer_frozen::frozen_paths;
 use super::pointer_items::{
-    Item, Items, LINKED, Registered, differing, record_items, rest_items, row_items,
+    Item, Items, LINKED, Registered, differing, property_items, record_items, rest_items, row_items,
 };
 use super::pointer_links::{
     JUDGE_FORM, Selection, assumed, check, judge, judge_of, linked, names_catalog,
@@ -371,6 +372,99 @@ fn a_record_that_a_row_assumes_more_than_once_is_expanded_once_a_side() {
     assert_eq!(unread(&once, &again), Some("its assumptions"));
 }
 
+/// The expected outcome and the block of a case stand once among the items of a row's links on
+/// a side, at the first record that cites the case: the record the row's judge names, or the
+/// first record its assumptions name that does. Each record's own item stays, and it holds
+/// every place the record names the case at, so a change of either record, of the shared
+/// outcome or of the shared block is still the item that differs. A held property's items are
+/// counted apart from a row's: the cases of its record stand among them whatever a row of
+/// the same side held.
+#[test]
+fn a_case_that_several_records_of_a_row_cite_is_expanded_once_for_the_row_and_a_side() {
+    let scratch = Scratch::new("pointer-shared-case");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let environ = environ();
+    let sampled = object(&format!(
+        r#"{{"judge": "{JUDGE_R}", "strength": "sampled", "assumptions": [{}, {}]}}"#,
+        assumption("p"),
+        assumption("s")
+    ));
+    let direct = object(&format!(
+        r#"{{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job quint --record p",
+ "strength": "sampled", "assumptions": [{}]}}"#,
+        assumption("s")
+    ));
+    // The items of `row` on a side of its own, whose declaration gates the shared case by
+    // `gate`, pins `outcome` for it and whose catalog holds `more` in each Quint record.
+    let read = |row: &Object, gate: &str, outcome: &str, more: [&str; 2]| {
+        let declared = format!(
+            r#"{{"tests": ["shared", "first", "second"], "blocked": {{"shared": "{gate}"}},
+ "cases": {{"shared": {{"outcome": "{outcome}"}}, "first": {{"outcome": "ok"}},
+  "second": {{"outcome": "ok"}}}}}}"#
+        );
+        fs::write(&expected, declared).unwrap();
+        let catalog = format!(
+            r#"{{"records": [{{"id": "r", "job": "workspace"}},
+ {{"id": "p", "job": "quint", "tests": ["shared", "first"], "controls": []{}}},
+ {{"id": "s", "job": "quint", "tests": ["second"], "controls": [{{"test": "shared"}}]{}}}]}}"#,
+            more[0], more[1]
+        );
+        let catalog = json::parse(&catalog).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        let items = row_items(&side, row).unwrap();
+        let property = object(
+            r#"{"intent": {"ref": "verification/obligations.json, record s"}, "target": "t"}"#,
+        );
+        let held = property_items(&side, &Value::Null, &property).unwrap();
+        let cited = |(name, _): &&(String, Item)| name.ends_with(" of the case shared");
+        assert_eq!(held.iter().filter(cited).count(), 2, "{held:?}");
+        items
+    };
+    let was = read(&sampled, "a gate", "ok", ["", ""]);
+    let cases = [
+        "the expected outcome of the case shared",
+        "the block of the case shared",
+        "the expected outcome of the case first",
+        "the block of the case first",
+    ];
+    let behind = [
+        r#"the assumed record "s""#,
+        "the expected outcome of the case second",
+        "the block of the case second",
+    ];
+    let stated = [
+        &[LINKED, r#"the assumed record "p""#],
+        &cases[..],
+        &behind[..],
+    ]
+    .concat();
+    assert_eq!(names(&was), stated);
+    let stated = [&[LINKED], &cases[..], &behind[..]].concat();
+    assert_eq!(names(&read(&direct, "a gate", "ok", ["", ""])), stated);
+    for (gate, outcome, more, named) in [
+        ("a gate", "ok", ["", ""], None),
+        ("another gate", "ok", ["", ""], Some(cases[1])),
+        ("a gate", "violation", ["", ""], Some(cases[0])),
+        (
+            "a gate",
+            "ok",
+            [r#", "reference": "a""#, ""],
+            Some(r#"the assumed record "p""#),
+        ),
+        (
+            "a gate",
+            "ok",
+            ["", r#", "reference": "a""#],
+            Some(behind[0]),
+        ),
+    ] {
+        let is = read(&sampled, gate, outcome, more);
+        assert_eq!(unread(&was, &is), named, "{gate} {outcome} {more:?}");
+    }
+}
+
 /// A text names the catalog where it holds the catalog's path as a path of its own, with or
 /// without a run of `./` that opens it, and not where that path is a part of another file's
 /// path or name: a file of another directory, of a parent directory or of an address, an
@@ -672,7 +766,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let tree = Tree::new(top, &environ);
     let side = Registered::tree(tree.side, &catalog);
     let mut items = Vec::new();
-    record_items(&side, Some("r"), LINKED, &mut items).unwrap();
+    record_items(&side, Some("r"), LINKED, &mut HashSet::new(), &mut items).unwrap();
     let held = |name: &str| {
         items
             .iter()
@@ -694,7 +788,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let again = json::parse(again).unwrap();
     let side = Registered::tree(tree.side, &again);
     let mut items = Vec::new();
-    record_items(&side, Some("r"), LINKED, &mut items).unwrap();
+    record_items(&side, Some("r"), LINKED, &mut HashSet::new(), &mut items).unwrap();
     assert_eq!(items.len(), 3, "{items:?}");
     // The working tree's side crashes on a case with no expected outcome whichever way it was
     // made: a side with no commit is the working tree's, with or without a catalog lent to it.
@@ -706,7 +800,14 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let unlent = Registered::at(tree.side);
     let lacked = r#"{"cases": {}}"#;
     fs::write(&expected, lacked).unwrap();
-    assert!(record_items(&unlent, Some("r"), LINKED, &mut Vec::new()).is_err());
+    let lacking = record_items(
+        &unlent,
+        Some("r"),
+        LINKED,
+        &mut HashSet::new(),
+        &mut Vec::new(),
+    );
+    assert!(lacking.is_err());
 }
 
 /// The cases the lane withholds from credit are read from the rule's own copy of the

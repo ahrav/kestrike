@@ -370,12 +370,16 @@ pub(super) fn rest_items(row: &Object) -> Items {
 pub(super) const LINKED: &str = "the obligation record";
 
 /// `record_items` adds the record `id` names in the side's catalog, whole, under `name`, and
-/// for a Quint record the expected outcome and the block of each of its [`cases`]. The record's
-/// own item holds every place a case is named at, so a case named again adds no item.
-pub(super) fn record_items(
-    side: &Registered,
+/// for a Quint record the expected outcome and the block of each of its [`cases`] that `seen`
+/// does not hold yet, which it adds to `seen`. The record's own item holds every place a case
+/// is named at, so a case named again adds no item, in this record or in a later one of the
+/// entry whose items share `seen`: the items of a case stand once at the first record that
+/// cites it, where a change of its outcome or of its block differs.
+pub(super) fn record_items<'s>(
+    side: &'s Registered,
     id: Option<&str>,
     name: &str,
+    seen: &mut HashSet<&'s Text>,
     items: &mut Items,
 ) -> Result<(), Fault> {
     let record = match id {
@@ -389,7 +393,7 @@ pub(super) fn record_items(
     if text(record, "job") != Some(QUINT) {
         return Ok(());
     }
-    for case in cases(record) {
+    for case in cases(record).into_iter().filter(|case| seen.insert(*case)) {
         let name = format!("the expected outcome of the case {case}");
         items.push((name, shown(side.outcome(case)?)));
         items.push((format!("the block of the case {case}"), side.block(case)?));
@@ -403,17 +407,19 @@ pub(super) fn record_items(
 /// under the name `the assumed record <id>`, the id quoted. A record that the member names
 /// again is taken once, at its first place, so a side's items grow with the records a row
 /// assumes and not with the member's length: the member itself is compared whole among the
-/// row's own members, by [`rest_items`], where its order and each repetition count. A row
+/// row's own members, by [`rest_items`], where its order and each repetition count. A case
+/// that several of the row's records cite is taken once as well, at the first of them. A row
 /// whose `assumptions` are no list of texts adds none: the head's own rule refuses it.
 pub(super) fn row_items(side: &Registered, row: &Object) -> Result<Items, Fault> {
     let mut items = Vec::new();
     let named = judge(row).and_then(|named| named.record());
-    record_items(side, named, LINKED, &mut items)?;
+    let mut seen = HashSet::new();
+    record_items(side, named, LINKED, &mut seen, &mut items)?;
     let mut taken = HashSet::new();
     let assumed = assumed(row).unwrap_or_default();
     for id in assumed.into_iter().filter(|id| taken.insert(*id)) {
         let name = format!("the assumed record {}", quoted(id));
-        record_items(side, Some(id), &name, &mut items)?;
+        record_items(side, Some(id), &name, &mut seen, &mut items)?;
     }
     Ok(items)
 }
@@ -421,7 +427,8 @@ pub(super) fn row_items(side: &Registered, row: &Object) -> Result<Items, Fault>
 /// `property_items` is what the rule compares of a held property of `ledger`: its `intent.ref`,
 /// `name` and `target`, the target's `artifact`, `bounds` and `paths`, the record it names with
 /// the expected outcome and the block of each of that record's cases, and the file at each of
-/// the target's paths where those are an array of texts.
+/// the target's paths where those are an array of texts. The cases are counted for the property
+/// alone, whatever a row of the same side holds.
 pub(super) fn property_items(
     side: &Registered,
     ledger: &Value,
@@ -437,7 +444,13 @@ pub(super) fn property_items(
         let held = target.and_then(|target| target.get(name));
         items.push((format!("its target's {name}"), shown(held)));
     }
-    record_items(side, linked(property), LINKED, &mut items)?;
+    record_items(
+        side,
+        linked(property),
+        LINKED,
+        &mut HashSet::new(),
+        &mut items,
+    )?;
     for path in texts(target.and_then(|target| target.get("paths"))).unwrap_or_default() {
         items.push((format!("the file {path}"), Item::File(path.to_owned())));
     }
