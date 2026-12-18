@@ -1597,12 +1597,14 @@ impl Churn {
     /// may take a prefix of them, and holds every write the device has
     /// pending and unexecuted. The fill enters with no command outstanding:
     /// a write the device executed and has not delivered is one the fill
-    /// counts and the hold leaves out, so a pending write of another fill
-    /// could take its place in the count below. The hold then compares
-    /// counts and reads no token's owner: it took as many writes as the
-    /// fill counts outstanding. A pending write of another fill adds to the
-    /// held ones, where it would stand for a sibling in the readings of the
-    /// fill's slot, and fails the comparison.
+    /// counts and the hold leaves out, so a pending, unexecuted write of
+    /// another fill could take its place in the count below. The hold then
+    /// compares counts and reads no token's owner: it took as many writes
+    /// as the fill counts outstanding. A pending, unexecuted write of
+    /// another fill adds to the held ones, where it would stand for a
+    /// sibling in the readings of the fill's slot, and fails the
+    /// comparison; one the device executed is left out of the hold, posted
+    /// or not, and of the comparison with it.
     fn hold_writes_of(
         &mut self,
         fill: &mut WritableFill<'static, 'static, TestPlatform>,
@@ -3674,9 +3676,9 @@ fn a_service_call_that_stopped_short_fails_the_service_reading() {
     covered_every_slot(Ok(flagged), SLOTS);
 }
 
-/// A pending write of another fill fails the hold: the device then holds
-/// more pending writes than the fill counts outstanding, and the action
-/// reads the fill's slot alone, where that write would stand for a
+/// Pending, unexecuted writes of another fill fail the hold: the hold then
+/// takes more writes than the fill counts outstanding, and the action
+/// reads the fill's slot alone, where such a write would stand for a
 /// sibling.
 #[test]
 #[should_panic(expected = "the held writes differ in count from the fill's outstanding commands")]
