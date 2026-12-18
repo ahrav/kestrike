@@ -300,28 +300,32 @@ impl<'a> Source<'a> {
     }
 
     fn braced(&self, at: usize) -> bool {
-        let brace = Bracket::Brace;
-        matches!(self.tokens.entries()[at].kind(), Kind::Group { bracket, .. } if *bracket == brace)
+        self.bracketed(at, Bracket::Brace)
+    }
+
+    fn bracketed(&self, at: usize, wanted: Bracket) -> bool {
+        matches!(self.tokens.entries()[at].kind(), Kind::Group { bracket, .. } if *bracket == wanted)
+    }
+
+    fn gated(word: &str) -> bool {
+        matches!(word.strip_prefix("r#").unwrap_or(word), "cfg" | "cfg_attr")
     }
 
     /// `inner_cfg` returns the `#` of the first inner attribute `#![..]` among the direct entries of
-    /// `block` whose first word, less a leading `r#`, is `cfg` or `cfg_attr`.
-    fn inner_cfg(&self, block: usize) -> Option<usize> {
-        let square = |at: usize| {
-            let bracket = Bracket::Square;
-            matches!(self.tokens.entries()[at].kind(), Kind::Group { bracket: found, .. } if *found == bracket)
-        };
+    /// `scope` (`None` selects the file) for which [`Self::gated`] accepts the attribute's first word.
+    fn inner_cfg(&self, scope: Option<usize>) -> Option<usize> {
         let conditional = |group: usize| {
             let first = self.inside(Some(group)).first().map(|&at| self.word(at));
-            let named = first.map(|word| word.strip_prefix("r#").unwrap_or(word));
-            matches!(named, Some("cfg" | "cfg_attr"))
+            first.is_some_and(Self::gated)
         };
-        let parts = self.inside(Some(block));
+        let parts = self.inside(scope);
         parts.windows(3).find_map(|three| {
             let &[pound, bang, group] = three else {
                 return None;
             };
-            let inner = self.word(pound) == "#" && self.word(bang) == "!" && square(group);
+            let inner = self.word(pound) == "#"
+                && self.word(bang) == "!"
+                && self.bracketed(group, Bracket::Square);
             (inner && conditional(group)).then_some(pound)
         })
     }
@@ -383,9 +387,11 @@ impl<'a> Source<'a> {
     /// `function` stand in sequence once in the file, a macro's input included, with the name
     /// directly in a group at file scope whose item starts with `impl` for `ending` and at file
     /// scope for every other name. It refuses the function when `expands` holds for that sibling
-    /// or for a group that contains the name, and when a square group whose first word, less a
-    /// leading `r#`, is `cfg` or `cfg_attr` stands between the first token of the function's item
-    /// and the end of that brace group.
+    /// or for a group that contains the name, when [`Self::inner_cfg`] finds an inner `cfg` or
+    /// `cfg_attr` attribute among the direct entries of the group that holds the name or of the
+    /// file, outside the function's item, and when a square group whose first word
+    /// holds [`Self::gated`] stands between the first token of the function's item and the end of
+    /// that brace group.
     fn body(&self, function: &str) -> Result<usize, String> {
         let entries = self.tokens.entries();
         let mut bodies = Vec::new();
@@ -440,15 +446,17 @@ impl<'a> Source<'a> {
                     format!("fn {function} stands elsewhere than {place}"),
                 ));
             }
-            if let Some(pound) = entries[name]
+            let holders = entries[name]
                 .group()
-                .and_then(|block| self.inner_cfg(block))
-            {
-                let fault = format!(
-                    "an inner attribute that starts with cfg or cfg_attr stands in the impl block \
-                     that holds fn {function}"
-                );
-                return Err(refused(pound, fault));
+                .map(|block| (Some(block), "the impl block"));
+            for (scope, holder) in holders.into_iter().chain([(None, "the file")]) {
+                if let Some(pound) = self.inner_cfg(scope) {
+                    let fault = format!(
+                        "an inner attribute that starts with cfg or cfg_attr stands in {holder} \
+                         that holds fn {function}"
+                    );
+                    return Err(refused(pound, fault));
+                }
             }
             let item = siblings[..entries[name].place()].iter().rposition(cut);
             let words = closed.filter(|&at| self.braced(at)).map(|body| {
@@ -456,8 +464,7 @@ impl<'a> Source<'a> {
             });
             let conditional = |part: &[&str]| {
                 let [open, word] = part else { return false };
-                let named = word.strip_prefix("r#").unwrap_or(word);
-                *open == "[" && matches!(named, "cfg" | "cfg_attr")
+                *open == "[" && Self::gated(word)
             };
             if words.is_some_and(|words| words.windows(2).any(conditional)) {
                 let fault = format!(
@@ -1645,16 +1652,24 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     const VALUE: &str = "whose value is not the function's";
     const CONDITIONAL: &str = "a square group that starts with cfg or cfg_attr";
     const INNER: &str = "an inner attribute that starts with cfg or cfg_attr";
+    const FILE_START: &str = "use std::borrow::Cow;";
     let live = seeds();
     let held = |plants: &[(&str, &str)]| {
         class_words(&plant(&live, plants), CATCH_CLASSES, PANIC, REPLAY_DIFFERS)
     };
-    let passing: [(&str, &[Plant]); 3] = [
+    let passing: [(&str, &[Plant]); 4] = [
         (
             "an inner attribute other than cfg or cfg_attr in the impl block of fn ending stands",
             &[(
                 "impl Block {\n",
                 "impl Block {\n    #![allow(clippy::cfg_not_test)]\n",
+            )],
+        ),
+        (
+            "an inner attribute other than cfg or cfg_attr of the file stands",
+            &[(
+                FILE_START,
+                "#![allow(clippy::cfg_not_test)]\nuse std::borrow::Cow;",
             )],
         ),
         (
@@ -1678,7 +1693,28 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
     for (clause, plants) in passing {
         assert_eq!(held(plants), Ok(()), "{clause}");
     }
-    let refused: [(&str, &[Plant], &str, &str); 28] = [
+    let refused: [(&str, &[Plant], &str, &str); 31] = [
+        (
+            "an inner cfg attribute of the file is refused",
+            &[(FILE_START, "#![cfg(any())]\nuse std::borrow::Cow;")],
+            INNER,
+            "the file that holds fn ending",
+        ),
+        (
+            "an inner cfg_attr attribute of the file is refused",
+            &[(
+                FILE_START,
+                "#![cfg_attr(any(), cfg(any()))]\nuse std::borrow::Cow;",
+            )],
+            INNER,
+            "the file that holds fn ending",
+        ),
+        (
+            "an inner cfg of the file spelled as a raw identifier is refused",
+            &[(FILE_START, "#![r#cfg(any())]\nuse std::borrow::Cow;")],
+            INNER,
+            "the file that holds fn ending",
+        ),
         (
             "an inner cfg attribute of the impl block that holds fn ending is refused",
             &[("impl Block {\n", "impl Block {\n    #![cfg(any())]\n")],
@@ -2029,6 +2065,22 @@ fn a_watched_function_behind_a_macro_or_a_nested_fn_fails_the_class_word_reading
             refusal.contains(reason) && refusal.contains(form) && refusal.ends_with(ROW),
             "{clause}: {refusal}"
         );
+    }
+    for attribute in [
+        "#![cfg(any())]",
+        "#![cfg_attr(any(), cfg(any()))]",
+        "#![r#cfg(any())]",
+    ] {
+        let planted = plant(
+            &live,
+            &[(FILE_START, &format!("{attribute}\n{FILE_START}"))],
+        );
+        let source = source(&planted).unwrap();
+        for function in ["ending", "compared"] {
+            let refusal = source.plain(function).expect_err(attribute);
+            let holder = format!("{INNER} stands in the file that holds fn {function}");
+            assert!(refusal.contains(&holder), "{attribute}: {refusal}");
+        }
     }
 }
 
