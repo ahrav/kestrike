@@ -212,8 +212,11 @@ fn a_catalog_replaced_behind_the_load_gets_no_line_of_the_cure() {
 
 /// The line names the catalog by a path relative to the directory it runs in, so in another tree
 /// it reads that tree's catalog. A refusal of the rule that holds the line therefore names the
-/// top whose catalog the check read, as the tree the line is run in. Between the line and the
-/// tree it holds the instruction to run the line with a home that holds no `.jq`, as every
+/// top whose catalog the check read, and its end is the whole sentence on that tree, held here by
+/// its exact words: the line is run in that tree and in no other, on its catalog as the check
+/// read it, and where that tree is gone or is not the reader's own tree, or its catalog has
+/// changed since, `check` runs first in the reader's own tree. Between the line and that
+/// sentence it holds the instruction to run the line with a home that holds no `.jq`, as every
 /// refusal that holds the line does.
 #[test]
 fn a_refusal_that_holds_the_line_names_the_top_the_check_read() {
@@ -227,8 +230,9 @@ fn a_refusal_that_holds_the_line_names_the_top_the_check_read() {
          sorts keys, and move that file into the catalog's place once `jq` has exited 0; run \
          this command with `HOME` set for this invocation to a directory containing no `.jq`; \
          if you cannot ensure that, do not run it or install its output; this \
-         check read the tree {}: run the line there and in no other tree, and where your own \
-         tree is another one, run `check` in it first",
+         check read the tree {}: run the line in that tree and in no other, on its catalog as \
+         this check read it; where that tree is gone or is not your own tree, or its catalog \
+         has changed since, run `check` in your own tree first",
         scratch.scratch.0.display()
     );
     assert_eq!(found.len(), 1, "{found:?}");

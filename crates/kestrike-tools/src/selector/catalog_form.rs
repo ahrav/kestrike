@@ -17,7 +17,9 @@
 //! directory that holds no `.jq`, and otherwise not to run it. The line names the catalog by a
 //! path relative to the directory
 //! it runs in, so the rule's refusal names the top whose catalog it read: the line is run in that
-//! tree and in no other. The rule gives the line only for a file whose text still reads
+//! tree and in no other, on its catalog as the check read it, and where that tree is gone or is
+//! not the reader's own tree, or its catalog has changed since, `check` runs first in the
+//! reader's own tree. The rule gives the line only for a file whose text still reads
 //! as the document the check loaded: a catalog that changed since the load is refused with no line
 //! and is checked again, since no value of the text that took its place has been judged.
 //!
@@ -72,7 +74,10 @@ const CLEAN_HOME: &str = "run this command with `HOME` set for this invocation t
 /// replaced since the load included. The refusal holds the line of [`REWRITE`] only where the
 /// file's text still reads as that document, as a file with other line endings does; a text that
 /// reads as another document, or as no JSON, is refused as a catalog that changed since the load,
-/// with no line. A refusal that holds the line names the top, the tree the line is run in.
+/// with no line. A refusal that holds the line names the top: the line is run in that tree and in
+/// no other, on its catalog as the check read it, and where that tree is gone or is not the
+/// reader's own tree, or its catalog has changed since, `check` runs first in the reader's own
+/// tree.
 ///
 /// # Errors
 ///
@@ -289,9 +294,12 @@ fn shown(line: &str, skipped: usize) -> String {
 
 /// `cured` puts the form's rule and the line that restores it behind `found`, then the instruction
 /// of [`CLEAN_HOME`], and then where the line is run: in `tree`, the top whose catalog the check
-/// read, or on the text that was judged where the caller named no tree. The line names the
-/// catalog by a path relative to the directory it runs in, so in another tree it reads that
-/// tree's catalog, which no check has judged.
+/// read, and in no other, on that catalog as the check read it, or on the text that was judged
+/// where the caller named no tree. The line names the catalog by a path relative to the directory
+/// it runs in, so in another tree it reads that tree's catalog, which no check has judged, and
+/// in `tree` it reads whatever catalog stands there when it runs. Where `tree` is gone or is not
+/// the reader's own tree, or its catalog has changed since the check read it, the refusal has
+/// `check` run first in the reader's own tree.
 fn cured(found: Text, tree: Option<&Path>) -> Text {
     let cured = text!(
         found,
@@ -309,8 +317,9 @@ fn cured(found: Text, tree: Option<&Path>) -> Text {
             cured,
             "; this check read the tree ",
             tree,
-            ": run the line there and in no other tree, and where your own tree is another one, \
-             run `check` in it first"
+            ": run the line in that tree and in no other, on its catalog as this check read it; \
+             where that tree is gone or is not your own tree, or its catalog has changed since, \
+             run `check` in your own tree first"
         ),
         None => text!(
             cured,
