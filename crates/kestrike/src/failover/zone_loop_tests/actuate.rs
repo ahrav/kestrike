@@ -1579,13 +1579,12 @@ fn the_loop_reserves_a_fresh_need_before_a_standby_need() {
     cell.lose(fresh.owner.get());
     cell.lose(fresh.standby.unwrap().get());
     cell.lose(standby.standby.unwrap().get());
+    cell.ends = false;
     let reserving = |step: &Step, number: u32| matches!(*step, Step::Reserve { shard: at, .. } if at == shard(number));
     let survey = cell.planned(|step| reserving(step, 1));
-    assert!(
-        reserving(&survey.plan().steps[0], 3),
-        "{:?}",
-        survey.plan().steps
-    );
+    let steps = &survey.plan().steps;
+    let first = steps.iter().find(|step| matches!(step, Step::Reserve { .. }));
+    assert!(first.is_some_and(|step| reserving(step, 3)), "{steps:?}");
     let outcomes = cell.actuate(&survey);
     let verdict = |number| {
         let found = outcomes
@@ -2038,6 +2037,23 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     }
     let designated = shard_now(&store);
     assert_eq!((designated.owner, designated.standby), (a, Some(d)));
+    for _ in 0..80 {
+        let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
+        if held.deposed(a).is_some() {
+            break;
+        }
+        for (writer, h) in writers.iter_mut().zip(&live) {
+            let sealed = writer.seal(&state, &[], now_us, now_us).unwrap();
+            world.reports.insert(*h, sealed);
+        }
+        let survey = zone.survey(Ok(directory()), &mut world, now_us);
+        let outcomes = zone.actuate(&gate, &survey, now_us, &mut world).unwrap();
+        let alarmed = |outcome: &Outcome| matches!(outcome.verdict, Verdict::Alarm(_));
+        assert!(!outcomes.iter().any(alarmed), "{outcomes:?}");
+        now_us += 10 * S;
+    }
+    let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
+    assert!(held.deposed(a).is_some(), "the loop fenced the lost owner");
     assert_eq!(
         (designated.generation, designated.active),
         (takeover::shard_record().generation, volume_id())

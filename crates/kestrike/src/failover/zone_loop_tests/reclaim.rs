@@ -790,9 +790,11 @@ fn the_owner_and_the_named_standby_keep_their_attaches_and_a_deposed_owner_ranks
     for _ in 0..60 {
         let (_, outcomes) = cell.tick();
         let record = cell.shard(1);
+        let enrolled = |named: Host| cell.volume(1).enrolled(named).is_some();
+        let fenced = record.standby.is_some_and(|named| named != standby && enrolled(named));
         for outcome in &outcomes {
             if let Step::End { host, .. } = outcome.step {
-                assert_ne!(host, record.owner);
+                assert!(host != record.owner || fenced, "{outcome:?}");
             }
         }
     }
@@ -2626,7 +2628,12 @@ fn a_detach_goes_out_while_a_fresh_needs_attach_retries_every_tick() {
     }
     let requested = Some(Reclaim::DetachRequested);
     assert_eq!(planned, Some((true, requested, 0)));
-    assert_eq!(detaches(&cell), [instance(lost.get())]);
+    let events = cell.fixture.world.events();
+    let of_one = events.iter().filter_map(|event| match *event {
+        Event::Detach(held, instance) if held == volume(1) => Some(instance),
+        _ => None,
+    });
+    assert_eq!(of_one.collect::<Vec<_>>(), [instance(lost.get())]);
     let sent = retries(&cell);
     cell.tick();
     assert_eq!(retries(&cell), sent + 1);

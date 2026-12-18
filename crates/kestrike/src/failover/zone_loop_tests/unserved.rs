@@ -157,7 +157,12 @@ fn a_lost_owner_whose_standby_has_probers_in_one_partition_reads_quorum_unreacha
     assert_eq!(fault.tick.part.hosts.verdicts, [4, 2, 0, 0]);
     assert!(!fault.tick.part.flags.warm_up);
     let steps = &fault.tick.survey.plan().steps;
-    assert!(steps.is_empty(), "{steps:?}");
+    let shard = crate::net::ownership::Shard::new(1).unwrap();
+    let fence = crate::failover::zone_loop::plan::Step::End {
+        shard,
+        host: host(2),
+    };
+    assert_eq!(steps, &[fence], "only the lost owner's fence");
     assert!(!fault.wrote, "the blocker writes no store key");
     let clean = stop(&[2], &[], &[]);
     assert_eq!(row(&clean), (ShardState::Protected, None));
