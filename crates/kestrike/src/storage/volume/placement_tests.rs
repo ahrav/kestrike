@@ -858,7 +858,8 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
 /// checkpoint, cut and ancestry the store's record names loads every entry of the named checkpoint from the device's
 /// prefix. A placement over no unavailable slot takes the named slot, which the named-slot byte comparison guards.
 /// Once a raw exact-version write makes the record name the next slot, a reader built the same way from the store
-/// ends in a load other than the warm load of those entries, so the load follows the record the store holds.
+/// ends in a load other than the warm load of those entries, so the load follows the slot the store's record names.
+/// The record's cut is 0 and its ancestry is empty under both readers, which differ by the checkpoint's slot alone.
 #[test]
 fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
