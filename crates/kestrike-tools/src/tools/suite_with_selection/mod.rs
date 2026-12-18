@@ -1410,11 +1410,14 @@ mod linux {
     /// `run` is meant to run once, in a process of its own that ends with the code it returns.
     ///
     /// Where the first word of `args` is the runner's entry word, `run` is the entry, as the module
-    /// `runner` states it: it reads no `top`, installs none of the handlers of a run of the suite,
+    /// `runner` states it: it reads no `top`, installs none of the three stop signals' handlers of a
+    /// run of the suite,
     /// replaces the calling process with
     /// the program the words name, and returns only where that program did not start. It can then
     /// return with the process's standard error turned to the entry's file, with a handler of
-    /// SIGXFSZ installed and with SIGPIPE ignored, which it sets ahead of its one line. Every other
+    /// SIGXFSZ installed and with SIGPIPE ignored, the two settings it tries to make ahead of its
+    /// one line; it reads the result of neither, and where one did not take, the write of that line
+    /// can end the entry by the signal, with no status. Every other
     /// `args` is a run of the suite, and the rest of this comment is about that run.
     ///
     /// It installs handlers of SIGXFSZ, SIGTERM,

@@ -61,10 +61,12 @@
 //! test program as failed and its call ends above 0. The entry ends FILE's open last line once
 //! `exec_last` has taken the start: a start that `exec_last` refuses, as for a name that no file
 //! can have, adds no byte to FILE, and a start that fails at `execve` itself has ended that line.
-//! The entry writes its one line with SIGXFSZ caught and
-//! SIGPIPE ignored, so a write to a pipe with no reader, or past the file size limit, fails and the
+//! The entry tries to set a handler of SIGXFSZ and to ignore
+//! SIGPIPE ahead of its one line, so that a write to a pipe with no reader, or past the file size
+//! limit, fails and the
 //! entry still returns its status; a write to a full pipe whose reader stays open waits for that
-//! reader. A program that starts gets neither setting.
+//! reader. It reads the result of neither setting: where one did not take, that write can end the
+//! entry by the signal, with no status. A program that starts gets neither setting.
 
 use std::cell::Cell;
 use std::ffi::{CString, OsStr, OsString};
@@ -329,8 +331,8 @@ pub(super) fn run(words: &[OsString]) -> u8 {
 /// error of making it. Where the copy could not be made, the entry's line goes to descriptor 2 while
 /// that is still the entry's own: for a refusal ahead of the try of the replacement, a start that
 /// [`exec_last`] refuses among them. Behind that try descriptor 2 may be FILE, and the line is
-/// dropped. Each refusal sets a handler of SIGXFSZ and ignores SIGPIPE for the whole process, ahead
-/// of its line, and leaves both settings as it returns.
+/// dropped. Each refusal tries to set a handler of SIGXFSZ and to ignore SIGPIPE for the whole
+/// process, ahead of its line, reads the result of neither, and leaves both settings as it returns.
 pub(super) fn entered(words: &[OsString], inherited: io::Result<File>) -> u8 {
     // The line is written with SIGXFSZ caught and SIGPIPE ignored: the standard library sets SIGPIPE
     // to its default ahead of the replacement, and under either default a write that moves no byte
