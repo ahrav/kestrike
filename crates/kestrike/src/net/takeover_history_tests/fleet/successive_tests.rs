@@ -618,6 +618,7 @@ fn stale_view_of(isolated: &Report) -> Report {
             version: first.map(|first| stored[first]),
             closed: (next.g, next.a),
             roll_due: false,
+            fenced: false,
         };
         let exit = crate::host::Exit::Deposed;
         (report.duties.exits).push((of.shard, of.tenure, exit, records));
