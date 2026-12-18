@@ -25,7 +25,10 @@ the pool and no item of the cell, and the module's case files alone call it: `me
 try of the capture mutex for a membership change. `head`'s form calls `capture_membership_guard`, which
 settles a poisoned mutex and returns the guard; the start form calls the start commit's
 `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone,
-where `head`'s method of that name returns the guard beside the poisoned flag. No `mod` line names
+where `head`'s method of that name returns the guard beside the poisoned flag. Another, `failed_gets`, lists
+the outcomes of a get that the module counts with a span's failed gets: `head`'s form answers the cell's
+`Error` and `Mismatched`, the outcome of a get whose read handed off other bytes, and the start form answers
+`Error` alone, since the start commit's cell ends that read as an error. No `mod` line names
 `cell_form.start.rs`, so in the start tree it stays as text beside its copy. No `cfg`, feature, environment
 variable or compiler flag selects a form, so both executors are built with one set of flags.
 
