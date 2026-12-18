@@ -197,6 +197,31 @@ fn bind_moves_only_the_volume_s_controller_and_records_it() {
 /// A volume ID that the fixture's host lists no controller for.
 const UNLISTED: &str = "vol-0fedcba9876543210";
 
+/// Sets the modification time of the entry at `path`, a file, a directory or
+/// a FIFO, to a fixed past instant: a write of the entry in place would move
+/// its modification time off that instant.
+fn aged(path: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, SystemTime};
+    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    // An open for reading that does not wait returns at once for a FIFO with no writer.
+    let opened = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .unwrap();
+    opened.set_modified(past).unwrap();
+}
+
+/// What stands at `path`, following no link there: the entry's inode, its
+/// type and mode, its modification time and, for a regular file, its bytes.
+fn standing(path: &Path) -> (u64, u32, std::time::SystemTime, Option<Vec<u8>>) {
+    use std::os::unix::fs::MetadataExt;
+    let entry = fs::symlink_metadata(path).unwrap();
+    let bytes = entry.is_file().then(|| fs::read(path).unwrap());
+    (entry.ino(), entry.mode(), entry.modified().unwrap(), bytes)
+}
+
 /// A bind of a state directory that holds a mappings record refuses with
 /// `AlreadyBound`, and the refusal says what it shows: the state directory
 /// as the binder was given it, the volume the refused request named, and
@@ -208,25 +233,15 @@ const UNLISTED: &str = "vol-0fedcba9876543210";
 /// bytes as they stood, and writes no driver file.
 #[test]
 fn a_bind_over_a_record_names_the_directory_and_the_requested_volume_and_leaves_the_record() {
-    use std::os::unix::fs::MetadataExt;
-    use std::time::{Duration, SystemTime};
     let fixture = Fixture::new(4096);
     bind_volume(&new_binder(&fixture), VOLUME, ALLOWLISTED).unwrap();
     let record = mappings_path(&fixture.state_dir());
-    // A write of the record in place would move its modification time off this past instant.
-    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    let opened = fs::File::options().write(true).open(&record).unwrap();
-    opened.set_modified(past).unwrap();
-    drop(opened);
-    let standing = || {
-        let entry = fs::metadata(&record).unwrap();
-        (
-            entry.ino(),
-            entry.modified().unwrap(),
-            fs::read(&record).unwrap(),
-        )
-    };
-    let written = standing();
+    aged(&record);
+    let written = standing(&record);
+    assert!(
+        written.3.is_some(),
+        "premise: the bind wrote a regular file"
+    );
     let alias = fixture.root.join("run-alias");
     symlink(fixture.state_dir(), &alias).unwrap();
     let second = Binder {
@@ -256,7 +271,7 @@ fn a_bind_over_a_record_names_the_directory_and_the_requested_volume_and_leaves_
             "{refusal:?}"
         );
         assert_eq!(
-            standing(),
+            standing(&record),
             written,
             "{requested:?}: the record's file, its modification time and its bytes"
         );
@@ -273,14 +288,17 @@ fn a_bind_over_a_record_names_the_directory_and_the_requested_volume_and_leaves_
 /// volume the host does not list, ahead of that volume's resolution, and a
 /// request that names no device, ahead of the request's own check, as it
 /// refuses a request of an ENI alone whose peer list that check refuses.
-/// The entry's bytes stand as they stood. The case does not watch the entry
-/// for a read.
+/// The entry stands as it stood: its inode, its mode, its modification
+/// time, set to a past instant ahead of the binds, and its bytes. The case
+/// does not watch the entry for a read.
 #[test]
 fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_bound() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let record = mappings_path(&fixture.state_dir());
     fs::write(&record, "no record\n").unwrap();
+    aged(&record);
+    let planted = standing(&record);
     let manifest = Fixture::manifest_of(&binder.host);
     for (device, requested, of_volume) in [
         (
@@ -348,8 +366,47 @@ fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_boun
             peers.len()
         );
     }
+    assert_eq!(
+        standing(&record),
+        planted,
+        "the entry's file, its modification time and its bytes"
+    );
     assert_eq!(fs::read(&record).unwrap(), b"no record\n");
     assert!(untouched(&binder));
+}
+
+/// The entry's type does not decide the refusal either, where it is no
+/// symbolic link: over a directory and over a FIFO at the record's name, a
+/// bind of a volume the host does not list refuses as `AlreadyBound`,
+/// ahead of that volume's resolution, with the state directory and that
+/// volume. Each entry stands as it stood, by its inode, its type and mode
+/// and its modification time, and no driver file is written.
+#[test]
+fn a_bind_over_a_directory_or_a_fifo_at_the_record_s_name_refuses_as_already_bound() {
+    for fifo in [false, true] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let record = mappings_path(&fixture.state_dir());
+        if fifo {
+            make_fifo(&record);
+        } else {
+            fs::create_dir(&record).unwrap();
+        }
+        aged(&record);
+        let planted = standing(&record);
+        let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
+        assert!(
+            matches!(
+                &refusal,
+                BindError::AlreadyBound { state_dir, requested_volume }
+                    if *state_dir == fixture.state_dir()
+                        && requested_volume.as_deref() == Some(UNLISTED)
+            ),
+            "a FIFO: {fifo}: {refusal:?}"
+        );
+        assert_eq!(standing(&record), planted, "a FIFO: {fifo}");
+        assert!(untouched(&binder), "a FIFO: {fifo}");
+    }
 }
 
 /// The lock's refusal comes ahead of the refusal by a standing entry: while
