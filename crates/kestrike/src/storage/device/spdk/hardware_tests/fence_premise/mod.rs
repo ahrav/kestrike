@@ -106,8 +106,13 @@
 //! The issuer starts first: it waits the window and a minute for the holder's pair to hold, and behind its
 //! first trial the margin of its word longer. The holder writes,
 //! and keeps every write in memory, until the fence meets it, the window and a minute pass, or its budget of
-//! 8,388,608 writes a trial is spent. A side writes its record's header ahead of its attach, so a record that
-//! holds its header alone is a side that ended ahead of its first trial's end, a failed attach among the causes.
+//! 8,388,608 writes a trial is spent. A side writes its record's header ahead of its attach, and a reader
+//! tells three ends of a record apart. A header and an end line of zero counts, with a `RESULT` that counts
+//! nothing and a status other than 0, is a holder's or an issuer's bring-up that failed behind a proven stop
+//! or with nothing attached: the case's panic names the step that failed. A header alone under a process that
+//! has not ended is a park, with custody held: the hold's line stands on standard error where standard error
+//! took it. A record with no end line under a process that has ended is a side that ended with no proven
+//! stop, by the guard's abort, a signal or an unwind.
 //! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind its
 //! proven stop. The record holds a latch for each of the two: the one that refused takes no line behind the
 //! refused one, and the other goes on, so the file holds the side's lines through its stop and its end behind a
