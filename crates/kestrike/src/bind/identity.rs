@@ -1641,21 +1641,31 @@ impl Host {
     /// directory when the process exits, so a listed one covers a process
     /// that may hold the namespace. Each directory is decoded and taken under
     /// [`root`](Self::root) as [`configfs_dirs`](Self::configfs_dirs) does.
-    fn process_covered(&self, mounts: &Mounts<'_>) -> bool {
+    ///
+    /// The table names a mount below `proc` from the place it prints for
+    /// the `proc` mount, and that place and the canonical name of `proc`
+    /// are two texts. A directory therefore counts where it lies at or
+    /// inside `<pid>` below either: the canonical name, or
+    /// [the place of the whole `proc` mount whose root `proc` as spelled
+    /// is](Self::mounted_at), where the table gives one.
+    pub(super) fn process_covered(&self, mounts: &Mounts<'_>) -> bool {
         let Some((_, proc)) = self.placed(mounts, &self.proc) else {
             return true;
         };
+        let mounted = self.mounted_at(mounts, &self.proc, "proc");
+        let places = [Some(proc.as_path()), mounted.as_deref()];
         let table = &mounts.table;
         (0..table.len()).any(|index| {
             let directory = unescaped(table[index].at);
             let inside = directory.is_some_and(|at| {
-                let process = (at.strip_prefix("/").unwrap_or(&at))
-                    .strip_prefix(&proc)
-                    .ok()
-                    .and_then(|inside| inside.components().next());
-                process.is_some_and(|pid| {
-                    let pid = pid.as_os_str().as_encoded_bytes();
-                    pid.iter().all(u8::is_ascii_digit)
+                let at = at.strip_prefix("/").unwrap_or(&at);
+                places.iter().flatten().any(|place| {
+                    let process =
+                        (at.strip_prefix(place).ok()).and_then(|inside| inside.components().next());
+                    process.is_some_and(|pid| {
+                        let pid = pid.as_os_str().as_encoded_bytes();
+                        pid.iter().all(u8::is_ascii_digit)
+                    })
                 })
             });
             inside && mounts.reachable(index)
@@ -2212,6 +2222,12 @@ impl Host {
     /// parent directory, and a mount that path lookup reaches at the link's
     /// own path covers it. The link's target stays unresolved.
     ///
+    /// A record names the link by its resolved path or by the link as
+    /// spelled, each taken from the root. The table names a mount below
+    /// `proc` from the place it prints for the `proc` mount, so each record
+    /// is also held against both paths taken from
+    /// [that place](Self::mounted_at), where the table gives one.
+    ///
     /// # Errors
     ///
     /// `shown_link` propagates errors from [`shown`](Self::shown) and
@@ -2221,18 +2237,28 @@ impl Host {
         let covered = || io::Error::other("a mount covers the entry");
         let (directory, name) = (link.parent().zip(link.file_name())).ok_or_else(covered)?;
         let directory = self.shown(mounts, directory)?;
-        let (root, _) = self.placed(mounts, &self.proc).ok_or_else(covered)?;
+        let (root, proc) = self.placed(mounts, &self.proc).ok_or_else(covered)?;
         let resolved = fs::canonicalize(directory)?.join(name);
         let unplaced = |_| covered();
-        let spelled = [
-            resolved.strip_prefix(root).map_err(unplaced)?,
-            link.strip_prefix(&self.root).map_err(unplaced)?,
+        let mut spelled = vec![
+            resolved.strip_prefix(root).map_err(unplaced)?.to_owned(),
+            link.strip_prefix(&self.root).map_err(unplaced)?.to_owned(),
         ];
+        if let Some(place) = self.mounted_at(mounts, &self.proc, "proc") {
+            let below = [
+                spelled[0].strip_prefix(&proc),
+                link.strip_prefix(&self.proc),
+            ];
+            let from_mount: Vec<PathBuf> = (below.into_iter().flatten())
+                .map(|below| place.join(below))
+                .collect();
+            spelled.extend(from_mount);
+        }
         let table = &mounts.table;
         let at_link = |index: usize| {
             let point = table[index].point();
             let point = point.strip_prefix("/").unwrap_or(&point);
-            spelled.contains(&point)
+            spelled.iter().any(|path| path == point)
         };
         if (0..table.len()).any(|index| at_link(index) && mounts.reachable(index)) {
             return Err(covered());

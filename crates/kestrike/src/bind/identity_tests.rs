@@ -9063,11 +9063,11 @@ fn a_base_whose_links_pass_a_mount_below_it_is_judged_by_the_mount_it_stands_on(
 }
 
 /// The root file system, the first record of the tables of [`respelled`].
-const RESPELLED_ROOT: &str = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+pub(super) const RESPELLED_ROOT: &str = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
 /// A whole `sysfs` at `/views/SysFS`.
-const RESPELLED_SYS: &str = "21 20 0:25 / /views/SysFS rw - sysfs sysfs rw\n";
+pub(super) const RESPELLED_SYS: &str = "21 20 0:25 / /views/SysFS rw - sysfs sysfs rw\n";
 /// A whole `proc` at `/host/proc`.
-const RESPELLED_PROC: &str = "22 20 0:24 / /host/proc rw - proc proc rw\n";
+pub(super) const RESPELLED_PROC: &str = "22 20 0:24 / /host/proc rw - proc proc rw\n";
 
 /// The fixture of the cases on a base whose mount the table names under another spelling than the base's canonical
 /// name. The layout they stand for is one where the canonical name keeps the spelling a lookup took and the table
@@ -9076,7 +9076,7 @@ const RESPELLED_PROC: &str = "22 20 0:24 / /host/proc rw - proc proc rw\n";
 /// `host/PROC`, and their tables name the mounts at `/views/SysFS` and `/host/proc`, where no record stands at or
 /// below either base's canonical name. A fixture makes no mount, so a case plants at a base the ID of the mount
 /// whose root the base is.
-fn respelled() -> Fixture {
+pub(super) fn respelled() -> Fixture {
     let fixture = Fixture::new(4096);
     fixture.file("sys/kernel/debug/state", "1\n");
     for (base, directory) in [
@@ -9316,6 +9316,100 @@ fn a_base_with_no_record_at_its_name_shows_entries_only_as_the_root_of_a_whole_m
             fs::remove_file(base.join(planted)).unwrap();
         }
     }
+}
+
+/// A mount in a process's directory covers the process under either text for the place of `proc`. The table names
+/// a mount below `proc` from the place it prints for the `proc` mount, so where that place is spelled otherwise
+/// than the base's canonical name, the record of a mount at `proc/<pid>` or inside it lies below the mount's place
+/// and not below the name. `process_covered` holds each record against both. The check refuses on it ahead of the
+/// process walk, so these rows judge on a host where the walk cannot run as well. Beside the rows that cover stand
+/// the same table with no mount below `proc`, a mount outside every process's directory, and a mount in a
+/// process's directory that path lookup does not reach, on the lower of two whole `proc` mounts stacked at the
+/// place.
+#[test]
+fn a_mount_in_a_process_directory_covers_from_the_place_the_table_names_the_proc_mount_at() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    let covered = |id: &str, rows: &str| {
+        fs::write(
+            host.proc.join(super::identity::PLANTED_BASE),
+            format!("{id}\n"),
+        )
+        .unwrap();
+        fixture.table(&format!(
+            "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
+        ));
+        let text = host.mount_table().unwrap();
+        let mounts = super::identity::Mounts::of(&text, host);
+        host.process_covered(&mounts.expect("premise: the table's check passes"))
+    };
+    let upper = "23 22 0:24 / /host/proc rw - proc proc rw\n";
+    let table = |on: u64| format!("24 {on} 0:40 / /host/proc/4242/fd rw - tmpfs tmpfs rw\n");
+    for (id, rows, expected, layout) in [
+        ("22", String::new(), false, "no mount below proc"),
+        ("22", table(22), true, "a mount at a descriptor table"),
+        (
+            "22",
+            "24 22 0:40 / /host/proc/4242 rw - tmpfs tmpfs rw\n".to_owned(),
+            true,
+            "a mount at a process's directory",
+        ),
+        (
+            "22",
+            "24 22 0:41 / /host/proc/sys/fs/binfmt_misc rw - binfmt_misc binfmt_misc rw\n"
+                .to_owned(),
+            false,
+            "a mount outside every process's directory",
+        ),
+        (
+            "23",
+            format!("{upper}{}", table(23)),
+            true,
+            "a mount at a descriptor table on the upper of two whole proc mounts",
+        ),
+        (
+            "23",
+            format!("{upper}{}", table(22)),
+            false,
+            "a mount at a descriptor table on the lower of two whole proc mounts",
+        ),
+    ] {
+        assert_eq!(
+            covered(id, &rows),
+            expected,
+            "{layout}, the proc mount named in another case than the base's canonical name"
+        );
+    }
+}
+
+/// The in-use check refuses a controller where a mount covers a process's directory below a `proc` mount the table
+/// names under another spelling than the base's canonical name. The control row is the same table without that
+/// mount, which the check passes. Both rows read the result of the process walk, which runs only in the initial
+/// user namespace and with the capability to trace every process. On a host without them the walk refuses both
+/// rows under the label the mount's row expects, so the rows judge only on a host where the walk runs.
+#[test]
+fn the_in_use_check_refuses_a_mount_in_a_process_directory_below_a_respelled_proc_mount() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    let planted = super::identity::PLANTED_BASE;
+    fs::write(host.sys.join(planted), "21\n").unwrap();
+    fs::write(host.proc.join(planted), "22\n").unwrap();
+    let check = |rows: &str| {
+        fixture.table(&format!(
+            "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
+        ));
+        host.check_unused("nvme1n1").map(drop)
+    };
+    assert_eq!(
+        check(""),
+        Ok(()),
+        "control: no mount below proc, each base's mount named in another case than its canonical name"
+    );
+    assert_eq!(
+        check("24 22 0:40 / /host/proc/4242/fd rw - tmpfs tmpfs rw\n"),
+        Err(IdentityError::Unverifiable("processes")),
+        "a mount at a descriptor table, named from the place of the proc mount"
+    );
 }
 
 /// Outside a fixture the record that answers for a base with none at its name is the one that carries the ID of the
