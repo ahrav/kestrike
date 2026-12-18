@@ -962,18 +962,28 @@ fn homes() -> [(&'static str, PathBuf); 2] {
 /// A caller-exported Bash function can shadow a same-named stub, and Bash sources the caller's `BASH_ENV`
 /// file before running the script.
 /// With `HOME` set to `scratch`, rustup and Cargo locate the toolchain through the paths from `homes()`.
+/// The test process's `CARGO_INCREMENTAL`, `CI` and `TF_BUILD` stay, since the launcher leaves them to
+/// its build as its caller holds them and Cargo reads the three for the build's incremental setting. It
+/// keeps one build of the tool with the setting on and one with it off, and links the binary's name
+/// under `target/tools` to the build of the call in hand. A launcher under this environment then
+/// resolves the setting that a launcher under the test process's whole environment resolves, and selects
+/// no other build for an entry the clearing dropped.
 fn cleared(path: &OsStr, scratch: &Path) -> Command {
+    let incremental = ["CARGO_INCREMENTAL", "CI", "TF_BUILD"]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
     let mut bash = Command::new("bash");
     bash.env_clear()
         .env("PATH", path)
         .env("HOME", scratch)
         .env("TMPDIR", scratch)
         .env("LC_ALL", "C")
-        .envs(homes());
+        .envs(homes())
+        .envs(incremental);
     bash
 }
 
-/// The warm-up and each case use Cargo's default incremental setting, so the first case can reuse the
+/// The warm-up and each case use the test process's incremental setting, so the first case can reuse the
 /// warm-up build. `/dev/null/midr_el1` names no entry, which `arm-part` answers at exit 0.
 fn warming(launcher: &Path, scratch: &Path) -> Command {
     let mut bash = cleared(&std::env::var_os("PATH").unwrap(), scratch);
