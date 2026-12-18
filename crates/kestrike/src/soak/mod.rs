@@ -305,7 +305,10 @@ pub enum SoakFailure {
     Interrupted,
     /// The receipt could not be written.
     Receipt,
-    /// `cause` identifies why the owner withdrew.
+    /// The serving authority withdrew for `cause`. When a shard-record read withdraws the tenure, the soak records
+    /// `Withdrawn { cause }`. On a volume that served, the soak also records `Withdrawn { cause }` in place of a
+    /// failure with [`follows_from_not_serving`](Self::follows_from_not_serving) raised while the authority holds a
+    /// withdrawal.
     Withdrawn {
         cause: crate::failover::serving::Cause,
     },
@@ -631,6 +634,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     fn fail(&mut self, failure: SoakFailure) {
+        let failure = match self.volume.authority_withdrawal() {
+            Some(cause) if self.witnesses.served && failure.follows_from_not_serving() => {
+                SoakFailure::Withdrawn { cause }
+            }
+            _ => failure,
+        };
         self.failure.get_or_insert(failure);
     }
 

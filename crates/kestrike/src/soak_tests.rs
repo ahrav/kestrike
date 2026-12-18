@@ -239,6 +239,58 @@ fn a_soak_whose_authority_never_serves_ends_never_serving() {
 }
 
 #[test]
+fn a_serving_soak_whose_report_shows_another_host_s_registration_fails_withdrawn_with_the_cause() {
+    use crate::failover::evidence::{NotSole, Registrant};
+    use crate::failover::serving::{Cause, ReportTrigger};
+    use crate::storage::gate_fixture::{Ticking, arena_with, attach_reserving, foreign};
+    let (storage, _) = fixture();
+    let arena = arena_with(16, 8);
+    let (mut volume, control, registry) = attach_reserving(
+        &storage,
+        &arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    volume.set_serving_clock(Box::new(Ticking::default()));
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    soak.device = Some(control.clone());
+    for _ in 0..512 {
+        let _ = soak.step();
+        if soak.witnesses().served {
+            break;
+        }
+    }
+    assert!(soak.witnesses().served, "premise: the soak serves");
+    for _ in 0..64 {
+        let _ = soak.step();
+    }
+    assert_eq!(soak.failure(), None, "premise: no failure while it serves");
+    registry.borrow_mut().entries.push(Registrant {
+        cntlid: 11,
+        holder: false,
+        pair: foreign(),
+    });
+    for _ in 0..512 {
+        let _ = soak.step();
+        if soak.failure().is_some() {
+            break;
+        }
+    }
+    let trigger = ReportTrigger::new(NotSole::ForeignRegistrant).unwrap();
+    let withdrawn = Some(SoakFailure::Withdrawn {
+        cause: Cause::Report(trigger),
+    });
+    assert_eq!(soak.failure(), withdrawn);
+    let ended = soak.close();
+    assert_eq!(ended.failure, withdrawn, "the close keeps it");
+    let line = lines(&ended.receipt).last().unwrap().clone();
+    assert!(
+        line.contains("Withdrawn { cause: Report(ReportTrigger(ForeignRegistrant)) }"),
+        "{line}"
+    );
+}
+
+#[test]
 fn a_no_fault_soak_reads_exact_bytes_across_many_bounded_windows_and_drains() {
     let (storage, arena) = fixture();
     let (mut soak, _control) = soak(&storage, &arena, CONFIG);

@@ -2421,14 +2421,11 @@ fn a_quiesced_read_behind_a_renewed_closure_is_the_pause_s_only_while_no_withdra
             let op = a_read_behind_a_renewed_closure(scene, withdraw);
             scene.soak.done(op, ReadStatus::Quiesced);
             let failure = scene.soak.failure();
+            let withdrawn = Some(SoakFailure::Withdrawn {
+                cause: Cause::Flipped,
+            });
             assert_eq!(
-                matches!(
-                    failure,
-                    Some(SoakFailure::Read {
-                        status: ReadStatus::Quiesced,
-                        ..
-                    })
-                ),
+                failure == withdrawn,
                 withdraw,
                 "withdrawn {withdraw}: {failure:?}"
             );
@@ -4071,25 +4068,27 @@ fn a_record_basis_turn_behind_a_refused_write_records_the_standing_withdrawal_as
     assert!(names_failure(&run.line, withdrawn), "{run:?}");
 }
 
-/// `advance` ends the fill whose write the withdrawal refused, and records `Fill`.
+/// `advance` ends the fill whose write the withdrawal refused, and the turn records `Withdrawn` with the cause.
 #[test]
-fn a_report_basis_turn_behind_a_refused_write_records_the_fill_through_advance() {
+fn a_report_basis_turn_behind_a_refused_write_records_the_withdrawal_through_advance() {
     super::ABORTED.set(None);
-    let (key, turned, failure, line) = report_basis(|mut soak, _| {
-        let (key, _) = refused_write(&mut soak, None, AbortSite::Entry);
+    let (turned, failure, line) = report_basis(|mut soak, _| {
+        let _ = refused_write(&mut soak, None, AbortSite::Entry);
         step_at_zero_age(&mut soak, None);
         let turned = (soak.failure(), soak.filling.is_some(), super::ABORTED.get());
         let ended = soak.close();
-        (key, turned, ended.failure, lifecycle(&ended.receipt))
+        (turned, ended.failure, lifecycle(&ended.receipt))
     });
-    let fill = Some(SoakFailure::Fill { key });
+    let withdrawn = Some(SoakFailure::Withdrawn {
+        cause: Cause::Planned,
+    });
     assert_eq!(
         turned,
-        (fill, false, None),
+        (withdrawn, false, None),
         "(the turn's failure, the fill still open, the abort): {line}"
     );
-    assert_eq!(failure, fill, "the close keeps it: {line}");
-    assert!(names_failure(&line, fill), "{line}");
+    assert_eq!(failure, withdrawn, "the close keeps it: {line}");
+    assert!(names_failure(&line, withdrawn), "{line}");
 }
 
 /// `AGE_FILL` supplies the open fill's age for the turn. `advance` records `SoakFailure::Fill` when the fill's age
