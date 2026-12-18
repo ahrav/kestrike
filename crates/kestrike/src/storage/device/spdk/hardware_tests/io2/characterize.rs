@@ -122,9 +122,12 @@ and no other, so with no KESTRIKE_CELL_TARGETS, and with
                              fio-run refuses as well, to a regular file with an execute bit of at most
                              268435456 bytes, outside the names the cell keeps in the state directory
                              and outside the name of the measure case's capture samples there, which no
-                             shared input stands at either; it is read under the command's limit, and a
-                             limit that passes in that read refuses the command by KESTRIKE_CELL_LIMIT_S
-                             with exit 2 and no RECORD; and
+                             shared input stands at either; it is read under the command's limit, which
+                             the read asks ahead of each block: a limit that has passed at such an
+                             asking refuses the command by KESTRIKE_CELL_LIMIT_S with exit 2 and no
+                             RECORD, and one that passes behind the read's last asking ends no read: a
+                             run that then reaches the reading ahead of fio-run starts no tool and
+                             ends with exit 1 and RECORD; and
                              measure-judge fio takes the output of fio 3.32 alone, which it reads behind
                              the run: a fio of another release fills the span and yields no line
 The shared input check runs whole, so a shape or a CPU set it refuses for the cache is refused here as well.
@@ -301,7 +304,7 @@ published in the state directory.
 Exit 0 with the eight lines and RECORD; exit 1 with RECORD and no MEASURE line for a run that a tool, a
 check or the limit ended. Exit 1 also where standard output refuses a write: the lines written ahead of the
 refused write stand, RECORD can be missing or cut short, and such an output is no characterization. Exit 2
-with this text for a refused variable, class, kind, state or device, for a limit that passes in the input
+with this text for a refused variable, class, kind, state or device, for a limit that ends the input
 check's read of fio's program, for a mark of an unproven stop that
 stands at the start, and for a caller that is not root in the host's PID namespace.";
 

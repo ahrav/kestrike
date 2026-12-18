@@ -1541,6 +1541,18 @@ fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
         Err("KESTRIKE_CELL_LIMIT_S: the limit passed in the read of fio's program".to_owned()),
         "the first read stands under the command's limit"
     );
+    // The file's bytes arrive at the first read and its end at the second; `fio_of` asks the clock before each.
+    let whole = Ok((fio.clone(), sha256_of(b"#!/bin/sh\n")));
+    for (within, read) in [(1, &late), (2, &whole)] {
+        let mut asked = 0;
+        let mut clock = || {
+            asked += 1;
+            Some(if asked > within { limit_us } else { 0 })
+        };
+        let ended = fio_of(&named, state.path(), (&mut clock, limit_us));
+        assert_eq!(&ended, read, "inside the limit at {within} askings");
+        assert_eq!(asked, 2, "one asking ahead of each read");
+    }
 }
 
 /// `fio_of` rejects the procfs route to an otherwise accepted executable before reading the state directory, including when a symlink introduces that route. `through_procfs` matches devices along the resolved path against the device numbers from `proc` mountinfo entries.
