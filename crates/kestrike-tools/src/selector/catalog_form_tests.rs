@@ -397,8 +397,8 @@ fn listed_second(second: &str) -> String {
 /// refused as one that a record holds as a member.
 #[test]
 fn a_number_is_refused_with_no_line_of_the_cure() {
-    let number = "a number, which `jq` keeps as the file spells it where the layout writes its \
-                  shortest spelling: the form holds texts, lists, maps, true, false and null";
+    let number = "a number, which `jq` 1.8.1 keeps as the file spells it where the layout writes \
+                  its shortest spelling: the form holds texts, lists, maps, true, false and null";
     for spelled in ["3", "1.000", "1E+2", "-0", "NaN", "Infinity"] {
         let counted = THIRD.replace(
             "\"tests\": []",
@@ -420,12 +420,14 @@ fn a_number_is_refused_with_no_line_of_the_cure() {
     );
 }
 
-/// `jq` writes a lone surrogate as another character, so the line would change the value. A lone
+/// `jq` 1.8.1 refuses a file for a lone high surrogate that ends a text and writes U+FFFD in the
+/// place of a lone low one, so the line would fail or change the value. A lone
 /// surrogate that is a list's second item is refused as one in a member of a record.
 #[test]
 fn a_lone_surrogate_is_refused_with_no_line_of_the_cure() {
-    let surrogate =
-        "a lone surrogate in a text or in a member's name, which `jq` writes as another character";
+    let surrogate = "a lone surrogate in a text or in a member's name: `jq` 1.8.1 refuses the file \
+                     for a lone high surrogate that ends a text, and writes U+FFFD in the place \
+                     of a lone low one";
     for member in ["\"note\": \"\\ud800\"", "\"\\udfff\": \"note\""] {
         let noted = THIRD.replace("\"tests\": []", &format!("\"tests\": [],\n      {member}"));
         assert_eq!(

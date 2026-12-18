@@ -22,7 +22,8 @@
 //! and is checked again, since no value of the text that took its place has been judged.
 //!
 //! The line is the cure only where it writes every value as the layout does. It keeps a number as
-//! the file spells it, writes a lone surrogate as another character and keeps the last of two
+//! the file spells it, refuses a lone high surrogate or writes U+FFFD in the place of a lone low
+//! one, and keeps the last of two
 //! members of one name, so a text that holds one of those is refused for it, with no line: its
 //! writer repairs the value first. Past [`MAX_REGISTRY_DEPTH`] levels of lists and maps, the depth
 //! to which the check loads a catalog, a build of `jq` writes a marker in a value's place and
@@ -52,10 +53,12 @@ pub(super) const REWRITE: &str =
 /// record's id and of a member's name.
 const SHOWN: usize = 48;
 
-const NUMBER: &str = "a number, which `jq` keeps as the file spells it where the layout writes its \
-                      shortest spelling: the form holds texts, lists, maps, true, false and null";
+const NUMBER: &str = "a number, which `jq` 1.8.1 keeps as the file spells it where the layout \
+                      writes its shortest spelling: the form holds texts, lists, maps, true, \
+                      false and null";
 const SURROGATE: &str =
-    "a lone surrogate in a text or in a member's name, which `jq` writes as another character";
+    "a lone surrogate in a text or in a member's name: `jq` 1.8.1 refuses the file for a lone high \
+     surrogate that ends a text, and writes U+FFFD in the place of a lone low one";
 
 /// The refusal of a text that is not the text the judged document was read from: the catalog
 /// changed behind the check's load. It holds no line of [`REWRITE`], since no value of that text
