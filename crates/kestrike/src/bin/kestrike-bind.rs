@@ -697,6 +697,10 @@ mod tests {
 
     /// Writes to `/dev/full` fail with `ENOSPC`, so `report_kept` meets a failed standard-error write in the child.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the case bounds its wait for a child process with host time"
+    )]
     fn a_kept_line_that_standard_error_refuses_leaves_the_verdict_and_the_exit_status() {
         use std::time::{Duration, Instant};
         if std::env::var_os(REPORT_CHILD).is_some() {

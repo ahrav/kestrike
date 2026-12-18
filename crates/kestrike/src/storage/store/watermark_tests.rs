@@ -458,7 +458,8 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_unless_the_log_beside_it_lo
             .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
             .unwrap();
     };
-    let rows: [(&[u8], Option<&[u8]>, bool); 6] = [
+    type Row<'a> = (&'a [u8], Option<&'a [u8]>, bool);
+    let rows: [Row<'_>; 6] = [
         (&marks, None, false),
         (&marks, Some(b"no watermark\n"), false),
         (&marks, Some(&empty), true),
