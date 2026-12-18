@@ -60,27 +60,26 @@
 //!    module: the client, the stop guard and the lab clock. The clause reads spelled names and the door's
 //!    contents, and it does not hold that: a public glob re-export of `soak::store`, of `net::serving`, of
 //!    the fixture's module or of the door itself, which spells no item's name, and a wider visibility of
-//!    `soak::store` or of `net::serving`, each give an item a second public path and pass.
-//!    The listing stands in the public module `host::config`, where a lab build
+//!    `soak::store` or of `net::serving`, each give an item a second public path and pass. The listing stands
+//!    in the public module `host::config`, where a lab build
 //!    can name it beside the door, and its constructor is a method of the configuration, which no door
 //!    re-exports; the clause holds the listing's cfg wherever it is named from. Each declaration
 //!    [`LAB_DECLARED`] lists, the items and the `impl` blocks and the method a lab build takes with them, stands
 //!    under the lab cfg as its one `cfg` attribute, with no `cfg_attr`, and such an `impl` holds no `cfg`
-//!    attribute, so its methods stand under the block's alone: a lab build of every profile and target
-//!    compiles what the door hands out. `host/mod.rs` declares the
+//!    attribute, so its methods stand under the block's alone: no `cfg` of a declaration's own takes it out
+//!    of a lab build that compiles its module. `host/mod.rs` declares the
 //!    door once, out of line, under the lab cfg as its one attribute, and `storage/portable/mod.rs` declares
 //!    the fixture clock's module once, out of line, under `cfg(any(test, kestrike_lab))` as its one
 //!    attribute. What a build without `test` compiles of the fixture's file holds neither name of
 //!    [`FIXTURE`], no module and no `include!`, by that name or under one an import gives the macro, one
-//!    provider, the lab clock's, and the functions
-//!    [`PROVIDED`] lists alone, in any order, with `lab_clock` its one public item. The clause counts
+//!    provider, the lab clock's, and the functions [`PROVIDED`] lists alone, in any order, with `lab_clock`
+//!    its one public item. The clause counts
 //!    spellings there and no construction: the provider's name stands four times, at its declaration, in its
 //!    two implementations and where `lab_clock` constructs it, and `Self`, which makes a value of a unit type
 //!    inside its `impl`, stands nowhere, so a further mention of the name, a type annotation among them,
 //!    fails the clause. `lab_clock` stands once, at its declaration, so no constant, closure, function or
 //!    import of that file forwards to it. The lab clock is the one provider of that module a lab build has,
-//!    `lab_clock` is the
-//!    one item that hands it out, and a default build has none.
+//!    `lab_clock` is the one item that hands it out, and a default build has none.
 //!
 //! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
 //! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
@@ -308,8 +307,8 @@ const PROVIDER: &str = "LabClock";
 /// The declarations a lab build takes of the lab items, each by its file, its keyword and its name: the items
 /// of [`LAB_ITEMS`], the configuration's method that makes the listing, and each item-level `impl` block of
 /// the listing, of the stop guard and of the provider, named by the type it implements or implements a trait
-/// for. Each stands under the lab cfg alone, so a second `cfg` on one, as `cfg(debug_assertions)` would be,
-/// takes it out of no lab build.
+/// for. Each stands under the lab cfg as its one `cfg` attribute, so no second `cfg` of its own, as
+/// `cfg(debug_assertions)` would be, takes one out of a lab build.
 const LAB_DECLARED: [(&str, &str, &str); 9] = [
     (STORE, "fn", "lab_client"),
     (CONFIG, "struct", "LabListing"),
