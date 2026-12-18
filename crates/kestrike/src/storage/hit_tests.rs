@@ -222,12 +222,22 @@ fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
     // command is granted, and the right stays counted behind it.
     let mut out = Vec::with_capacity(8);
     let mut seen = Vec::new();
+    let mut header = None;
     for _ in 0..8 {
         step(&mut dev.volume, &dev.control, &mut out);
         for event in out.drain(..) {
             match event {
-                ReadEvent::Chunk { op: of, chunk, .. } => {
+                ReadEvent::Chunk {
+                    op: of,
+                    info,
+                    range,
+                    chunk,
+                } => {
                     assert_eq!(of, op);
+                    assert!(header.is_none_or(|held| held == info), "one header");
+                    header = Some(info);
+                    assert_eq!(range.start, seen.len() as u64, "in order");
+                    assert_eq!(chunk.bytes().len() as u64, range.end - range.start);
                     seen.extend_from_slice(chunk.bytes());
                 }
                 ReadEvent::Done { .. } => {
@@ -253,9 +263,23 @@ fn a_read_holds_its_lease_s_right_until_its_last_terminal() {
         Ok(super::Grant::Added),
         "premise: the read has more to read and held no grant behind its first terminal"
     );
+    assert_eq!(
+        dev.volume.grant_read(op),
+        Ok(super::Grant::Exhausted),
+        "premise: the grant submitted the read's last command"
+    );
+    assert_eq!(
+        refs(&storage, slot),
+        1,
+        "the right stays counted while the read's last command is outstanding"
+    );
     let delivered =
         super::volume_fixture::drive_from(&mut dev.volume, &dev.control, op, seen.len() as u64);
     assert_eq!(delivered.status, ReadStatus::Complete);
+    assert_eq!(
+        delivered.info, header,
+        "the rest of the read carries the first command's header"
+    );
     seen.extend_from_slice(&delivered.bytes);
     assert_eq!(seen, payload);
     assert_eq!(refs(&storage, slot), 0, "released at the last terminal");
