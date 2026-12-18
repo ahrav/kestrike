@@ -19,8 +19,8 @@
 //! failed terminal, each from that geometry's own members.
 
 use super::{
-    Churn, Geometry, Member, SITUATIONS, Situation, Witnesses, lifecycle_faults, poisoned_gate,
-    run_on, turnovers,
+    Churn, Geometry, LARGER_FAULTS, LARGER_SITUATIONS, SITUATIONS, Situation, Witnesses,
+    lifecycle_faults, poisoned_gate, run_on, turnovers,
 };
 
 /// One scaled run: the action count of every member and the seeds
@@ -134,24 +134,10 @@ pub(crate) fn seeds(scaled: Scaled) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// The situations the geometry run requires of each geometry's own
-/// members.
-const GEOMETRY_SITUATIONS: [Situation; 4] = [
-    Situation::ReserveEquality,
-    Situation::ReserveOneShortRefusal,
-    Situation::FragmentedNoFitAboveReserve,
-    Situation::WriteCustodyAcrossFailedTerminal,
-];
-
-/// The fault members of which the geometry run requires an affected
-/// operation among each geometry's own members.
-const GEOMETRY_MEMBERS: [Member; 3] = [
-    Member::F1ExactBound,
-    Member::F1OneShortBound,
-    Member::F1Fragmentation,
-];
-
-/// Checks the witnesses `w` of the geometry `name`'s own members.
+/// Checks the witnesses `w` of the geometry `name`'s own members: the
+/// reserve and fragmentation situations and faults of the ordinary
+/// larger-geometry test, and behind the situations the write custody
+/// across a failed terminal.
 ///
 /// # Errors
 ///
@@ -159,13 +145,16 @@ const GEOMETRY_MEMBERS: [Member; 3] = [
 /// failed terminal that never fired, by its table name, or a reserve or
 /// fragmentation fault member that never affected an operation.
 fn geometry_witnesses(name: &str, w: &Witnesses) -> Result<(), String> {
-    for situation in GEOMETRY_SITUATIONS {
+    let situations = LARGER_SITUATIONS
+        .into_iter()
+        .chain([Situation::WriteCustodyAcrossFailedTerminal]);
+    for situation in situations {
         if w.situations[situation as usize] == 0 {
             let situation = SITUATIONS[situation as usize].1;
             return Err(format!("{name}: {situation} never fired"));
         }
     }
-    for member in GEOMETRY_MEMBERS {
+    for member in LARGER_FAULTS {
         if w.affected[member as usize] == 0 {
             return Err(format!("{name}: {member:?} never affected an operation"));
         }
@@ -237,14 +226,13 @@ fn a_short_run_fails_by_its_first_member() {
 }
 
 /// Fires into `w` every witness the geometry run requires of a geometry
-/// but the write custody across a failed terminal.
+/// but the write custody across a failed terminal: the shared reserve and
+/// fragmentation situations and faults.
 fn fire_all_but_the_failed_terminal(w: &mut Witnesses) {
-    for situation in GEOMETRY_SITUATIONS {
-        if !matches!(situation, Situation::WriteCustodyAcrossFailedTerminal) {
-            w.saw(situation);
-        }
+    for situation in LARGER_SITUATIONS {
+        w.saw(situation);
     }
-    for member in GEOMETRY_MEMBERS {
+    for member in LARGER_FAULTS {
         w.fault(member);
     }
 }

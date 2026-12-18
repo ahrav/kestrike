@@ -542,6 +542,23 @@ const FAULTS: [(Member, &str); 33] = [
     (Member::F9RecoveryAfterFaults, "F9 recovery after faults"),
 ];
 
+/// The reserve and fragmentation situations that each larger geometry's
+/// own churns must fire, in the ordinary larger-geometry test and in the
+/// scaled geometry run.
+const LARGER_SITUATIONS: [Situation; 3] = [
+    Situation::ReserveEquality,
+    Situation::ReserveOneShortRefusal,
+    Situation::FragmentedNoFitAboveReserve,
+];
+
+/// The reserve and fragmentation faults that must each affect an
+/// operation in each larger geometry's own churns, in the same two places.
+const LARGER_FAULTS: [Member; 3] = [
+    Member::F1ExactBound,
+    Member::F1OneShortBound,
+    Member::F1Fragmentation,
+];
+
 /// An allocation the churn made: its slot's incarnation, charged units and
 /// payload bytes.
 #[derive(Clone, Copy, Debug)]
@@ -4105,21 +4122,13 @@ fn larger_geometries_reconcile_every_seed() {
             occupied * 3 >= checks * 2,
             "{geometry:?}: {occupied} of {checks} checks at the fixture occupancy"
         );
-        for situation in [
-            Situation::ReserveEquality,
-            Situation::ReserveOneShortRefusal,
-            Situation::FragmentedNoFitAboveReserve,
-        ] {
+        for situation in LARGER_SITUATIONS {
             assert!(
                 reached.situations[situation as usize] > 0,
                 "{geometry:?}: {situation:?} never fired"
             );
         }
-        for member in [
-            Member::F1ExactBound,
-            Member::F1OneShortBound,
-            Member::F1Fragmentation,
-        ] {
+        for member in LARGER_FAULTS {
             assert!(
                 reached.affected[member as usize] > 0,
                 "{geometry:?}: {member:?} never affected an operation"
