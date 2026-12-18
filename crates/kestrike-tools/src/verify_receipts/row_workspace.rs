@@ -474,8 +474,11 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
             inside = (inside || heads(line, test)) && !left;
         }
         let reports = |other: &String| opening(line.as_bytes(), other.as_bytes()).is_some();
-        let kept = inside && !others.iter().any(reports);
-        kept.then_some(line).unwrap_or_default()
+        if inside && !others.iter().any(reports) {
+            line
+        } else {
+            ""
+        }
     });
     lines.collect::<Vec<_>>().join("\n")
 }
