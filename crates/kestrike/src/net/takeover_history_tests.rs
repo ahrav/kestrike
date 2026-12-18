@@ -446,9 +446,10 @@ struct World {
     /// Each repair the harness made: a unit that a landing of [`World::land_again`], or a flip of
     /// [`World::corrupt`] that put the first bytes back, left with the bytes A's writes left, and the number of
     /// damage rows of that unit the history held then, so the repair stands behind that many of the unit's damage
-    /// rows wherever a history sets a row later. A's writes are those of the seeded checkpoint, whose cut is
-    /// [`CUT`], and of A's payloads. [`activate`] copies the repairs that stand ahead of a load's activation into
-    /// the load's note.
+    /// rows wherever a history sets a row later. A's writes are those of the seeded checkpoint and of A's
+    /// payloads, so a repair counts for a load whose warm source carried that checkpoint and for no other,
+    /// whatever number the history gave the checkpoint's cut. [`activate`] copies the repairs that stand ahead of
+    /// a load's activation into the load's note.
     repairs: Vec<(u32, usize)>,
     /// The bound a history lowers the capture of each later successor's device to, ahead of the successor's
     /// bootstrap ([`open`]); `None` leaves each device its own bound.
@@ -2730,7 +2731,9 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
     let retired = 0;
     let rows = (world.events.len(), lied.as_slice());
-    let note = report_match::Load::noted(serving, cut, rows, retired, &world.repairs);
+    // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
+    let repairs = (&world.repairs[..], serving.restores == Some(world.a.named));
+    let note = report_match::Load::noted(serving, cut, rows, retired, repairs);
     world.loads.push(note);
     world.events.push(Event::Activate { tenure, cut });
     (world.events).extend(lied.into_iter().map(|unit| Event::Damaged { unit }));
@@ -2928,6 +2931,10 @@ fn a_warm_load_activates_the_cut_of_its_warm_source_whatever_the_record_names_la
 /// observation). C's load opens with no device write and serves every object; its `Recovered` step and each
 /// `Restore` row name the second cut, as its `Fenced` step does; the ownership monitor passes and the history
 /// accounts the four retained members served.
+///
+/// The seeded slot's first unit is flipped and landed again behind the cut's record. The load reads the unit whole
+/// and counts no failed unit, and the history passes the legs of [`report_match`]: the world's repair counts for
+/// the load of the seeded checkpoint under the second cut's number.
 #[test]
 fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
     let mut world = World::new(4, false);
@@ -2960,6 +2967,13 @@ fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
     }
     world.record_cut(seeded, second);
     world.events.extend(captures);
+    let first_unit = row_unit(world.a.named, 0) - 1;
+    world.corrupt(first_unit);
+    assert!(
+        world.land_again(first_unit) > 0,
+        "A wrote unit {first_unit}"
+    );
+    assert_eq!(world.repairs, [(first_unit, 1)], "the landing's repair");
     serve(
         &mut world,
         taken,
@@ -2968,6 +2982,8 @@ fn a_fence_that_names_a_checkpoint_first_gives_the_cut_its_activation_names() {
             assert_eq!(outcome, MetadataOutcome::Open);
             assert_eq!(serving.read_all(world), [1, 2, 3, 4]);
             assert_eq!(serving.control.accepted(Operation::Write), 0);
+            let failed_units = serving.owner.recovery_report().warm.failed_units;
+            assert_eq!(failed_units, 0, "the landed unit reads whole");
         },
     );
     let cut = Some(second);

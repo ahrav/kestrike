@@ -51,10 +51,12 @@
 //! records the unit that its flip left with those bytes, as the second of two flips does, and `activate` copies
 //! the repairs that stand ahead of the activation into the load's note. A landing that leaves a unit it covers
 //! with other bytes, where the unit held those bytes ahead of it, writes a damage row of that unit. The capturing
-//! tenure wrote the seeded checkpoint, so for a load of the seeded cut, and of no other, a
-//! noted repair of the unit behind the unit's last damage row shows the unit
-//! whole, with or without an entry on it: it holds the slot's first unit, on which the cut captured no entry, and
-//! a unit none of whose entries the load restores. A repair is noted with the number of damage rows of its unit
+//! tenure wrote the seeded checkpoint, so a noted repair of the unit behind the unit's last damage row shows the
+//! unit whole to a load whose warm source carried that checkpoint, and to no other: the note holds which
+//! checkpoint the load read, so the number a history gave the checkpoint's cut decides nothing. The repair shows
+//! the unit whole with or without an entry on it: it holds for the slot's first unit, on which the cut captured
+//! no entry, and for a unit none of whose entries the load restores. A repair is noted with the number of damage
+//! rows of its unit
 //! that the history held at the repair, and it stands behind the unit's last damage row where the rows ahead of
 //! the `Activate` row hold no more damage rows of the unit than that. So a row of another kind that a history
 //! sets anywhere moves no repair, and a damage row of the unit that a history sets by hand ahead of the
@@ -170,6 +172,10 @@ pub(super) struct Load {
     /// `World::land_again` or a flip of `World::corrupt` left with the bytes the capturing tenure's writes left,
     /// with the number of damage rows of that unit the history held at the repair.
     repairs: Vec<(u32, usize)>,
+    /// Whether the load's warm source carried the checkpoint the capturing tenure wrote, whose write attempts
+    /// `World::land_again` lands again. A noted repair shows a unit whole to such a load and to no other,
+    /// whatever number the history gave the checkpoint's cut.
+    seeded: bool,
 }
 
 /// The device units `named` names in its slot under `layout`.
@@ -248,14 +254,15 @@ impl Load {
     /// The note of `serving`'s load, whose activation names `cut`, whose `Activate` row stands at index `at` of
     /// the world's events with one damage row for each unit of `lies` directly behind it, of whose installed
     /// entries an invalidation retired `retired` ahead of the look at the resident slots, and ahead of which the
-    /// world made `repairs`. The checkpoint is the
+    /// world made `repairs`, which count for the load when `seeded`: its warm source carried the checkpoint the
+    /// capturing tenure wrote. The checkpoint is the
     /// one the tenure's warm source carried, and the layout the one of the warm read the attach began.
     pub(super) fn noted(
         serving: &Serving<'_>,
         cut: Option<CutId>,
         (at, lies): (usize, &[u32]),
         retired: u64,
-        repairs: &[(u32, usize)],
+        (repairs, seeded): (&[(u32, usize)], bool),
     ) -> Self {
         let loaded = serving.restores.filter(|_| cut.is_some());
         let layout = serving.owner.warm_layout();
@@ -281,6 +288,7 @@ impl Load {
             report: serving.owner.recovery_report(),
             retired,
             repairs: repairs.to_vec(),
+            seeded,
         }
     }
 
@@ -468,7 +476,8 @@ impl Load {
             })
         };
         // A noted repair left a unit with the bytes the capturing tenure wrote, which are those of the seeded
-        // checkpoint. The note holds the number of damage rows of the unit that stood at the repair, so the repair
+        // checkpoint, so it shows the unit whole to a load of that checkpoint alone, whatever number its cut has.
+        // The note holds the number of damage rows of the unit that stood at the repair, so the repair
         // stands behind the unit's last damage row where the rows ahead of the activation hold no more of them: a
         // row of another kind, wherever a history sets it, moves no repair.
         let repaired = |unit: u32| {
@@ -476,7 +485,7 @@ impl Load {
                 |event: &&Event| matches!(event, Event::Damaged { unit: of } if *of == unit);
             let rows = ahead.iter().filter(named).count();
             let behind = |(of, stood): &(u32, usize)| *of == unit && *stood >= rows;
-            cut == CUT && self.repairs.iter().any(behind)
+            self.seeded && self.repairs.iter().any(behind)
         };
         let lied_to = |unit: &u32| taken.iter().any(|(of, _)| of == unit);
         let failed = |(unit, since): (&u32, &usize)| {
@@ -559,7 +568,8 @@ fn lost_row_unit(plant: Option<Plant>) -> (World, MetadataOutcome, Vec<u8>) {
 }
 
 /// A note built by hand: `tenure`'s load of [`CUT`] whose `Activate` row stands at index `at`, over a checkpoint
-/// of the device units 9 to 11, with a report that counts no install and no failed unit.
+/// of the device units 9 to 11, the one the capturing tenure wrote, with a report that counts no install and no
+/// failed unit.
 fn note(tenure: Tenure, at: usize) -> Load {
     Load {
         tenure,
@@ -573,6 +583,7 @@ fn note(tenure: Tenure, at: usize) -> Load {
         report: Default::default(),
         retired: 0,
         repairs: Vec::new(),
+        seeded: true,
     }
 }
 
@@ -1102,7 +1113,9 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
 /// A noted repair shows the unit whole where the history's next row at the repair stands behind the unit's last
 /// damage row, with or without an entry on the unit. A repair ahead of the damage row, one ahead of the unit's
 /// second damage row and one of another unit show nothing, and a unit the load was lied to about counts behind
-/// a repair. A repair shows nothing to a load of another cut than the seeded one.
+/// a repair. A repair counts by the checkpoint the load read and not by the number of its cut: it shows the unit
+/// whole to a load of the checkpoint the capturing tenure wrote under another cut's number, and nothing to a load
+/// of another checkpoint, under another cut's number or under the seeded cut's.
 ///
 /// A unit the load was lied to about counts ahead of the restore test as well. Where the load's own restore,
 /// behind the lie row, names an entry that its cut captured on the lied unit, alone or on a second row unit as
@@ -1323,24 +1336,45 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
         let rows = [vec![], ahead, lie_rows];
         assert_eq!(noted(rows, lies, &[repair]), Some(units), "{name}");
     }
-    let rows = [
-        Event::Cut { cut: other },
-        damaged(unit),
-        Event::Activate {
-            tenure,
-            cut: Some(other),
-        },
+    // A repair counts by the checkpoint the load read, which the note holds, and not by the number of its cut.
+    let sources = [
+        (
+            "another checkpoint under another cut's number",
+            other,
+            false,
+            1,
+        ),
+        (
+            "another checkpoint under the seeded cut's number",
+            CUT,
+            false,
+            1,
+        ),
+        (
+            "the seeded checkpoint under another cut's number",
+            other,
+            true,
+            0,
+        ),
     ];
-    let later_cut = Load {
-        cut: Some(other),
-        repairs: vec![(unit, 1)],
-        ..note(tenure, 2)
-    };
-    assert_eq!(
-        later_cut.damaged_units(&rows, (other, 2)),
-        Ok(Some(1)),
-        "a repair under a load of another cut than the seeded one"
-    );
+    for (name, cut, seeded, units) in sources {
+        let rows = [
+            Event::Cut { cut },
+            damaged(unit),
+            Event::Activate {
+                tenure,
+                cut: Some(cut),
+            },
+        ];
+        let load = Load {
+            cut: Some(cut),
+            repairs: vec![(unit, 1)],
+            seeded,
+            ..note(tenure, 2)
+        };
+        let counted = load.damaged_units(&rows, (cut, 2));
+        assert_eq!(counted, Ok(Some(units)), "a repair under a load of {name}");
+    }
     // A unit the load was lied to about counts ahead of the restore test: the load's own restore, behind the lie
     // row, names an entry its cut captured on the lied unit, alone or on another unit as well.
     let lied_rows = |twice: bool| {
