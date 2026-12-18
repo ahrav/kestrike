@@ -2269,8 +2269,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         shared(record)?;
         let receipt = self.receipt(witness.shard)?;
-        let attempt = receipt.map(|held| (held.value().request, held.value().attempt));
-        if attempt != Some((witness.request, witness.attempt)) {
+        let attempt = receipt.map(|held| {
+            let current = held.value();
+            (current.request, current.attempt, current.phase)
+        });
+        let created = Phase::Created(witness.spare.0);
+        if attempt != Some((witness.request, witness.attempt, created)) {
             return Err(ReconcileError::Conflict);
         }
         self.flip_over(read, Some(witness))
