@@ -119,7 +119,18 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "a3daac1221b953547d1f64c0b999ffbda31acfb4036e87ee8602ebbe93956de5";
+const REGISTRY_SHA256: &str = "695eeefea877c8e0bc675a8a9e42ae6ee71e41f761b6c58d5accf46bb0ec1855";
+/// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
+/// from, where it stood beside the paths of `over`.
+const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
+/// `LOSS_CHECK` is the loss check program's path and the blob it held in that tree: the base's
+/// text with the declarations of `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand.
+const LOSS_CHECK: (&str, &str) = (
+    "quint/loss_check.py",
+    "98a5219eb045480bd68a43bd3d16eaefdd9c9cc9",
+);
+/// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
+const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -464,6 +475,9 @@ fn invocation(
         .iter()
         .map(|(path, blob)| format!("{path} {blob}"))
         .collect();
+    let (model, model_blob) = LOSS_MODEL;
+    let (check, check_blob) = LOSS_CHECK;
+    let (traces, count) = LOSS_TRACES;
     format!(
         "1. A new checkout TREE at the base {base}. \
          2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
@@ -472,12 +486,17 @@ fn invocation(
          crates/kestrike-tools/tests/quint_replay_report/watermark_run_recorded.json, the check \
          program's is the lines of \
          crates/kestrike-tools/src/quint_check/watermark_check_recorded.json, each with a line \
-         feed behind it, and the registry is the one of the commit that holds these rows. \
+         feed behind it, and the registry is the one of the commit that holds these rows. Then \
+         the loss family's files, which the head's note states: {model} and each of the {count} \
+         traces of {traces} written as the commit that holds these rows holds them, and at \
+         {check} the base's text with the declarations of \
+         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. \
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
-         {registry} and for each path of over.paths, and no other line; `git hash-object PATH` \
-         gives the blob over.blobs names for each path: {pinned}; `sha256sum {registry}` gives \
-         {sha256}. \
+         {registry}, for each path of over.paths, for {model}, for {check} and for each of the \
+         {count} traces of {traces}, and no other line; `git hash-object PATH` gives the blob \
+         over.blobs names for each path: {pinned}, and for the loss family's two: {model} \
+         {model_blob}, {check} {check_blob}; `sha256sum {registry}` gives {sha256}. \
          4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
          its standard output written to a new file outside TREE, with PROGRAM the text under \
          program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \
