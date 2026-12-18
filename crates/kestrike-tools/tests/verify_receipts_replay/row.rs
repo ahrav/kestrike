@@ -552,6 +552,15 @@ fn ran(case: &Case) -> Ran {
         case.name
     );
     edited(&top, case.change);
+    // A work tree apart from the checkout, with the judged commit's files as the index records
+    // them: named in the tool's environment, it shows Git no change of the checkout's files.
+    let apart = scratch.join("apart");
+    if case.standin == "named-work-tree" {
+        fs::create_dir(&apart).expect("the work tree apart is made");
+        let place = apart.to_str().expect("a scratch path is UTF-8");
+        let filled = ["--work-tree", place, "checkout", "-f", "HEAD", "--", "."];
+        git(&top, &filled).expect("the work tree apart takes the commit's files");
+    }
     if case.standin == "assume-unchanged" {
         let marked = ["update-index", "--assume-unchanged", STATEMENT];
         git(&top, &marked).expect("the index marks the file");
@@ -604,6 +613,8 @@ fn ran(case: &Case) -> Ran {
     }
     if case.standin == "empty-evidence" {
         environ.push(("EVIDENCE".into(), OsString::new()));
+    } else if case.standin == "named-work-tree" {
+        environ.push(("GIT_WORK_TREE".into(), apart.clone().into()));
     } else if !case.standin.is_empty() {
         environ.push(("ROW_STANDIN".into(), case.standin.into()));
     }
@@ -851,6 +862,9 @@ const CASES: &[Case] = &[
     Case { name: "a tracked change behind an index mark",
         shows: "one full commit: Git's status shows no change of a file the index marks as unchanged; exit 2",
         change: TRACKED, standin: "assume-unchanged", said: "the index marks an entry as other than a plain tracked file", ..REFUSED },
+    Case { name: "a tracked change behind a work tree named in the environment",
+        shows: "one full commit: Git's status is asked of the checkout's own work tree, whatever work tree the caller's environment names, as a hook of Git names one; exit 2",
+        change: TRACKED, standin: "named-work-tree", said: "the checkout holds a tracked change", ..REFUSED },
     Case { name: "a receipt behind a directory that does not stand",
         shows: "RW4: a place that the system does not reach by the path as given resolves to no other place; exit 2 with nothing written",
         receipt: "{out}/none/../r.json", said: "names no file in a directory", ..REFUSED },

@@ -53,6 +53,11 @@ const PASSED_OVER: [&str; 3] = ["selection-refused", "raw-failed", "zero-executi
 const MISSING: &str = "missing-result";
 /// The refusals of a run that stopped ahead of a verdict.
 const STOPPED: [&str; 2] = ["timeout", "exhausted"];
+/// The variables by which a caller's environment, a hook of Git among the callers, names
+/// another work tree or another index than the checkout's own. The command's Git calls and
+/// its children run without them, so the check that the checkout holds no tracked change
+/// reads the files and the index of the checkout that the command judges.
+const GIT_REDIRECTS: [&str; 2] = ["GIT_WORK_TREE", "GIT_INDEX_FILE"];
 
 /// The one-line change of a row: `old` stands once in the file at `path`, `new` takes its place
 /// in a scratch copy, and `expect` is the text the row's own check prints when the change
@@ -230,12 +235,18 @@ fn asked(values: &Values) -> Result<Judge<'_>, Fault> {
 /// # Errors
 ///
 /// `HEAD` names no such commit, or the checkout holds a tracked change, so that its files are
-/// not the commit's. Git's status is asked with no file-system monitor, and an entry that the
+/// not the commit's. Git's status is asked with no file-system monitor and in the checkout's
+/// own work tree, whatever the configuration names as one, and an entry that the
 /// index marks as other than a plain tracked file (assumed unchanged, skipped, unmerged) is
 /// refused, since Git's status shows no change of such a file.
 fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
     let head = git(top, environ, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let status = ["-c", "core.fsmonitor=false", "--no-optional-locks"];
+    let status = [
+        "--work-tree=.",
+        "-c",
+        "core.fsmonitor=false",
+        "--no-optional-locks",
+    ];
     let status = git(
         top,
         environ,
@@ -245,7 +256,7 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
         ]
         .concat(),
     )?;
-    let marks = git(top, environ, &["ls-files", "-v"])?;
+    let marks = git(top, environ, &["--work-tree=.", "ls-files", "-v"])?;
     let marked = marks.lines().find(|entry| !entry.starts_with("H "));
     match (status.lines().next(), marked) {
         _ if !(head.len() == 40 && crate::git::is_object_id(&head)) => Err(refusal(format!(
@@ -567,7 +578,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// incomplete, ahead of the mutant's copy and ahead of the verdict. A mutant run writes its
 /// receipt only behind the arm's run of the mutant, so none stands for a line that was never
 /// applied. Git reads the judged commit with replace refs off, so the commit's id binds the
-/// bytes judged. The detail is one line.
+/// bytes judged, and with no work tree or index named in the environment, so the checkout it
+/// reads is the one judged. The detail is one line.
 ///
 /// # Errors
 ///
@@ -585,6 +597,9 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     let (started, clock) = (stamp_now(), Instant::now());
     let mut environ = environ.clone();
     environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "1".into());
+    for name in GIT_REDIRECTS {
+        environ::remove(&mut environ, name);
+    }
     let environ = &environ;
     let evidence = environ::get(environ, "EVIDENCE");
     let stored = evidence.filter(|named| !named.is_empty());
