@@ -72,11 +72,11 @@ const LEFT: &str = "the runner ended in an error at fio-run that cannot be told 
 
 const STANDS: &str = "the end of fio-run is unproven: the entry cell-unstopped stands in the state directory, and under it every command of the kind and of the cell that is given this state directory and binds the volume is refused in this boot, in the cell's words on an unproven stop";
 
-const UNREAD: &str = "; a command given another state directory, another host the volume is attached to, and the cell's fill and check read no mark, so the operator keeps them off the volume by hand, from ahead of the run until fio-run and every fio process it started have exited and no process holds the node; ";
+const UNREAD: &str = "; a command given another state directory, another host the volume is attached to, and the cell's fill and check read no mark, so the operator keeps them off the volume by hand, from ahead of the run until this run's command has returned, fio-run and every fio process it started have exited and no process holds the node; ";
 
 fn own_note() -> String {
     format!(
-        "{STANDS}, though no driver was stopped{UNREAD}a reboot of the host lifts the mark, or the operator's removal of the entry once they have exited and no process holds the node, where no other command of the cell has run in this state directory since this record; where one has, a reboot alone lifts the mark"
+        "{STANDS}, though no driver was stopped{UNREAD}a reboot of the host lifts the mark, or the operator's removal of the entry once this run's command has returned, they have exited and no process holds the node, where no other command of the cell has run in this state directory since this record; where one has, a reboot alone lifts the mark"
     )
 }
 
