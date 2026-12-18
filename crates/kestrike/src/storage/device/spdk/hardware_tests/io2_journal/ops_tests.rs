@@ -1121,6 +1121,41 @@ fn a_get_whose_first_two_chunks_change_places_reads_error() {
     assert_eq!((ended.exit(), ended.cut, ended.ran), (0, None, swapped));
 }
 
+/// A hit is compared with the pattern past its first chunk. Under a record with a read-ahead of two commands, a get of an object of the second class, which arrives in more than three chunks, reads `Hit`. A second get of it, whose first chunk the rig hands on in its place and whose second chunk the rig hands on behind its third, reads `Error`: the first chunk is the pattern's at its place, as is each chunk behind the third, and the get was handed as many chunks as the first. A comparison that held the first chunk alone to the pattern would read that get `Hit`.
+#[test]
+fn a_get_whose_second_and_third_chunks_change_places_reads_error() {
+    let shape = ahead();
+    let plan = Planned::new(&shape, blocks(&shape, RECORDS).unwrap()).unwrap();
+    let (dir, arena) = (Dir::new(), shape.arena(TestPlatform::heap(4096)));
+    let mut sim = Sim::shaped(&arena, &shape);
+    let mut rig = Latching::<0>::over(&mut sim);
+    let chunks = Rc::clone(&rig.chunks);
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        &plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
+            assert_eq!(sent(&mut ops, &[fill(1, 1)]), [Outcome::Acked]);
+            let before = chunks.get();
+            assert_eq!(sent(&mut ops, &[get(1)]), [Outcome::Hit]);
+            let whole = chunks.get() - before;
+            assert!(whole > 3, "premise: the object arrives in {whole} chunks");
+            drop(ops);
+            (rig.swaps, rig.pass) = (true, 1);
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
+            assert_eq!(sent(&mut ops, &[get(1)]), [Outcome::Error]);
+            drop(ops);
+            let again = chunks.get() - before - whole;
+            Ok((rig.swaps, rig.pass, again == whole))
+        },
+    );
+    let swapped = Some((false, 0, true));
+    assert_eq!((ended.exit(), ended.cut, ended.ran), (0, None, swapped));
+}
+
 /// The retention of a hit's bytes is set between gets alone. A get of an object of the second class starts with the retention off. Its read has handed a chunk on, with more to come, when the case asks for the retention: the change is refused, and the get reads `Hit` and leaves nothing for `verified`, where a change taken there would hand back the object's tail as the verified bytes of a hit. Asked ahead of a second get of that object, the retention is taken, and that get hands back the version and every byte of the pattern.
 #[test]
 fn the_kept_hits_are_set_between_gets_alone() {
