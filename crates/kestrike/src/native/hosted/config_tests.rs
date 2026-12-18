@@ -209,7 +209,7 @@ pub(super) const ROWS: &[Row] = &[
     },
     Row {
         bound: "entry buffers one byte past the budget",
-        field: "entries",
+        field: "dataplane.engine_bytes",
         change: |config| config.dataplane.engine_bytes = entry_bytes(config) - 1,
     },
 ];
@@ -302,7 +302,7 @@ fn the_bytes_charged_are_the_bytes_of_the_buffers_the_table_allocates() {
     assert_eq!(valid.budget.limit(), valid.config.dataplane.engine_bytes);
 }
 
-/// At the bound: a product equal to what the budget has left passes, and a budget one byte short refuses the configuration by `entries` with its use unchanged and no buffer allocated.
+/// At the bound: a product equal to what the budget has left passes, and a budget one byte short refuses the configuration by `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, its use unchanged and no buffer allocated.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -331,8 +331,12 @@ fn the_entries_buffers_pass_at_the_budget_and_are_refused_one_byte_short_with_no
         used: 0,
         requested: bytes,
     };
-    assert_eq!(refused, ConfigError::EntryBytes(exceeded));
-    assert_eq!(refused.field(), "entries");
+    let short_of = |exceeded| ConfigError::EngineBytes {
+        exceeded,
+        part: "entries",
+    };
+    assert_eq!(refused, short_of(exceeded));
+    assert_eq!(refused.field(), "dataplane.engine_bytes");
     // Behind an earlier charge the bound is what the budget has left, and a refusal leaves its use as it was.
     let prior = 4_096;
     let mut budget = EngineBudget::new(prior + bytes);
@@ -342,7 +346,18 @@ fn the_entries_buffers_pass_at_the_budget_and_are_refused_one_byte_short_with_no
     let mut budget = EngineBudget::new(prior + bytes - 1);
     budget.charge(prior).expect("the earlier charge fits");
     let refused = short.charge_entries(&mut budget);
-    assert_eq!(refused.expect_err("one byte short").field(), "entries");
+    let refused = refused.expect_err("one byte short");
+    let exceeded = EngineBudgetExceeded {
+        limit: prior + bytes - 1,
+        used: prior,
+        requested: bytes,
+    };
+    assert_eq!(
+        refused,
+        short_of(exceeded),
+        "the bytes needed, the limit and the part past it"
+    );
+    assert_eq!(refused.field(), "dataplane.engine_bytes");
     assert_eq!(
         budget.used(),
         prior,
@@ -458,4 +473,24 @@ fn a_watched_deadline_of_zero_is_refused_by_its_own_error_and_the_least_positive
         Ok(()),
         "a positive deadline passes, with an idle period of zero"
     );
+}
+
+/// A product that overflows still names `entries`, under the largest limit a budget can state: no limit holds a count of bytes that cannot be formed, so the refusal is the product's and not the budget's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_product_that_overflows_names_entries_under_the_largest_limit() {
+    let mut config = config();
+    config.dataplane.engine_bytes = usize::MAX;
+    (config.entries, config.metadata_cap, config.body_cap) = (u32::MAX, u32::MAX, u32::MAX);
+    let refused = config.validate().expect_err("the product overflows");
+    let uncounted = EngineBudgetExceeded {
+        limit: usize::MAX,
+        used: 0,
+        requested: usize::MAX,
+    };
+    assert_eq!(refused, ConfigError::EntryBytes(uncounted));
+    assert_eq!(refused.field(), "entries");
 }
