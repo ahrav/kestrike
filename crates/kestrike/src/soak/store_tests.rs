@@ -2431,7 +2431,10 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
 
 /// A reset leaves one entry of the store as the guard of every cut. Where the shard record stands, the
 /// watermark goes first and the shard record last, behind the local records, of which the authority record
-/// goes ahead of what was retained for it; where no shard record stands, the watermark goes last. A reset
+/// goes ahead of what was retained for it; where no shard record stands, the watermark goes last. The order
+/// tells a record's name in any ASCII case, and the rows of mixed case assume what that means: a variant in
+/// another ASCII case is the record itself, as on a directory that folds case; on a case-sensitive directory
+/// it is a stray file, which the order still ranks as the record. A reset
 /// whose second removal fails leaves a shard record with no watermark, which the store's open refuses; one
 /// that fails at the authority record or at a retained refusal leaves the shard record standing; each error
 /// names the entry it stopped at, and a further reset completes it, behind which the next run is a first run.

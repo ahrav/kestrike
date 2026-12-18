@@ -1034,8 +1034,14 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     let user = user().unwrap();
     let leaf = files.join("principals.1");
     assert_eq!(
-        placed(Place::Keys, &own, &places, user, &[leaf.clone()]),
-        Err(Unplaced::Above(Place::Keys, leaf))
+        placed(
+            Place::Keys,
+            &own,
+            &places,
+            user,
+            std::slice::from_ref(&leaf)
+        ),
+        Err(Unplaced::Above(Place::Keys, leaf.clone()))
     );
     assert_eq!(placed(Place::Keys, &own, &places, user, &[]), Ok(()));
     let view = rig.files.path("view");
