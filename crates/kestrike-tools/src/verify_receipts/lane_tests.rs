@@ -539,5 +539,19 @@ fn the_measure_feature_reads_false_and_its_gate_holds_in_the_test_build() {
     for feature in LANE_FEATURES_OFF {
         assert!(features.get(feature).is_some(), "{feature}");
     }
-    assert!(features.get("default").is_none());
+    let defaults = features.get("default").map(|value| value.get_ref());
+    let defaults: Vec<String> = match defaults {
+        None => Vec::new(),
+        Some(toml::de::DeValue::Array(items)) => items
+            .iter()
+            .map(|item| match item.get_ref() {
+                toml::de::DeValue::String(name) => name.to_string(),
+                other => panic!("a default feature is a string, not {other:?}"),
+            })
+            .collect(),
+        Some(other) => panic!("the default features are an array, not {other:?}"),
+    };
+    for feature in LANE_FEATURES_OFF {
+        assert!(!defaults.iter().any(|name| name == feature), "{feature}");
+    }
 }

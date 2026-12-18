@@ -1832,15 +1832,26 @@ fn patched(start: &str, patch: &str, path: &str) -> String {
         .unwrap_or_else(|| panic!("the patch changes {path}"));
     let (mut out, mut at) = (String::new(), 0);
     for hunk in section.split("\n@@ -").skip(1) {
-        let first = hunk
-            .split([',', ' '])
-            .next()
-            .and_then(|line| line.parse::<usize>().ok())
-            .expect("a hunk names its first line");
-        let (_, body) = hunk.split_once('\n').expect("a hunk's body");
-        out.extend(lines[at..first - 1].iter().copied());
-        at = first - 1;
-        for line in body.lines() {
+        let (range, body) = hunk.split_once('\n').expect("a hunk's body");
+        let counts: Vec<usize> = (range.split(" @@").next())
+            .into_iter()
+            .flat_map(|ranges| ranges.split([' ', ',', '+']))
+            .filter(|word| !word.is_empty())
+            .map(|word| word.parse().expect("a hunk's range is four numbers"))
+            .collect();
+        let [first, old, _, new] = counts[..] else {
+            panic!("{path}: the hunk's range {range:?} is no -a,b +c,d");
+        };
+        let body: Vec<&str> = body
+            .lines()
+            .take_while(|line| !line.starts_with("--- "))
+            .collect();
+        let kept = |sign: char| body.iter().filter(|line| !line.starts_with(sign)).count();
+        assert_eq!((kept('+'), kept('-')), (old, new), "{path}: {range}");
+        let from = if old == 0 { first } else { first - 1 };
+        out.extend(lines[at..from].iter().copied());
+        at = from;
+        for line in body {
             if let Some(added) = line.strip_prefix('+') {
                 out.push_str(added);
                 out.push('\n');
