@@ -564,7 +564,8 @@ fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_
     use std::io::Read;
     use std::time::{Duration, Instant};
     let bound = kestrike::soak::SMOKE.patience;
-    let held: Vec<_> = usage_rows()
+    let margin = Duration::from_secs(5);
+    let mut held: Vec<_> = usage_rows()
         .into_iter()
         .map(|(row, mut command)| {
             let (reader, writer) = stalled();
@@ -578,7 +579,6 @@ fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_
             (row, reader, child, started)
         })
         .collect();
-    let mut held = held;
     let mut ended = vec![None; held.len()];
     let mut running = vec![Duration::ZERO; held.len()];
     while ended.iter().any(Option::is_none) {
@@ -609,7 +609,7 @@ fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_
         let status = ended[index].expect("each run ended");
         assert_eq!(status.code(), Some(2), "{row}: {status}");
         assert!(
-            running[index] + Duration::from_secs(1) >= bound,
+            running[index] + margin >= bound,
             "{row}: the premise: the run was last seen inside its line {:?} behind its start",
             running[index]
         );

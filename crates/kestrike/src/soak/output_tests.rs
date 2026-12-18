@@ -1,10 +1,11 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::acceptance_tests::{lingering, until};
 use super::output::{Descriptor, Output, Sink, Threaded, WRITERS, delivered, said};
 use crate::storage::device::isolated;
 
@@ -16,14 +17,6 @@ const LATE: &str = "the write did not end within 100ms";
 
 fn child(name: &str, body: fn()) {
     isolated(&format!("soak::output_tests::{name}"), body);
-}
-
-fn until(what: &str, reached: impl Fn() -> bool) {
-    let waiting = Instant::now();
-    while !reached() {
-        assert!(waiting.elapsed() < SETTLED, "{what}");
-        std::thread::yield_now();
-    }
 }
 
 fn past(instant: Instant) {
@@ -431,51 +424,12 @@ fn a_bound_past_the_range_of_the_clock_is_refused_ahead_of_the_write() {
     );
 }
 
-struct Closing {
-    began: Arc<AtomicBool>,
-    gate: std::sync::mpsc::Receiver<()>,
-}
-
-impl Write for Closing {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Output for Closing {
-    fn ready(&self, _: Instant) -> std::io::Result<bool> {
-        Ok(true)
-    }
-}
-
-impl Drop for Closing {
-    fn drop(&mut self) {
-        self.began.store(true, Ordering::SeqCst);
-        let _ = self.gate.recv_timeout(SETTLED);
-    }
-}
-
 #[test]
 fn the_drop_of_a_sink_keeps_the_handle_of_a_thread_inside_its_close_and_a_later_join_takes_it() {
     child(
         "the_drop_of_a_sink_keeps_the_handle_of_a_thread_inside_its_close_and_a_later_join_takes_it",
         || {
-            let (release, gate) = std::sync::mpsc::channel();
-            let began = Arc::new(AtomicBool::new(false));
-            let writer = Closing {
-                began: Arc::clone(&began),
-                gate,
-            };
-            let mut out = Threaded::new(writer, SETTLED).unwrap();
-            assert_eq!(
-                out.print("record\n".to_owned())
-                    .map_err(|error| error.to_string()),
-                Ok(())
-            );
+            let (out, release, closing, closed) = lingering(Duration::ZERO);
             assert_eq!(WRITERS.unfinished(), 0, "the premise: the list is empty");
             let dropping = Instant::now();
             drop(out);
@@ -484,7 +438,13 @@ fn the_drop_of_a_sink_keeps_the_handle_of_a_thread_inside_its_close_and_a_later_
                 "the drop waited for the thread: {:?}",
                 dropping.elapsed()
             );
-            until("the close never began", || began.load(Ordering::SeqCst));
+            until("the close never began", || {
+                closing.lock().unwrap().is_some()
+            });
+            assert!(
+                !closed.load(Ordering::SeqCst),
+                "the premise: the thread is inside the writer's close"
+            );
             assert_eq!(
                 WRITERS.unfinished(),
                 1,

@@ -3717,14 +3717,14 @@ impl Drop for Lingering {
     }
 }
 
-type Lingered = (
+pub(super) type Lingered = (
     Threaded,
     std::sync::mpsc::Sender<()>,
     Arc<Mutex<Option<String>>>,
     Arc<AtomicBool>,
 );
 
-fn lingering(write_for: Duration) -> Lingered {
+pub(super) fn lingering(write_for: Duration) -> Lingered {
     let (release, gate) = std::sync::mpsc::channel();
     let closing = Arc::new(Mutex::new(None));
     let closed = Arc::new(AtomicBool::new(false));
@@ -3742,7 +3742,7 @@ fn lingering(write_for: Duration) -> Lingered {
     )
 }
 
-fn until(what: &str, reached: impl Fn() -> bool) {
+pub(super) fn until(what: &str, reached: impl Fn() -> bool) {
     let waiting = Instant::now();
     while !reached() {
         assert!(waiting.elapsed() < Duration::from_secs(20), "{what}");
