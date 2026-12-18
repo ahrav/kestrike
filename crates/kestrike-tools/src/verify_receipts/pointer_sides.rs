@@ -540,17 +540,42 @@ impl Side<'_> {
         // stores them, by the digest of the working file's bytes as the rule reads a file,
         // through no index, no filter and no conversion, and to its entry's execute bit by the
         // working file's owner's.
+        self.held_entries(&own, commit, &paths, &covered, &module_covered)
+    }
+
+    /// `held_entries` names the first entry that the tree of `commit` lists at or under one of
+    /// `paths`, each entry of the tree where `paths` is empty, that `covered` takes and that
+    /// the directory at the side's top does not hold as the entry lists it, with how: a
+    /// regular file by the digest of its bytes and its owner's execute bit, both of one
+    /// descriptor opened through no link, against the entry's id and mode; a link by its
+    /// target against the blob's bytes; a name the rule reads as no path as one it cannot
+    /// compare; and a submodule's entry that `module_covered` takes as one. It reads no index
+    /// and applies no filter and no conversion of the checkout, and a file that the commit
+    /// does not name is none it reads. `own` is the environment of its Git children.
+    ///
+    /// # Errors
+    ///
+    /// `held_entries` returns a crash where Git cannot list the tree or a listed file or link
+    /// gives no id, and the fault of [`Side::working`] for a file it compares.
+    fn held_entries(
+        &self,
+        own: &Environ,
+        commit: &str,
+        paths: &[&str],
+        covered: &dyn Fn(&[u8]) -> bool,
+        module_covered: &dyn Fn(&[u8]) -> bool,
+    ) -> Result<Option<(String, &'static str)>, Fault> {
         let listing = [
             &LISTING[..2],
             &["-r"],
             &LISTING[2..],
             &[commit, "--"],
-            &paths,
+            paths,
         ]
         .concat();
         let listing: Vec<&OsStr> = listing.iter().map(OsStr::new).collect();
         let unlisted = || Crash::new(Text::from(format!("unreadable frozen files of {commit}")));
-        let printed = git_read(self.top, &own, &listing)?.ok_or_else(unlisted)?;
+        let printed = git_read(self.top, own, &listing)?.ok_or_else(unlisted)?;
         let records = printed.split(|&byte| byte == 0);
         let records = records.filter(|record| !record.is_empty());
         let tree = Side {
@@ -580,7 +605,7 @@ impl Side<'_> {
                 let id = entry.id.as_deref().ok_or_else(unlisted)?;
                 let printing = ["cat-file", "blob"].map(OsStr::new);
                 let printing = [&printing[..], &[OsStr::from_bytes(id)]].concat();
-                let stored = git_read(self.top, &own, &printing)?.ok_or_else(unlisted)?;
+                let stored = git_read(self.top, own, &printing)?.ok_or_else(unlisted)?;
                 let held = std::fs::read_link(self.top.join(name)).ok();
                 if !held.is_some_and(|target| target.as_os_str().as_bytes() == stored) {
                     let how = "is not the link the base holds: the working tree lacks it, holds no link there, or holds a link to another target";
@@ -597,6 +622,27 @@ impl Side<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// `departs` names the first entry of the side's commit that the directory at the side's
+    /// top does not hold as the commit lists it, by [`Side::held_entries`] over the commit's
+    /// whole tree: each file's bytes, kind and execute bit, each link's target, whatever Git's
+    /// status makes of them through a filter, a mode setting or the index's record of a
+    /// file's size and times. A file the commit does not name is passed over, so a build's
+    /// output in the directory is none it names, and so is a submodule's entry. The working
+    /// tree's own side names none.
+    ///
+    /// # Errors
+    ///
+    /// `departs` returns the errors of [`Side::held_entries`].
+    pub(super) fn departs(&self) -> Result<Option<String>, Fault> {
+        let Some(commit) = self.commit else {
+            return Ok(None);
+        };
+        let mut own = self.own()?;
+        crate::environ::remove(&mut own, "GIT_INDEX_FILE");
+        let whole = self.held_entries(&own, commit, &[], &|_| true, &|_| false)?;
+        Ok(whole.map(|(file, _)| file))
     }
 }
 

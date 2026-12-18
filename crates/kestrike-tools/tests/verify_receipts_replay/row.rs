@@ -177,7 +177,10 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
 /// lane did not run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
 /// command judges, which changes no file and no index entry, and writes the evidence; with
-/// `ROW_STANDIN=move-copy-head` it adds such a commit to the scratch copy it runs in.
+/// `ROW_STANDIN=move-copy-head` it adds such a commit to the scratch copy it runs in, and with
+/// `ROW_STANDIN=edit-copy` it adds a line to the lane's script of that copy, a tracked file
+/// that no receipt binds: a registry edited there is refused by the credit path already,
+/// whose receipt binds the registries, so the case of the copy's tracked files edits the script.
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
@@ -201,6 +204,9 @@ case "${1-}:${ROW_STANDIN-}" in
     if [ "${ROW_STANDIN-}" = move-copy-head ]; then
       git -c user.name=lane -c user.email=lane@example.invalid \
         commit -q --allow-empty -m "a commit in the scratch copy" || exit 1
+    fi
+    if [ "${ROW_STANDIN-}" = edit-copy ]; then
+      printf '# a line behind the judged commit\n' >> scripts/rust-lane.sh || exit 1
     fi ;;
 esac
 "#;
@@ -256,7 +262,8 @@ esac
 /// unit's test with the row's text and leaves a file in the tree; 8 fails it with the row's
 /// text beside a path outside the copy; 9 fails it with a tab in the row's line; 10 fails
 /// every test with the row's text; 11 fails the first unit's test with the row's text behind
-/// more output than the command reads of one stream. The stand-in Cargo keeps 7.
+/// more output than the command reads of one stream; 12 fails it with the row's text behind
+/// an empty commit that it adds to the copy. The stand-in Cargo keeps 7.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -286,6 +293,10 @@ case "$step:$id" in
   9:unit::one) failed "$(printf 'the counter moved by 2\tat step 9')" ;;
   10:*) failed "the counter moved by 2" ;;
   11:unit::one) head -c 17000000 /dev/zero | tr '\0' 'x'; failed "the counter moved by 2" ;;
+  12:unit::one)
+    git -c user.name=test -c user.email=test@example.invalid \
+      commit -q --allow-empty -m "a commit during the rerun" || exit 9
+    failed "the counter moved by 2" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -565,6 +576,21 @@ fn ran(case: &Case) -> Ran {
         let marked = ["update-index", "--assume-unchanged", STATEMENT];
         git(&top, &marked).expect("the index marks the file");
     }
+    // Two ways in which Git's status shows no change of a changed tracked file: a clean filter
+    // that gives the commit's bytes for the statement file whatever it holds, and a
+    // repository that reads no execute bit, with that bit set on the file.
+    if case.standin == "filtered-change" {
+        let attributes = git_directory.join("info/attributes");
+        fs::create_dir_all(git_directory.join("info")).expect("the attributes' directory");
+        fs::write(attributes, format!("{STATEMENT} filter=held\n")).expect("the attributes");
+        let clean = ["config", "filter.held.clean", "printf 'unit one holds\\n'"];
+        git(&top, &clean).expect("the filter is set");
+    }
+    if case.standin == "mode-change" {
+        git(&top, &["config", "core.fileMode", "false"]).expect("the mode setting");
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(top.join(STATEMENT), runs).expect("the execute bit is set");
+    }
     for (name, text) in [
         ("bin/git", GIT),
         ("bin/cargo", CARGO),
@@ -802,6 +828,9 @@ const BASELINE: &[Edit] = &[(
     r#""baseline": "2222222222222222222222222222222222222222""#,
 )];
 const TRACKED: &[Edit] = &[(STATEMENT, "unit one holds", "unit one held")];
+/// A change of the statement file that keeps its size: Git reads a file of another size as
+/// changed with no reading of its bytes, and a file of the same size through its clean filter.
+const TRACKED_ALIKE: &[Edit] = &[(STATEMENT, "unit one holds", "unit two holds")];
 /// The catalog with the first record's test taken out, so that the record holds its control
 /// alone.
 const NO_TESTS: &[Edit] = &[(
@@ -865,6 +894,14 @@ const CASES: &[Case] = &[
     Case { name: "a tracked change behind a work tree named in the environment",
         shows: "one full commit: Git's status is asked of the checkout's own work tree, whatever work tree the caller's environment names, as a hook of Git names one; exit 2",
         change: TRACKED, standin: "named-work-tree", said: "the checkout holds a tracked change", ..REFUSED },
+    Case { name: "a tracked change that a clean filter hides from Git's status",
+        shows: "one full commit: each entry of the commit is held to the checkout's file by its bytes, with no filter of Git's; exit 2",
+        change: TRACKED_ALIKE, standin: "filtered-change",
+        said: "the checkout holds \"verification/e/statements.md\" otherwise than the commit lists it", ..REFUSED },
+    Case { name: "an execute bit that Git's status does not read",
+        shows: "one full commit: each entry of the commit is held to the checkout's file by its execute bit, whatever the repository reads of a mode; exit 2",
+        standin: "mode-change",
+        said: "the checkout holds \"verification/e/statements.md\" otherwise than the commit lists it", ..REFUSED },
     Case { name: "a receipt behind a directory that does not stand",
         shows: "RW4: a place that the system does not reach by the path as given resolves to no other place; exit 2 with nothing written",
         receipt: "{out}/none/../r.json", said: "names no file in a directory", ..REFUSED },
@@ -1146,6 +1183,13 @@ const SCRATCH: &[Case] = &[
     Case { name: "a scratch copy whose head moves during the lane's run",
         shows: "one full commit: the copy's head is held to the judged commit behind the lane's steps, with its files as they stood; exit 2",
         stored: false, standin: "move-copy-head", said: "the scratch copy's HEAD names", ..REFUSED },
+    Case { name: "a lane that rewrites a tracked file of its scratch copy that no receipt binds",
+        shows: "one full commit: the copy's tracked files are held to the judged commit behind the lane's steps, ahead of the receipt step, which reads the lane's script there; exit 2",
+        stored: false, standin: "edit-copy",
+        said: "the scratch copy holds \"scripts/rust-lane.sh\" otherwise than the judged commit lists it", ..REFUSED },
+    Case { name: "a scratch copy whose head moves during a mutant's rerun",
+        shows: "one full commit: the copy's head is held to the judged commit behind a rerun, with its files as the mutant left them; exit 2",
+        mutant: [OLD, "fetch_add(12, Ordering::Relaxed)"], said: "the scratch copy's HEAD names", ..UNJUDGED },
     Case { name: "a temporary directory that another user can write",
         shows: "RW4: a scratch copy under a directory another user can write, where a build reads that user's Cargo configuration and the removal goes by a name that user can replace; exit 2 ahead of the copy",
         stored: false, standin: "shared-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },

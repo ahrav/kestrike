@@ -238,7 +238,12 @@ fn asked(values: &Values) -> Result<Judge<'_>, Fault> {
 /// not the commit's. Git's status is asked with no file-system monitor and in the checkout's
 /// own work tree, whatever the configuration names as one, and an entry that the
 /// index marks as other than a plain tracked file (assumed unchanged, skipped, unmerged) is
-/// refused, since Git's status shows no change of such a file.
+/// refused, since Git's status shows no change of such a file. Behind Git's answers each
+/// entry of the commit is held to the checkout's file by its bytes, its kind and its execute
+/// bit, through the pointer rule's comparison ([`Side::departs`]), which reads no index and
+/// applies no filter: a change that a clean filter, a mode setting or the index's record of a
+/// file's times hides from the status is refused, and a file the commit does not name is
+/// passed over.
 fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
     let head = git(top, environ, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     let status = [
@@ -268,7 +273,15 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
         (None, Some(entry)) => Err(refusal(format!(
             "the index marks an entry as other than a plain tracked file, so a change of it does not show: {entry}"
         ))),
-        (None, None) => Ok(head),
+        (None, None) => {
+            let departs = Tree::new(top, environ).at(&head).departs()?;
+            match departs {
+                Some(file) => Err(refusal(format!(
+                    "the checkout holds {file} otherwise than the commit lists it, by its bytes, its kind or its execute bit, where Git's status shows no change: its files are not the commit's"
+                ))),
+                None => Ok(head),
+            }
+        }
     }
 }
 

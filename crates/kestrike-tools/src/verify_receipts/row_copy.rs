@@ -31,6 +31,7 @@ use sha1::Sha1;
 
 use super::contract::git_read;
 use super::fault::Fault;
+use super::pointer_sides::Tree;
 use super::row_receipt::refusal;
 use crate::environ::{self, Environ};
 use crate::ownership::foreign_toolchain_paths;
@@ -246,6 +247,26 @@ impl<'a> Scratch<'a> {
             false => Err(refusal(format!(
                 "the scratch copy's HEAD names {head} behind a child's run in it, not the judged commit {}",
                 self.commit
+            ))),
+        }
+    }
+
+    /// `entire` holds the copy's worktree to each entry of the judged commit behind a lane's
+    /// own run in it, by the pointer rule's comparison of a file's bytes, kind and execute
+    /// bit ([`super::pointer_sides::Side::departs`]). A lane leaves its build in the worktree,
+    /// so a file that the commit does not name is passed over; a tracked file that a child
+    /// rewrote, a registry among them, is one the receipt step would read under the judged
+    /// commit's name.
+    ///
+    /// # Errors
+    ///
+    /// A file of the copy is not held as the commit lists it, or cannot be compared.
+    pub(super) fn entire(&self) -> Result<(), Fault> {
+        let tree = self.tree();
+        match Tree::new(&tree, self.environ).at(&self.commit).departs()? {
+            None => Ok(()),
+            Some(file) => Err(refusal(format!(
+                "the scratch copy holds {file} otherwise than the judged commit lists it, behind a child's run in it"
             ))),
         }
     }

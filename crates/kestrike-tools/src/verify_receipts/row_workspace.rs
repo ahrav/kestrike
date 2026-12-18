@@ -639,7 +639,8 @@ impl Arm for Workspace {
     /// toolchain and Cargo homes stay the caller's, and so do the workflow's pins of the
     /// toolchains and of the native install, which name a host's own places. A step's status decides nothing: the
     /// evidence states the run's end, and the receipt step saves the lane's receipt from it,
-    /// read from the copy, whose `HEAD` is held to the judged commit behind the lane's steps.
+    /// read from the copy, whose `HEAD` and whose tracked files are held to the judged commit
+    /// behind the lane's steps.
     fn recipe(
         &self,
         run: &Run<'_>,
@@ -670,6 +671,7 @@ impl Arm for Workspace {
             }
         }
         copy.held()?;
+        copy.entire()?;
         let tree = copy.tree();
         let checkout = Checkout::read(&tree)?;
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
