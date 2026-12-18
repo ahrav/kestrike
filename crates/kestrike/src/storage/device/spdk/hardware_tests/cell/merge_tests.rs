@@ -1198,16 +1198,6 @@ fn units_compare_by_the_members_of_their_shape_and_each_keeps_its_file_s_digest(
         refusal.ends_with("differs from unit 1 in shape"),
         "{refusal}"
     );
-    let mut joined = shape("a", 0);
-    joined["write_join"] = 16_384.into();
-    set(&mut pair, 0, "shape", shape("a", 0));
-    set(&mut pair, 1, "shape", joined.clone());
-    let refusal = refused(&pair, None);
-    let named = refusal.starts_with("unit 2 ") && refusal.ends_with("differs from unit 1 in shape");
-    assert!(named, "{refusal}");
-    set(&mut pair, 0, "shape", joined.clone());
-    let (exit, record) = pair.merged(None);
-    assert_eq!((exit, &record["shape"]), (0, &joined), "{record}");
 }
 
 #[test]
@@ -3205,6 +3195,10 @@ fn a_write_join_the_input_check_refuses_is_refused_by_the_merge_and_one_of_four_
         assert_eq!(input_refusal(&zero), None);
         let refusal = form_refused("shape", zero);
         assert!(refusal.ends_with(other), "a stated zero join: {refusal}");
+        let mut null = changed(0, small);
+        null["write_join"] = Value::Null;
+        let refusal = form_refused("shape", null);
+        assert!(refusal.ends_with(other), "a null join: {refusal}");
         for (join, buffer) in [(4 * unit, small), (transfer, large)] {
             let shape = changed(join, buffer);
             assert_eq!(input_refusal(&shape), None, "{join}");
@@ -3212,7 +3206,17 @@ fn a_write_join_the_input_check_refuses_is_refused_by_the_merge_and_one_of_four_
             reshaped(&mut pair, &shape);
             shape_admitted(&pair, &shape);
         }
-
+        let mut pair = Pair::golden();
+        let mut joined = shape("a", 0);
+        joined["write_join"] = 16_384.into();
+        set(&mut pair, 0, "shape", shape("a", 0));
+        set(&mut pair, 1, "shape", joined.clone());
+        let refusal = refused(&pair, None);
+        let named = refusal.starts_with("unit 2 ") && refusal.ends_with("differs from unit 1 in shape");
+        assert!(named, "{refusal}");
+        set(&mut pair, 0, "shape", joined.clone());
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["shape"]), (0, &joined), "{record}");
     }
 }
 

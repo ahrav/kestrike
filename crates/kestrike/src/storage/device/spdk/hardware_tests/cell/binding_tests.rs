@@ -438,10 +438,20 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     assert_eq!(held, "a();\nsuper::binding::\nb();\n");
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/storage/device/spdk/hardware_tests/cell");
+    const ENTRIES: usize = 1024;
+    const BYTES: u64 = 4 << 20;
     let mut files = Vec::new();
     for directory in ["", "owner_tests", "measure"] {
-        for entry in std::fs::read_dir(cell.join(directory)).unwrap() {
-            let path = entry.unwrap().path();
+        let entries: Vec<_> = (std::fs::read_dir(cell.join(directory)).unwrap())
+            .take(ENTRIES + 1)
+            .collect();
+        assert!(
+            entries.len() <= ENTRIES,
+            "{directory}: above {ENTRIES} entries"
+        );
+        for entry in entries {
+            let entry = entry.unwrap();
+            let path = entry.path();
             let name = path
                 .strip_prefix(&cell)
                 .unwrap()
@@ -450,14 +460,31 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
                 .to_owned();
             let own = ["binding.rs", "binding_start.rs", "binding_tests.rs"];
             if name.ends_with(".rs") && !own.contains(&name.as_str()) {
+                let regular = entry.file_type().unwrap().is_file();
+                assert!(regular, "{name}: a source that is no regular file");
                 files.push((name, path));
             }
         }
     }
-    assert!(files.len() > 40, "{}", files.len());
+    assert!(files.len() > 40 && files.len() < ENTRIES, "{}", files.len());
+    let read = |path: &std::path::Path| {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .unwrap();
+        let held = file.metadata().unwrap();
+        assert!(held.is_file() && held.len() <= BYTES, "{}", path.display());
+        let mut text = String::new();
+        file.take(BYTES + 1).read_to_string(&mut text).unwrap();
+        assert!(text.len() as u64 <= BYTES, "{}", path.display());
+        text
+    };
     let mut named = Vec::new();
     for (name, path) in files {
-        let text = outside_head_form(&std::fs::read_to_string(&path).unwrap());
+        let text = outside_head_form(&read(&path));
         let found = HEAD_ONLY.iter().filter(|item| text.contains(*item));
         named.extend(found.map(|item| format!("{name}: {item}")));
     }
@@ -844,7 +871,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 57] = [
+const REPLACEMENTS: [(&str, &str, &str); 58] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -988,6 +1015,11 @@ const REPLACEMENTS: [(&str, &str, &str); 57] = [
             "        _ => Err(\"write_join: the start form joins no checkpoint units\".to_owned()),\n",
             "    }\n",
         ),
+    ),
+    (
+        RUN,
+        concat!("    let _ = join;\n", "    true\n"),
+        "    join == 0\n",
     ),
     (
         RUN,

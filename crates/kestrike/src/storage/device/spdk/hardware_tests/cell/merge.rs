@@ -551,6 +551,11 @@ fn marked<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<String>,
     String::deserialize(source).map(Some)
 }
 
+/// With `default` and `deserialize_with = "joined"`, the derive decodes a missing key to `None`; `joined` rejects an explicit `null`.
+fn joined<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(source).map(Some)
+}
+
 /// `Keyed<T>` decodes `T` from a JSON object alone. A derived struct decoder also reads an array as the struct's members in declaration order.
 struct Keyed<T>(T);
 
@@ -627,7 +632,7 @@ pub(crate) struct Shaped {
     buffer_bytes: u32,
     table_depth: u16,
     metadata_commands: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "joined")]
     write_join: Option<u32>,
     sha256: String,
 }
@@ -1177,7 +1182,8 @@ impl Shaped {
         let granted = granted(IO_UNIT as u64, &values);
         let table = granted.as_ref().is_ok_and(|granted| depth <= granted.depth);
         let join = values.write_join;
-        let joined = granted.is_ok_and(|granted| join <= granted.transfer);
+        let joined =
+            granted.is_ok_and(|granted| join <= granted.transfer) && super::binding::joins(join);
         let shares = limits().is_ok_and(|limits| {
             let taken = [
                 self.read_commands,

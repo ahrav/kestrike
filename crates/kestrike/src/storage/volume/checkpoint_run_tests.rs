@@ -5,7 +5,7 @@ use super::super::checkpoint::{
     Checkpoint, PossiblyNamed, READ_LEN, SlotReader, StagedCheckpoint, publish,
 };
 use super::super::device::sim::{Captured, Event, Fault, QuiesceMode};
-use super::super::device::{BlockWrite, Operation, QuiesceProgress};
+use super::super::device::{BlockWrite, Classification, Operation, QuiesceProgress};
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::recovery::checkpoint::UNIT_LEN;
@@ -817,6 +817,7 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
             "withdrawn",
             "storage withdrawn",
             "lost",
+            "lost at pick",
             "closed",
         ] {
             let storage = storage(JOIN);
@@ -867,6 +868,7 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
                 "closed" => {
                     let _ = dev.volume.close();
                 }
+                "lost at pick" => dev.control.latch_gone_at_pick(),
                 _ => {}
             }
             assert_eq!(
@@ -906,6 +908,152 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
                 [expected],
                 "{case}, read {read}: a late success of a unit command"
             );
+        }
+    }
+}
+
+/// If the device latches loss at the deadline sample after delivering a successful run write or one-unit read-back
+/// but before the volume applies the completion, the volume reports `Failed` exactly once.
+/// The same failure rule applies to both `poll_terminals` and `poll_storage`.
+/// If the driver's loss query unwinds while the volume processes the successful completion, the volume reports `Failed` exactly once.
+/// When `act` is `None`, the volume reports `Written` for a write and `Read` for a read-back.
+#[test]
+fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its_pickup_fails_whole()
+ {
+    use super::super::device::sim::AtSample;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for read in [false, true] {
+        for terminals in [false, true] {
+            for act in [None, Some(AtSample::Gone), Some(AtSample::UnwindLossQuery)] {
+                let case = format!("read {read}, poll_terminals {terminals}, act {act:?}");
+                let storage = storage(JOIN);
+                let buffers = arena_maintaining(2, JOIN);
+                let mut dev = Device::new(&storage, &buffers);
+                published(&storage, &mut dev, 1..=3);
+                let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+                let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
+                let slot = stage.slot();
+                dev.volume
+                    .stage_unit_run(&possible, &mut stage, (0, RUN))
+                    .unwrap();
+                let operation = if read {
+                    assert_eq!(
+                        finish(&mut dev),
+                        UnitDone::Written {
+                            slot,
+                            unit: 0,
+                            count: RUN
+                        },
+                        "{case}: premise: the run is written"
+                    );
+                    dev.volume.stage_unit_read(&possible, (slot, 0)).unwrap();
+                    Operation::Read
+                } else {
+                    Operation::Write
+                };
+                poll(&mut dev);
+                let (token, at) = *submitted(&dev.control, operation).last().unwrap();
+                assert_eq!(at, slot_start(slot), "{case}: premise: the held command");
+                dev.control.hold(token);
+                let clock = std::mem::replace(
+                    &mut dev.volume.authority.clock,
+                    Box::new(super::gate_fixture::ZeroClock),
+                );
+                dev.volume
+                    .set_serving_clock(Box::new(dev.control.sampled(clock)));
+                if let Some(act) = act {
+                    dev.control.at_sample(act);
+                }
+                assert_eq!(
+                    dev.volume.take_unit(),
+                    None,
+                    "{case}: premise: the command is outstanding"
+                );
+                dev.control.clear_capture();
+                dev.control.release(token);
+                dev.control.tick(64);
+                let (done, failed) = (
+                    dev.volume.report.metadata_done,
+                    dev.volume.report.metadata_failed,
+                );
+                let mut out = Vec::with_capacity(16);
+                let unwound = catch_unwind(AssertUnwindSafe(|| {
+                    if terminals {
+                        dev.volume.poll_terminals(0, &out);
+                    } else {
+                        let _ = dev.volume.poll_storage(0, &mut out);
+                    }
+                }))
+                .is_err();
+                assert_eq!(
+                    (unwound, dev.control.gone()),
+                    (
+                        act == Some(AtSample::UnwindLossQuery),
+                        act == Some(AtSample::Gone)
+                    ),
+                    "{case}: premise: the act the sample took"
+                );
+                assert!(
+                    !dev.volume.table.recorded_loss(),
+                    "{case}: premise: the table's poll recorded no loss"
+                );
+                let len = if read { UNIT_LEN as u32 } else { JOIN };
+                let delivered = (dev.control.capture().events.iter()).any(|event| {
+                    matches!(event, Captured::Delivered { token: at, status }
+                        if *at == token && status.classify(len) == Classification::Success)
+                });
+                assert!(
+                    delivered,
+                    "{case}: premise: the device delivered the held command's success"
+                );
+                assert_eq!(
+                    (
+                        dev.volume.report.metadata_done - done,
+                        dev.volume.report.metadata_failed - failed
+                    ),
+                    (1, 0),
+                    "{case}: premise: the poll applied that success alone"
+                );
+                let mut ended: Vec<UnitDone> =
+                    dev.volume.take_unit_for(&mut stage).into_iter().collect();
+                assert_eq!(
+                    ended.len(),
+                    1,
+                    "{case}: the poll that picked the success ends it"
+                );
+                for _ in 0..16 {
+                    step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
+                    ended.extend(dev.volume.take_unit_for(&mut stage));
+                }
+                assert_eq!(
+                    stage.unit_verified(0),
+                    read && act.is_none(),
+                    "{case}: the read-back's verification of the unit"
+                );
+                let expected = match (act, read) {
+                    (None, false) => UnitDone::Written {
+                        slot,
+                        unit: 0,
+                        count: RUN,
+                    },
+                    (None, true) => UnitDone::Read { slot, unit: 0 },
+                    (Some(_), false) => UnitDone::Failed {
+                        slot,
+                        unit: 0,
+                        count: RUN,
+                    },
+                    (Some(_), true) => UnitDone::Failed {
+                        slot,
+                        unit: 0,
+                        count: 1,
+                    },
+                };
+                assert_eq!(
+                    ended,
+                    [expected],
+                    "{case}: a unit success behind a loss latched at the deadline sample"
+                );
+            }
         }
     }
 }

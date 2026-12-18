@@ -4753,6 +4753,7 @@
             "storage::volume::checkpoint_run_tests::a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order",
             "storage::volume::checkpoint_run_tests::a_torn_run_leaves_the_named_checkpoint_whole_and_its_own_damaged_units_refused_one_by_one",
             "storage::volume::checkpoint_run_tests::a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lost_fails_whole",
+            "storage::volume::checkpoint_run_tests::a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its_pickup_fails_whole",
             "storage::volume::checkpoint_run_tests::an_unwound_run_fails_whole_once",
             "storage::volume::checkpoint_run_tests::attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason",
             "storage::volume::checkpoint_run_tests::the_checkpoint_run_is_the_least_of_the_join_the_maintenance_buffer_and_the_share_s_bulk_room",
