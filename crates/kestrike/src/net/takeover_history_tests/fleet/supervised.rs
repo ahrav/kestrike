@@ -52,8 +52,9 @@
 //! publish to a status cell of the period, and the fleet builds the wait's status from what that cell held
 //! ([`Fleet::statuses`]). The link side takes a `Starting` status inside the wait of
 //! the `begin` that published it, and the agent's next turn receives it with whatever the cell holds then,
-//! each volume's statuses in the order the volume published them and ahead of the status the fleet makes for
-//! the volume that turn ([`Fleet::announced`]). A status that the volume's next start finds untaken is not
+//! each volume's statuses in the order the volume published them and ahead of each status the fleet makes for
+//! the volume that turn under their run or a newer one ([`Fleet::announced`], [`Fleet::statuses`]). A status
+//! that the volume's next start finds untaken is not
 //! delivered: the successor's `Starting` status replaces it. The `Withdrawn` status the fleet makes for an older
 //! run whose publication stopped comes ahead of the newer run's statuses, as that run stopped ahead of the
 //! newer one's start.

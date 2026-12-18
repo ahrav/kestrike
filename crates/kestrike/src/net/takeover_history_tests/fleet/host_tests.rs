@@ -3746,6 +3746,155 @@ fn the_agent_seals_the_held_load_of_a_final_status_behind_the_withdrawn_status_o
     );
 }
 
+/// The statuses a volume's incarnations announced reach the agent in the order the volume published them and
+/// ahead of every status the fleet built for the volume that turn, on a host that holds two tenures of the
+/// volume. No scripted run brings a host there, so the case builds the turn. On the host-loss layout with no
+/// fault scripted, s3's boot tenure on H3 moves to a deposed slot of its own host, as a takeover moves the
+/// tenure it deposes; H3 stands by for s0 as well, so it holds a tenure slot for a second load. An incarnation
+/// of H3's process for s3 publishes `Starting`, which the link side takes,
+/// and ends at its role read. The process then restarts as the record's owner: its incarnation publishes
+/// `Starting`, which the link side takes, and acquires a tenure that rises in the cell's slot. H3's next turn
+/// builds two statuses of the volume under the restart's run, the rising tenure's and, behind it, the deposed
+/// tenure's sample. The agent receives the two `Starting` statuses, the older run's first, then the rising
+/// tenure's status and the deposed tenure's sample: each run's `Starting` status is the first status of the
+/// run the agent takes. The agent drops the sample as one of an earlier tenure than the rising one's, so the
+/// report that turn seals carries no entry of the deposed tenure; it carries none of the shard, as the rising
+/// tenure's first status holds none. A `Starting` status placed ahead of the last built status alone would
+/// reach the agent behind the rising tenure's status, the run's first.
+#[test]
+fn the_starting_statuses_of_a_volume_reach_the_agent_in_their_order_ahead_of_two_statuses_built_for_it()
+ {
+    use super::alarms::Source;
+    use crate::failover::report::{Phase, Reader, ReportKey};
+    use crate::host::link::Status;
+    use crate::host::{Exit, Rerun};
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::FAULTED;
+    let mut read = None;
+    let _ = fleet.play_script_with(draws, |fleet, live, slots| {
+        let member = fleet.cells[at].holder;
+        let host = fleet.topology.members[member].host;
+        let placement = fleet.cells[at].placement;
+        let (shard, volume) = (placement.shard, placement.volume);
+        assert!(
+            slots.free(member),
+            "H3 holds a tenure slot beside its boot tenure's"
+        );
+        // The tenures of the shard's entries in each report the host sealed since the last read, through the
+        // production reader, which reads every sealed report in order.
+        let mut reader = Reader::default();
+        let mut fed = 0;
+        let mut reported = |fleet: &Fleet<'_>| {
+            let mut reports = Vec::new();
+            for sealed in &fleet.alarms.sealed[fed..] {
+                if sealed.source != Source::Report {
+                    continue;
+                }
+                let key = |host| Some(ReportKey::derive(&hosts::host_key(host)));
+                let accepted = reader.accept(&sealed.bytes, key);
+                let accepted = accepted
+                    .unwrap_or_else(|refused| panic!("the reader refuses a report: {refused:?}"));
+                if accepted.writer.host == host {
+                    let own = accepted.entries.iter().filter(|entry| entry.shard == shard);
+                    reports.push(own.map(|entry| entry.tenure).collect::<Vec<_>>());
+                }
+            }
+            fed = fleet.alarms.sealed.len();
+            reports
+        };
+        // The host seals a report every `REPORT_ROUNDS` rounds: the lead-in ends on the round ahead of a seal,
+        // so the turn that receives the announced statuses seals one.
+        let mut sealing = None;
+        for _ in 0..hosts::TAIL_ROUNDS {
+            let round = fleet.round;
+            fleet.turn(live);
+            if !reported(fleet).is_empty() {
+                sealing = Some(round);
+            }
+        }
+        let sealing = sealing.expect("H3 sealed a report in the lead-in");
+        while !(fleet.round - sealing).is_multiple_of(hosts::REPORT_ROUNDS) {
+            fleet.turn(live);
+            assert!(reported(fleet).is_empty(), "a report ahead of its period");
+        }
+        let moved = live[at].take().expect("the boot tenure");
+        live.push(Some(moved));
+        fleet.depose(at, member);
+        let (_, first, ended, wire) = fleet.start(member, at);
+        let starting = Status {
+            ended,
+            ..Status::idle(shard, volume, first, Phase::Starting)
+        };
+        assert!(
+            wire.link.status.publish(starting),
+            "the volume's cell is free"
+        );
+        assert_eq!(wire.take(), Some(starting));
+        drop(wire);
+        fleet.note_exit(member, at, &Exit::Rerun(Rerun::Records));
+        fleet.hosts[member].watch = Some(volume);
+        let round = fleet.round;
+        fleet.restart_named(live, slots, at)?;
+        assert_eq!(
+            fleet.round, round,
+            "the restart's incarnation takes no turn"
+        );
+        let next = fleet.run_or_start(member, at);
+        fleet.turn(live);
+        let reports = reported(fleet);
+        let watched = fleet.hosts[member].watched.clone();
+        read = Some((first, next, watched, reports));
+        Ok(())
+    });
+    let (first, next, watched, reports) = read.expect("the script ran");
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    let entries: Vec<bool> = (watched.iter())
+        .map(|(_, status)| status.entry.is_some())
+        .collect();
+    assert_eq!(
+        entries,
+        [false, false, false, true],
+        "the deposed tenure's sample alone carries an entry"
+    );
+    let received: Vec<_> = (watched.iter())
+        .map(|(turn, status)| (*turn, status.run(), status.phase, status.tenure))
+        .collect();
+    let [
+        (turn, older, Phase::Starting, None),
+        (second, newer, Phase::Starting, None),
+        (third, rising, Phase::Recovering, Some(risen)),
+        (fourth, sampled, _, Some(deposed)),
+    ] = received[..]
+    else {
+        panic!(
+            "the two Starting statuses, then the rising tenure's status and the deposed tenure's sample: \
+             {received:?}"
+        );
+    };
+    assert_eq!(
+        [second, third, fourth],
+        [turn; 3],
+        "one turn holds the four"
+    );
+    assert_eq!(
+        [older, newer, rising, sampled],
+        [first, next, next, next],
+        "the announced statuses stand in the order of their runs, ahead of the two the fleet built"
+    );
+    assert!(risen > deposed, "{risen:?} follows {deposed:?}");
+    assert_eq!(
+        reports,
+        [Vec::new()],
+        "the turn's one report carries no entry of the deposed tenure, and none of the shard"
+    );
+}
+
 /// A torn-down tenure ends its process for its supervisor where the teardown returned the owner's parts, and
 /// a kept owner's process reads no end. On the host-loss layout with no fault scripted, s4's boot tenure on
 /// H2 names `Deposed`, in its cell's slot or, withdrawn, in a deposed slot past the cells. Where the teardown
