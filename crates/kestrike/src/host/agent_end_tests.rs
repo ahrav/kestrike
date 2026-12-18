@@ -63,6 +63,8 @@ struct Fleet {
     replayed: [usize; 3],
     /// Each report an agent of A sealed.
     reports: Vec<HostReport>,
+    /// A host whose heartbeats never reach A.
+    unheard: Option<Host>,
     /// While set, no heartbeat passes between A and C in either direction; the probers hear both.
     cut: bool,
     /// Called with the fleet ahead of each window.
@@ -87,6 +89,7 @@ impl Fleet {
             windows: Vec::new(),
             replayed: [0; 3],
             reports: Vec::new(),
+            unheard: None,
             cut: false,
             ahead: None,
         }
@@ -137,7 +140,8 @@ impl Fleet {
         );
         for (to, beat) in &out.heartbeats {
             let between = [own, *to] == [a_host(), c_host()] || [own, *to] == [c_host(), a_host()];
-            if !(self.cut && between) {
+            let unheard = self.unheard == Some(own) && *to == a_host();
+            if !(self.cut && between) && !unheard {
                 self.mail[place(*to)].beats.push(beat.clone());
             }
         }
@@ -703,4 +707,30 @@ fn a_loss_between_owner_and_standby_is_vetoed_behind_every_stamp() {
             assert!(complete > 100 && other == 0, "{at}: {complete}, {other}");
         }
     }
+}
+
+/// The acknowledgment is what admits a boot whose stamp is below the last one. Prober 22's heartbeats never reach
+/// A, so A's agent acknowledges C and prober 21 alone. Those two refuse the new boot as a replay for two windows
+/// and admit it at their own reading; prober 22 reads A silent at every window from the fourth behind the first
+/// agent's end.
+#[test]
+fn a_prober_the_new_agent_never_hears_reads_a_stamp_that_is_not_later_silent() {
+    const RUN: u64 = 2_000;
+    let store = warm_volume_certified(0).0.clone();
+    let mut fleet = Fleet::new(&store);
+    fleet.standing = Some(Status::idle(shard(), volume_id(), run(1), Phase::Serving));
+    fleet.unheard = Some(host(22));
+    fleet.run(WARM);
+    fleet.end();
+    fleet.run(1);
+    fleet.start(FIRST_STAMP - 1);
+    fleet.run(RUN);
+    for heard in [0, 1] {
+        assert_eq!(fleet.dead_windows(heard, WARM).0, 0, "observer {heard}");
+        assert_eq!(fleet.replayed[heard], 2, "observer {heard}");
+    }
+    let (dead, windows) = fleet.dead_windows(2, WARM + 3);
+    assert_eq!(windows as u64, RUN + 1 - 3);
+    assert_eq!(dead, windows, "prober 22");
+    assert_eq!(fleet.nominations, 0);
 }
