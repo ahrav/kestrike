@@ -1,4 +1,4 @@
-//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Three further cases pin which request shows silence and which admission counts: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, and of two gets that end in one turn the earlier admission sets the deadline. Four more pin the limit of a handshake whose replies reach the client later than one bootstrap resend interval: inside the interval the opening brings the session; later than it no session opens while the owner ends the one the client holds, and one get whose wait ends ahead of its reply starts that beside a session that served; and where a resend train ends in a CONFIRM, the READY that answers it opens the session where the client reads it ahead of the next opening's HELLO, and is refused behind that HELLO, which two more cases pin.
+//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Three further cases pin which request shows silence and which admission counts: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, and of two gets that end in one turn the earlier admission sets the deadline. Four more pin the limit of a handshake whose replies reach the client later than one bootstrap resend interval: inside the interval the opening brings the session; later than it no session opens while the owner ends the one the client holds, and one get whose wait ends ahead of its reply starts that beside a session that served; and where a resend train ends in a CONFIRM, the READY that answers it opens the session where the client reads it ahead of the next opening's HELLO, and is refused behind that HELLO, which two more cases pin. Two cases pin the limit of a turn's one receive: the owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams, and behind a full batch of them it stands unread and the driver opens.
 //!
 //! No case here opens a session: the driver's policy makes every opening, the first at its first turn. An owner is relaunched in place by [`Scene::kill`] and [`Scene::launch`]: the standing owner stops, and a new one starts at the same address from a boot nonce of its own, over a storage of its own, holding no session.
 
@@ -535,9 +535,25 @@ fn put_of(len: usize, seed: u64) -> (Request, Vec<u8>) {
     (put, payload(len, seed))
 }
 
-/// A put of 200,000 bytes whose owner stalls while its frames are in flight, and under it a get whose wait ends inside the stall, three rounds after its admission, with its first GET frame taken and no datagram since: the get sets the silence deadline one floor past its admission. The owner takes its next turn one round ahead of that deadline, so its first datagram is read by the poll of the deadline's own turn and clears the deadline ahead of the time's judging. Requires the put `Published`, then the deadline set and cleared, no session beside the first, and no HELLO beside the first's.
-fn a_short_wait_ends_under_a_long_put() {
+/// Puts `ahead` datagrams that do not parse on the link toward the driver, ahead of every datagram that stands there, and returns how many stood there.
+fn crowd(scene: &Scene<'_, '_>, ahead: usize) -> usize {
+    let mut net = scene.net.borrow_mut();
+    let mut standing = Vec::new();
+    net.retain(0, |bytes| {
+        standing.push(bytes.to_vec());
+        false
+    });
+    let dropped = std::iter::repeat_n(&UNPARSEABLE[..], ahead);
+    for bytes in dropped.chain(standing.iter().map(Vec::as_slice)) {
+        net.inject(0, bytes);
+    }
+    standing.len()
+}
+
+/// A put of 200,000 bytes whose owner stalls while its frames are in flight, and under it a get whose wait ends inside the stall, three rounds after its admission, with its first GET frame taken and no datagram since: the get sets the silence deadline one floor past its admission. The owner takes its next turn one round ahead of that deadline, and `ahead` datagrams that do not parse then stand on the link ahead of what it sent. The poll of the deadline's own turn makes one receive call of one batch. With fewer than a batch ahead that call returns the owner's first datagram, which clears the deadline ahead of the time's judging: requires the put `Published`, the deadline set and cleared, no session beside the first and no HELLO beside the first's. With a batch ahead the call returns dropped datagrams alone and the owner's stand unread: requires the opening begun in the deadline's turn, the put `Unknown`, the second generation and the opening's one HELLO.
+fn a_short_wait_ends_under_a_long_put(ahead: usize) {
     let (put, sent) = put_of(200_000, 11);
+    let batch = SIZES.batch as usize;
     scene_built(0x10AD, slot_zero, &[], 0, |mut scene| {
         scene.open(1);
         let long = scene.submit(key(2), put, &sent, 5_000_000);
@@ -563,27 +579,43 @@ fn a_short_wait_ends_under_a_long_put() {
         }
         scene.silent = false;
         scene.round();
+        let stood = crowd(&scene, ahead);
+        let before = arrivals(&scene).0;
         scene.round();
-        let cleared = scene.driver.record().standing;
-        let outcome = scene.end(long, 5_000).outcome;
+        let received = arrivals(&scene).0 - before;
+        let judged = scene.driver.record().standing;
         assert_eq!(
-            outcome,
-            Outcome::Published,
-            "the long put ended {outcome:?}"
+            (stood > 0, received as usize),
+            (true, batch.min(ahead + stood)),
+            "premise: the deadline's turn received one batch, with datagrams of the owner on the link behind the dropped ones"
         );
+        let (weighed, ended, sessions) = if ahead < batch {
+            (
+                Standing::Up { silence_us: None },
+                Outcome::Published,
+                (1, 1),
+            )
+        } else {
+            let opening = Standing::Opening {
+                began_us: deadline_us,
+            };
+            (opening, Outcome::Unknown, (2, 2))
+        };
+        let outcome = scene.end(long, 5_000).outcome;
+        assert_eq!(outcome, ended, "the long put ended {outcome:?}");
         let deadline = Standing::Up {
             silence_us: Some(deadline_us),
         };
         assert_eq!(
-            (set, cleared),
-            (deadline, Standing::Up { silence_us: None }),
-            "the get set the deadline, and the datagram read in the deadline's turn cleared it"
+            (set, judged),
+            (deadline, weighed),
+            "the get set the deadline, and the deadline's turn weighed what its one receive returned"
         );
         scene.drain();
         assert_eq!(
             (scene.driver.session_generation(), scene.hellos.len()),
-            (1, 1),
-            "no session opened behind the first"
+            sessions,
+            "the sessions and the HELLOs behind the deadline's turn"
         );
     });
 }
@@ -591,7 +623,7 @@ fn a_short_wait_ends_under_a_long_put() {
 /// A request's wait that ends while a healthy owner is slow opens no session: the owner is heard again inside the silence floor, and the put under way ends `Published` under the session it began in.
 #[test]
 fn a_short_wait_under_a_long_healthy_put_opens_nothing() {
-    a_short_wait_ends_under_a_long_put();
+    a_short_wait_ends_under_a_long_put(0);
 }
 
 /// The control of the short wait: at a zero floor the silence opens a session at once, whose READY replaces the session the long put runs under, and the put ends `Unknown`.
@@ -599,7 +631,19 @@ fn a_short_wait_under_a_long_healthy_put_opens_nothing() {
 #[should_panic(expected = "the long put ended Unknown")]
 fn negative_control_at_a_zero_floor_the_long_put_ends_unknown() {
     let _planted = plant(Plant::ZeroFloor);
-    a_short_wait_ends_under_a_long_put();
+    a_short_wait_ends_under_a_long_put(0);
+}
+
+/// The owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams: one fewer than a batch of them stands ahead of it, the one receive returns it last, and the put ends `Published` under its session.
+#[test]
+fn an_owners_datagram_inside_the_deadline_turns_batch_clears_the_deadline() {
+    a_short_wait_ends_under_a_long_put(SIZES.batch as usize - 1);
+}
+
+/// The limit of a turn's one receive: a full batch of dropped datagrams ahead of the owner's datagram at the deadline's turn opens a session over a healthy owner. The receive returns the dropped datagrams alone, the deadline is judged with the owner's datagram unread on the link, and the READY of the opening that follows ends the put under way `Unknown`.
+#[test]
+fn a_due_deadline_opens_behind_a_batch_of_dropped_datagrams_with_the_owners_datagram_unread() {
+    a_short_wait_ends_under_a_long_put(SIZES.batch as usize);
 }
 
 /// The time at which each HELLO train among `hellos` began: the first HELLO, and each one more than a bootstrap retry interval behind the HELLO before it.
