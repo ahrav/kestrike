@@ -436,9 +436,8 @@ struct World {
     /// tenure behind the one whose bootstrap took a lie, and [`World::history`] a world that still lists one.
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
-    /// device, and the bytes that stood on the media at the arming, each with its unit: the lied unit's and, for
-    /// a misdirected read, those of the copy's unit, which the read delivers ([`World::lies_spent`]).
-    lied: Vec<(u32, u64, Vec<(u32, Vec<u8>)>)>,
+    /// device, and the bytes its arming kept ([`Kept`]), which [`World::lies_spent`] holds to the media.
+    lied: Vec<(u32, u64, Kept)>,
     /// The tenure whose bootstrap took a listed lie.
     lie_taken: Option<Tenure>,
     /// Each load [`activate`] recorded, in activation order, noted with its report for the legs of
@@ -477,6 +476,10 @@ enum Lie {
     /// range.
     Misdirected { from: u32 },
 }
+
+/// The bytes that stood on the media where a lie was armed, each with its device unit: the lied unit's and, for a
+/// misdirected read, those of the copy's unit, which the read delivers ([`World::arm_lies`]).
+type Kept = Vec<(u32, Vec<u8>)>;
 
 /// When each checkpoint slot of a volume's media last took new bytes, on the clock of the shard record's store
 /// versions: the measure of a capture's time. A sample compares the slots' bytes with the bytes of the sample before
