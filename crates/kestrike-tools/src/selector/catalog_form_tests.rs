@@ -382,9 +382,19 @@ fn a_text_with_no_records_to_order_is_refused_for_what_it_lacks() {
     }
 }
 
+/// A record of the id `c-third`, in the layout, whose list `tests` holds `second` as its second
+/// item, behind a test's name.
+fn listed_second(second: &str) -> String {
+    THIRD.replace(
+        "\"tests\": []",
+        &format!("\"tests\": [\n        \"net::one\",\n        {second}\n      ]"),
+    )
+}
+
 /// The line of `jq` keeps a number as the file spells it, and the layout writes its shortest
 /// spelling: a number is refused for itself, in the layout's spelling too, and the refusal holds
-/// no line.
+/// no line. The walk reaches every item of a list: a number that is a list's second item is
+/// refused as one that a record holds as a member.
 #[test]
 fn a_number_is_refused_with_no_line_of_the_cure() {
     let number = "a number, which `jq` keeps as the file spells it where the layout writes its \
@@ -400,6 +410,9 @@ fn a_number_is_refused_with_no_line_of_the_cure() {
             "{spelled}"
         );
     }
+    let found = refusal(&catalog(&[FIRST, SECOND, &listed_second("3"), FOURTH]));
+    assert_eq!(found, format!("the catalog's record 2 holds {number}"));
+    assert!(!found.contains(REWRITE), "{found}");
     let beside = formed().replace("  \"records\": [", "  \"revision\": 7,\n  \"records\": [");
     assert_eq!(
         refusal(&beside),
@@ -407,7 +420,8 @@ fn a_number_is_refused_with_no_line_of_the_cure() {
     );
 }
 
-/// `jq` writes a lone surrogate as another character, so the line would change the value.
+/// `jq` writes a lone surrogate as another character, so the line would change the value. A lone
+/// surrogate that is a list's second item is refused as one in a member of a record.
 #[test]
 fn a_lone_surrogate_is_refused_with_no_line_of_the_cure() {
     let surrogate =
@@ -420,6 +434,14 @@ fn a_lone_surrogate_is_refused_with_no_line_of_the_cure() {
             "{member}"
         );
     }
+    let found = refusal(&catalog(&[
+        FIRST,
+        SECOND,
+        &listed_second("\"\\ud800\""),
+        FOURTH,
+    ]));
+    assert_eq!(found, format!("the catalog's record 2 holds {surrogate}"));
+    assert!(!found.contains(REWRITE), "{found}");
 }
 
 /// `jq` keeps the last of two members of one name and drops the others, so the line would lose
