@@ -3805,9 +3805,14 @@ fn a_volume_fault_closes_a_tenure_awaiting_its_teardown_uncounted() {
 /// s3 to a replacement that another, running host owns. The tenure withdraws and its exit reads
 /// `Rerun(Withdrawn)` as that host's activation comes due. With H3 still paused the activation closes the tenure
 /// and lists no teardown; with H3 running again it tears the tenure down. Either way the close counts no
-/// withdrawal and the loss drops its watch of s3.
+/// withdrawal and the loss drops its watch of s3. The teardown ends the tenure's process for its supervisor: H3's
+/// supervisor for the cell reads its boot child's end there, under the label `Rerun` and with no final status,
+/// ahead of the retirement of the cell's supervisors, which would drop the child with its end unread. The paused
+/// host's process runs nothing, and its supervisor reads no end.
 #[test]
 fn a_first_fresh_activation_tears_down_an_ended_tenure_only_on_a_running_host() {
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
     for paused in [true, false] {
         let config = Config::lost_alone(1);
@@ -3858,12 +3863,36 @@ fn a_first_fresh_activation_tears_down_an_ended_tenure_only_on_a_running_host() 
             if !paused {
                 fleet.hosts[member].up = hosts::Up::Running;
             }
+            let before = supervised_on(fleet, at, member);
             fleet.activate_fresh(live, slots, at)?;
             let torn: Vec<Tenure> = fleet.torn.iter().map(|&(_, of, _)| of).collect();
             let expected = if paused { Vec::new() } else { vec![tenure] };
             assert_eq!(torn, expected, "paused {paused}");
             assert_eq!(fleet.cells[at].withdrawals, 0, "paused {paused}");
             assert!(!watches(fleet), "paused {paused}: the loss dropped s3");
+            let [
+                Supervised::Start {
+                    host,
+                    incarnation: boot,
+                    ..
+                },
+                Supervised::Starting { .. },
+                Supervised::Recovered { .. },
+            ] = before[..]
+            else {
+                panic!("H3's boot child: {before:?}");
+            };
+            let end = Supervised::End {
+                host,
+                incarnation: boot,
+                label: Some(Ended::Rerun),
+                unpublished: false,
+            };
+            let mut read = before.clone();
+            if !paused {
+                read.push(end);
+            }
+            assert_eq!(supervised_on(fleet, at, member), read, "paused {paused}");
             Ok(())
         });
         ran.expect("a run inside the limits");
