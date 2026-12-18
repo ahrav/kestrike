@@ -767,22 +767,30 @@ fn entry(entry: &str) -> (&str, Value) {
 }
 
 /// The recipes of the model's two mutants of an early start, driven with no trace beside them on the cell and
-/// the agent's turn. The faithful core starts nothing at the second tick, so the second `announce` finds no
-/// incarnation. Under the driver that starts ahead of the hand-over, the cell takes incarnation 1's accepted
-/// final status over incarnation 2's untaken `Starting` status, and on the longer recipe the agent, whose
-/// row holds incarnation 2, drops that final status.
+/// the agent's turn. A run ends at its first error, and every outcome of each run is compared. The faithful
+/// core starts nothing at the second tick, so the second `announce` finds no incarnation and ends the run.
+/// Under the driver that starts ahead of the hand-over, the cell takes incarnation 1's accepted final status
+/// over incarnation 2's untaken `Starting` status, and on the longer recipe the agent, whose row holds
+/// incarnation 2, drops that final status. A recipe that diverges ahead of the plant, with a `take` of the
+/// empty cell in the place of the first `announce`, ends there and reports no step behind it.
 #[test]
 fn control_under_a_start_ahead_of_the_hand_over_the_cell_and_the_agent_show_the_broken_order() {
     let run = |driver: Driver, recipe: &[&str]| {
         let mut world = World::new(driver);
-        let outcomes: Vec<_> = recipe
-            .iter()
-            .map(|step| {
-                let (act, ev) = entry(step);
-                world.act(act, &ev)
-            })
-            .collect();
+        let mut outcomes = Vec::new();
+        for step in recipe {
+            let (act, ev) = entry(step);
+            let outcome = world.act(act, &ev);
+            let ended = outcome.is_err();
+            outcomes.push(outcome);
+            if ended {
+                break;
+            }
+        }
         (world, outcomes)
+    };
+    let passed = |outcomes: &[&'static str]| -> Vec<Result<&'static str, String>> {
+        outcomes.iter().map(|outcome| Ok(*outcome)).collect()
     };
     let over = [
         "tick(1)",
@@ -793,12 +801,14 @@ fn control_under_a_start_ahead_of_the_hand_over_the_cell_and_the_agent_show_the_
         "handOver(true)",
     ];
     let (_, faithful) = run(Driver::Faithful, &over);
-    assert_eq!(faithful[3], Ok("None"));
-    assert_eq!(faithful[4], Err("no incarnation runs".into()));
+    let mut ended = passed(&["Start", "Published", "Publish", "None"]);
+    ended.push(Err("no incarnation runs".into()));
+    assert_eq!(faithful, ended);
     let (world, outcomes) = run(Driver::StartsAheadOfHandOver, &over);
+    let started = ["Start", "Published", "Publish", "Start", "Published"];
     assert_eq!(
-        outcomes[3..],
-        [Ok("Start"), Ok("Published"), Ok("Accepted")]
+        outcomes,
+        passed(&[&started[..], &["Accepted"][..]].concat())
     );
     assert!(world.replaced);
     let untaken = world
@@ -817,10 +827,17 @@ fn control_under_a_start_ahead_of_the_hand_over_the_cell_and_the_agent_show_the_
         "take",
     ];
     let (world, outcomes) = run(Driver::StartsAheadOfHandOver, &late);
-    assert_eq!(outcomes[5..], [Ok("Kept"), Ok("Accepted"), Ok("Dropped")]);
+    let taken = ["Kept", "Accepted", "Dropped"];
+    assert_eq!(outcomes, passed(&[&started[..], &taken[..]].concat()));
     assert!(world.late && !world.replaced);
     let row = row_of(&world.agent, volume()).map(|((_, run), phase)| (run.get(), phase));
     assert_eq!(row, Some((2, Phase::Starting)));
+    let mut off = over;
+    off[1] = "take";
+    let (_, outcomes) = run(Driver::StartsAheadOfHandOver, &off);
+    let mut ended = passed(&["Start"]);
+    ended.push(Err("the cell holds no status".into()));
+    assert_eq!(outcomes, ended);
 }
 
 /// The replay's list holds each committed trace once and no other name.
