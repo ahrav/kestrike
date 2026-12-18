@@ -21,7 +21,7 @@ use super::cell_form;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
     Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, UNHELD,
-    admitted_pinned_by, captured, held_form, held_form_with, identity, thread_cpu_us,
+    admitted_pinned_by, captured, held_form, held_form_with, held_path, identity, thread_cpu_us,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::register::INTERPOSE_BEFORE_CUTOFF;
@@ -1801,13 +1801,13 @@ fn a_swap_that_fails_at_either_move_leaves_the_held_directory_at_its_name() {
     assert!(other.path().is_dir(), "the other directory stayed");
 }
 
-/// A stand over a simulated rig that owns the owner lock of its state directory and replaces it at its draw: it releases that lock, opens the directory `other` until a descriptor of it stands at the number the lock's directory stood at, and takes the owner lock of `other`. `renumbered` tells whether a descriptor of `other` took that number; another thread's descriptor can take it first. `pinned` holds the count of descriptors that stood open on the directory of the numbers `admitted`, the first lock's, at the draw behind that lock's release.
+/// At its draw, `Replacing` releases its owner lock, opens `other` once, then takes the owner lock of `other`. If the open reuses the released descriptor number, the saved `held_path` resolves to `other`. `led` records the device and inode that `held_path` resolves to after the open. `pinned` counts descriptors that refer to the directory identified by `admitted` immediately after lock release.
 struct Replacing<'a> {
     sim: Sim<'a>,
     lock: Option<OwnerLock>,
     other: PathBuf,
-    opened: Vec<std::fs::File>,
-    renumbered: bool,
+    opened: Option<std::fs::File>,
+    led: Option<(u64, u64)>,
     admitted: (u64, u64),
     pinned: Option<usize>,
 }
@@ -1826,58 +1826,59 @@ impl<'a> Stand<'a> for Replacing<'a> {
     }
 
     fn draw(&mut self) -> Result<(), Cut> {
-        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
         let released = self.lock.take().expect("premise: one draw");
-        let number = binding::held_state(&released)
-            .file_name()
-            .and_then(|number| number.to_str()?.parse::<i32>().ok())
-            .expect("premise: the held state is a descriptor's path");
+        let taken = held_path(&released);
         drop(released);
         self.pinned = Some(descriptors_on(self.admitted));
-        // An open takes the lowest free number, so the opens come to the released one unless another thread took it.
-        while (self.opened.last()).is_none_or(|last| last.as_raw_fd() < number) {
-            self.opened.push(std::fs::File::open(&self.other).unwrap());
-        }
-        self.renumbered = (self.opened.last()).is_some_and(|last| last.as_raw_fd() == number);
-        let taken = OwnerLock::acquire(&self.other);
-        self.lock = Some(taken.map_err(|error| Cut::new(format!("{:?}", error.kind())))?);
+        self.opened = Some(std::fs::File::open(&self.other).unwrap());
+        let led = std::fs::metadata(&taken).ok();
+        self.led = led.map(|led| (led.dev(), led.ino()));
+        let lock = OwnerLock::acquire(&self.other);
+        self.lock = Some(lock.expect("premise: the other directory's lock is free"));
         Ok(())
     }
 }
 
 /// A stand that replaces its owner lock behind the tenure's admission is seen ahead of the next stretch. The stand here releases its lock at its draw and takes the lock of another private directory, with a descriptor of that directory at the number the first lock's directory stood at, so the path the tenure took at its admission leads to the other directory. The tenure is cut ahead of its open, by the words of a lock that does not hold the admitted directory, and the other directory keeps every entry and gains none: no store is made in it and no session is drawn over it. At the draw, behind the lock's release, one descriptor still stands open on the first directory, the tenure's own.
+///
+/// Running this test alone on one thread in a dedicated child isolates descriptor allocation. Opening `elsewhere` reuses the released lock's descriptor number because `open` selects the lowest free number. The path saved at admission then resolves to `elsewhere`. Closing a lock's sole descriptor releases the lock immediately.
 #[test]
 fn a_stand_that_replaces_its_lock_behind_the_admission_cuts_the_tenure_ahead_of_its_open() {
-    let plan = plan();
-    for _ in 0..16 {
+    let id = concat!(
+        module_path!(),
+        "::a_stand_that_replaces_its_lock_behind_the_admission_cuts_the_tenure_ahead_of_its_open",
+    );
+    let id = id.split_once("::").expect("a module").1;
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let plan = plan();
         let (dir, elsewhere) = (Dir::new(), Dir::new());
         std::fs::write(elsewhere.path().join("kept"), "another cell\n").unwrap();
-        drop(OwnerLock::acquire(elsewhere.path()).unwrap());
+        let other = identity(&OwnerLock::acquire(elsewhere.path()).unwrap());
+        let other = other.expect("premise: the other lock's directory");
         let before = entries(elsewhere.path());
         let arena = plan.shape.arena(TestPlatform::heap(4096));
         let lock = OwnerLock::acquire(dir.path()).unwrap();
         let admitted = identity(&lock).expect("premise: the lock's directory");
+        assert_ne!(admitted, other, "premise: two directories");
         let mut stand = Replacing {
             sim: Sim::shaped(&arena, &plan.shape),
             lock: Some(lock),
             other: elsewhere.path().to_owned(),
-            opened: Vec::new(),
-            renumbered: false,
+            opened: None,
+            led: None,
             admitted,
             pinned: None,
         };
         let ran = clocked(&mut stand, &plan, dir.path(), &Cell::new(FIRST_US));
         assert_eq!(stand.pinned, Some(1), "the tenure's own descriptor");
-        if !stand.renumbered {
-            continue;
-        }
+        let led = "premise: the path the tenure took leads to the other directory";
+        assert_eq!(stand.led, Some(other), "{led}");
         assert_eq!(ran.cut, Some(Cut::new(UNHELD)));
         assert!(ran.open.is_none() && ran.spans.is_empty());
         assert_eq!(stand.sim.stops, 1, "the zeroing's driver alone");
         assert!(entries(elsewhere.path()) == before, "the other directory");
-        return;
-    }
-    panic!("premise: in no run of sixteen did the stand's descriptor take the released number");
+    });
 }
 
 /// A stand over a simulated rig that states one owner lock, or none, at the first ask and another at every later ask, and names each stretch and each draw it is asked for in `calls`.
