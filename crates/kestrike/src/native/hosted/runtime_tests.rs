@@ -1018,8 +1018,8 @@ fn negative_control_source_slots_of_a_foreign_arena() {
     one_byte_publication(Custody::ForeignSources);
 }
 
-/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop and whether its completion names an admission. The owner takes no turn once the session is up, so nothing settles the put.
-fn stopped_put(plant: Option<Plant>) -> (Outcome, bool) {
+/// A stop while a put that was sent stands unsettled: under `plant`, returns the outcome the put's ticket reads behind the stop, whether its completion names an admission, and the reports the table refused. The owner takes no turn once the session is up, so nothing settles the put.
+fn stopped_put(plant: Option<Plant>) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, Custody::Lent);
     let handle = runtime.handle();
@@ -1035,7 +1035,8 @@ fn stopped_put(plant: Option<Plant>) -> (Outcome, bool) {
     assert!(matches!(handle.take(ticket), Taken::Pending));
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
     let completion = done(handle.take(ticket));
-    (completion.outcome(), completion.admitted_us().is_some())
+    let admitted = completion.admitted_us().is_some();
+    (completion.outcome(), admitted, handle.refused_reports())
 }
 
 /// The stop's clause of `b-unsettled-put-stays-unknown`: a sent put the stop ends reads `Stopped`, which says it may be published, with its admission known.
@@ -1045,7 +1046,7 @@ fn stopped_put(plant: Option<Plant>) -> (Outcome, bool) {
 )]
 #[test]
 fn a_sent_put_ended_by_the_stop_reads_stopped_as_possibly_published() {
-    let (outcome, admitted) = stopped_put(None);
+    let (outcome, admitted, refused) = stopped_put(None);
     assert_eq!(
         outcome,
         Outcome::Stopped,
@@ -1055,6 +1056,7 @@ fn a_sent_put_ended_by_the_stop_reads_stopped_as_possibly_published() {
         admitted,
         "the turn that admitted the put published its admission"
     );
+    assert_eq!(refused, 0);
 }
 
 /// The control of the stop's clause: a stop that ends the puts it holds `NotStarted` fails the same check.
@@ -1065,7 +1067,7 @@ fn a_sent_put_ended_by_the_stop_reads_stopped_as_possibly_published() {
 #[test]
 #[should_panic(expected = "a sent put ended NotStarted at the stop")]
 fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
-    let (outcome, _) = stopped_put(Some(Plant::StopNotStarted));
+    let (outcome, _, _) = stopped_put(Some(Plant::StopNotStarted));
     assert_eq!(
         outcome,
         Outcome::Stopped,
@@ -1110,6 +1112,12 @@ fn negative_control_a_completion_stamped_with_its_deadline() {
 
 /// One get over the link under `plant`, waited for to its completion, and the reports the table had refused once the polling side held the get no more: the get's outcome and that count.
 fn keyed_get(plant: Option<Plant>) -> (Outcome, u64) {
+    let (outcome, refused, _) = keyed_get_until(plant, if plant.is_some() { 2 } else { 0 });
+    (outcome, refused)
+}
+
+/// [`keyed_get`] that waits until the table has refused `refusals` reports, and also gives the starts the table took back from the polling side.
+fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> (Outcome, u64, u64) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_start(link_config(), plant, &gate, Custody::Lent).expect("the link starts");
     let handle = runtime.handle();
@@ -1118,14 +1126,64 @@ fn keyed_get(plant: Option<Plant>) -> (Outcome, u64) {
     let outcome = done(handle.wait(ticket)).outcome();
     // The polling side takes the driver's terminal and reports the retirement within a few turns of the get's end.
     let began = Instant::now();
-    while plant.is_some() && runtime.refused_reports() < 2 {
+    while runtime.refused_reports() < refusals {
         assert!(began.elapsed() < PROMPT, "the polling side reports");
         gate.passed(1);
     }
     gate.passed(4);
     let refused = runtime.refused_reports();
+    let returned = runtime.returned_starts();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
-    (outcome, refused)
+    (outcome, refused, returned)
+}
+
+/// A start the driver does not take goes back to the table under its key and waits in its entry again: the next turn offers it, the driver takes it, and the get reads the driver's own terminal. The table took one start back and refused nothing.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_the_driver_does_not_take_goes_back_to_its_entry_and_is_taken_by_a_later_turn() {
+    let (outcome, refused, returned) = keyed_get_until(Some(Plant::Untaken), 0);
+    assert_ne!(
+        outcome,
+        Outcome::Expired,
+        "the driver's terminal reached the ticket"
+    );
+    assert_eq!((refused, returned), (0, 1));
+    let (_, _, unplanted) = keyed_get_until(None, 0);
+    assert_eq!(unplanted, 0, "a driver that takes each start returns none");
+}
+
+/// A start the driver does not take and the table refuses to take back, here for a key of no request, is counted with the refused reports and panics nothing: the get ends at its own deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_returned_start_the_table_refuses_is_counted_and_ends_at_its_deadline() {
+    let (outcome, refused, returned) = keyed_get_until(Some(Plant::UntakenStale), 1);
+    assert_eq!(outcome, Outcome::Expired);
+    assert_eq!((refused, returned), (1, 0));
+}
+
+/// A terminal over another buffer than its start's reaches no request: the table hands it back, the shell counts it, and the get ends at its own deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_terminal_over_another_buffer_than_its_start_s_is_refused_by_the_table_and_counted() {
+    let (outcome, refused, _) = keyed_get_until(Some(Plant::OtherBuffer), 1);
+    assert_eq!(
+        outcome,
+        Outcome::Expired,
+        "the terminal the table handed back reached no ticket"
+    );
+    assert!(
+        refused >= 1,
+        "the terminal the table handed back: {refused}"
+    );
 }
 
 /// The polling side answers each start once under the start's key, so the table refuses none of its reports and the get reads the driver's own terminal.
