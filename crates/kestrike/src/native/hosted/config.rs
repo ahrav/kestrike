@@ -6,6 +6,7 @@
 //! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`] and the endpoint's shape by [`EndpointConfig::validate`], the validators the bring-up and the engine themselves run. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], a table of at least the request slots, and a mappings path that names a `mappings` file.
 //! - THE TABLE'S BUFFERS ARE THE START'S FIRST CHARGE: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and charges it `entries × (metadata_cap + body_cap)` bytes, the bytes of the buffers the completion table then allocates from the same values, ahead of that allocation and of any native step. A product that overflows or passes the limit is refused as the configuration's, naming `entries`, with nothing allocated. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges the buffers a second time.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
+//! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it.
 //!
 //! Three refusals are not this module's, since the code that judges them needs what a start acquires. The engine's client checks its batch, its session caps' ranges and the receive pool it is given inside its own construction, which takes the transport: a control reserve below the transport's receive ring plus the client's batch is refused there, on the polling thread behind the bring-up's stages. The bring-up's payload pool refuses a zero descriptor count at its own stage, and its view stage a reserve the receive pool's count does not exceed, which this module's call of the endpoint's validator refuses first. So a configuration meets `ring + batch <= reserve < receive count`: the right half is refused here, ahead of any native step, and the left half at the start's driver stage, behind the ordered release of what the start acquired.
 
@@ -45,9 +46,9 @@ pub struct Dataplane {
     pub port: u16,
     pub hugepage_dir: PathBuf,
     pub dma: DmaPolicy,
-    /// The deadline of each in-place recovery of the port.
+    /// The deadline of each in-place recovery of the port; zero is refused.
     pub recovery: Duration,
-    /// The deadline of the release's watched steps together.
+    /// The deadline of the release's watched steps together; zero is refused.
     pub teardown: Duration,
     /// Each peer's address and base UDP port.
     pub peers: Vec<(Ipv4Addr, u16)>,
@@ -128,6 +129,10 @@ impl std::fmt::Debug for Config {
 pub enum ConfigError {
     /// The arena's own validator refused the dataplane's pools, page size or nodes.
     Arena(BufferConfigError),
+    /// The deadline of an in-place recovery of the port is zero. The recovery's watchdog reads a zero deadline as one already passed, so an episode would begin with its time spent.
+    Recovery,
+    /// The deadline of the release's watched steps is zero. The teardown watchdog reads a zero deadline as passed at its first check, so a release that runs as it should would be held there and containment asked for.
+    Teardown,
     /// The mappings path is relative or names no `mappings` file; or, at the start, the lock of its directory could not be taken, the file could not be read, or it records another host's or another boot's devices, as the text says.
     Mappings(String),
     /// The clients are not one client for the dataplane's one peer.
@@ -156,6 +161,8 @@ impl ConfigError {
         match self {
             Self::Arena(BufferConfigError::EmptyNodeMask) => "dataplane.nodes",
             Self::Arena(_) => "dataplane.pools",
+            Self::Recovery => "dataplane.recovery",
+            Self::Teardown => "dataplane.teardown",
             Self::Mappings(_) => "mappings",
             Self::Clients => "clients",
             Self::Principal => "principal",
@@ -213,6 +220,13 @@ impl Config {
     /// The first failing check, in the order of [`ConfigError`]'s variants.
     pub(crate) fn validate(self) -> Result<Valid, ConfigError> {
         let arena = (self.dataplane.arena().validate()).map_err(ConfigError::Arena)?;
+        // A WATCHED DEADLINE IS POSITIVE: the bring-up's watchdogs read a zero deadline as one already passed.
+        if self.dataplane.recovery.is_zero() {
+            return Err(ConfigError::Recovery);
+        }
+        if self.dataplane.teardown.is_zero() {
+            return Err(ConfigError::Teardown);
+        }
         if !self.mappings.is_absolute() || !crate::soak::names_mappings(&self.mappings) {
             let refusal = format!(
                 "{:?} is no absolute path of a `mappings` file",
