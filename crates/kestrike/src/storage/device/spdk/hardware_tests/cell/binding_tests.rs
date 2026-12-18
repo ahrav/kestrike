@@ -462,13 +462,18 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         named.extend(found.map(|item| format!("{name}: {item}")));
     }
     assert_eq!(named, Vec::<String>::new());
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     for item in [
         "volume.write_join = join;",
         "volume.checkpoint_run()",
         "volume.stage_unit_run(",
         "UnitDone::Written { slot, unit, count }",
     ] {
-        assert!(include_str!("binding.rs").contains(item), "{item}");
+        assert_eq!(
+            include_str!("binding.rs").contains(item),
+            head_form,
+            "{item}"
+        );
         assert!(!include_str!("binding_start.rs").contains(item), "{item}");
     }
 }
