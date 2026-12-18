@@ -129,6 +129,12 @@ impl Start {
         );
         println!("{}", claimed_line(&self.variable));
     }
+
+    /// `released` gives the start's directory up with no removal, through the scratch's entry of
+    /// that name, for a case that has itself taken the directory from the path it was made at.
+    pub(crate) fn released(self) {
+        self.made.released();
+    }
 }
 
 fn claimed_line(variable: &str) -> String {
@@ -211,6 +217,7 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
         !vanished.unclaimed(),
         "a directory that is gone holds no token"
     );
+    vanished.released();
     let replaced = Start::new("A_UNIT_START");
     std::fs::remove_dir_all(replaced.place()).expect("the directory is removed");
     std::fs::create_dir(replaced.place()).expect("a directory takes the path");
@@ -218,6 +225,8 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
         !replaced.taken(),
         "another directory at the path shows no claim"
     );
+    std::fs::remove_dir(replaced.place()).expect("the other directory is removed");
+    replaced.released();
     let moved = Start::new("A_UNIT_START");
     let aside = Scratch::new("aside");
     let kept = aside.0.join("kept");
@@ -230,6 +239,8 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
         !moved.unclaimed() && !moved.taken(),
         "another directory at the path, with a token of its own, is neither state of the start"
     );
+    std::fs::remove_dir_all(moved.place()).expect("the other directory is removed");
+    moved.released();
 }
 
 /// The child needs owner-read permission to read and claim the token. The thread sets the mask
