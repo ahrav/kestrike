@@ -1726,12 +1726,11 @@ pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Act
     if dropped_by(rows, log, activation).is_none() {
         return 0;
     }
-    let captured = captured_in(rows, activation, cut);
-    let entries = captured.iter().enumerate().filter(|&(at, entry)| {
-        let named = |earlier: &&Row| earlier.key() == entry.key() && earlier.label == entry.label;
-        !captured[..at].iter().any(named)
-    });
-    entries.count() as u32
+    let entries: std::collections::HashSet<_> = captured_in(rows, activation, cut)
+        .into_iter()
+        .map(|entry| (entry.key(), entry.label))
+        .collect();
+    entries.len() as u32
 }
 
 fn required_set<'r>(

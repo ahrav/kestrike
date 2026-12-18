@@ -81,7 +81,8 @@ pub(crate) const NEVER_SERVED: &str =
     "a retained entry outside every damage set was never served after host loss";
 
 /// One activation's account: its retained set, split by what became of each
-/// member, and the count of the entries of a cut its own tenure dropped.
+/// member, and the count of the entries that a cut its own tenure dropped
+/// captured before the activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Preserved {
     pub(crate) tenure: Tenure,

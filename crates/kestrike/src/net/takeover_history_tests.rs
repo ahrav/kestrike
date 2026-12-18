@@ -3609,8 +3609,11 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
     };
     // The seeded cut holds one entry of each object. Three objects make key groups of two and one, four make two
     // groups of two; the account of the one activation sums the dropped count over the groups.
-    for (objects, entries) in [(3, 3), (4, 4)] {
+    for (objects, groups, entries) in [(3, [2, 1], 3), (4, [2, 2], 4)] {
         let mut unused = refused(objects);
+        let numbers: Vec<u8> = unused.objects.iter().map(|object| object.n).collect();
+        let sizes: Vec<usize> = numbers.chunks(MAX_KEYS).map(<[u8]>::len).collect();
+        assert_eq!(sizes, groups, "the key groups of {objects} objects");
         unused.events.push(Event::Read {
             n: 1,
             tenure,
@@ -3630,7 +3633,6 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
             "{objects} objects"
         );
     }
-    let refused = || refused(4);
     let restore = Event::Restore {
         n: 1,
         label: first(1),
@@ -3657,7 +3659,7 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
         published(None),
     ];
     for used in uses {
-        let mut world = refused();
+        let mut world = refused(4);
         world.events.push(used);
         world.events.push(Event::Dropped {
             tenure,
@@ -3676,7 +3678,7 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
     // the drop counted.
     let stale = "a recovery-time stale refusal stood in for a recorded eviction";
     for durable in [true, false] {
-        let mut world = refused();
+        let mut world = refused(4);
         world.events.push(Event::Evict {
             n: 1,
             label: first(1),
@@ -3692,7 +3694,8 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
             if durable {
                 assert_eq!(violated(judged), (Obligation::Restart, rule), "{group:?}");
             } else {
-                assert_eq!(account(judged).members, 0, "{group:?}");
+                let counted = account(judged);
+                assert_eq!((counted.members, counted.dropped), (0, 2), "{group:?}");
             }
         }
     }
