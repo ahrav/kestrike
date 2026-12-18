@@ -3337,6 +3337,106 @@ impl Units for Garbled {
     }
 }
 
+const UNSCRIPTED: &str = "the stand-in holds no further listing";
+
+#[derive(Default)]
+struct Scripted {
+    listings: std::collections::VecDeque<Result<Vec<Live>, String>>,
+    launches: Vec<(String, String)>,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+impl Scripted {
+    fn of(listings: &[&[&String]], launches: &[(&String, &str)]) -> Self {
+        let row = |unit: &&String| Live {
+            unit: (*unit).clone(),
+            state: Some("active".to_owned()),
+            named: true,
+        };
+        let listing = |listed: &&[&String]| Ok(listed.iter().map(row).collect());
+        let launch =
+            |(unit, environment): &(&String, &str)| ((*unit).clone(), (*environment).to_owned());
+        Self {
+            listings: listings.iter().map(listing).collect(),
+            launches: launches.iter().map(launch).collect(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Units for Scripted {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        self.log.borrow_mut().push("list".to_owned());
+        let next = self.listings.pop_front();
+        next.unwrap_or_else(|| Err(UNSCRIPTED.to_owned()))
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.log.borrow_mut().push(format!("stop {unit}"));
+        Ok(Stopped::Ended)
+    }
+
+    fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+        self.log.borrow_mut().push(format!("read {unit}"));
+        let at = self.launches.iter().position(|(read, _)| read == unit);
+        let (_, environment) = self.launches.remove(at.expect("a scripted read"));
+        stated_over(&environment, state)
+    }
+}
+
+#[test]
+fn a_stopped_name_that_leaves_the_listing_and_returns_is_read_again() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (named, other) = (unit_name(&base, 1), unit_name(&base, 2));
+    let (own, foreign) = (launched_at(STATE), launched_at((STATE.0, STATE.1 + 1)));
+    let refused = format!(
+        "stop left the unit {named} running: its KESTRIKE_CELL_STATE_ID names another state directory, \"64768:78\""
+    );
+    let (list, read, stop) = (
+        "list".to_owned(),
+        format!("read {named}"),
+        format!("stop {named}"),
+    );
+    let first = [
+        &list,
+        &read,
+        &stop,
+        &list,
+        &format!("read {other}"),
+        &list,
+        &read,
+    ];
+    let rows = [
+        (
+            "a replacement over another directory",
+            foreign.as_str(),
+            &[&named][..],
+            Err(refused),
+            vec![&list],
+        ),
+        (
+            "a replacement over the held directory",
+            own.as_str(),
+            &[][..],
+            Ok(true),
+            vec![&stop, &list],
+        ),
+    ];
+    for (what, replacement, last, outcome, behind) in rows {
+        let launches = [
+            (&named, own.as_str()),
+            (&other, foreign.as_str()),
+            (&named, replacement),
+        ];
+        let mut units = Scripted::of(&[&[&named], &[&other], &[&named], last], &launches);
+        let ended_now = ended(&base, STATE, &mut units, (&mut clock(), u64::MAX));
+        assert_eq!(ended_now, outcome, "{what}");
+        let log: Vec<String> = first.into_iter().chain(behind).cloned().collect();
+        assert_eq!(*units.log.borrow(), log, "{what}");
+    }
+}
+
 #[test]
 fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_shows() {
     let source = include_str!("units.rs");
