@@ -1020,22 +1020,33 @@ fn reset_order(names: &mut [String]) {
 /// It removes records alone: ahead of the first removal each entry of the store directory and each local
 /// record is read in its own directory with no link followed, and one that is no regular file, a link an
 /// operator placed under a record's name among them, ends the reset with every entry as it stood.
+/// It removes no file of `kept` under another name: each of those entries is compared, by its device and
+/// inode numbers, with each file of `kept`, which a caller names by what it is, and one that is such a file
+/// ends the reset with every entry as it stood and a line that names the entry and the file. A second name
+/// of a file, as a hard link or a file system's alias gives one, is told by those numbers whatever its
+/// spelling. The numbers are read once, with the entries: an entry exchanged behind that read, which the
+/// directory's user or root can do, is not compared again.
 /// Returns the count of entries removed.
 ///
 /// # Errors
 ///
 /// As text for the caller's operator, each with what stands behind it: the failures of [`store_dir`]; with
-/// nothing removed, the listing's error and an entry of the store directory that cannot be read or is no
-/// regular file, and then the same of the state directory's listing and of its local records; then the
+/// nothing removed, the listing's error and an entry of the store directory that cannot be read, is no
+/// regular file or is a file of `kept`, and then the same of the state directory's listing and of its local records; then the
 /// first error of a removal or of a directory's sync, with the entries behind it in
 /// place, which a further reset removes; and an authority record's name that still links an entry, or that
 /// cannot be read, behind the record's removal, with what was retained for the record and the store's last
 /// entry in place: a directory that folds names in another way than ASCII case could leave such an entry.
 #[cfg(any(test, kestrike_lab))]
-pub(crate) fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
+pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Result<usize, String> {
     use std::os::unix::ffi::OsStrExt;
 
     use crate::bind::record_step::{RecordStep, step};
+    // The file of `kept` that an entry is, by the numbers its metadata reads.
+    let kept_as = |entry: &std::fs::Metadata| {
+        let entry = (entry.dev(), entry.ino());
+        (kept.iter()).find_map(|(file, what)| (*file == entry).then_some(*what))
+    };
     let (dir, _) = store_dir(lock)?;
     let mut names = dir.names().map_err(|error| {
         format!("soak store: the store directory cannot be listed, and nothing is removed: {error}")
@@ -1049,6 +1060,11 @@ pub(crate) fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
         if !entry.file_type().is_file() {
             return Err(format!(
                 "soak store: the entry {name:?} of the store directory is no regular file, and a reset removes records alone"
+            ));
+        }
+        if let Some(what) = kept_as(&entry) {
+            return Err(format!(
+                "soak store: the entry {name:?} of the store directory is {what} under another name, which a reset keeps; nothing is removed"
             ));
         }
     }
@@ -1070,6 +1086,11 @@ pub(crate) fn emptied(lock: &mut OwnerLock) -> Result<usize, String> {
         if !entry.file_type().is_file() {
             return Err(format!(
                 "local records: the entry {name:?} of the state directory is no regular file, and a reset removes records alone; nothing is removed"
+            ));
+        }
+        if let Some(what) = kept_as(&entry) {
+            return Err(format!(
+                "local records: the entry {name:?} of the state directory is {what} under another name, which a reset keeps; nothing is removed"
             ));
         }
     }

@@ -20,7 +20,8 @@
 //!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
 //!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
 //!   stood at the admission, another one under its name at the reset's first step is refused with nothing
-//!   removed.
+//!   removed, and so is an entry the reset would remove that is the configuration or the key file under
+//!   another name, by its device and inode.
 //!   It runs at the start of a lab cycle
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.

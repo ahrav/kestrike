@@ -26,7 +26,9 @@
 //!   item of the door writes or resets under another state directory's lock. Where a store directory stood
 //!   at the admission, a reset compares the directory under the store's name with the identity the admission
 //!   read of it and removes nothing under another one; a store directory made where none stood was judged
-//!   against no place. The store directory and the key
+//!   against no place. In either, and among the local records, a reset removes no entry that is the
+//!   configuration or the key file under another name: it compares each entry it is about to remove with
+//!   both, by device and inode, ahead of its first removal. The store directory and the key
 //!   file's directory are resolved by name at
 //!   the reset, so a move of either behind the reset's comparison, which the same user or root can make, is
 //!   not seen.

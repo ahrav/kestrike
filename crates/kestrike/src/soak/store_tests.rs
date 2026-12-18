@@ -2353,7 +2353,7 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
     }
     let store = state.join(STORE_DIR);
     assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
-    let (removed, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock));
+    let (removed, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
     assert_eq!(removed, Ok(7));
     let syncs_and_removals = |reached: &[(RecordStep, Option<Scripted>)]| -> String {
         (reached.iter())
@@ -2378,7 +2378,7 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
     }
     // A second reset finds an empty store directory: it removes nothing, and behind the sync of its own
     // admission it syncs the store directory at its end.
-    let (again, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock));
+    let (again, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
     assert_eq!(again, Ok(0), "a second reset");
     assert_eq!(syncs_and_removals(&reached), "ss", "a second reset");
     let first = volume_session(&mut lock, "vol-0a").unwrap();
@@ -2405,7 +2405,7 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
     let records =
         || ["page-1-0", "shard-1", "watermark"].map(|name| fs::read(store.join(name)).unwrap());
     let before = records();
-    let refused = emptied(&mut lock).unwrap_err();
+    let refused = emptied(&mut lock, &[]).unwrap_err();
     assert!(refused.contains("\"below\""), "{refused}");
     assert_eq!(names(&store), ["below", "page-1-0", "shard-1", "watermark"]);
     assert_eq!(records(), before, "no record's bytes changed");
@@ -2414,7 +2414,7 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
     let (link, target) = (state.join("authority-refused-0a1b"), state.join("kept"));
     fs::write(&target, b"an operator's file").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    let refused = emptied(&mut lock).unwrap_err();
+    let refused = emptied(&mut lock, &[]).unwrap_err();
     let words = "the entry \"authority-refused-0a1b\" of the state directory is no regular file";
     assert!(refused.contains(words), "{refused}");
     assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
@@ -2486,7 +2486,7 @@ fn a_reset_cut_at_any_removal_over_a_shard_record_leaves_a_store_the_open_refuse
     for (passes, stopped, stored, kept) in rows {
         let mut outcomes = vec![(unlink, pass); passes];
         outcomes.push((unlink, fail));
-        let (cut, _) = scripted_run(&outcomes, |_| {}, || emptied(&mut lock));
+        let (cut, _) = scripted_run(&outcomes, |_| {}, || emptied(&mut lock, &[]));
         let cut = cut.unwrap_err();
         assert!(
             cut.contains(&format!("the entry {stopped:?} is not removed")),
@@ -2504,7 +2504,7 @@ fn a_reset_cut_at_any_removal_over_a_shard_record_leaves_a_store_the_open_refuse
         assert!(refused.contains("watermark"), "{stopped}: {refused}");
         assert_eq!(names(&store), stored, "{stopped}: the open writes nothing");
     }
-    assert_eq!(emptied(&mut lock), Ok(2), "the reset completes");
+    assert_eq!(emptied(&mut lock, &[]), Ok(2), "the reset completes");
     assert_eq!(names(&store), [""; 0]);
     let first = volume_session(&mut lock, "vol-0a").unwrap();
     assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
@@ -2541,7 +2541,7 @@ fn a_reset_keeps_what_was_retained_where_the_authority_record_s_name_links_or_ca
             fs::write(&taken, b"an entry behind the record's removal").unwrap();
         }
     };
-    let (ended, _) = scripted_run(&[], observe, || emptied(&mut lock));
+    let (ended, _) = scripted_run(&[], observe, || emptied(&mut lock, &[]));
     let ended = ended.unwrap_err();
     assert!(
         ended.contains("an entry still resolves as \"authority\" behind the removal")
@@ -2550,7 +2550,7 @@ fn a_reset_keeps_what_was_retained_where_the_authority_record_s_name_links_or_ca
     );
     kept("an entry under the record's name");
     let unread = (RecordStep::Probe, Scripted::Errno(libc::EIO));
-    let (ended, _) = scripted_run(&[unread], |_| {}, || emptied(&mut lock));
+    let (ended, _) = scripted_run(&[unread], |_| {}, || emptied(&mut lock, &[]));
     let ended = ended.unwrap_err();
     assert!(
         ended.contains("the name \"authority\" cannot be read behind the removal")
@@ -2562,7 +2562,7 @@ fn a_reset_keeps_what_was_retained_where_the_authority_record_s_name_links_or_ca
         !state.join("authority").exists(),
         "the record went ahead of the look"
     );
-    assert_eq!(emptied(&mut lock), Ok(3), "the reset completes");
+    assert_eq!(emptied(&mut lock, &[]), Ok(3), "the reset completes");
     assert_eq!(names(&store), [""; 0]);
     for name in retained {
         assert!(!state.join(name).exists(), "{name}");

@@ -105,7 +105,12 @@ guard their paths against other users alone: they read the configuration through
 its place by a second resolution of its path, and they resolve the key file's
 directory by its path behind the admission, so a move of it by the same user or root between the two
 is not seen; where its admission read a store directory, `reset` compares the directory under the store's
-name with it once, ahead of its first removal, and refuses another one with nothing removed. On a state
+name with it once, ahead of its first removal, and refuses another one with nothing removed. `reset` also
+compares each entry it is about to remove, in the store directory and among the local records, with the
+configuration and the key file by device and inode, and removes nothing where an entry is one of them under
+another name, as a hard link or a file system's second spelling gives one; a key file that does not stand at
+the reset has no numbers to compare, and for it the rule on the state directory's file system is the one
+protection. On a state
 directory that does not fold case, `reset` also removes the regular files whose
 names are an ASCII-case spelling of `authority` or a staged spelling of it (`.tmp` in any ASCII case, with a
 trailing period behind it among them), or that open with

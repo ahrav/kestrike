@@ -26,7 +26,12 @@
 //!   refusal of names tells the spellings by
 //!   ASCII case and by such an ending and no more: a file system that gives a plain name a second spelling by
 //!   another rule, a short alias among them, can resolve an admitted name to an entry of the
-//!   owner's, so the state directory stands on a file system with no such rule, which no code checks. It reads
+//!   owner's. A reset does not rest on spelling for the two files it keeps: it compares each entry it is
+//!   about to remove, in the store directory and among the local records, with the configuration and the key
+//!   file by device and inode, and removes nothing where an entry is one of them under another name, in a
+//!   store directory made behind the admission as in one that stood at it. What stays assumed, and checked
+//!   by no code, is a state directory on a file system with no such rule for a file that does not stand at
+//!   the reset: a key file `init` has yet to write has no numbers to compare. It reads
 //!   each entry the resolution of the three paths runs through, a link's target among them, and refuses one
 //!   that stands in the state directory under a name the commands remove, in the store directory, or under
 //!   the key file's staging name beside the key file
@@ -242,10 +247,10 @@ fn entry(name: &OsStr) -> bool {
         || [REFUSAL_PREFIX, UNCONFIRMED_PREFIX].iter().any(opens)
 }
 
-/// A directory's identity: its device and its inode, whatever spelling reached it.
+/// A directory's or a file's identity: its device and its inode, whatever spelling reached it.
 type Identity = (u64, u64);
 
-/// The identity of the directory at `path`.
+/// The identity of the directory or the file at `path`, links followed.
 fn identity(path: &Path) -> io::Result<Identity> {
     std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
 }
@@ -339,11 +344,15 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// ASCII with no period or space at its end, so the names [`entry`] refuses cover the ASCII case variants of
 /// the owner's entries and their spellings with such an ending, and no more: a directory that gives a name a
 /// second spelling by another rule, as one that keeps short aliases of long names or folds beyond ASCII does,
-/// can resolve an admitted name to an entry of the owner's, and the rule does not see it. The state
-/// directory stands on a file system with no such rule; no code checks that. The path is split as the record
+/// can resolve an admitted name to an entry of the owner's, and the rule does not see it. A reset tells such
+/// a second name of a file that stands, by the file's device and inode numbers, ahead of its first removal
+/// ([`emptied`]); for a file that does not stand yet the state
+/// directory stands on a file system with no such rule, and no code checks that. The path is split as the record
 /// writer splits it, the file's directory is held to a directory, and the file's own path to no mount of a
 /// `proc` file system. The store directory's identity is the one the admission read ahead of this walk: a
-/// store directory that an owner's open makes between that read and this walk is not compared.
+/// store directory that an owner's open makes between that read and this walk is not compared here. A reset
+/// holds each entry of the store directory it empties against both files by identity, whenever that
+/// directory was made.
 fn placed(
     place: Place,
     path: &Path,
@@ -580,6 +589,7 @@ struct Provision {
     held: HeldDirectory,
     state: Identity,
     store: Option<Identity>,
+    config: PathBuf,
     keys: PathBuf,
     text: Vec<u8>,
     principals: Vec<u32>,
@@ -681,6 +691,7 @@ impl Provision {
             held,
             state,
             store,
+            config: path.to_path_buf(),
             keys: config.keys.clone(),
             text,
             principals,
@@ -742,17 +753,47 @@ impl Provision {
         }
     }
 
+    /// The files a reset keeps, each by its device and inode numbers as its path reads them now, with the
+    /// words a refusal names it by: the configuration and the key file, each where it stands. A key file that
+    /// does not stand has no numbers to compare an entry with.
+    ///
+    /// # Errors
+    ///
+    /// As a line for the operator: a file whose path cannot be read, other than as absent.
+    fn kept(&self) -> Result<Vec<(Identity, &'static str)>, String> {
+        let files = [
+            (&self.config, "the configuration"),
+            (&self.keys, "the principal key file"),
+        ];
+        let mut kept = Vec::new();
+        for (path, what) in files {
+            match identity(path) {
+                Ok(file) => kept.push((file, what)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "{what} cannot be read, and nothing is removed: {error}"
+                    ));
+                }
+            }
+        }
+        Ok(kept)
+    }
+
     /// A reset under `lock`: the two comparisons, of the lock's directory ([`locked`](Self::locked)) and of
-    /// the store directory under it ([`stored`](Self::stored)), and behind them the removals of [`emptied`].
+    /// the store directory under it ([`stored`](Self::stored)), and behind them the removals of [`emptied`],
+    /// which holds each entry it is about to remove against the configuration and the key file
+    /// ([`kept`](Self::kept)) and removes nothing where an entry is one of them under another name.
     /// Returns the count of entries removed.
     ///
     /// # Errors
     ///
-    /// The line of `Lock` or of `Store`, with nothing removed; then the failures of [`emptied`].
+    /// The line of `Lock` or of `Store`, with nothing removed; a kept file that cannot be read; then the
+    /// failures of [`emptied`].
     fn reset(&self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
         self.stored(lock).map_err(|other| other.to_string())?;
-        emptied(lock)
+        emptied(lock, &self.kept()?)
     }
 
     /// ONLY-WHEN-ABSENT, ONE-WRITER and WHAT-STANDS under `lock`, the owner lock of the configuration's state
@@ -1018,7 +1059,9 @@ impl LabProvision {
     /// a reset that finds another one under the store's name removes nothing. The store directory is
     /// resolved by its name under the lock, once for that comparison and again by the removals, and the
     /// key file's directory by its path; a store directory made where none stood at the admission was judged
-    /// against no place. A move of the configuration, of its key
+    /// against no place. Whatever was judged, the reset compares each entry it is about to remove, of the
+    /// store directory and of the local records, with the configuration and the key file by device and
+    /// inode, and removes nothing where an entry is one of them under another name. A move of the configuration, of its key
     /// file's directory or of the store directory between the comparison and the removals, behind the
     /// admission, which the same user or root can make, is
     /// not seen, and it asks for a new admission. The caller holds

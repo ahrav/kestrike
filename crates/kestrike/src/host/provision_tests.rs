@@ -462,6 +462,61 @@ fn a_reset_refuses_a_store_directory_that_took_the_name_behind_the_admission() {
     assert_eq!(provision.stored(&lock), Ok(()));
 }
 
+/// A reset removes no entry that is the key file or the configuration under another name. A hard link stands
+/// in for a second name a file system gives a file: a local record that is the key file's own file, and an
+/// entry of a store directory made behind an admission that read none that is the key file's, or the
+/// configuration's, each end the reset ahead of its first removal with a line that names the entry and the
+/// file. With a file of its own under the same name the reset goes on and removes it.
+#[test]
+fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_another_name() {
+    let rig = Rig::new();
+    let keys = rig.files.path("principals.1");
+    fs::write(&keys, b"a key file").unwrap();
+    let (provision, _) = rig.provision();
+    let config = rig.files.path("owner.conf");
+    // The admission read no store directory; one is made behind it, as an owner's open makes it.
+    let store = rig.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let mut lock = rig.lock();
+    let reset = |lock: &mut OwnerLock| provision.reset(lock);
+
+    // A local record's name that links the key file's own file.
+    let record = rig.state.path("authority-refused-0a1b");
+    fs::hard_link(&keys, &record).unwrap();
+    let before = rig.entries();
+    let refused = "local records: the entry \"authority-refused-0a1b\" of the state directory is the \
+                   principal key file under another name, which a reset keeps; nothing is removed";
+    assert_eq!(reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed");
+    // Two files of two inodes under the same names: the reset removes the record, as it did.
+    fs::remove_file(&record).unwrap();
+    fs::write(&record, b"a retained refusal").unwrap();
+    assert_eq!(reset(&mut lock), Ok(1));
+    assert!(!fs::exists(&record).unwrap(), "the record is removed");
+
+    // The store directory made behind the admission, with a second name of the key file and then of the
+    // configuration.
+    for (file, what) in [
+        (&keys, "the principal key file"),
+        (&config, "the configuration"),
+    ] {
+        let entry = store.join("watermark");
+        fs::hard_link(file, &entry).unwrap();
+        let before = (rig.entries(), fs::read(&entry).unwrap());
+        let refused = format!(
+            "soak store: the entry \"watermark\" of the store directory is {what} under another name, \
+             which a reset keeps; nothing is removed"
+        );
+        assert_eq!(reset(&mut lock), Err(refused), "{what}");
+        assert_eq!((rig.entries(), fs::read(&entry).unwrap()), before, "{what}");
+        fs::remove_file(&entry).unwrap();
+    }
+    // A file of its own in that store directory goes.
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    assert_eq!(reset(&mut lock), Ok(1));
+    assert_eq!(fs::read(&keys).unwrap(), b"a key file");
+}
+
 /// ONLY-WHEN-ABSENT under the lock of the admitted state directory alone: under another directory's owner
 /// lock the provision ends ahead of its first write, and both hosts' directories stand as they stood.
 #[test]
