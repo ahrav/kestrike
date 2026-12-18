@@ -203,6 +203,9 @@ const UNTRACKED: [&str; 3] = ["ls-files", "-z", "--others"];
 const MARKED: [&str; 4] = ["ls-files", "-z", "-v", "-s"];
 /// The mode of a submodule's entry, whose files no listing and no comparison of Git reads.
 const SUBMODULE: &[u8] = b"160000";
+/// The bytes of the longest target a link holds: the system's bound on a path counts the byte
+/// that ends one. A blob of more bytes is the target of no link.
+const TARGET_MOST: u64 = libc::PATH_MAX as u64 - 1;
 /// How a submodule's entry at or under a frozen path is refused.
 const MODULE: &str = "is a submodule's entry, whose files no comparison reads";
 /// The name of a repository's own directory, an entry of which no listing of Git names
@@ -549,7 +552,8 @@ impl Side<'_> {
     /// regular file by the digest of its bytes and its owner's execute bit, both of one
     /// descriptor opened through no link, against the entry's id and mode; a link by its
     /// target, read in the link's own directory, which [`folder`] opens through no link,
-    /// against the blob's bytes; a name the rule reads as no path as one it cannot
+    /// against the blob's bytes, and unread where the entry lists more bytes than
+    /// [`TARGET_MOST`]; a name the rule reads as no path as one it cannot
     /// compare; and a submodule's entry that `module_covered` takes as one. It reads no index
     /// and applies no filter and no conversion of the checkout, and a file that the commit
     /// does not name is none it reads. `own` is the environment of its Git children.
@@ -601,6 +605,13 @@ impl Side<'_> {
                 return Ok(Some((spelled(&entry.path), how)));
             };
             if link {
+                // A blob of more bytes than a link's target holds is no link of the working
+                // tree, whatever stands at the name: the entry is named by its listed size,
+                // ahead of any read of the blob.
+                if entry.size.is_some_and(|size| size > TARGET_MOST) {
+                    let how = "is listed as a link to a target of more bytes than a link holds, so the working tree holds no such link";
+                    return Ok(Some((shown(name), how)));
+                }
                 // The base's blob of a link is its target's text, read once and against the
                 // target of the link the working tree holds at the name. That link is read in
                 // its own directory, opened by `folder` through no link, so a link that stands
