@@ -320,6 +320,57 @@ fn a_working_tree_s_blocked_mapping_that_the_lane_refuses_is_the_lane_s_fault_of
     }
 }
 
+/// `names` is the name of each item of `items`, in their order.
+fn names(items: &Items) -> Vec<&str> {
+    items.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+/// A record that a row's assumptions name more than once is expanded once on a side, at its
+/// first place: its own item and, for a Quint record, the expected outcome and the block of
+/// each of its cases stand once, so a row's items grow with the records it assumes and not
+/// with the length of the member. The member is compared whole among the row's own members,
+/// so a row that names a record once and one that names it again still differ.
+#[test]
+fn a_record_that_a_row_assumes_more_than_once_is_expanded_once_a_side() {
+    let scratch = Scratch::new("pointer-assumed-again");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let declared = r#"{"tests": ["good"], "cases": {"good": {"outcome": "ok"}},
+ "blocked": {"good": "a gate"}}"#;
+    fs::write(&expected, declared).unwrap();
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"}, {"id": "a", "job": "miri"},
+ {"id": "q", "job": "quint", "tests": ["good"], "controls": []}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+    let row = |assumptions: &[String]| {
+        let assumptions = assumptions.join(", ");
+        object(&format!(
+            r#"{{"judge": "{JUDGE_R}", "assumptions": [{assumptions}]}}"#
+        ))
+    };
+    let (q, a, caller) = (
+        assumption("q"),
+        assumption("a"),
+        r#""one caller""#.to_owned(),
+    );
+    let once = row(&[q.clone(), a.clone()]);
+    let again = row(&[q.clone(), a.clone(), caller, q.clone(), a, q]);
+    let items = row_items(&side, &again).unwrap();
+    let stated = [
+        LINKED,
+        r#"the assumed record "q""#,
+        "the expected outcome of the case good",
+        "the block of the case good",
+        r#"the assumed record "a""#,
+    ];
+    assert_eq!(names(&items), stated);
+    assert_eq!(row_items(&side, &once).unwrap(), items);
+    let (once, again) = (rest_items(&once), rest_items(&again));
+    assert_eq!(unread(&once, &again), Some("its assumptions"));
+}
+
 /// A text names the catalog where it holds the catalog's path as a path of its own, with or
 /// without a run of `./` that opens it, and not where that path is a part of another file's
 /// path or name: a file of another directory, of a parent directory or of an address, an

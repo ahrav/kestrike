@@ -7,6 +7,7 @@
 //! has its items here: [`record_items`] holds the Quint lane's.
 
 use std::cell::OnceCell;
+use std::collections::HashSet;
 
 use super::admit::{CATALOG, quint_gates};
 use super::checker::{Checker, QUINT};
@@ -399,13 +400,18 @@ pub(super) fn record_items(
 /// `row_items` is the items of a row's links: the record its judge names, none for a selection
 /// of exact tests, and, for a Quint record, the expected outcome and the block of each case it
 /// names; and behind them the same of each record its `assumptions` name, by [`assumed`], each
-/// under the name `the assumed record <id>`, the id quoted. A row whose `assumptions` are no
-/// list of texts adds none: the head's own rule refuses it.
+/// under the name `the assumed record <id>`, the id quoted. A record that the member names
+/// again is taken once, at its first place, so a side's items grow with the records a row
+/// assumes and not with the member's length: the member itself is compared whole among the
+/// row's own members, by [`rest_items`], where its order and each repetition count. A row
+/// whose `assumptions` are no list of texts adds none: the head's own rule refuses it.
 pub(super) fn row_items(side: &Registered, row: &Object) -> Result<Items, Fault> {
     let mut items = Vec::new();
     let named = judge(row).and_then(|named| named.record());
     record_items(side, named, LINKED, &mut items)?;
-    for id in assumed(row).unwrap_or_default() {
+    let mut taken = HashSet::new();
+    let assumed = assumed(row).unwrap_or_default();
+    for id in assumed.into_iter().filter(|id| taken.insert(*id)) {
         let name = format!("the assumed record {}", quoted(id));
         record_items(side, Some(id), &name, &mut items)?;
     }
