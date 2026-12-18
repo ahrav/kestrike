@@ -312,11 +312,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         classes.iter().all(fits).then_some(())?;
         let reader = storage.register().ok()?;
         let (volume, marks) = tenure.parts();
-        let report = volume.report();
-        let begun = Written {
-            commands: report.writes_submitted,
-            members: report.write_members,
-        };
+        let (commands, members) = super::binding::payload_written(&volume.report());
+        let begun = Written { commands, members };
         Some(Self {
             rig,
             storage,
@@ -378,10 +375,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn written(&self) -> Written {
-        let report = self.volume.report();
+        let (commands, members) = super::binding::payload_written(&self.volume.report());
         Written {
-            commands: report.writes_submitted.saturating_sub(self.begun.commands),
-            members: report.write_members.saturating_sub(self.begun.members),
+            commands: commands.saturating_sub(self.begun.commands),
+            members: members.saturating_sub(self.begun.members),
         }
     }
 

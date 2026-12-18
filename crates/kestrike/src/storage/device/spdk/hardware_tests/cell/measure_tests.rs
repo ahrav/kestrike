@@ -3985,37 +3985,39 @@ that ended in error that way counts under other and cuts nothing.\n"
 
 #[test]
 fn a_load_whose_segments_wait_together_records_more_members_than_payload_commands() {
-    let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":65536,"table_depth":8,"metadata_commands":1,"write_join":65536}"#;
-    let mut joined = super::phases_tests::planned(16 * 1024);
-    joined.shape.record = Some(super::shape::Record::parse(text.as_bytes()).unwrap());
-    let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
-    let (ran_joined, _) = ran(&joined, &scratch);
-    assert!(ran_joined.cut.is_none(), "{:?}", ran_joined.cut);
-    let judge = || Ok::<_, Unjudged>(Vec::new());
-    let end = ended(
-        (&inputs, "made"),
-        Ok(&ran_joined),
-        released(),
-        judge,
-        provenance(),
-    );
-    let load = &end.record["payload_writes"]["load"];
-    let count = |member: &str| load[member].as_u64().unwrap();
-    let (commands, members) = (count("commands"), count("members"));
-    assert!(commands > 0 && members > commands, "{load}");
-    let mut single = super::phases_tests::planned(16 * 1024);
-    single.shape.record = Some(
-        super::shape::Record::parse(text.replace(r#","write_join":65536"#, "").as_bytes()).unwrap(),
-    );
-    let single = ran(&single, &Scratch::new()).0.written_in("load");
-    assert_eq!(
-        single.commands, single.members,
-        "a join size of 0 issues one member a command"
-    );
-    assert!(
-        commands < single.commands,
-        "{commands} joined commands, {} single",
-        single.commands
-    );
+    super::binding::head_form! {
+        let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":65536,"table_depth":8,"metadata_commands":1,"write_join":65536}"#;
+        let mut joined = super::phases_tests::planned(16 * 1024);
+        joined.shape.record = Some(super::shape::Record::parse(text.as_bytes()).unwrap());
+        let scratch = Scratch::new();
+        let inputs = inputs(scratch.path());
+        let (ran_joined, _) = ran(&joined, &scratch);
+        assert!(ran_joined.cut.is_none(), "{:?}", ran_joined.cut);
+        let judge = || Ok::<_, Unjudged>(Vec::new());
+        let end = ended(
+            (&inputs, "made"),
+            Ok(&ran_joined),
+            released(),
+            judge,
+            provenance(),
+        );
+        let load = &end.record["payload_writes"]["load"];
+        let count = |member: &str| load[member].as_u64().unwrap();
+        let (commands, members) = (count("commands"), count("members"));
+        assert!(commands > 0 && members > commands, "{load}");
+        let mut single = super::phases_tests::planned(16 * 1024);
+        single.shape.record = Some(
+            super::shape::Record::parse(text.replace(r#","write_join":65536"#, "").as_bytes()).unwrap(),
+        );
+        let single = ran(&single, &Scratch::new()).0.written_in("load");
+        assert_eq!(
+            single.commands, single.members,
+            "a join size of 0 issues one member a command"
+        );
+        assert!(
+            commands < single.commands,
+            "{commands} joined commands, {} single",
+            single.commands
+        );
+    }
 }

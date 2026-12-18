@@ -63,6 +63,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `checkpoint_run` | the volume's checkpoint run, the most units one checkpoint-unit write covers | 1 |
 | `stage_run` | the volume's run staging, one checkpoint-unit write over the run's units | the unit write of the run's one unit, and `Range` for a run of another count |
 | `run_written` | the run's `Written` result with its slot, first unit and count | the start commit's `Written` with its slot and unit |
+| `payload_written` | the volume report's payload write commands and the members they carried | the payload write commands twice, since each of the start commit's payload commands carries one member |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -76,8 +77,8 @@ tree expands to nothing.
 `head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of single reach
 (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the module that the
 plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty), and the bodies of
-the cases of a nonzero `write_join`: two in `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and
-`cell/merge_tests.rs`, each a test function whose body stands inside the macro, since the start form refuses such a
+the cases of a nonzero `write_join`: two in `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs`,
+`cell/merge_tests.rs` and `cell/measure_tests.rs`, each a test function whose body stands inside the macro, since the start form refuses such a
 join at the plan; the start form declares each such case with an empty body. The case
 `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds those uses, one in
 `cell/binding_tests.rs`, and none in any other file of this directory. The capped driver's
@@ -133,6 +134,11 @@ of its one unit, and the result is the start commit's `Written`, so a clean stop
 start commit's stop does. A shape with no `write_join` member reads 0 in both forms, so a baseline on the start
 form and a run on the head form under such a shape each write one unit a command; under a nonzero join the head
 form writes runs and the start form refuses the shape at its plan.
+
+The binding file also holds the function `payload_written`, which `cell/ops.rs` calls for the payload write
+commands of a phase and the members they carried: in `cell/binding.rs` it reads the volume report's two counts,
+and in `cell/binding_start.rs` it reads the start commit's count of payload write commands for both, since each of
+that commit's payload commands carries one member.
 
 The binding file also holds the function `detached`, the forward of the driver's detach that `cell/device.rs`
 calls at the driver's teardown, which returns whether the controller detached: in `cell/binding.rs` the detach

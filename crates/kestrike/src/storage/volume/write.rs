@@ -13,7 +13,7 @@
 //! Service returns an extent only after an acquire load of a zero count, so every write of the extent reaches its terminal before the extent returns, whether or not its fill still exists.
 //!
 //! A set outlives its fill: a fill that ends with a command outstanding leaves its set to the volume, which frees it at the last terminal, once the fill's attempt record shows the fill ended.
-//! A fill dropped with nothing outstanding ends without the volume, so its set stays in the array until the array is full, when every set with nothing outstanding whose fill ended is reclaimed; live fills hold at most `sum(F[s])` sets and a set whose fill ended with a command outstanding holds a table slot, so the array of `sum(F[s]) + depth` records always has one to give.
+//! A fill dropped with nothing outstanding ends without the volume, so its set stays in the array until the array is full, when every set with nothing outstanding whose fill ended is reclaimed; live fills hold at most `sum(F[s])` sets and a set whose fill ended with a command outstanding holds a table slot, so the array of `sum(F[s]) + depth` records always has one to give; at a nonzero `write_join` one run's slot holds up to `write_join / IO_UNIT` such sets, and the array holds `sum(F[s]) + depth * (write_join / IO_UNIT)` records.
 //!
 //! With `write_join > 0`, payload segments join a [`Run`].
 
@@ -85,12 +85,12 @@ pub(super) struct Member {
     pub(super) units: u32,
 }
 
-/// An `Open` run holds its members' bytes in device order. A `Submitting` run is in the driver's submit call. A
-/// `Mapped` run's command token maps to its members.
+/// Only `Open` runs accept new members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RunState {
     Idle,
     Open,
+    Sealed,
     Submitting,
     Mapped,
 }
@@ -126,17 +126,6 @@ enum Ending {
     Written,
     Failed,
     Refused,
-}
-
-fn busy(refusal: &Refusal) -> bool {
-    matches!(
-        refusal,
-        Refusal::TableFull { .. }
-            | Refusal::Device(super::super::device::SubmitRefusal {
-                reason: super::super::device::RefusalReason::QueueFull,
-                ..
-            })
-    )
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -280,7 +269,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// With `write_join == 0`, the set's command writes the first `min(bytes remaining in the current extent from offset_units, segment_len)` bytes of `buffer` at `offset_units`. With `write_join > 0`, the segment joins a run through [`join_at`](Self::join_at).
+    /// With `write_join == 0`, the set's command writes the first `min(bytes remaining in the current extent from offset_units, segment_len)` bytes of `buffer` at `offset_units`. With `write_join > 0`, a segment of at most `write_join` bytes joins a run through [`join_at`](Self::join_at), and a longer segment is its own command as at `write_join == 0`.
     /// Precondition: `offset_units` is below the extent's units, so the command writes at least one unit.
     /// A command submitted with no [`write_room`](Self::write_room) refuses `TableFull` before its right is installed, and each command is charged before its driver call and uncharged by a definite refusal, its terminal or the proven stop after an unwound call.
     /// The first command of an interval with nothing outstanding installs the set's right first.
@@ -310,7 +299,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.metadata.is_open(),
             "a payload write submitted before both RESET roots persisted or the warm commit"
         );
-        if self.write_join > 0 {
+        if self.write_join > 0
+            && self
+                .writes
+                .get(set.slot, set.generation)
+                .is_some_and(|record| {
+                    let remaining = (record.extent_units - offset_units) as usize * IO_UNIT;
+                    remaining.min(self.write_max as usize) <= self.write_join as usize
+                })
+        {
             return self.join_at(set, buffer, offset_units);
         }
         let room = self.write_room();
@@ -410,16 +407,33 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         ) else {
             return Err((buffer, Refusal::OutOfCapacity));
         };
+        let refusal = if buffer.kind() == PoolKind::Reservation {
+            Some(Refusal::ReservationBuffer)
+        } else if !buffer.belongs_to(self.table.pools()) {
+            Some(Refusal::ForeignArena)
+        } else if len as usize > buffer.capacity() {
+            Some(Refusal::SpanTooLong)
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            return Err((buffer, refusal));
+        }
         #[cfg(test)]
         super::write_guard::check(self.storage, record.id, range);
         let (join, members) = (self.write_join, self.write_join as usize / IO_UNIT);
         let runs = &self.runs;
+        let capacity = buffer.capacity();
         let joined = self.open_runs.iter().copied().find(|&index| {
             let run = &runs[index as usize];
-            run.token == record.authority
+            let total = (run.len + len) as usize;
+            let held = run.buffer.as_ref().map_or(0, |held| held.capacity());
+            run.state == RunState::Open
+                && run.token == record.authority
                 && run.members.len() < members
                 && run.len + len <= join
-                && (run.start + u64::from(run.len) == range.start() || range.end() == run.start)
+                && ((run.start + u64::from(run.len) == range.start() && held >= total)
+                    || (range.end() == run.start && capacity >= total))
         });
         if joined.is_none() && (room == 0 || self.idle_runs.is_empty()) {
             return Err((
@@ -476,32 +490,38 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             members: std::mem::take(&mut run.members),
         };
         run.members.push(member);
-        self.open_runs.push(index);
+        self.open_runs.push_back(index);
         self.write_held += 1;
         Ok(())
     }
 
-    /// When `scratch` is empty, `flush_runs` processes open runs in list order, issuing one write command per admitted run.
-    /// `flush_runs` checks volume eligibility once per pass. Volume loss takes precedence and fails each run; otherwise, a closed volume or unopened metadata causes refusal. On an eligible volume, `flush_runs` refuses each run whose token fails the `Fill` authority check.
+    /// When `scratch` is empty, `flush_runs` seals every open run, then processes them in list order, issuing one write command per admitted run.
+    /// For each run, volume loss takes precedence and fails the run; otherwise, a closed volume, unopened metadata or a token that fails the `Fill` authority check refuses it.
     /// A `busy` submission refusal ends the pass with the run first in line for retry; other submission refusals fail the run.
-    pub(super) fn flush_runs(&mut self) {
+    pub(super) fn flush_runs(&mut self) -> u32 {
+        let mut submitted = 0;
         if self.open_runs.is_empty() || !self.scratch.is_empty() {
-            return;
+            return submitted;
         }
-        let failing = self.closed || self.lost || !self.metadata.is_open();
-        while let Some(&index) = self.open_runs.first() {
+        for &index in &self.open_runs {
+            self.runs[index as usize].state = RunState::Sealed;
+        }
+        while let Some(&index) = self.open_runs.front() {
             let token = self.runs[index as usize].token;
-            if failing
+            let ending = if self.lost {
+                Some(Ending::Failed)
+            } else if self.closed
+                || !self.metadata.is_open()
                 || self
                     .admit_authority(crate::failover::serving::Operation::Fill, token)
                     .is_err()
             {
-                self.open_runs.remove(0);
-                let ending = if failing && self.lost {
-                    Ending::Failed
-                } else {
-                    Ending::Refused
-                };
+                Some(Ending::Refused)
+            } else {
+                None
+            };
+            if let Some(ending) = ending {
+                self.open_runs.pop_front();
                 self.end_run(index, ending);
                 continue;
             }
@@ -513,7 +533,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 unreachable!("a run is the union of adjacent member ranges")
             };
             run.state = RunState::Submitting;
-            self.open_runs.remove(0);
+            self.open_runs.pop_front();
             self.unwound_writes += 1;
             let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
             let result = self.table.submit_write(buffer, range);
@@ -523,6 +543,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             match result {
                 Ok(token) => {
                     run.state = RunState::Mapped;
+                    submitted += 1;
                     let units = run.len / IO_UNIT as u32;
                     map_token(&mut self.tokens, token, Owner::Run(index), units);
                     self.report.writes_submitted += 1;
@@ -540,21 +561,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 Err(Rejected { buffer, refusal }) => {
                     self.report.writes_refused += 1;
-                    if busy(&refusal) {
-                        run.state = RunState::Open;
+                    if super::tick::busy(refusal) {
+                        run.state = RunState::Sealed;
                         run.buffer = Some(buffer);
-                        self.open_runs.insert(0, index);
-                        return;
+                        self.open_runs.push_front(index);
+                        return submitted;
                     }
                     drop(buffer);
                     self.end_run(index, Ending::Failed);
                 }
             }
         }
+        submitted
     }
 
     pub(super) fn fail_open_runs(&mut self) {
-        while let Some(index) = self.open_runs.pop() {
+        while let Some(index) = self.open_runs.pop_front() {
             self.end_run(index, Ending::Failed);
         }
     }
@@ -715,6 +737,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.end_run(index, Ending::Failed);
             }
         }
+        debug_assert!(
+            self.open_runs.is_empty(),
+            "close failed every open run before the proven stop"
+        );
         for slot in 0..self.writes.len() {
             let Some((_, record)) = self.writes.slot_mut(slot) else {
                 continue;

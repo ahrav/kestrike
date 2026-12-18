@@ -303,7 +303,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) writes: Records<WriteRecord<'s>>,
     pub(super) write_join: u32,
     pub(super) runs: Box<[super::write::Run<'a>]>,
-    pub(super) open_runs: Vec<u32>,
+    pub(super) open_runs: std::collections::VecDeque<u32>,
     pub(super) idle_runs: Vec<u32>,
     /// Indexed by a token's table-slot bits; holds the full token, compared on every terminal.
     pub(super) tokens: Box<[Option<Mapped>]>,
@@ -505,7 +505,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             runs: (0..run_records(storage.write_join, depth))
                 .map(|_| super::write::Run::idle(storage.write_join as usize / IO_UNIT))
                 .collect(),
-            open_runs: Vec::with_capacity(run_records(storage.write_join, depth)),
+            open_runs: std::collections::VecDeque::with_capacity(run_records(
+                storage.write_join,
+                depth,
+            )),
             idle_runs: (0..run_records(storage.write_join, depth) as u32)
                 .rev()
                 .collect(),
@@ -691,8 +694,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // most the windows those units reach.
         let max_chunks = (u64::from(max_units) * UNIT).div_ceil(u64::from(chunk_len)) as u32;
         // Saturating, so a count past `u32::MAX` meets the envelope check instead of wrapping.
+        let pinned = usize::from(depth).saturating_mul((write_join as usize / IO_UNIT).max(1));
         let write_sets =
-            u32::try_from(storage.fill_records + usize::from(depth)).unwrap_or(u32::MAX);
+            u32::try_from(storage.fill_records.saturating_add(pinned)).unwrap_or(u32::MAX);
         let response_buffers = pools.pool(PoolKind::ReadResponse).count as usize;
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [

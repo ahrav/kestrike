@@ -405,7 +405,8 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
 /// `cell` belongs in `head_form` macro bodies, binding forms, or binding cases.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
-    const HEAD_ONLY: [&str; 6] = [
+    const HEAD_ONLY: [&str; 7] = [
+        ".write_members",
         ".write_join =",
         "volume.write_join",
         "volume().write_join",
@@ -495,6 +496,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "volume.checkpoint_run()",
         "volume.stage_unit_run(",
         "UnitDone::Written { slot, unit, count }",
+        "(report.writes_submitted, report.write_members)",
     ] {
         assert_eq!(
             include_str!("binding.rs").contains(item),
@@ -548,6 +550,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 1),
+        ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 2),
         ("owner_tests/reach.rs".to_owned(), 1),
@@ -871,7 +874,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 58] = [
+const REPLACEMENTS: [(&str, &str, &str); 59] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1043,6 +1046,11 @@ const REPLACEMENTS: [(&str, &str, &str); 58] = [
             "    let _ = count;\n",
             "    crate::storage::UnitDone::Written { slot, unit }\n",
         ),
+    ),
+    (
+        RUN,
+        "    (report.writes_submitted, report.write_members)\n",
+        "    (report.writes_submitted, report.writes_submitted)\n",
     ),
     (
         VERDICT,

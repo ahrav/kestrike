@@ -205,7 +205,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
-        self.flush_runs();
+        let flushed = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
         let mut drained = false;
@@ -230,9 +230,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             || self.has_step(now)
             || self.authority_report_due()
         {
-            self.work(now, out)
+            let mut report = self.work(now, out);
+            report.submitted += flushed;
+            report
         } else {
-            TickReport::default()
+            TickReport {
+                submitted: flushed,
+                ..TickReport::default()
+            }
         }
     }
 
