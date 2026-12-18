@@ -288,6 +288,8 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
         self.domain.members += 1;
         #[cfg(test)]
         super::outside_order::linked(slot, self.domain);
+        #[cfg(test)]
+        super::outside_flash::linked(slot);
         write(LINKED)
     }
 
@@ -401,6 +403,8 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
         self.domain.members -= 1;
         #[cfg(test)]
         super::outside_order::unlinked(slot);
+        #[cfg(test)]
+        super::outside_flash::unlinked(slot);
     }
 
     /// The hand as the domain holds it, [`POLICY_NONE`] when it names no member.

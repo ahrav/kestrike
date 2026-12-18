@@ -533,8 +533,17 @@ impl Run<'_> {
     fn captured(&mut self) {
         let capture = self.control.capture();
         assert!(!capture.overflow, "the capture overflowed");
+        crate::storage::outside_flash::settle(self.storage);
         self.control.clear_capture();
         for event in capture.events {
+            if let Captured::Submitted {
+                operation: Operation::Write,
+                device,
+                ..
+            } = &event
+            {
+                crate::storage::outside_flash::wrote(device.start(), device.end());
+            }
             match event {
                 Captured::Submitted {
                     token,
@@ -2455,6 +2464,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     assert_eq!(record.open, Opened::Cold, "{record:?}");
     let control = rig.control().cloned().expect("an attached disk");
     control.clear_capture();
+    crate::storage::outside_flash::start(shape.bytes, layout.units * unit);
     let storage = tenure.volume().storage();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &set).expect("a reader");
     let mut run = Run {
@@ -2920,6 +2930,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                 free_units(storage),
                 u8::from(open),
             );
+            crate::storage::outside_flash::print(name, at + 1);
             let order = outside_order::standing(storage);
             println!(
                 "RS {name} order at={} members={} visited={} hand={:?}",
@@ -2987,6 +2998,7 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     tallies[1].written = run.published - base;
     tallies[1].writes = run.window.written();
     tallies[1].evicted = run.print(name, payload).left.1;
+    crate::storage::outside_flash::print(name, requests.len());
     if STOP.with(std::cell::Cell::get) {
         let stood = outside_order::standing(storage);
         outside_order::reopen(storage, true, true, true);
@@ -3092,6 +3104,7 @@ fn outside_probe_replays_a_recorded_stream() {
     if !asked() || path.is_empty() {
         return;
     }
+    crate::storage::outside_flash::ask(&setting("OUTSIDE_RS_FLASH", String::new()));
     let rates = setting("OUTSIDE_RS_REUSE", String::new());
     let tier: u64 = setting("OUTSIDE_RS_TIER", 0);
     MEMORY.with(|memory| memory.set((tier << 20) / IO_UNIT as u64));
@@ -3226,6 +3239,58 @@ fn outside_probe_a_victim_by_place_leaves_fewer_free_units_than_the_walk() {
         window_free < walk_free && best_free < walk_free,
         "{walk_free} {window_free} {best_free}"
     );
+}
+
+#[test]
+fn outside_probe_the_flash_models_take_each_payload_write_and_each_released_extent() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stream");
+    let mut file = (std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&path)
+        .expect("a new stream file");
+    let lines = 120_000u64;
+    let mut draws = SplitMix64::new(29);
+    for _ in 0..lines {
+        let draw = draws.next_u64();
+        let key = match draw % 4 {
+            0 => (draw >> 8) % 6000,
+            _ => (draw >> 8) % 1200,
+        };
+        writeln!(file, "{key} {}", (key % 60) * 4096 + 100).expect("a line");
+    }
+    drop(file);
+    crate::storage::outside_flash::ask("64/70/1/1,64/70/0/1");
+    let (_, [first, later], _) = replayed(&Replay {
+        path,
+        skip: 0,
+        requests: lines,
+        mib: 256,
+        order: (0, 20),
+        admit: (0, 0.0),
+        rates: Vec::new(),
+        salts: 1,
+        waits: 8,
+        cap: 1,
+        fit: (0, false, 0),
+        trace: 0,
+        late: false,
+        log: (0, 0),
+        from: 0,
+        open: false,
+        heard: false,
+        every: 0,
+    });
+    let [(_, _, drops), (_, _, keeps)] = crate::storage::outside_flash::read()[..] else {
+        panic!("two models");
+    };
+    assert!(later.evicted > 0, "{later:?}");
+    assert_eq!(drops.host, keeps.host);
+    assert_eq!(keeps.host * IO_UNIT as u64, first.written + later.written);
+    assert_eq!(keeps.deallocated, 0);
+    assert_eq!(drops.mapped + drops.deallocated, drops.host);
+    assert!(drops.mapped < keeps.mapped, "{drops:?} {keeps:?}");
+    assert!(drops.moved < keeps.moved, "{drops:?} {keeps:?}");
 }
 
 /// A stream of 40 rounds over 300 keys of 1 to 60 units and one key above one extent, on a pool that holds every key: the key above one extent is counted and left out, each other key is filled once at its first request under its first response's size and hit at every later one, and the count at a rate of 1 reads the later half as hits at every pool size.
