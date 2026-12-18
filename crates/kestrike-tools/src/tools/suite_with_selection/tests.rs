@@ -244,6 +244,21 @@ fn the_bound_counts_a_line_up_to_each_line_break_of_one_byte() {
     assert_eq!(both.found(), ["Killed", "Killed"]);
 }
 
+/// A line that is no UTF-8 text is held to the bound as it reads once decoded, and the tool counts
+/// that length ahead of the decoded copy. With a bound of 8 bytes, a line of four bytes that are
+/// each no UTF-8 text reads as four replacement characters, 12 bytes, and is the fault; a line of
+/// two such bytes reads as 6 bytes and is taken, and the marker behind it is found. A reader that
+/// leaves the decoded line to the bound of the selector's reader, 256 MiB, takes the first line.
+#[test]
+fn a_line_that_passes_the_bound_once_decoded_is_a_fault_ahead_of_its_copy() {
+    let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes \
+                once its bytes that are no UTF-8 text read as the replacement character";
+    assert_eq!(fault(Markers::within(8).take(b"\xff\xff\xff\xff\n")), said);
+    let mut within = Markers::within(8);
+    within.take(b"\xff\xff\nKilled\n").unwrap();
+    assert_eq!(within.found(), ["Killed"]);
+}
+
 /// A work file that holds fewer bytes than it held is a fault of the copy that finds it so. A copy
 /// hands over what the file holds up to its end as it stands when the copy starts, and a command
 /// only appends to a work file, so a file that ends ahead of that end has lost bytes that the judge

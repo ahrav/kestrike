@@ -163,7 +163,8 @@
 //! program runs. A stop or a fault ends the tool with what it had printed: the text of a stream it had
 //! not reached, and each standard-error section it had not written, go with the work directory. The
 //! tool copies each file to its streams 65,536 bytes at a time, so the copy's memory does not grow with
-//! what the suite prints; for the markers it holds one line of a standard-error file at a time. The
+//! what the suite prints; for the markers it holds one line of a standard-error file at a time, in a
+//! few copies, and each marker it has found. The
 //! judge, in this process, then reads the joined text and the two listings
 //! whole, each within the selector's bound on a file it reads.
 //!
@@ -721,10 +722,12 @@ mod linux {
     ///
     /// A byte sequence that is no UTF-8 text is
     /// read as the replacement character. The tool holds one line of a standard-error file at a time
-    /// for this, and no more of a line than the selector's reader takes of an input: a line of more
+    /// for this, in a few copies, and each marker it has found: what it holds for a line is a small
+    /// multiple of the line's bytes, and a line holds no more bytes than the selector's reader
+    /// takes of an input. A line of more
     /// bytes is a fault ahead of the piece that would pass the bound, so what the tool holds does not
-    /// grow with a file that holds no line end. A line that the selector's reader refuses, one that
-    /// passes its bound once it is decoded, is a fault as well. Neither is ever read as a line with
+    /// grow with a file that holds no line end. A line that passes the bound once it is decoded
+    /// is a fault as well, ahead of the decoded copy. Neither is ever read as a line with
     /// no marker, since the
     /// judge refused a run's text of that size from one command.
     pub(super) struct Markers {
@@ -787,16 +790,39 @@ mod linux {
             Ok(())
         }
 
-        /// Reads the bytes behind the last line end as a line, at a line end and at a file's end. The
-        /// selector's reader of an input refuses more bytes than its bound,
-        /// [`READ_BYTES`](crate::selector::READ_BYTES), which a line within the bound can pass once
-        /// each byte sequence that is no UTF-8 text stands as the replacement character, and that
-        /// refusal is the fault this returns. Its
-        /// other refusal, of bytes that are no UTF-8 text, does not arise: the line is decoded ahead
-        /// of it.
+        /// Reads the bytes behind the last line end as a line, at a line end and at a file's end, and
+        /// holds them no longer. A line that is UTF-8 text goes to the selector's reader as the
+        /// buffer that held it, with no copy. A line that is none is decoded with the replacement
+        /// character in the place of each byte sequence that is no UTF-8 text, which can make a line
+        /// within the bound longer than the bound: the tool counts the decoded line's bytes ahead of
+        /// that copy, and a count above the bound is the fault this returns, with no copy made. The
+        /// selector's reader then refuses neither more bytes than its bound,
+        /// [`READ_BYTES`](crate::selector::READ_BYTES), nor bytes that are no UTF-8 text; a refusal
+        /// of it is a fault all the same.
         pub(super) fn close(&mut self) -> Result<(), End> {
-            let decoded = String::from_utf8_lossy(&self.open).into_owned();
-            self.open.clear();
+            let decoded = match String::from_utf8(std::mem::take(&mut self.open)) {
+                Ok(text) => text,
+                Err(undecoded) => {
+                    let line = undecoded.into_bytes();
+                    // The lossy decoding writes each maximal sequence that is no UTF-8 text as one
+                    // replacement character, three bytes.
+                    let longer = line
+                        .utf8_chunks()
+                        .map(|chunk| {
+                            chunk.valid().len() + 3 * usize::from(!chunk.invalid().is_empty())
+                        })
+                        .sum::<usize>();
+                    if u64::try_from(longer).unwrap_or(u64::MAX) > self.bound {
+                        return Err(End::Fault(format!(
+                            "cannot look for a marker: a line of a standard-error file holds more \
+                             than {} bytes once its bytes that are no UTF-8 text read as the \
+                             replacement character",
+                            self.bound
+                        )));
+                    }
+                    String::from_utf8_lossy(&line).into_owned()
+                }
+            };
             let source = "a line of a standard-error file";
             let text = crate::selector::read_bytes(source, decoded.into_bytes())
                 .map_err(|refusal| End::Fault(format!("cannot look for a marker: {refusal}")))?;
