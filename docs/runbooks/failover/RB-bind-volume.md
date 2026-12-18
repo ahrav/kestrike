@@ -261,7 +261,10 @@ statements, and what does not:
   that user's session each `readlink` of the task's `ns/mnt` printed the value that
   `readlink /proc/self/ns/mnt` printed, for one task in a mount namespace that `unshare` made for that user
   it printed another value, and for a task that had ended it printed nothing and exited 1. It ran 0 times
-  as root. The read of a wrapped line from a file of the step's output ran 0 times.
+  as root. The read of whether a task stands ran on an aarch64 host (Linux 6.12), as an unprivileged user:
+  for a task that had ended, whose `readlink` printed nothing, `ls -d` of its directory printed an error
+  that ends `No such file or directory`, and for a task that stood it printed the directory. No run has
+  read a task that stands and whose `ns/mnt` the kernel refused. The read of a wrapped line from a file of the step's output ran 0 times.
 - The compare behind `AlreadyBound` (step 3's Deviation): no run has made it. That the refusal comes ahead of
   the checks of the devices, names the state directory and the requested volume and leaves the record's bytes
   as they stood is the binder's code, which cases of the binder's tests hold over a fixture; 0 refusals were
@@ -396,8 +399,11 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   path stands behind the blank that follows the fifth field behind `maps:` (the range, the permissions, the
   offset, the device and the inode). In a line of a ring's `fdinfo`, behind `fdinfo/<descriptor>:` stand
   one blank, the slot's number, a colon and one blank, and the path is the text behind that blank. The path is
-  text that the process chose. Where `readlink /proc/PID/task/TID/ns/mnt` prints nothing, the task has
-  ended: run this step again from its start. For a line of `maps`, first read the mapping itself, as root
+  text that the process chose. Where `readlink /proc/PID/task/TID/ns/mnt` prints nothing, read whether the
+  task stands: `ls -d /proc/PID/task/TID`. Where that prints an error that ends `No such file or directory`,
+  the task has
+  ended: run this step again from its start. Where it prints the directory, the kernel refused the read of
+  a task that stands: the read cannot be made, as below, and no read of the path is made. For a line of `maps`, first read the mapping itself, as root
   in the same shell: `stat -L -c '%F %t:%T' /proc/PID/map_files/<range>`, with the range that follows
   `maps:`, each of its two numbers without leading zeros. Where that read prints a type and a number, they
   are those of the file the task holds, and no read of the path is made. Where it prints an error, the
