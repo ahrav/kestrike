@@ -438,10 +438,13 @@ fn retires(json: &str) -> bool {
 #[test]
 fn committed_pool_traces_replay_and_reach_every_step_choice() {
     let mut reached = BTreeSet::new();
+    let mut retiring = Vec::new();
     for (name, json) in FIXTURES {
         let planted = replay(json, PLANTED, Driver::Faithful)
             .unwrap_or_else(|error| panic!("{name}, planted: {error}"));
-        if !retires(json) {
+        if retires(json) {
+            retiring.push(name);
+        } else {
             assert_eq!(
                 replay(json, 0, Driver::Faithful),
                 Ok(planted.clone()),
@@ -450,7 +453,11 @@ fn committed_pool_traces_replay_and_reach_every_step_choice() {
         }
         reached.extend(planted);
     }
-    assert!(retires(fixture("retire")), "no trace retires a buffer");
+    assert_eq!(
+        retiring,
+        ["retire"],
+        "the traces that retire a buffer and so replay from the planted incarnation alone"
+    );
     // `init` and every choice of the model's `step`: `acquire`, `post`, each action `some` chooses among and the raw return `someRet` draws.
     let model = std::str::from_utf8(MODEL).unwrap();
     assert!(
@@ -662,28 +669,34 @@ fn edited(
     replay(&trace.to_string(), base, Driver::Faithful)
 }
 
-/// Whether a trace retires a buffer is read from its buffers' classes. A trace that retires none and holds the word `Retired` in its metadata alone, the trace's own and one state's, reads as not retiring, the reading on which `committed_pool_traces_replay_and_reach_every_step_choice` replays a trace from incarnation 0 as well. The state's note puts the word into the text of the states, where a search of that text would find it.
+/// Whether a trace retires a buffer is read from its buffers' classes. A trace that retires none and holds the word `Retired` in its metadata alone, the trace's own and its last state's, reads as not retiring, the reading on which `committed_pool_traces_replay_and_reach_every_step_choice` replays a trace from incarnation 0 as well. The state's note puts the word into the text of the states, behind `init` and in the last of them, where a search of that text would find it.
 #[test]
 fn a_trace_that_names_retired_in_its_metadata_alone_reads_as_not_retiring() {
     let mut trace: Value = serde_json::from_str(fixture("heldThroughDrop")).unwrap();
     trace["#meta"]["pool"]["note"] = "Retired".into();
-    trace["states"][0]["#meta"]["note"] = "Retired".into();
     assert!(
-        trace["states"].to_string().contains("Retired"),
-        "premise: the states' text holds the word"
+        trace["#meta"].to_string().contains("Retired"),
+        "premise: the trace's own metadata holds the word"
     );
-    let json = trace.to_string();
-    assert!(json.contains("Retired"), "premise: the text holds the word");
-    assert!(!retires(&json));
+    let last = trace["states"].as_array().unwrap().len() - 1;
+    assert_ne!(last, 0, "premise: the last state is not `init`");
+    trace["states"][last]["#meta"]["note"] = "Retired".into();
+    assert!(
+        trace["states"][last].to_string().contains("Retired"),
+        "premise: the last state's text holds the word"
+    );
+    assert!(!retires(&trace.to_string()));
     assert!(retires(fixture("retire")));
 }
 
-/// A trace that retires no buffer and holds the word `Retired` in a further member of one buffer's record, beside that buffer's class, reads as not retiring: the class alone is read, where a search of a state's record, down to the buffer's own, would find the word.
+/// A trace that retires no buffer and holds the word `Retired` in a further member of one buffer's record, beside that buffer's class, reads as not retiring: the class alone is read, where a search of a state's record, down to the buffer's own, would find the word. The record is one of the trace's last state, behind `init`.
 #[test]
 fn a_trace_that_names_retired_beside_a_buffers_class_reads_as_not_retiring() {
     let mut trace: Value = serde_json::from_str(fixture("heldThroughDrop")).unwrap();
-    let buffer = &mut trace["states"][0][STATE]["bufs"]["#map"][0][1];
-    assert_eq!(buffer["set"], "Free", "premise: the buffer's class");
+    let last = trace["states"].as_array().unwrap().len() - 1;
+    assert_ne!(last, 0, "premise: the last state is not `init`");
+    let buffer = &mut trace["states"][last][STATE]["bufs"]["#map"][0][1];
+    assert_eq!(buffer["set"], "App", "premise: the buffer's class");
     buffer["note"] = "Retired".into();
     assert!(
         buffer.to_string().contains("Retired"),
