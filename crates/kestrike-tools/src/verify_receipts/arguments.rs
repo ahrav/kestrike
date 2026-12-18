@@ -47,7 +47,12 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     there, and a place that row refuses is left as it stood. Words that the tool's reader\n\
     refuses ahead of row (an option of another command, an unknown option, an ambiguous\n\
     prefix) touch no file, so a receipt of an earlier run stays. A run removes its scratch\n\
-    copies; one that the system kills leaves verify-receipts-row-* under TMPDIR.\n";
+    copies; one that the system kills leaves verify-receipts-row-* under TMPDIR.\n\
+    For the quint lane row judges a record on a stored lane run alone: with no EVIDENCE it is\n\
+    exit 2, and exact tests are exit 2. There --mutant reruns nothing: exit 1 names the one\n\
+    control of the record whose case declares the mutant's old and new text as its one\n\
+    replacement in the file at the mutant's path, in a line that holds the row's expected text;\n\
+    no such control, or two, is exit 2.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

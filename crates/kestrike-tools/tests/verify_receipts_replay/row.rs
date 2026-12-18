@@ -14,6 +14,10 @@
 //! text the mutant's target holds in the copy, so a mutant run is a function of the one line
 //! the command changed.
 //!
+//! A row of the Quint lane builds its checkout over the checkout's own Quint models, the lane's
+//! expected outcomes and two records of the catalog as well, so the built tool lists its
+//! runner's cases as the tree declares them and a row's control is a case of the tree.
+//!
 //! Every case holds the run to its one write: the checkout's files, its index and the evidence
 //! stand as they stood, the temporary directory holds no scratch copy, the repository lists
 //! its one worktree, and the receipts' directory holds the one receipt or nothing, or, where
@@ -30,6 +34,7 @@ use std::process::{Command, Stdio};
 use kestrike_tools::python::hexdigest;
 
 use super::json::{self, Object, Value};
+use super::pointer::{QUINT_JOB, REAL};
 use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
 use super::{CREDIT, CommandLine};
 use crate::pre_push_checks::push::BINARY;
@@ -111,6 +116,36 @@ const EXPECT_SPACED: &str = "e-expects-a-text-that-opens-with-a-space";
 const EXPECT_REPLACED: &str = "e-expects-the-replacement-character";
 const OF_BINARY: &str = "e-selects-tests-of-a-binary";
 const OF_OTHER: &str = "e-selects-a-test-that-another-target-passes";
+/// The rows of the Quint lane: three over the binder's record of the checkout's own catalog,
+/// whose mutant is the replacement of one control of that record, a line that no control of
+/// the record declares, and the first with another expected text; one over the coverage
+/// record, whose mutant is a replacement that two controls of that record declare; and one
+/// that selects exact tests.
+const MODEL_ROW: &str = "e-release-restores-the-network";
+const MODEL_MISSING: &str = "e-names-a-line-no-control-declares";
+const MODEL_EXPECTS: &str = "e-expects-another-violation";
+const MODEL_DOUBLED: &str = "e-names-a-line-two-controls-declare";
+const MODEL_EXACT: &str = "e-selects-exact-tests-of-the-quint-lane";
+/// The rows whose checkout holds the checkout's own Quint models and records, by [`modelled`].
+const MODELLED: [&str; 4] = [MODEL_ROW, MODEL_MISSING, MODEL_EXPECTS, MODEL_DOUBLED];
+const BINDER: &str = "binder-unlink-only-after-restores-model";
+const COVERAGE: &str = "coverage-fence-and-acknowledgment-model";
+const CATALOG: &str = "verification/obligations.json";
+/// The project file the rows of the Quint lane name, which freezes the models' directory.
+const MODELS: &str = "verification/models.yaml";
+/// The replacement of the binder's control `binder-mutant-release-skips-network`, and a
+/// replacement that a control of another record of the binder's model declares.
+const SKIPS_NETWORK: [&str; 2] = [
+    "else if (st.requests.nth(a).contains(1)) 34 else 35",
+    "else 35",
+];
+const ROLLBACK: [&str; 2] = [
+    "else if (st.moved.nth(a).contains(1)) 48 else 49",
+    "else 49",
+];
+/// The replacement that the coverage record's controls `coverage-mutant-fence-on-read` and
+/// `coverage-mutant-fence-on-read-order` both declare.
+const READ_ADOPTS: [&str; 2] = ["val readAdopts = false", "val readAdopts = true"];
 /// A statement file that the checkout holds behind its commit, in no commit.
 const LATER: &str = "verification/e/later.md";
 const ASSUMED: &str = r#"["one caller", "verification/obligations.json, record ledger-one"]"#;
@@ -121,9 +156,10 @@ const TWO_ENTRIES: &str =
     r#"["verification/obligations.json, record ledger-one; unit::two ... ok"]"#;
 /// The project files: the one beside the ledger, whose item names the mutant's target alone;
 /// one a judge names, whose item is a directory above the target; one that covers the
-/// ledger's directory and no file of the crate; and one whose item is a directory of the
-/// target's own name, which freezes no file of that name.
-const PROJECTS: [(&str, &str); 4] = [
+/// ledger's directory and no file of the crate; one whose item is a directory of the
+/// target's own name, which freezes no file of that name; and the one the rows of the Quint
+/// lane name, which freezes the models' directory.
+const PROJECTS: [(&str, &str); 5] = [
     (
         "verification/e/project.yaml",
         "frozen_paths:\n  - crates/replay/src/lib.rs\n",
@@ -140,7 +176,20 @@ const PROJECTS: [(&str, &str); 4] = [
         "verification/slashed.yaml",
         "frozen_paths:\n  - crates/replay/src/lib.rs/\n",
     ),
+    (MODELS, "frozen_paths:\n  - quint/\n"),
 ];
+
+/// `model_row` is a row of the Quint lane over `record`: its judge names the project file that
+/// freezes the models, its mutant is the replacement `mutant` in the file `model`, and
+/// `expect` is the text it expects of the line by which the lane rejects the mutant.
+fn model_row(id: &str, record: &str, model: &str, mutant: [&str; 2], expect: &str) -> String {
+    let judge = format!("--project {MODELS} --row {id} --job quint --record {record}");
+    let target = format!(r#""path": "{TARGET}""#);
+    let expected = r#""expect": "the counter moved by 2""#;
+    row(id, &judge, "exhaustive-within-bounds", "[]", mutant)
+        .replace(&target, &format!(r#""path": "{model}""#))
+        .replace(expected, &format!(r#""expect": "{expect}""#))
+}
 
 /// `ledger` is the fixture's ledger with `mutant` as each row's old and new text: two rows on
 /// records of the workspace lane, two on exact tests of the library target, one on a record of
@@ -153,7 +202,8 @@ const PROJECTS: [(&str, &str); 4] = [
 /// rejection may rest on: one with a control character, one that the copy's own path completes,
 /// one that is part of its test's id, one that opens with a space and one with the
 /// replacement character; one that selects a test of the package's binary; and one that
-/// selects, in the package's integration test, a test that its library alone holds.
+/// selects, in the package's integration test, a test that its library alone holds. Behind
+/// them stand the rows of the Quint lane, each with its own mutant.
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -198,6 +248,36 @@ fn ledger(mutant: [&str; 2]) -> String {
         plain(FORMLESS, record(FORMLESS, "unit-one;id")),
         plain(OF_OTHER, tests(OF_OTHER, "--test unit::one"))
             .replace("--target lib", "--target replay_it"),
+        model_row(
+            MODEL_ROW,
+            BINDER,
+            "quint/binder.qnt",
+            SKIPS_NETWORK,
+            "violation UnlinkOnlyAfterRestores",
+        ),
+        model_row(
+            MODEL_MISSING,
+            BINDER,
+            "quint/binder.qnt",
+            ROLLBACK,
+            "violation UnlinkOnlyAfterRestores",
+        ),
+        model_row(
+            MODEL_EXPECTS,
+            BINDER,
+            "quint/binder.qnt",
+            SKIPS_NETWORK,
+            "violation RollbackOnlyMoved",
+        ),
+        model_row(
+            MODEL_DOUBLED,
+            COVERAGE,
+            "quint/coverage.qnt",
+            READ_ADOPTS,
+            "violation FencedCoverageComplete",
+        ),
+        plain(MODEL_EXACT, tests(MODEL_EXACT, "--test unit::one"))
+            .replace("--job workspace", "--job quint"),
     ];
     format!(r#"{{"schema": 1, "rows": [{}]}}"#, rows.join(",\n"))
 }
@@ -504,10 +584,67 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
     (head, evidence)
 }
 
+/// `modelled` adds to the checkout under `top` what a row of the Quint lane reads of the
+/// checkout's own tree: the Quint models, the lane's expected outcomes, and the binder's and
+/// the coverage record of the catalog behind the recorded ones, with the steps of the
+/// workflow's `quint` job by which the gate takes the job. The built tool lists the runner's
+/// cases from its own declarations over those models, so a control of such a row is a case as
+/// the tree declares it, with the replacement the tree's runner makes.
+fn modelled(top: &Path) {
+    let real = Path::new(REAL);
+    let own =
+        |path: &str| fs::read_to_string(real.join(path)).expect("the checkout holds the file");
+    let write = |path: &str, text: &str| planted(top, path, Value::String(text.into()));
+    let stands =
+        |path: &str| fs::read_to_string(beneath(top, path, true)).expect("the planted file reads");
+    for entry in fs::read_dir(real.join("quint")).expect("the models list") {
+        let name = entry.expect("the models list").file_name();
+        let name = name.to_str().expect("a model's name is UTF-8").to_owned();
+        if name.ends_with(".qnt") {
+            let path = format!("quint/{name}");
+            write(&path, &own(&path));
+        }
+    }
+    let expected = "verification/quint/expected.json";
+    write(expected, &own(expected));
+    let read = |text: &str| json::parse(text).expect("a catalog is JSON");
+    let (mut catalog, real) = (read(&stands(CATALOG)), read(&own(CATALOG)));
+    let Value::Array(records) = member(&real, "records") else {
+        panic!("the checkout's catalog holds its records");
+    };
+    let Value::Object(members) = &mut catalog else {
+        panic!("the recorded catalog is an object");
+    };
+    let Some(Value::Array(held)) = members.get_mut("records") else {
+        panic!("the recorded catalog holds its records");
+    };
+    for id in [BINDER, COVERAGE] {
+        let record = records
+            .iter()
+            .find(|record| text(member(record, "id")) == id);
+        held.push(
+            record
+                .expect("the checkout's catalog holds the record")
+                .clone(),
+        );
+    }
+    write(CATALOG, &json::line(&catalog));
+    let workflow = stands(WORKFLOW);
+    let with_job = workflow.replace("  quint:\n    steps:\n", QUINT_JOB);
+    let gated = with_job.replace("asan, qemu]", "asan, qemu, quint]");
+    assert_ne!(
+        with_job, workflow,
+        "the recorded workflow holds a quint job"
+    );
+    assert_ne!(gated, with_job, "the recorded gate lists its needs");
+    write(WORKFLOW, &gated);
+}
+
 /// `built` writes the case's checkout under `top` over the recorded `checkout` and commits it,
 /// in a repository whose Git directory is `git`: the recorded checkout with the ledger, the
 /// statement file, the project files, the recorded evidence `files` for the stand-in lane and
-/// that stand-in behind the lane script's declarations. Behind the commit it writes a statement
+/// that stand-in behind the lane script's declarations, and for a row of [`MODELLED`] what
+/// [`modelled`] adds. Behind the commit it writes a statement
 /// file that no commit holds. It returns the commit. Each path it plants is written through
 /// [`plant`] or [`planted`] and read through [`beneath`], so a link that a recorded checkout
 /// holds leads no read and no write of the fixture out of the scratch checkout.
@@ -535,6 +672,9 @@ fn built(
     write(STATEMENT, "unit one holds\n");
     for (path, text) in PROJECTS {
         write(path, text);
+    }
+    if MODELLED.contains(&case.row) {
+        modelled(top);
     }
     edited(top, case.committed);
     let run = |words: &[&str]| {
@@ -1390,6 +1530,46 @@ const SCRATCH: &[Case] = &[
         said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
 ];
 
+/// The rows of the Quint lane at the command line, each over the checkout's own models and
+/// records of the catalog, which the built tool lists its runner's cases over. The table's
+/// fixture holds no run of the Quint lane, which the lane's own judge credits only with a
+/// result of every case of the runner, so each row ends at exit 2: ahead of the lane's
+/// judgment, or by that judgment of a stored run of another lane. The outcomes of a row over
+/// a judged lane run stand in the arm's unit cases.
+#[rustfmt::skip]
+const QUINT: &[Case] = &[
+    Case { name: "a row of the Quint lane that selects exact tests",
+        shows: "one interface a lane: the arm of the Quint lane judges records alone, so a judge of the lane that selects exact tests is refused by that lane's arm; exit 2",
+        row: MODEL_EXACT, said: "the judge selects exact tests, which the arm of the job quint does not judge", ..REFUSED },
+    Case { name: "a row of the Quint lane with no stored lane run",
+        shows: "the Quint arm: it runs no recipe of its lane in a clean copy, so a row of the lane is judged from a stored lane run's evidence alone; exit 2, with the scratch copy removed",
+        row: MODEL_ROW, stored: false,
+        said: "the arm of the job quint runs no recipe of its lane: name the evidence directory of a stored lane run with EVIDENCE", ..REFUSED },
+    Case { name: "the control selected, with no stored lane run",
+        shows: "the Quint arm's mutant: the one control of the record that declares the row's replacement in the model at the mutant's path is the row's mutant, so the plan stands and the run ends at the next refusal, the recipe's; exit 2",
+        row: MODEL_ROW, stored: false, said: "the arm of the job quint runs no recipe of its lane", ..UNJUDGED },
+    Case { name: "the control missing",
+        shows: "RW3: a mutant receipt from a line that no control of the row's record declares: the line stands once in the model and is the replacement of a control of another record; exit 2 ahead of the lane's judgment",
+        row: MODEL_MISSING, stored: false,
+        said: "no control of the record binder-unlink-only-after-restores-model declares the replacement of the mutant's old text by its new text, and no other, in quint/binder.qnt", ..UNJUDGED },
+    Case { name: "the control doubled",
+        shows: "RW3: a mutant receipt from an ambiguous line: two controls of the row's record declare the row's replacement, and the arm takes neither; exit 2 ahead of the lane's judgment",
+        row: MODEL_DOUBLED, stored: false,
+        said: "2 controls of the record coverage-fence-and-acknowledgment-model declare the mutant's replacement in quint/coverage.qnt, coverage-mutant-fence-on-read and coverage-mutant-fence-on-read-order among them", ..UNJUDGED },
+    Case { name: "an expected text that the control's line does not hold",
+        shows: "RW3: a mutant receipt with no line that holds the text: the row expects another violation than the one its control declares; exit 2 ahead of the lane's judgment",
+        row: MODEL_EXPECTS, stored: false,
+        said: "does not stand in the line by which the lane's run rejects the mutant: control binder-mutant-release-skips-network: violation UnlinkOnlyAfterRestores", ..UNJUDGED },
+    Case { name: "a row of the Quint lane over a stored run that is no run of its lane",
+        shows: "RW1: exit 0 on a record the run did not judge: the row is judged through the read-only path of credit with the lane's own judge, which derives no credit of the record from another lane's evidence; exit 2, a tool failure of the lane's judgment",
+        row: MODEL_ROW,
+        said: "binder-unlink-only-after-restores-model: quint unbound-input: report.json differs from the report derived from the evidence", ..REFUSED },
+    Case { name: "the control selected, over a stored run that is no run of its lane",
+        shows: "RW3: a mutant receipt with no credited lane run under it: the plan stands, and the control is the mutant's rejection only behind a live judgment that credited the record; exit 2 and no receipt",
+        row: MODEL_ROW,
+        said: "binder-unlink-only-after-restores-model: quint unbound-input: report.json differs from the report derived from the evidence", ..UNJUDGED },
+];
+
 fn differing(cases: &[Case]) -> Vec<String> {
     let ended = cases.iter().filter_map(|case| difference(case, &ran(case)));
     ended.collect()
@@ -1404,6 +1584,12 @@ fn each_case_of_the_row_table_ends_as_it_states() {
 #[test]
 fn each_run_in_a_scratch_copy_ends_as_it_states_and_leaves_no_copy() {
     let differing = differing(SCRATCH);
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+#[test]
+fn each_row_of_the_quint_lane_ends_as_it_states() {
+    let differing = differing(QUINT);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 
