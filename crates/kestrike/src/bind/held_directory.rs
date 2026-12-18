@@ -14,8 +14,8 @@ use std::path::Path;
 
 use super::walk::{Directory, RECORDS};
 
-/// An `O_PATH` descriptor of a directory. Its open needs search permission on the directories above and none on
-/// the directory itself.
+/// [`open`](Self::open) opens the directory with `O_PATH | O_DIRECTORY`, requiring only search permission on
+/// ancestor directories.
 #[derive(Debug)]
 pub(crate) struct HeldDirectory(File);
 
@@ -155,9 +155,11 @@ impl HeldDirectory {
 
     /// The returned `Self` keeps the directory open after the caller closes `directory`.
     pub(crate) fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
-        directory
-            .try_clone_to_owned()
-            .map(|owned| Self(File::from(owned)))
+        let held = Self(File::from(directory.try_clone_to_owned()?));
+        match held.metadata()?.is_dir() {
+            true => Ok(held),
+            false => Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
+        }
     }
 
     /// The descriptor ties the file system check to the held directory even if its path changes. A failed read

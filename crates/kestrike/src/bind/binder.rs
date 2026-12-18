@@ -856,7 +856,7 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
         checkpoint::step("consultRecords", "", || {
-            self.check_unrecorded(&lock, &bdfs, request.others)
+            self.check_unrecorded(lock, &bdfs, request.others)
         })?;
         // Resolving the next hops can remove and refresh neighbor entries,
         // a change to the ENI's network state, so it runs once the ownership
@@ -1596,7 +1596,7 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
         checkpoint::step("releaseConsult", "", || {
-            self.check_unrecorded(&lock, &bdfs, others)
+            self.check_unrecorded(lock, &bdfs, others)
         })?;
         if mappings.eni.is_some() {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;

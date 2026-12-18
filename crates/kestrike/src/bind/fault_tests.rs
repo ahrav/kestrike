@@ -50,7 +50,8 @@ use super::mappings::Mappings;
 use super::mappings_tests::{eni, sample};
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted, StepWriter, step};
 
-/// The standard library retries `open` and `fsync` on `EINTR`.
+/// `HeldDirectory::unnamed` retries `EINTR` at `Create` up to `OPEN_RETRIES` times, `write_all` retries it at
+/// `Write`, and `Link` calls `linkat` once.
 const ERRNOS: [i32; 4] = [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EINTR];
 
 /// How long [`Run::judge`] waits for a case's completion before it reports
