@@ -33,7 +33,9 @@
 //! at the directory's name, with such a file under FILE's last name, the entry appends to that file.
 //!
 //! FILE takes the standard error of every test program of its stream, one program's behind another's.
-//! Where FILE holds a byte and its last byte is no line feed, the entry appends one line feed ahead
+//! Where FILE holds a byte and its last byte ends no line, being none of the line breaks of one byte
+//! at which the judge's reader ends a line, a line feed and a carriage return among them, the entry
+//! appends one line feed ahead
 //! of the start, so each program's standard error starts at a line's start: the judge's markers
 //! are whole lines, and a marker that a program writes first would else stand glued to the open last
 //! line of the program before it, where with one command a line of libtest's or of Cargo's stood
@@ -217,8 +219,10 @@ pub(super) fn appended_within(
 }
 
 /// Ends the last line of the stream's file `errors`, which is open for appending, where that line
-/// stands open: where the file holds a byte and its last byte is no line feed, `line_ended` appends
-/// one. It reads the last byte once, at the file's length as it stands at the call, through an open
+/// stands open: where the file holds a byte and its last byte is none of the line breaks of one
+/// byte that the crate's `text::is_line_break` names, the ones at which the judge's reader ends a
+/// line, a line feed and a carriage return among them, `line_ended` appends a line feed. It reads
+/// the last byte once, at the file's length as it stands at the call, through an open
 /// of the file for reading that the crate's `verify_receipts::reopened` makes through the
 /// descriptor's entry and holds to the file's device and inode.
 ///
@@ -237,7 +241,8 @@ fn line_ended(mut errors: &File) -> io::Result<()> {
     };
     let mut byte = [0];
     reopened(errors, &entry)?.read_exact_at(&mut byte, last)?;
-    if byte == *b"\n" {
+    let [ending] = byte;
+    if ending.is_ascii() && crate::text::is_line_break(u32::from(ending)) {
         return Ok(());
     }
     // SAFETY: `signal` sets the disposition of SIGXFSZ to ignore, which runs no handler, and returns

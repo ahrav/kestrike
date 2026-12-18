@@ -4491,12 +4491,15 @@ fn the_runner_s_entry_takes_no_file_under_a_spelling_that_names_a_directory() {
 }
 
 /// The runner's entry starts each program's standard error at a line's start: where the stream's
-/// file holds a byte and its last is no line feed, the entry appends one ahead of the start. The
+/// file holds a byte and its last ends no line, the entry appends a line feed ahead of the start. The
 /// stream's file takes every test program of its stream, and a marker that a program writes first,
 /// such as `Terminated`, is a marker only as a whole line. This case starts a program through the
-/// entry four times over one file. The first leaves `.` with no line end; the second writes
+/// entry six times over one file. The first leaves `.` with no line end; the second writes
 /// `Terminated` and its line end, which then stands on a line of its own; the third writes a line
-/// behind that line end, and the fourth nothing behind the third's, and neither gains a byte. Each
+/// behind that line end, and the fourth nothing behind the third's, and neither gains a byte. The
+/// fifth leaves a line that a carriage return ends, at which the judge's reader ends a line as at
+/// a line feed: the sixth's `Killed` stands behind it with no byte between, where an entry that
+/// knows the line feed alone appends one. Each
 /// program records the signals it ignores, and each record equals that of the program started
 /// with no entry: the entry, which writes its line feed with SIGXFSZ ignored, hands the program the
 /// disposition it was started with.
@@ -4547,6 +4550,12 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
     assert_eq!(stands(), ".\nTerminated\na later line\n");
     assert_eq!(ignored(Some(&file), ""), direct);
     assert_eq!(stands(), ".\nTerminated\na later line\n");
+    assert_eq!(ignored(Some(&file), "a returned line\r"), direct);
+    assert_eq!(ignored(Some(&file), "Killed\n"), direct);
+    assert_eq!(
+        stands(),
+        ".\nTerminated\na later line\na returned line\rKilled\n"
+    );
 }
 
 /// An entry that cannot end its file's open last line starts no program. The stream's file stands

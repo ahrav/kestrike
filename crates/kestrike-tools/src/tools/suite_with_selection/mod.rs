@@ -273,7 +273,9 @@
 //! name that holds an entry, a
 //! tools binary whose path the system does not name, a tools binary, a top level or a work directory
 //! whose path is no UTF-8 text, a line of a standard-error file of more bytes than the selector's
-//! reader takes of an input, which the tool does not read as a line with no marker, and a `uname`
+//! reader takes of an input, which the tool does not read as a line with no marker, a line there
+//! being what stands between two line breaks of one byte, across U+0085, U+2028 and U+2029, and
+//! held to the bound also as it reads once decoded, and a `uname`
 //! whose output is no UTF-8
 //! text or holds more than 256 bytes, behind which the tool starts no judge. The tool first sends
 //! SIGTERM to each command that

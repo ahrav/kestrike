@@ -572,7 +572,9 @@ sequence is taken out ahead of the parser, so a marker inside a color sequence
 is found, and it stands in the judged text as a whole line of its own without
 the sequence. No other line of a test program's standard error enters the
 judged text. A line of more bytes than that reader takes of an input is a
-fault of the tool, which ends 1. The runner is no shell,
+fault of the tool, which ends 1; the tool counts a line between two line
+breaks of one byte, so across the three longer line breaks that the reader
+also knows. The runner is no shell,
 because a host's shell hands the program it starts another environment.
 rustdoc starts each doc test itself and captures both of its streams, so a
 `--doc` call carries no word. The tool prints a stream's standard-error file
