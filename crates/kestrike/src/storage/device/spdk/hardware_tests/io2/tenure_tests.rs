@@ -995,7 +995,7 @@ fn a_cut_at_the_clock_s_reading_behind_the_pass_s_start_ends_the_pass_ahead_of_t
     let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
     let opened_us = phases(played(&plan, &Dir::new()).0.samples.text())[1].begin_us;
     let read: fn(&Storage<TestPlatform>) = |storage| {
-        let capture = storage.pool().capture_membership_guard().unwrap();
+        let capture = cell_form::membership(storage).unwrap();
         SLOT.set(Some(capture.submission_allowed()));
     };
     let (dir, now, cut_at) = (Dir::new(), Cell::new(FIRST_US), Cell::new(0));
@@ -1049,10 +1049,10 @@ fn a_pass_whose_end_finds_the_capture_busy_is_left_after_one_step_behind_the_cut
     let plain = phases(played(&plan, &Dir::new()).0.samples.text());
     let (opened_us, closed_us) = (plain[1].begin_us, plain[2].end_us);
     let hold: fn(&Storage<TestPlatform>) = |storage| {
-        std::mem::forget(storage.pool().capture_membership_guard().unwrap());
+        std::mem::forget(cell_form::membership(storage).unwrap());
     };
     let read: fn(&Storage<TestPlatform>) = |storage| {
-        let capture = storage.pool().capture_membership_guard().unwrap();
+        let capture = cell_form::membership(storage).unwrap();
         SLOT.set(Some(capture.submission_allowed()));
     };
     // The hold runs in a step a few readings behind the pass's start, and the clock gives no reading a few readings behind that step.
@@ -1131,7 +1131,7 @@ fn a_refused_open_and_a_failed_stop_are_named_in_the_tenure_s_cut() {
 #[test]
 fn a_pass_that_stays_behind_the_saturation_cuts_the_tenure_a_gap_behind_its_close() {
     let hold: fn(&Storage<TestPlatform>) = |storage| {
-        std::mem::forget(storage.pool().capture_membership_guard().unwrap());
+        std::mem::forget(cell_form::membership(storage).unwrap());
     };
     let stayed = "capture-end: the pass stood at Unit(Write(0)) 30 s behind the capture saturation";
     let held = |limit_us: u64| {
@@ -1155,11 +1155,7 @@ fn a_pass_that_stays_behind_the_saturation_cuts_the_tenure_a_gap_behind_its_clos
 #[test]
 fn a_pass_released_inside_the_saturation_splits_that_span_between_in_flight_and_released() {
     let release: fn(&Storage<TestPlatform>) = |storage| {
-        storage
-            .pool()
-            .capture_membership_guard()
-            .unwrap()
-            .joined(false);
+        cell_form::membership(storage).unwrap().joined(false);
     };
     let plan = plan();
     let whole = played(&plan, &Dir::new()).0;
@@ -1232,14 +1228,10 @@ fn the_steady_span_counts_in_flight_from_the_reading_behind_the_pass_s_start() {
 #[test]
 fn a_pass_that_ends_early_or_is_released_stands_the_capture_arm_down() {
     let abandon: fn(&Storage<TestPlatform>) = |storage| {
-        storage.pool().capture_membership_guard().unwrap().abandon();
+        cell_form::membership(storage).unwrap().abandon();
     };
     let release: fn(&Storage<TestPlatform>) = |storage| {
-        storage
-            .pool()
-            .capture_membership_guard()
-            .unwrap()
-            .joined(false);
+        cell_form::membership(storage).unwrap().joined(false);
     };
     let whole = {
         let (plan, dir) = (plan(), Dir::new());
@@ -2604,11 +2596,7 @@ fn a_capture_span_that_cannot_make_its_reader_keeps_its_phase_with_no_row_and_th
 #[test]
 fn a_refused_proof_stands_as_the_pass_s_own_early_end_whatever_cuts_the_tenure() {
     let release: fn(&Storage<TestPlatform>) = |storage| {
-        storage
-            .pool()
-            .capture_membership_guard()
-            .unwrap()
-            .joined(false);
+        cell_form::membership(storage).unwrap().joined(false);
     };
     let tape = Tape::parse(TAPE).unwrap();
     let run = |plan: &Plan, at_us: u64, unstopped: bool, none_us: u64| {
