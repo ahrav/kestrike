@@ -11,7 +11,7 @@
 //! would reach its owner and mode. The file named by its own path answers by what it is. At mode 0o644
 //! its owner decides: a file of the test's user is refused as `owner`, and a file of root, who owns it
 //! when root runs the test, is read. At mode 0o666 the file is refused as `mode` under either owner,
-//! since the mode is checked first. Each link answers `file`. The read of the file's own path is the
+//! since the mode is checked first. Opening either symbolic link returns `ManifestFile`. The read of the file's own path is the
 //! sibling: the same file and the same steps without the link.
 
 use std::fs;
@@ -107,8 +107,8 @@ fn refused_as_a_link() -> Result<WcManifest, WcError> {
 }
 
 /// A manifest of mode 0o644 answers by its own path for its owner: refused as `owner` when the test's
-/// user owns it, and read when root does. A symbolic link to it, absolute or relative, is refused as
-/// `file` under either owner: the link is not followed to the owner check.
+/// user owns it, and read when root does. For either owner, opening an absolute or relative symbolic
+/// link to it returns `ManifestFile` before the owner check.
 #[test]
 fn a_link_to_a_manifest_refused_for_its_owner_is_refused_as_a_link() {
     let answers = answers_at(0o644);
@@ -129,8 +129,8 @@ fn a_link_to_a_manifest_refused_for_its_owner_is_refused_as_a_link() {
     );
 }
 
-/// A manifest of mode 0o666 is refused by its own path for its mode. A symbolic link to it, absolute or
-/// relative, is refused as `file`: the link is not followed to the mode check.
+/// The mode check rejects a manifest opened directly with mode 0o666. Opening an absolute or relative
+/// symbolic link to it returns `ManifestFile` before the mode check.
 #[test]
 fn a_link_to_a_manifest_refused_for_its_mode_is_refused_as_a_link() {
     let answers = answers_at(0o666);
