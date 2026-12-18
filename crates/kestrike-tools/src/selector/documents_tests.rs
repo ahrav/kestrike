@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
-use crate::selector::serve;
+use crate::selector::{cited_tests, serve};
+use crate::text::Text;
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -333,11 +334,16 @@ fn cited(out: &str, test: &str) -> bool {
         .any(|name| matches!(name, Value::String(name) if name.to_str() == Some(test)))
 }
 
+/// The alternate catalog cites the probe in the place of one test that the default's inventory
+/// requires and one record alone cites, so an inventory made from both catalogs together would
+/// still require that test.
 #[test]
 fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
     let scratch = Scratch::new("selector-documents");
     let made = copied(&scratch);
     let probe = "catalog_fixture::only_here";
+    let default = served_at(&made, &["inventory"]);
+    assert_eq!((default.0, default.2.as_str()), (0, ""));
     let held =
         fs::read_to_string(made.join("verification/obligations.json")).expect("the catalog reads");
     let mut alternate = json::parse(&held).expect("the catalog is JSON");
@@ -348,9 +354,11 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
         },
         other => panic!("{other:?} is no object"),
     };
-    let tests = records
+    let all: Vec<Text> = records.iter().flat_map(cited_tests).collect();
+    let alone = |name: &Text| all.iter().filter(|cited| *cited == name).count() == 1;
+    let replaced = records
         .iter_mut()
-        .find_map(|record| match record {
+        .filter_map(|record| match record {
             Value::Object(record)
                 if matches!(record.get("job"), Some(Value::String(job)) if *job == "workspace") =>
             {
@@ -361,14 +369,18 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
             }
             _ => None,
         })
-        .expect("the catalog holds a workspace record");
-    tests.insert(0, Value::String(probe.into()));
+        .flatten()
+        .find_map(|test| match test {
+            Value::String(name) if alone(name) && cited(&default.1, &name.to_string()) => {
+                Some(std::mem::replace(name, probe.into()).to_string())
+            }
+            _ => None,
+        })
+        .expect("a workspace record cites a required test that no other record cites");
     let alternate = json::line(&alternate);
     let reached = scratch.0.join("reached");
     symlink("top", &reached).expect("the link is made");
-    let default = served_at(&made, &["inventory"]);
-    assert_eq!((default.0, default.2.as_str()), (0, ""));
-    assert!(!cited(&default.1, probe));
+    assert!(!cited(&default.1, probe) && cited(&default.1, &replaced));
     for (top, catalog) in [
         (&made, scratch.0.join("alternate.json")),
         (&made, made.join("verification/alternate.json")),
@@ -378,7 +390,7 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
         let operand = catalog.to_str().expect("UTF-8");
         let (code, out, err) = served_at(top, &["inventory", "--catalog", operand]);
         assert_eq!((code, err.as_str()), (0, ""), "{operand}");
-        assert!(cited(&out, probe), "{operand}");
+        assert!(cited(&out, probe) && !cited(&out, &replaced), "{operand}");
     }
 }
 
