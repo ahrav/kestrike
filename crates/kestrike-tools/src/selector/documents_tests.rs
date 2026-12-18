@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -320,7 +321,9 @@ fn the_judged_document_exits_0_whatever_the_report_s_code() {
     assert_eq!(member(&judged, "summaries"), &Value::Null);
 }
 
-fn cited(out: &str, test: &str) -> bool {
+/// `required` reads the printed inventory `out` once and returns the tests it requires of the
+/// `kestrike` target of the `kestrike` crate.
+fn required(out: &str) -> BTreeSet<String> {
     let inventory = json::parse(out.trim_end()).expect("the inventory is JSON");
     let mut held = &inventory;
     for key in ["ordinary", "kestrike", "required", "kestrike", "tests"] {
@@ -331,7 +334,11 @@ fn cited(out: &str, test: &str) -> bool {
     };
     tests
         .iter()
-        .any(|name| matches!(name, Value::String(name) if name.to_str() == Some(test)))
+        .filter_map(|name| match name {
+            Value::String(name) => name.to_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The alternate catalog differs from the default in three places. It cites a probe in the place
@@ -341,6 +348,9 @@ fn cited(out: &str, test: &str) -> bool {
 /// inventory made from both catalogs together, the operand's records laid over the default's,
 /// would still require the replaced test and the tests of the dropped record; one that took its
 /// controls from the default would require the replaced control's test and not the second probe.
+/// On the last of the operand's three paths the default catalog under the top is no JSON, so a
+/// selector that read it beside the operand's would refuse there. Each printed inventory is read
+/// once.
 #[test]
 fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
     let scratch = Scratch::new("selector-documents");
@@ -348,6 +358,7 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
     let probe = "catalog_fixture::only_here";
     let default = served_at(&made, &["inventory"]);
     assert_eq!((default.0, default.2.as_str()), (0, ""));
+    let wanted = required(&default.1);
     let held =
         fs::read_to_string(made.join("verification/obligations.json")).expect("the catalog reads");
     let mut alternate = json::parse(&held).expect("the catalog is JSON");
@@ -375,7 +386,7 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
         })
         .flatten()
         .find_map(|test| match test {
-            Value::String(name) if alone(name) && cited(&default.1, &name.to_string()) => {
+            Value::String(name) if alone(name) && wanted.contains(&name.to_string()) => {
                 Some(std::mem::replace(name, probe.into()).to_string())
             }
             _ => None,
@@ -399,9 +410,7 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
         .flatten()
         .find_map(|held| match held {
             Value::Object(held) => match held.get_mut("test") {
-                Some(Value::String(name))
-                    if alone(name) && cited(&default.1, &name.to_string()) =>
-                {
+                Some(Value::String(name)) if alone(name) && wanted.contains(&name.to_string()) => {
                     Some(std::mem::replace(name, control.into()).to_string())
                 }
                 _ => None,
@@ -419,7 +428,7 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
                 && !names.is_empty()
                 && names
                     .iter()
-                    .all(|name| alone(name) && cited(&default.1, &name.to_string()))
+                    .all(|name| alone(name) && wanted.contains(&name.to_string()))
         })
         .expect("a workspace record cites only required tests that no other record cites");
     let dropped: Vec<String> = cited_tests(&records.remove(gone))
@@ -429,24 +438,37 @@ fn a_catalog_operand_supplies_the_controls_of_the_inventory_it_prints() {
     let alternate = json::line(&alternate);
     let reached = scratch.0.join("reached");
     symlink("top", &reached).expect("the link is made");
-    assert!(!cited(&default.1, probe) && cited(&default.1, &replaced));
-    assert!(!cited(&default.1, control) && cited(&default.1, &controlled));
-    assert!(!dropped.is_empty() && dropped.iter().all(|name| cited(&default.1, name)));
-    for (top, catalog) in [
+    assert!(!wanted.contains(probe) && wanted.contains(&replaced));
+    assert!(!wanted.contains(control) && wanted.contains(&controlled));
+    assert!(!dropped.is_empty() && dropped.iter().all(|name| wanted.contains(name)));
+    for (path, (top, catalog)) in [
         (&made, scratch.0.join("alternate.json")),
         (&made, made.join("verification/alternate.json")),
         (&reached, reached.join("verification/alternate.json")),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if path == 2 {
+            // The default catalog is no JSON on the last path: an operand's inventory reads
+            // the operand's catalog alone.
+            fs::write(made.join("verification/obligations.json"), "{")
+                .expect("the default catalog is written");
+        }
         fs::write(&catalog, &alternate).expect("the catalog is written");
         let operand = catalog.to_str().expect("UTF-8");
         let (code, out, err) = served_at(top, &["inventory", "--catalog", operand]);
         assert_eq!((code, err.as_str()), (0, ""), "{operand}");
-        assert!(cited(&out, probe) && !cited(&out, &replaced), "{operand}");
+        let held = required(&out);
         assert!(
-            cited(&out, control) && !cited(&out, &controlled),
+            held.contains(probe) && !held.contains(&replaced),
+            "{operand}"
+        );
+        assert!(
+            held.contains(control) && !held.contains(&controlled),
             "{operand}: the output holds the operand's control and not the default's"
         );
-        let kept: Vec<&String> = dropped.iter().filter(|name| cited(&out, name)).collect();
+        let kept: Vec<&String> = dropped.iter().filter(|name| held.contains(*name)).collect();
         assert!(
             kept.is_empty(),
             "{operand}: the output holds {kept:?} of the dropped record"
