@@ -2022,14 +2022,18 @@ kani() {
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
 }
 
-# Runs the named harnesses once without the declaration's CBMC arguments and, where that run exits with a code outside
-# 125, 129, 130, 137 and 143, once under them, each with every check exported. It records the command and exit code
-# of each run it starts and has the judge compare the two runs; the judge refuses a comparison where a run exited
-# other than 0, by the code of the first such run. The judge reads compare-without.argv and compare-with.argv, so
-# each record and its run share one array. A harness joins the declaration's `compared` list after this lane passes
-# for it. The tool states each arm's end in compare-<arm>.end.
-# When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
-# from SIGKILL of the command or supervisor.
+# Runs the named harnesses once without the declaration's CBMC arguments and, where the status `deadline` returns for
+# that run is outside 125, 129, 130, 137 and 143, once under them, each with --export-json for every check. It records
+# the command and that status of each run it starts in compare-<arm>.argv and compare-<arm>.exit. The status can come
+# from the supervisor with no command started, as 125 where it cannot create the end file. It then runs the judge,
+# which checks each run's records in order, the run without the arguments first, refuses at the first status other
+# than 0 with that status in its line and its own exit 2, and compares the two exports only where both records pass.
+# The judge reads compare-without.argv and compare-with.argv, so each record and its run share one array. A harness
+# joins the declaration's `compared` list after this lane passes for it.
+# The supervisor creates compare-<arm>.end ahead of the command's start and writes the command's end to it once it
+# reaps the command, so the file stays absent where the supervisor ended ahead of the start and empty where it ended
+# ahead of the reap. When the supervisor returns 137, `lane-read killed` reports what that file states; an unreadable
+# file or one with no end line leaves unknown which of the command and the supervisor SIGKILL ended.
 kani_compare() {
   local root jobs cbmc arm argv code name log report reason
   local -a stale

@@ -576,9 +576,11 @@ fn check_spellings(source: &Text, text: &str, declared: bool) -> Result<(), Erro
 }
 
 /// `check_config` applies the build-shaping rules of [`config_held`] to the entry that
-/// [`Evidence::entry`] caches for `cargo-config.json`, so the judgment and the receipt's digest rest
-/// on one read of the file. [`crate::genmc::evidence::check_config`], the GenMC check of the same
-/// name, reads the file by its path.
+/// [`Evidence::entry`] caches for `cargo-config.json`. Where `Evidence::entry` returns an entry,
+/// the judgment and the receipt's digest rest on that one read, whether `config_held` accepts its
+/// bytes or refuses them; an error of `Evidence::entry` leaves the cache without an entry, and a
+/// later call reads the file again. [`crate::genmc::evidence::check_config`], the GenMC check of
+/// the same name, reads the file by its path.
 ///
 /// # Errors
 ///
