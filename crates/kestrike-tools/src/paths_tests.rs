@@ -1710,14 +1710,22 @@ fn a_fifo_at_the_kernel_s_path_gives_no_root_id_and_holds_no_caller() {
 /// the root, through the name `self` beneath `/proc`, and through this process's directory as the
 /// root. A reading that followed a link, or took a directory below the root for the root, would
 /// give this user's id as the root's. Where the test runs as the id 0, or where `/proc` is no
-/// procfs, each reading is 0 for another cause and the case shows nothing.
+/// procfs, each reading is 0 for another cause and the case shows nothing. Where `/proc` is the
+/// root of a procfs, the case first reads that `status` file beneath `/proc` by its plain names,
+/// this process's id and `status`, and holds the reading to this user's id: the one arm of
+/// `kernel_owner` that returns an id, without which the four readings of 0 show no refusal.
 #[test]
 fn a_link_or_a_directory_below_the_root_of_a_procfs_gives_no_root_id() {
+    let id = std::process::id().to_string();
+    let own = PathBuf::from(format!("/proc/{id}"));
+    let top = |root: fs::File| root.metadata().is_ok_and(|status| status.ino() == 1);
+    if fs::File::open("/proc").is_ok_and(|root| on_procfs(&root) && top(root)) {
+        let plain = kernel_owner(Path::new("/proc"), &[id.as_str(), "status"]);
+        assert_eq!(plain, real_uid(), "this process's file beneath the root");
+    }
     let scratch = Scratch::new("paths-link");
     let link = scratch.0.join("proc");
     symlink("/proc", &link).expect("the link is made");
-    let id = std::process::id().to_string();
-    let own = PathBuf::from(format!("/proc/{id}"));
     assert_eq!(
         kernel_owner(&link, &[id.as_str(), "status"]),
         0,
