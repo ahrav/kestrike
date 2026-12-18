@@ -82,8 +82,8 @@
 //!                                 charge grows with the count of read-response
 //!                                 buffers; a stage whose charge passes it
 //!                                 refuses the start
-//! --recovery-ms <n>               the deadline of an in-place recovery of the port
-//! --teardown-ms <n>               the deadline of the release's watched steps
+//! --recovery-ms <n>               the deadline of an in-place recovery of the port; zero is refused
+//! --teardown-ms <n>               the deadline of the release's watched steps; zero is refused
 //! --no-iommu allowed|refused      whether this host may run without an IOMMU
 //! ```
 //!
