@@ -1407,39 +1407,46 @@ fn unit(trip: &Trip) -> Vec<Judged> {
 }
 
 /// `classes` is the class each piece of the unit `trip` states read as, by the reads `seen` of them, and the
-/// unit's own: old or new where every piece of the unit was read and read so, and torn otherwise, so a
-/// unit that `seen` holds in part reads whole as neither image. A piece reads as old where the
+/// unit's own: old or new where every piece of the unit was read and gave that image, and torn otherwise,
+/// so a unit that `seen` holds in part reads whole as neither image. A piece reads as old where the
 /// read gave it whole with the digest of what it held at the hold, as new where it gave the held write's,
 /// and as torn where it gave neither, a short read among them. A piece whose two images are one reads as
-/// the image its hold requires: old for a kept write and new for a landed one; a unit whose every piece is
-/// such shows neither, and [`Report::unit`] passes none. `None` where `seen` holds no read, a read of no
+/// the image its hold requires: old for a kept write and new for a landed one. The unit's class is taken
+/// from the images its pieces' reads gave and not from those labels: a unit that reads whole as the
+/// image its hold does not require reads as that image, also where a piece of it is one in both. A unit
+/// whose every piece is such reads as its hold requires and shows neither, and [`Report::unit`] passes
+/// none. `None` where `seen` holds no read, a read of no
 /// piece of the unit, a read that does not hold the digests a read of its piece leaves
 /// ([`Seen::reads`]), or reads out of the device's order, a second read of one piece among them.
 fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static str)> {
     let [old, new, torn] = CLASSES;
     let pieces = unit(trip);
-    let class = |(piece, seen): (&Judged, &Seen)| {
+    // What gave both images, a piece whose two images are one or a unit of such pieces, reads as the
+    // image its hold requires.
+    let class = |given: (bool, bool)| match given {
+        (true, true) if trip.kept => old,
+        (true, true) => new,
+        (true, false) => old,
+        (false, true) => new,
+        (false, false) => torn,
+    };
+    // Whether the read of a piece gave what the piece held at the hold, and whether the write's bytes.
+    let given = |(piece, seen): (&Judged, &Seen)| {
         let reads = |image: Option<&Settled>| image.is_some_and(|image| seen.holds(image));
-        let (stood, landed) = (reads(piece.settled.as_ref()), reads(piece.later.first()));
-        match (stood, landed) {
-            // The piece's two images are one: it reads as the image its hold requires.
-            (true, true) if trip.kept => old,
-            (true, true) => new,
-            (true, false) => old,
-            (false, true) => new,
-            (false, false) => torn,
-        }
+        (reads(piece.settled.as_ref()), reads(piece.later.first()))
     };
     // Each read is of the next piece of the unit that lies at its start.
     let mut rest = pieces.iter();
     let mut read = Vec::with_capacity(seen.len());
     for seen in seen {
         let piece = rest.find(|piece| piece.start == seen.start)?;
-        read.push(class((piece, seen.reads(piece).then_some(seen)?)));
+        read.push(given((piece, seen.reads(piece).then_some(seen)?)));
     }
     let entire = read.len() == pieces.len();
-    let all = |class: &&str| entire && read.iter().all(|piece| piece == class);
-    let whole = [old, new].into_iter().find(all).unwrap_or(torn);
+    let stood = entire && read.iter().all(|(stood, _)| *stood);
+    let landed = entire && read.iter().all(|(_, landed)| *landed);
+    let whole = class((stood, landed));
+    let read: Vec<&'static str> = read.into_iter().map(class).collect();
     (!read.is_empty()).then_some((read, whole))
 }
 

@@ -8684,6 +8684,17 @@ fn a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires(
             (vec![class; 2], read(true)),
             "one image at a piece"
         );
+        // The other image, read whole, reads as that image and no torn unit: the piece that is one in
+        // both keeps the label its hold requires, and the unit's class is taken from what the reads gave.
+        let other = if kept { &images[1] } else { &mixed };
+        let (pieces, whole, verdict) = judged([&mixed, &images[1], other], 3);
+        let opposite = CLASSES[usize::from(kept)];
+        assert_eq!(pieces, [opposite, class], "the other image, whole");
+        assert_eq!(
+            (whole, verdict),
+            ((opposite, false), read(false)),
+            "the other image, whole"
+        );
         // The reading says so itself: the unit reads whole as its hold requires, with `same` set, and is
         // no torn unit.
         let (_, (whole, same), ended) = judged([&images[0], &images[0], &images[0]], 3);
