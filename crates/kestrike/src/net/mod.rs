@@ -512,8 +512,9 @@ pub use datagram::{
     MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
 };
 pub use fetch::{
-    Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError, FetchLimits,
-    FetchPressure, FetchReport, FragmentLease, Outcome, OutcomeCounts, Releases, Terminal, Wanted,
+    Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
+    FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
+    OutcomeCounts, Releases, Terminal, Wanted,
 };
 pub use frame::{
     AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError, Header, Kind,

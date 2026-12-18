@@ -74,6 +74,8 @@
 {"enum":"net::fetch::FetchCoreError","variant":"Boxes","sites":[["net/fetch.rs","FetchCore::new","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:client-start"},
 {"enum":"net::fetch::FetchCoreError","variant":"Paired","sites":[["net/fetch.rs","FetchCore::new","path"],["net/upload.rs","UploadCore::new","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:paired-core"},
 {"enum":"net::fetch::FetchCoreError","variant":"Sources","sites":[["net/upload.rs","UploadCore::new","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:client-start"},
+{"enum":"net::fetch::FetchLadderError","variant":"RetryUs","sites":[["net/fetch.rs","FetchConfig::check_ladder","struct"]],"state":"unmeasured"},
+{"enum":"net::fetch::FetchLadderError","variant":"Attempts","sites":[["net/fetch.rs","FetchConfig::check_ladder","struct"]],"state":"unmeasured"},
 {"enum":"net::frame::FrameError","variant":"Truncated","sites":[["net/frame.rs","checked","path"]],"state":"reached","count":953},
 {"enum":"net::frame::FrameError","variant":"Short","sites":[["net/frame.rs","checked","struct"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:short-datagram"},
 {"enum":"net::frame::FrameError","variant":"Magic","sites":[["net/frame.rs","checked","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:changed-datagram"},
