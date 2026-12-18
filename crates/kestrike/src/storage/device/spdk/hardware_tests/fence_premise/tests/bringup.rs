@@ -183,6 +183,91 @@ fn a_diagnostic_standard_error_refuses_is_dropped_and_the_bring_up_goes_on() {
     );
 }
 
+/// Whether the calling thread blocks the file size signal.
+fn blocks_the_file_size_signal() -> bool {
+    let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: with a null new set, `pthread_sigmask` only writes the calling thread's mask into `mask`, which
+    // `sigismember` then reads.
+    unsafe {
+        let read = libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), mask.as_mut_ptr());
+        assert_eq!(read, 0);
+        libc::sigismember(mask.as_ptr(), libc::SIGXFSZ) == 1
+    }
+}
+
+/// A diagnostic past the file size limit is a refused write and no signal. Standard error is a regular file at
+/// the process's file size limit, and each bring-up runs on a thread of its own that starts with the file size
+/// signal at its default action and unblocked: there a write past the limit ends the process. Under either
+/// failure policy the bring-up passes both diagnostics and returns its driver with the signal blocked on its
+/// thread, the driver stops clean, and the file took no byte.
+#[test]
+fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
+    in_child(
+        "a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal",
+        || {
+            use std::io::{Seek, SeekFrom};
+            use std::os::fd::AsFd;
+            const LIMIT: u64 = 1 << 20;
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise-limit", 0o700);
+            let mut at_limit = std::fs::File::create(dir.join("standard-error")).unwrap();
+            at_limit.set_len(LIMIT).unwrap();
+            assert_eq!(at_limit.seek(SeekFrom::End(0)).unwrap(), LIMIT);
+            let limit = libc::rlimit {
+                rlim_cur: LIMIT,
+                rlim_max: LIMIT,
+            };
+            // SAFETY: `SIG_DFL` selects the kernel's default action for the file size signal alone, and
+            // `setrlimit` reads `limit`.
+            unsafe {
+                assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_DFL), libc::SIG_ERR);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit), 0);
+            }
+            let brought_up = |bdf: &'static str, refused: Refused| {
+                let bring_up = move || {
+                    let signal = crate::net::serving::only(libc::SIGXFSZ);
+                    // SAFETY: `signal` is an initialized set, a null old mask is valid, and the call changes
+                    // the mask of this thread alone, which holds no pending signal.
+                    let unblocked = unsafe {
+                        libc::pthread_sigmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut())
+                    };
+                    assert_eq!(unblocked, 0);
+                    assert!(
+                        !blocks_the_file_size_signal(),
+                        "the premise: the bring-up starts with the signal unblocked"
+                    );
+                    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                    let registration = registration_tests::registered(&env, &arena);
+                    let Ok((registration, disk)) = readied(scripted(bdf), registration, refused)
+                    else {
+                        panic!("the bring-up failed behind a diagnostic past the file size limit");
+                    };
+                    assert!(
+                        blocks_the_file_size_signal(),
+                        "the bring-up left the signal blocked on its thread"
+                    );
+                    assert!(connect::stop(disk, registration, WITHIN).is_ok());
+                    assert!(!attached().contains(bdf));
+                };
+                std::thread::spawn(bring_up).join()
+            };
+            let ran = crate::exact_child::on_standard_error(at_limit.as_fd(), || {
+                [
+                    brought_up("0000:ab:12.0", Refused::Unwinds),
+                    brought_up("0000:ab:13.0", Refused::Stops(WITHIN)),
+                ]
+            });
+            let [unwinds, stops] = ran.expect("both bring-ups were joined");
+            assert!(
+                unwinds.is_ok() && stops.is_ok(),
+                "a bring-up failed past the limit"
+            );
+            let taken = std::fs::metadata(dir.join("standard-error")).unwrap().len();
+            assert_eq!(taken, LIMIT, "the diagnostics added no byte to the file");
+            std::fs::remove_dir_all(&dir).unwrap();
+        },
+    );
+}
+
 /// A stop that failed behind its proven disable is named beside the step that failed, so the bring-up reads as
 /// a failure of both: the table's refusal hands its driver to the stop, whose detach the script refuses.
 #[test]
