@@ -1681,9 +1681,20 @@ impl Churn {
     /// device. Each then reached its terminal in the scripted status, which
     /// both of the volume's counters show: the written count rose by the
     /// writes ended and the failed count by none, or the reverse. The
-    /// caller hands in every write the device holds: the counters take each
+    /// caller hands in every write the device holds, which the helper
+    /// asserts at its entry under a text of its own: the counters take each
     /// write terminal of the settle as one of `held`.
     fn end_last_writes(&mut self, held: Vec<CommandToken>, fails: bool) {
+        let at_device = self.dev.control.held();
+        let writes = at_device
+            .iter()
+            .filter(|command| command.operation == Operation::Write);
+        assert_eq!(
+            writes.count(),
+            held.len(),
+            "the device holds a write beside the last held ones\n{}",
+            self.dev.control.describe()
+        );
         let before = self.dev.volume.report();
         let ended = held.len() as u64;
         for token in held {
@@ -3414,16 +3425,16 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
     }
 }
 
-/// A failed write that posted and waits for a poll is no write a later
-/// hold takes. One fill's write fails at the device and its completion
-/// posts with no volume poll behind it, so the device holds it as a posted
-/// completion; a second fill then goes through the hold, which takes that
-/// fill's three pending writes alone. The posted failure reaches the
-/// volume with them, which the first fill's own write set shows: one
-/// command outstanding and no failed terminal ahead of that settle, none
-/// outstanding and a failed terminal behind it.
-#[test]
-fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
+/// A fresh churn with one fill whose one write failed at the device and
+/// whose completion posted with no volume poll behind it: the device
+/// holds it as a posted completion, and the fill still counts it
+/// outstanding with no failed terminal. Returns the churn, the fill and
+/// the write's token.
+fn posted_failure_of_a_small_fill() -> (
+    Churn,
+    WritableFill<'static, 'static, TestPlatform>,
+    CommandToken,
+) {
     let mut churn = Churn::new(0, false, false);
     let mut first = super::writable_tests::reserve(churn.storage, &key_of(1), 0, SMALL.1).unwrap();
     let small = super::writable_tests::bytes(SMALL.1, 1);
@@ -3451,14 +3462,25 @@ fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
         (1, false),
         "the first fill's failure has not reached the volume"
     );
+    (churn, first, write.token)
+}
+
+/// A failed write that posted and waits for a poll is no write a later
+/// hold takes. One fill's write fails at the device and its completion
+/// posts with no volume poll behind it, so the device holds it as a posted
+/// completion; a second fill then goes through the hold, which takes that
+/// fill's three pending writes alone. The posted failure reaches the
+/// volume with them, which the first fill's own write set shows: one
+/// command outstanding and no failed terminal ahead of that settle, none
+/// outstanding and a failed terminal behind it.
+#[test]
+fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
+    let (mut churn, first, write) = posted_failure_of_a_small_fill();
     let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
     let bytes = super::writable_tests::bytes(BODY_CAP, 2);
     let (id, held) = churn.abort_holding_writes(fill, &bytes);
     assert_eq!(held.len(), 3, "the second fill's held writes");
-    assert!(
-        !held.contains(&write.token),
-        "the hold took the posted failure"
-    );
+    assert!(!held.contains(&write), "the hold took the posted failure");
     churn.custody_under_held_writes(id.slot_index());
     let before = churn.dev.volume.report();
     for token in held {
@@ -3483,6 +3505,20 @@ fn a_posted_failure_of_another_fill_stays_out_of_a_later_hold() {
         "the one failed terminal of that settle is the first fill's"
     );
     churn.returned_behind_last_terminal(id);
+}
+
+/// The helper that ends a fill's last writes takes every write terminal
+/// of its settle as one of the writes it is handed. A posted failure of
+/// another fill is a write the device holds beside them, and the helper
+/// fails at its entry by its own text, ahead of the counters.
+#[test]
+#[should_panic(expected = "the device holds a write beside the last held ones")]
+fn a_write_of_another_fill_at_the_device_fails_the_end_of_the_last_writes() {
+    let (mut churn, _first, _write) = posted_failure_of_a_small_fill();
+    let fill = super::writable_tests::reserve(churn.storage, &key_of(2), 0, BODY_CAP).unwrap();
+    let bytes = super::writable_tests::bytes(BODY_CAP, 2);
+    let (_id, held) = churn.abort_holding_writes(fill, &bytes);
+    churn.end_last_writes(held, false);
 }
 
 /// The control of the write right across a failed terminal: one write of
@@ -3694,8 +3730,12 @@ fn a_service_call_that_stopped_short_fails_the_service_reading() {
             .err()
             .map(|payload| {
                 let text = payload.downcast_ref::<String>().cloned();
-                text.or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_owned()))
-                    .expect("the reading's panic carries a text")
+                text.or_else(|| {
+                    payload
+                        .downcast_ref::<&str>()
+                        .map(|text| (*text).to_owned())
+                })
+                .expect("the reading's panic carries a text")
             })
     };
     assert!(
