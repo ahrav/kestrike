@@ -23,12 +23,14 @@
 //! The arms ([`Arm`]) differ in what C's tenure leaves on the media, which the history reads back from the media
 //! behind C's end:
 //!
-//! - `Unwritten`: C ends at the fill's publication. The fill's payload unit is written and the block of its insert
-//!   is still unwritten, so the media hold no block of C's suffix.
+//! - `Unwritten`: C ends at the fill's publication. The fill's payload unit is written, and each unit that C's
+//!   suffix reserves for a block holds, behind C's end, the bytes it held ahead of C's tenure: the media hold no
+//!   block of the insert, whole or damaged.
 //! - `Removed`: C runs a capture pass, whose start seals its suffix records, until its device is quiet, takes an
 //!   acknowledged INVALIDATE of the filled key and does the same again, so D's replay finds the insert whole and a
 //!   whole removal of the same entry behind it.
-//! - `NoFill`, the control: C publishes no fill, so the unit of the entry D is asked for keeps that entry's record.
+//! - `NoFill`, the control: C publishes no fill, so the unit of the entry D is asked for keeps that entry's record,
+//!   and the units of C's reserved blocks keep their bytes as in `Unwritten`.
 //!
 //! The two fill arms are the ends of C in which no entry of C's suffix claims the unit at D's replay: the insert
 //! never reached the media, or a whole removal excludes it (FRONTIER of `storage::recovery::delta_replay`). Between
@@ -240,19 +242,27 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
 ///
 /// # Panics
 ///
-/// Beside the panics of [`first_successor`]: when the store's record names other suffixes than C's one; when the
-/// asked object's payload unit holds another record than the arm leaves there, the fill's under C's session or, in
-/// the control, the object's own under A's, by the key and session its header names and by the object's bytes in
-/// the unit; when the media behind C's end hold other whole blocks of C's suffix than the arm's, none or, in
-/// `Removed`, the fill's insert on that unit and the filled entry's removal for an invalidation, each in a block
-/// of its own; when D's load ends other than open with no failed and no unread unit, no damage named and 50
-/// entries installed; when D's report of C's suffix holds other counts than the arm's, one unflushed tail in every
-/// arm but `Removed` and nothing else, or D's load raises other certified ends than the arm's, in `Removed` C's
-/// suffix through the block of the removal and in the other arms none; and when D holds the asked object elsewhere
-/// than on the payload unit its checkpoint row names, or D's allocator lists that unit free, ahead of the GET or
-/// behind it. Every object of this harness holds one payload unit, so the unit is the entry's whole extent.
+/// Beside the panics of [`first_successor`]:
+///
+/// - when the store's record names other suffixes than C's one;
+/// - when the asked object's payload unit holds another record than the arm leaves there, the fill's under C's
+///   session or, in the control, the object's own under A's, by the key and session its header names and by the
+///   object's bytes in the unit;
+/// - when, in `Unwritten` or in the control, a unit that C's suffix reserves for a block holds other bytes behind
+///   C's end than ahead of C's tenure;
+/// - when the media behind C's end hold other whole blocks of C's suffix than the arm's, none or, in `Removed`, the
+///   fill's insert on that unit and the filled entry's removal for an invalidation, each in a block of its own;
+/// - when D's load ends other than open with no failed and no unread unit, no damage named and 50 entries
+///   installed;
+/// - when D's report of C's suffix holds other counts than the arm's, one unflushed tail in every arm but `Removed`
+///   and nothing else, or D's load raises other certified ends than the arm's, in `Removed` C's suffix through the
+///   block of the removal and in the other arms none;
+/// - when D holds the asked object elsewhere than on the payload unit its checkpoint row names, or D's allocator
+///   lists that unit free, ahead of the GET or behind it. Every object of this harness holds one payload unit, so
+///   the unit is the entry's whole extent.
 fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
     let mut world = World::new(50, false);
+    let at_rest = world.a.media.borrow().to_vec();
     let asked = first_successor(&mut world, arm);
     let held = world.units(asked).1;
     let ancestry = restart_tests::shard_now(&world.records).ancestry;
@@ -276,6 +286,20 @@ fn second_load(arm: Arm) -> (u8, Fetched, Vec<u8>) {
         unit.windows(payload.len()).any(|bytes| bytes == payload),
         "{arm:?}: unit {held}, object {asked}'s payload unit, holds object {written}'s bytes"
     );
+    if arm != Arm::Removed {
+        let rewritten: Vec<u64> = (suffix.start..suffix.end)
+            .filter(|&lsn| {
+                let unit = block_unit(lsn);
+                let at = unit as usize * IO_UNIT;
+                world.unit(unit)[..] != at_rest[at..at + IO_UNIT]
+            })
+            .collect();
+        assert!(
+            rewritten.is_empty(),
+            "{arm:?}: each unit that C's suffix reserves for a block holds the bytes it held ahead of C's tenure; \
+             the blocks whose unit holds others: {rewritten:?}"
+        );
+    }
     let whole: Vec<(u64, Vec<SuffixRecord>)> = (suffix.start..suffix.end)
         .filter_map(|lsn| {
             let block = world.unit(block_unit(lsn));
