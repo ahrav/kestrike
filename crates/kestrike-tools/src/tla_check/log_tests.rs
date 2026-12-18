@@ -855,26 +855,33 @@ impl AsRef<str> for Compared<'_> {
 fn the_readers_that_answer_a_flag_keep_no_action_of_the_trace() {
     let place = "line 1, col 1 to line 1, col 2 of module M";
     let summary = "10 states generated, 7 distinct states found, 0 states left on queue.";
+    let opening = "The coverage statistics at 1\n";
     let trace = |steps: &str, behind: &str| {
         format!(
-            "{}\nState 1: <Initial predicate>\n{steps}{summary}\n{behind}",
+            "{}\nState 1: <Initial predicate>\n{steps}{behind}",
             super::TRACE_HEADINGS[0]
         )
     };
-    let _ = ends_with(
-        &trace(&format!("State 2: <A {place}>\n"), "State 3: x\n"),
-        &["A"],
-    );
     let long = "A".repeat(1 << 20);
     let step = format!("State 2: <{long} {place}>\n");
     let compared = std::cell::Cell::new(0);
     let actions = [Compared(&long, &compared)];
-    let stray = trace(&step, "State 3: x\n");
-    let (found, bytes) = crate::heap::asked(|| ends_with(&stray, &actions));
-    assert!(!found, "a state header behind the block");
-    assert!(bytes < 1_024, "{bytes} bytes asked");
-    assert_eq!(compared.get(), 0, "the line behind the block is read first");
-    let clean = trace(&step, "Finished in 01s\n");
+    let stray = trace(&step, &format!("{summary}\nState 3: x\n"));
+    assert!(
+        !ends_with(&stray, &actions),
+        "a state header behind the block"
+    );
+    assert_eq!(
+        compared.get(),
+        0,
+        "no action is compared where a line behind the block refuses the log"
+    );
+    assert_eq!(
+        super::state_words(opening).count(),
+        0,
+        "a window with a byte bound searches no line behind its block"
+    );
+    let clean = trace(&step, opening);
     let (found, bytes) = crate::heap::asked(|| ends_with(&clean, &actions));
     assert!(found && compared.get() > 0);
     assert!(bytes < 1_024, "{bytes} bytes asked");
@@ -884,7 +891,7 @@ fn the_readers_that_answer_a_flag_keep_no_action_of_the_trace() {
     let many: String = (2..20_002)
         .map(|number| format!("State {number}: <Step {place}>\n"))
         .collect();
-    let log = trace(&many, "");
+    let log = trace(&many, opening);
     for reader in [takes_step::<&str>, ends_with::<&str>] {
         let (found, bytes) = crate::heap::asked(|| reader(&log, &["Step"]));
         assert!(found);
