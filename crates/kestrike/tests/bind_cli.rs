@@ -73,11 +73,10 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "identity: unverifiable what=canary",
     ];
     let rules = [
-        "The tool compares `patch` with nothing on the host: a bind records it in the mappings file as `wc.patch`, the dataplane's startup report carries it on its `wc` line, and the deployment that approves the modules names it.",
-        "The tool judges presence without a line for `vfio`, `vfio_pci_core` and `vfio_pci` alone: another loaded module, `vfio_iommu_type1` for one, needs no line, and a module the manifest lists is held, as the three are, to its line's `srcversion` and, at a bind, to its file's digest.",
-        "a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read, does not hash to its line's digest, or does not declare its line's `srcversion`.",
+        "A bind records `patch` in the mappings file as `wc.patch`, the dataplane's startup report carries it on its `wc` line, and the deployment that approves the modules names it; the host checks read `kernel`, `config_sha256` and the `module=` lines, and a manifest that differs in `patch` alone gets the same answer from each of them.",
+        "A loaded module other than those three, `vfio_iommu_type1` for one, needs no line. At a bind each listed module's file must hash to its line's digest and declare its line's `srcversion`: once the kernel, interface and loaded checks pass, a bind refuses with `Wc(Module(\"<name>\"))` the first listed module, in the manifest's order, whose file cannot be read or does not.",
         "Where standard output loses the `bound` line, the state directory's mappings file holds the mappings that line prints: the bind writes it before its first driver write and keeps it once the bind completes.",
-        "ends by that signal at its `mappings` step, before any driver write, and can leave a partial `mappings.tmp` in the state directory, which the next bind removes ahead of its own write.",
+        "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and can leave a partial `mappings.tmp` in the state directory, which the next bind removes ahead of its own write; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
