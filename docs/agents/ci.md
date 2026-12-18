@@ -622,8 +622,10 @@ checks nothing of it. Where it hands
 a test program its two streams on, the judged text then
 holds the test programs' standard error too, which can make the judge refuse
 a sound run. A process that inherits a test
-program's standard output writes into the judged text, under a caller's
-runner as far as that runner hands the stream on. A
+program's standard output writes into the stream's file, under a caller's
+runner as far as that runner hands the stream on, and what the tool copies
+of that file, up to the end that its last copy of it found, reaches the
+judged text. A
 package word of the caller, `-p NAME` or one of Cargo's four other spellings
 of it, goes to the calls that hold `--workspace` and to no other; beside
 `--exclude` Cargo neither narrows by such a word nor checks it, so the run is
