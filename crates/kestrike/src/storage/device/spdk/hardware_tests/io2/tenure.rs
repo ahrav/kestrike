@@ -442,7 +442,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         self.left.samples.end(end_us)
     }
 
-    /// Runs the two capture spans and the pass's end, and keeps what the pass left whether or not a span was cut. A cut can end a span's loop at the clock's first reading behind the pass's last step, with no later step to hand that reading to the pass, so it is handed over here: where that step encoded the cut, the encode's time is stated from the two readings that were taken. A cut inside the spans, the one at the clock's reading behind the pass's start among them, leaves a pass that started short of its end: that pass is ended ahead of the cut's handing on ([`cut_off`](Self::cut_off)), so the tenure's stop finds no pass in flight.
+    /// Runs the two capture spans and the pass's end, and keeps what the pass left whether or not a span was cut. A cut can end a span's loop at the clock's first reading behind the pass's last step, with no later step to hand that reading to the pass, so it is handed over here: where that step encoded the cut, the encode's time is stated from the two readings that were taken. A cut inside the spans, the one at the clock's reading behind the pass's start among them, leaves a pass that started short of its end: the tenure's own steps end that pass ahead of the cut's handing on ([`cut_off`](Self::cut_off)), so the tenure's stop finds no pass in flight but in the three cases that function's doc names. Where no step can be taken over the tenure, where the rig's patience ends the steps short of the pass's end, and where the pass's end finds the capture mutex busy, the pass is left to the stop, started.
     fn passed<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -466,9 +466,9 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         ended
     }
 
-    /// Ends the pass behind a cut inside the spans, through the pass's own end: the pass is cut ([`Pass::cut_off`]) and the owner's loop is stepped over the paced rig until the pass has ended. No step reads the tenure's clock: the paced rig hands the pass the clock's last reading. A pass with no unit command in the device ends at the first step where the capture mutex is free, and one with a command outstanding waits that command out first. The steps are bounded by the rig's patience, the cell's own bound of a wait on its device, and by nothing of the run's clock: a pass that has not ended inside it is left to the tenure's stop, started, as a pass that no step could end. A pass that never started, or that ended, takes no step.
+    /// Ends the pass behind a cut inside the spans, through the pass's own end: the pass is cut ([`Pass::cut_off`]) and the owner's loop is stepped over the paced rig until the pass has ended. No step reads the tenure's clock: the paced rig hands the pass the clock's last reading. A pass with no unit command in the device ends at the first step where the capture mutex is free, and one with a command outstanding waits that command out first. The steps are bounded by the rig's patience, the cell's own bound of a wait on its device, and by nothing of the run's clock: a pass that has not ended inside it is left to the tenure's stop, started, as a pass that no step could end. Such a pass still waits on a unit command's result, or a step took that result with no step left inside the bound for the pass's end. A pass that never started, or that ended, takes no step.
     ///
-    /// The loop leaves a pass un-ended ahead of that bound in one case: a step leaves the pass at its end's turn where it stood at that turn ahead of the step. The pass's end then found the capture mutex busy. The tenure's storage stands in the frame of [`served`](Self::served), on the thread that runs this loop, and is lent to no other thread: neither the module nor the cell's loop starts a thread over it, and each call of the storage takes the mutex by one try and frees it before it returns. A mutex that such a step finds busy is therefore held by nothing a later step frees, and every later step would find it busy as well, so the loop takes that one step and no second, and the pass is left to the tenure's stop, started.
+    /// The pass is left to the stop, started, in two more cases. Where the cell's `Local` cannot be made over the tenure, as where the storage refuses its reader's registration, no step is taken: the pass stands cut, at its end's turn or at its outstanding unit command. And the loop leaves a pass un-ended ahead of that bound where a step leaves the pass at its end's turn where it stood at that turn ahead of the step. The pass's end then found the capture mutex busy. The tenure's storage stands in the frame of [`served`](Self::served), on the thread that runs this loop, and is lent to no other thread: neither the module nor the cell's loop starts a thread over it, and each call of the storage takes the mutex by one try and frees it before it returns. A mutex that such a step finds busy is therefore held by nothing a later step frees, and every later step would find it busy as well, so the loop takes that one step and no second, and the pass is left to the tenure's stop, started.
     fn cut_off<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -687,11 +687,11 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     stand: &mut S,
     arm: &mut Arm<'_, C>,
 ) -> Result<(), Cut> {
+    staged(arm.plan, arm.slots)?;
+    within_clock(arm.plan)?;
     if !fits(arm.plan, arm.tape) {
         return Err(Cut::new("tape"));
     }
-    staged(arm.plan, arm.slots)?;
-    within_clock(arm.plan)?;
     outlast_us(arm.plan)?;
     // The directory the tenure admits and the descriptor it holds its stand's lock to are taken from one lock, at one ask of the stand; the descriptor stands open until this function returns.
     let (dir, pin) = admitted_pinned(stand, &arm.dir)?;
@@ -718,7 +718,7 @@ fn still_held<'a, S: Stand<'a>>(stand: &S, pin: &Pin) -> Result<PathBuf, Cut> {
     }
 }
 
-/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload, by the rule the five phases hold the pair to: a tape with another rate, a load of another count than the plan's population, an open section of another length than the plan's rate over the longer of its steady and its restart span, a row of a class the plan lacks, a get of another class than its key was loaded with, or new keys out of their order cuts the tenure with `tape`. A plan whose concurrent fills pass the staging limit, or with a class of no body, cuts it with the five phases' words for that, a saturation, a restart span or a refill cap that does not fit the clock by itself cuts it with that span's name and `a span past the clock`, and spans whose sum passes the clock cut it with `a span past the clock`. Each of these cuts falls ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
+/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload, by the rule the five phases hold the pair to: a tape with another rate, a load of another count than the plan's population, an open section of another length than the plan's rate over the longer of its steady and its restart span, a row of a class the plan lacks, a get of another class than its key was loaded with, or new keys out of their order cuts the tenure with `tape`. The plan's own checks stand ahead of that rule, in the five phases' order, so a plan at fault is cut with its own words whatever the tape: a plan whose concurrent fills pass the staging limit, or with a class of no body, is cut with the five phases' words for that, and a saturation, a restart span or a refill cap that does not fit the clock by itself with that span's name and `a span past the clock`. Behind that rule, spans whose sum passes the clock cut the tenure with `a span past the clock`. Each of these cuts falls ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
 pub(crate) fn captured<'a, S: Stand<'a>>(
     stand: &mut S,
     dir: &Path,

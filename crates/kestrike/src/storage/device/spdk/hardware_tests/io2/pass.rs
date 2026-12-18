@@ -318,7 +318,7 @@ impl<'s> Pass<'s> {
         };
     }
 
-    /// Cuts a pass that started and has not ended, for an owner that hands a cut of its own on, and tells whether the pass still owes steps. From here on each step over the pass's own volume takes the way of [`cut_short`](Self::cut_short): the pass stages no further command, takes no proof and ends unpublished. A pass with no unit command in the device stands at its end's turn at once, so its next step ends the stage and then the pass in the storage, where the capture mutex is free; a unit command that is outstanding is waited out at the steps first. An idle pass and an ended one are left as they stand and owe no step. The call reads no clock, and a step is handed the reading its caller holds.
+    /// Cuts a pass that started and has not ended, for an owner that hands a cut of its own on, and tells whether the pass still owes steps. From here on each step over the pass's own volume takes the way of [`cut_short`](Self::cut_short): the pass stages no further command, takes no proof and ends unpublished. A pass with no unit command in the device stands at its end's turn at once, so its next step ends the stage and then the pass in the storage, where the capture mutex is free. A pass with a unit command outstanding (`Written`, `Reading`) stays at that command until a step takes the command's result, which puts it at its end's turn, and ends at a later step. An idle pass and an ended one are left as they stand and owe no step. The call reads no clock, and a step is handed the reading its caller holds.
     pub(crate) fn cut_off(&mut self) -> bool {
         let reached = std::mem::replace(&mut self.reached, Stage::Ended);
         self.reached = Self::cut_stage(reached);

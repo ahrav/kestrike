@@ -349,27 +349,31 @@ fn released(pool: PacketMempool<'_>, stopped: DeviceStopped) -> DeviceStopped {
         .expect("the serving device's stop proof releases its pool")
 }
 
-/// Capture returns its closure's result and exactly what was written to DPDK's log stream meanwhile, then points the log back at standard error, on unwind as well; a later capture holds only its own writes.
+const COLLECTED: &str = "native::env_tests::capture_collects_the_log_and_restores_it";
+
+/// Capture returns its closure's result and exactly what was written to DPDK's log stream meanwhile, then points the log back at standard error, on unwind as well; a later capture holds only its own writes. The body runs in a child: the log stream is the process's, and a line another thread of the test process logs inside a capture's window would land in the compared text.
 #[test]
 fn capture_collects_the_log_and_restores_it() {
-    use spdk_sys as sys;
-    let (out, log) = super::env::capture(|| {
-        // SAFETY: the log stream is the capture's open memory stream.
-        unsafe { libc::fputs(c"probe line\n".as_ptr(), sys::rte_log_get_stream().cast()) };
-        7
+    crate::exact_child::run(COLLECTED, Duration::from_secs(120), || {
+        use spdk_sys as sys;
+        let (out, log) = super::env::capture(|| {
+            // SAFETY: the log stream is the capture's open memory stream.
+            unsafe { libc::fputs(c"probe line\n".as_ptr(), sys::rte_log_get_stream().cast()) };
+            7
+        });
+        assert_eq!((out, log.as_str()), (7, "probe line\n"));
+        // SAFETY: reads DPDK's current log stream and the C library's standard error.
+        let restored = || unsafe { sys::rte_log_get_stream().cast::<libc::FILE>() == stderr() };
+        assert!(restored());
+        let unwound = std::panic::catch_unwind(|| super::env::capture(|| panic!("inside capture")));
+        assert!(unwound.is_err());
+        assert!(restored());
+        let ((), again) = super::env::capture(|| {
+            // SAFETY: the log stream is the capture's open memory stream.
+            unsafe { libc::fputs(c"next\n".as_ptr(), sys::rte_log_get_stream().cast()) };
+        });
+        assert_eq!(again, "next\n", "each capture holds only its own writes");
     });
-    assert_eq!((out, log.as_str()), (7, "probe line\n"));
-    // SAFETY: reads DPDK's current log stream and the C library's standard error.
-    let restored = || unsafe { sys::rte_log_get_stream().cast::<libc::FILE>() == stderr() };
-    assert!(restored());
-    let unwound = std::panic::catch_unwind(|| super::env::capture(|| panic!("inside capture")));
-    assert!(unwound.is_err());
-    assert!(restored());
-    let ((), again) = super::env::capture(|| {
-        // SAFETY: the log stream is the capture's open memory stream.
-        unsafe { libc::fputs(c"next\n".as_ptr(), sys::rte_log_get_stream().cast()) };
-    });
-    assert_eq!(again, "next\n", "each capture holds only its own writes");
 }
 
 const ROUTED: &str =

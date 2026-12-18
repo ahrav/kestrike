@@ -439,6 +439,51 @@ fn both_forms_of_the_cell_s_calls_hold_the_forward_that_the_kind_s_reads_impl_ex
     assert_eq!(kind.matches("forward_located!").count(), 1);
 }
 
+/// The start commit's form of the scratch rule takes its trusted user from `libc::geteuid()`, the calling thread's effective user, which the form this build compiles hands the crate's rule, and reads no status file of the process: that file states the users of the thread group's leader, which can be other than the calling thread's, and its text can hold bytes outside UTF-8. No build of this tree compiles that form, so the case holds it by its text: the body of its `scratch_checked` binds `owner` once, to that call, and no code line of the file names `/proc/self/status`. A comment may name the path, so the lines that are comments are left out.
+#[test]
+fn the_start_form_s_scratch_rule_takes_its_owner_from_the_calling_thread_s_effective_user() {
+    let start = include_str!("cell_form.start.rs");
+    let opened = "\npub(super) fn scratch_checked(";
+    let body = &start[start.find(opened).expect("the rule")..];
+    let body = &body[..body.find("\n}\n").expect("the rule's end")];
+    let owned = "\n    let owner = unsafe { libc::geteuid() };\n";
+    assert_eq!(body.matches(owned).count(), 1, "{body}");
+    assert_eq!(body.matches(" owner = ").count(), 1, "{body}");
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let status = |line: &&str| line.contains("/proc/self/status");
+    let named: Vec<&str> = start.lines().filter(code).filter(status).collect();
+    assert!(named.is_empty(), "a code line names the file: {named:?}");
+}
+
+/// The start commit's form of the scratch rule holds the text of the kernel's overflow user as the crate's rule holds it for the form this build compiles: one user ID in digits, followed by one newline. Its code takes the text's one final newline off and no other byte, takes what stands ahead of that newline where it is digits alone, and trims nothing, so a text with a space, a tab or a sign, with no newline or with two, is refused with the overflow user's file. No build of this tree compiles that form, so the case holds it by its text, the code lines of the body of its `scratch_checked` alone: no such line calls a `trim`, the text is read once and handed as it was read to the one chain that parses it, and that chain is the four lines below. A comment may name a trim, so the lines that are comments are left out.
+#[test]
+fn the_start_form_s_scratch_rule_trims_nothing_of_the_overflow_user_s_text() {
+    let start = include_str!("cell_form.start.rs");
+    let opened = "\npub(super) fn scratch_checked(";
+    let body = &start[start.find(opened).expect("the rule")..];
+    let body = &body[..body.find("\n}\n").expect("the rule's end")];
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let lines: Vec<&str> = body.lines().filter(code).collect();
+    let trims = |line: &&&str| line.contains("trim");
+    let trimmed: Vec<&&str> = lines.iter().filter(trims).collect();
+    assert!(trimmed.is_empty(), "a code line trims: {trimmed:?}");
+    let code = lines.join("\n");
+    let held = [
+        "\n    let unmapped = std::fs::read_to_string(overflow).ok();",
+        "    let parsed = (unmapped.as_deref())",
+        "        .and_then(|text| text.strip_suffix('\\n'))",
+        "        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))",
+        "        .and_then(|digits| digits.parse::<u32>().ok());",
+        "    match parsed {\n",
+    ]
+    .join("\n");
+    assert_eq!(code.matches(&held).count(), 1, "{code}");
+    // The text and what is parsed of it are each bound once and read once, one newline is stripped and nothing else, and one parse is made.
+    for (word, times) in [("unmapped", 2), ("parsed", 2), ("strip_", 1), (".parse", 1)] {
+        assert_eq!(code.matches(word).count(), times, "{word}: {code}");
+    }
+}
+
 /// The steps of the tenure's setup and end that take a directory act in the one the stand's owner lock holds, given the directory the stand admits. Behind a swap the store's recovery puts the held directory's kept store back at its name, the stop mark is lodged there, taken off there behind a clean end and left there behind an unproven one, and the directory at the path, which holds a kept store of its own, keeps every entry and byte.
 #[test]
 fn the_setup_s_recovery_and_stop_mark_act_in_the_held_directory_when_another_takes_its_path() {
@@ -749,7 +794,7 @@ fn no_member_of_the_stand_is_open_beyond_the_module() {
     assert!(body.lines().all(own), "{body}");
 }
 
-/// The frame that runs the stand holds one abort guard, with a deferral scope of the cell's lines directly behind it that is dropped between the stand and the guard, so a panic inside the run reaches the scope's drop ahead of the guard's abort: where the cell's scope writes its queue as it drops in an unwind, the lines a caller's scope queued reach standard error ahead of the abort. The case holds the frame by the stand's source, since the frame runs behind a tenure's bind and its arena, where no case of the module reaches it.
+/// The frame that runs the stand holds one abort guard, with a deferral scope of the cell's lines directly behind it that is dropped between the stand and the guard, so a panic inside the run reaches the scope's drop ahead of the guard's abort: where the cell's scope writes its queue as it drops in an unwind, the queue is drained, the lines a caller's scope queued among them, ahead of the abort. The case holds the frame by the stand's source, since the frame runs behind a tenure's bind and its arena, where no case of the module reaches it.
 #[test]
 fn the_frame_that_runs_the_stand_holds_a_deferral_scope_directly_behind_its_abort_guard() {
     let source = include_str!("stand.rs");

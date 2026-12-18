@@ -7,7 +7,7 @@ use crate::failover::reconcile::{ReconcileError, StandbyGate};
 use crate::failover::records::{Layout, LayoutRefusal, VolumeId, VolumeState, prefix_floor};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::actuate::{Reason, Verdict, backoff_us, records};
-use crate::failover::zone_loop::evidence::loss_run;
+use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus, loss_run};
 use crate::failover::zone_loop::plan::{Step, Survey, complete_loss, unissuable};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::net::ownership::ShardGeneration;
@@ -17,7 +17,7 @@ use crate::storage::store::sim::Arm;
 use super::actuate::{Cell, plant_record, reconciler_client, shard};
 use super::config::config_of;
 use super::directory::instance;
-use super::observe::{S, error, in_use};
+use super::observe::{S, condition, error, in_use};
 use super::replace::{
     fail_next_write_to, issued_at, lost_zone, next_settling_read, open_with, own_spare_of, peer,
     receipt, record_of,
@@ -971,27 +971,62 @@ fn an_abandon_that_retires_a_rejected_replacement_drops_its_rejection() {
 }
 
 #[test]
-fn create_replacement_answers_a_recorded_volume_by_the_provider_s_configuration_at_the_call() {
+fn create_replacement_judges_a_recorded_volume_by_its_listed_capacity_and_tag_whatever_the_create_spec()
+ {
     let (mut cell, lost) = lost_zone();
     let held = cell.bounds.config().replacement;
     let issued = issued_at(&mut cell, &lost, held, false);
     let made = VolumeId::new("vol-0c9").unwrap();
     (cell.fixture.world.provider.created).push((issued.token(), made));
+    (cell.fixture.world).volume(
+        made,
+        condition(ListedVolumeState::Available, VolumeStatus::Ok),
+    );
+    let units = UNITS;
+    cell.fixture.world.shape(made, units, Some(held));
     let gate = StandbyGate::qualified();
     let mut reconciler = peer(&cell);
+    let mut answers = Vec::new();
+    for spec in [Some(held.units + 1), None, Some(held.units + 1)] {
+        let world = &mut cell.fixture.world;
+        world.provider.volume_units = spec;
+        assert_eq!(world.admits(&held).is_ok(), spec.is_none());
+        let created = reconciler.create_replacement(&gate, shard(1), 0, world);
+        answers.push(created.map(|record| record.value().volume));
+    }
+    assert_eq!(answers, [Ok(made), Ok(made), Ok(made)]);
+    let short = held.units + 1;
+    cell.fixture.world.shape(made, short, Some(held));
+    cell.fixture.world.provider.volume_units = None;
+    let world = &mut cell.fixture.world;
+    let created = reconciler.create_replacement(&gate, shard(1), 0, world);
     let clause = LayoutRefusal::TooWide {
         units: held.units,
         max: held.units - 1,
     };
-    let refused = Err(ReconcileError::Layout(clause));
-    let mut answers = Vec::new();
-    for units in [Some(held.units + 1), None, Some(held.units + 1)] {
-        let world = &mut cell.fixture.world;
-        world.provider.volume_units = units;
-        let created = reconciler.create_replacement(&gate, shard(1), 0, world);
-        answers.push(created.map(|record| record.value().volume));
-    }
-    assert_eq!(answers, [refused, Ok(made), refused]);
+    assert_eq!(
+        created.map(|record| record.value().volume),
+        Err(ReconcileError::Layout(clause))
+    );
+    cell.fixture.world.shape(made, units, None);
+    let world = &mut cell.fixture.world;
+    let created = reconciler.create_replacement(&gate, shard(1), 0, world);
+    let untagged = LayoutRefusal::Tag { listed: None };
+    assert_eq!(
+        created.map(|record| record.value().volume),
+        Err(ReconcileError::Layout(untagged))
+    );
+    cell.fixture.world.shape(made, units, Some(held));
+    cell.fixture.world.provider.unread_volumes = 1;
+    let world = &mut cell.fixture.world;
+    let created = reconciler.create_replacement(&gate, shard(1), 0, world);
+    assert_eq!(
+        created.map(|record| record.value().volume),
+        Err(ReconcileError::Unlisted)
+    );
+    let world = &mut cell.fixture.world;
+    let created = reconciler.create_replacement(&gate, shard(1), 0, world);
+    assert_eq!(created.map(|record| record.value().volume), Ok(made));
     let recorded = Receipt {
         phase: Phase::Created(made),
         ..issued

@@ -375,7 +375,7 @@ impl Drop for ReplayScratch {
 
 /// `temp_base` supplies the root for test scratch trees.
 pub(crate) fn temp_base() -> PathBuf {
-    crate::scratch::temp_base(euid(), super::prepare_state_dir)
+    crate::scratch::temp_base(euid())
 }
 
 pub(crate) fn euid() -> u32 {
@@ -1082,6 +1082,29 @@ pub(super) const ENS6_ADDRESS: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 b
 /// The fixture ENI's link line as `ip -o link show dev ens6` prints it.
 pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n";
 
+/// The command lines of the route read a restore of the fixture's ENI runs
+/// between its addresses and its routes, in the order it runs them: the
+/// ENI's routes by its interface index, every IPv4 route of the host and
+/// the host's links. The last two name no device.
+pub(super) const ROUTE_READ: [&str; 3] = [
+    "ip -4 -o route show table all dev if6",
+    "ip -4 -o route show table all",
+    "ip -4 -o link show",
+];
+
+/// The local-table entry the kernel derives from the ENI's address, as the
+/// complete listing of the host's IPv4 routes prints it. The fake kernel
+/// prints it for that listing until a case scripts the listing.
+pub(super) const ENS6_LOCAL: &str =
+    "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n";
+
+/// The local-table entry the kernel derives from the loopback's IPv6
+/// address, as the complete listing of the host's IPv6 routes prints it.
+/// The fake kernel prints it for that listing until a case scripts the
+/// listing.
+pub(super) const LOOPBACK6_LOCAL: &str =
+    "local ::1 dev lo table local proto kernel metric 0 pref medium \n";
+
 /// A change another actor makes to the fixture host.
 pub(super) type Action = Box<dyn FnOnce()>;
 
@@ -1109,6 +1132,9 @@ pub(super) struct FakeKernel {
     /// commands one process read are the `runs` from its entry up to the
     /// next entry.
     pub(super) processes: RefCell<Vec<usize>>,
+    /// Each run asked for with a standard-output bound of its own, in
+    /// order: the place of its process in `processes` and the bound.
+    pub(super) wide: RefCell<Vec<(usize, usize)>>,
     /// Each solicitation, as `<hop> dev <netdev>`.
     pub(super) solicits: RefCell<Vec<String>>,
     /// The MAC each hop answers a solicitation with.
@@ -1169,7 +1195,9 @@ impl Journal {
 
 impl FakeKernel {
     /// What `ip -o link show` prints for the devices under `sys/class/net`,
-    /// in index order, as iproute2 6.10 prints a device with no altname.
+    /// in index order, as iproute2 6.10 prints a device with no altname. A
+    /// restore's route read lists the links through `ip -4 -o link show`,
+    /// which prints the same lines.
     fn link_listing(&self) -> String {
         let net = self.host.sys.join("class/net");
         let read = |name: &str, file: &str| {
@@ -1208,6 +1236,19 @@ impl FakeKernel {
                 "ip -4 -o route show table all dev ens6".to_owned(),
                 Some("10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n".to_owned()),
             ),
+            // The local-table entry of the ENI's address, as the listing of every table prints it: a
+            // route outside the main table lists its table.
+            (
+                ROUTE_READ[1].to_owned(),
+                Some(ENS6_LOCAL.to_owned()),
+            ),
+            // The local-table entry of the loopback's IPv6 address, as the listing of every IPv6 table
+            // prints it on a host with IPv6. The capture asks for that listing only where the fixture
+            // holds an IPv6 address table.
+            (
+                "ip -6 -o route show table all".to_owned(),
+                Some(LOOPBACK6_LOCAL.to_owned()),
+            ),
             (
                 "ip -4 -o link show dev ens6".to_owned(),
                 Some(ENS6_LINK.to_owned()),
@@ -1243,6 +1284,7 @@ impl FakeKernel {
             queued: RefCell::new(HashMap::new()),
             runs: RefCell::new(Vec::new()),
             processes: RefCell::new(Vec::new()),
+            wide: RefCell::new(Vec::new()),
             solicits: RefCell::new(Vec::new()),
             answers: RefCell::new(HashMap::new()),
             on_settle: RefCell::new(Vec::new()),
@@ -1481,6 +1523,20 @@ impl Kernel for FakeKernel {
         }
     }
 
+    /// The fake bounds no output: it notes the bound the run was asked
+    /// with and runs the program as [`run`](Kernel::run) does.
+    fn run_within(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        stdout: usize,
+    ) -> io::Result<String> {
+        let process = self.processes.borrow().len();
+        self.wide.borrow_mut().push((process, stdout));
+        self.run(program, args, input)
+    }
+
     /// `-batch -` runs each input line as its own command line, after the
     /// other options, and stops at the first that fails.
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
@@ -1526,7 +1582,9 @@ impl Kernel for FakeKernel {
             match answer.as_ref() {
                 Some(Some(text)) => stdout.push_str(text),
                 Some(None) => return Err(io::Error::other("refused")),
-                None if line == "ip -o link show" => stdout.push_str(&self.link_listing()),
+                None if matches!(&*line, "ip -o link show" | "ip -4 -o link show") => {
+                    stdout.push_str(&self.link_listing());
+                }
                 None => {}
             }
             if let Some(phase) = stopped {
