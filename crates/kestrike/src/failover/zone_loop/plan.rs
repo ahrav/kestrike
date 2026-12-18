@@ -1754,7 +1754,8 @@ impl<'a> Zone<'a> {
             return None;
         }
         let (seq, event) = volume.latest(owner)?;
-        let deposes = (self.lost(owner) || self.held.contains(&shard)) && !self.lost(standby);
+        let live = self.verdict(standby) == HostEvidence::Live;
+        let deposes = (self.lost(owner) || self.held.contains(&shard)) && live;
         let listed = || self.view.directory.host(owner);
         let binds = event.instance.is_some()
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
