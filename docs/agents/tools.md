@@ -603,7 +603,7 @@ every row of `tests/quint_tenure_replay_recorded.json`, the two tenure rows of
 `tests/quint_check_command_recorded.json` and every row of
 `tests/judge_quint_replay_recorded.json`. Each but the last states in `again.command` how the tool
 or the frozen script gave the rows. The judge's `again` names the paths its base lacks under
-`again.added`, and its `command` lays the overlay as steps: `quint/tenure_fixtures.py` is the
+`again.added`, and its `command` lays the overlay as steps: the frozen tree's `tenure_fixtures.py` is the
 frozen writer with the recipes of the 23 traces, whose lines
 `tests/tenure_fixtures_program_recorded.json` holds, and the registry is the commit's without
 `capture-replay`, the case the frozen runner never listed.
