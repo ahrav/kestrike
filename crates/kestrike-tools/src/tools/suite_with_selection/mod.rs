@@ -190,8 +190,9 @@
 //! program runs. A stop or a fault ends the tool with what it had printed: the text of a stream it had
 //! not reached, and each standard-error section it had not written, go with the work directory. The
 //! tool copies each file to its streams 65,536 bytes at a time, so the copy's memory does not grow with
-//! what the suite prints; for the markers it holds one line of a standard-error file at a time, in a
-//! few copies, and each marker it has found. The
+//! what the suite prints; for the markers it holds one line of a standard-error file at a time, with
+//! what the cut of that line at the reader's line breaks and the selector's parser make of it, and
+//! each marker it has found, and it gives no bound on their sum. The
 //! judge, in this process, then reads the joined text and the two listings
 //! whole, each within the selector's bound on a file it reads.
 //!
@@ -763,9 +764,13 @@ mod linux {
     ///
     /// A byte sequence that is no UTF-8 text is
     /// read as the replacement character. The tool holds one line of a standard-error file at a time
-    /// for this, in a few copies, and each marker it has found: what it holds for a line is a small
-    /// multiple of the line's bytes, and a line holds no more bytes than the selector's reader
-    /// takes of an input. A line of more
+    /// for this, and each marker it has found, and a line holds no more bytes than the selector's
+    /// reader takes of an input. What the tool holds for a line is more than a small multiple of the
+    /// line's bytes in three cases, and the tool gives no bound on their sum: the line is cut into
+    /// one piece for each of the reader's line breaks before the first piece is read, so a line of
+    /// such breaks alone gives an entry for every two or three bytes; the selector's parser builds
+    /// the text of its refusal for a piece it refuses as a summary; and a kept marker holds three
+    /// bytes in the place of each escape character the pass left. A line of more
     /// bytes is a fault ahead of the piece that would pass the bound, so what the tool holds does not
     /// grow with a file that holds no line end. A line that passes the bound once it is decoded
     /// is a fault as well, ahead of the decoded copy. Neither is ever read as a line with
