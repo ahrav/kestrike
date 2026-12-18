@@ -2479,6 +2479,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 (current.request, current.attempt, current.phase)
             });
             let created = Phase::Created(witness.spare.0);
+            // The displaced-volume write precedes receipt validation, so a receipt mismatch can return
+            // `ReconcileError::Conflict` after the write succeeds.
             if attempt != Some((witness.request, witness.attempt, created)) {
                 return Err(ReconcileError::Conflict);
             }
