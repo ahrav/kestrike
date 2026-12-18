@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
-| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
-| Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
-| Entry conditions | A change that opens one of the gates, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. Behind step 13's signature, a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one, is proposed. For step 11's per-release entry: an open gate, and a release to send through RB-wave step 2 or RB-rollback step 2, to resume through RB-wave step 6 or to move a host to outside the gate through RB-wave step 3 or RB-rollback step 3, that holds no format comparison record of its own or whose deployment differs from its deployment evidence. |
+| Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
+| Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
+| Entry conditions | A change that opens one of the gates or a production gate of a sealed kind, that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation, is proposed. Behind step 13's signature, a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one, is proposed. For step 11's per-release entry: an open gate, and a release to send through RB-wave step 2 or RB-rollback step 2, to resume through RB-wave step 6 or to move a host to outside the gate through RB-wave step 3 or RB-rollback step 3, that holds no format comparison record of its own or whose deployment differs from its deployment evidence. |
 | Global abort | Any step below whose Precondition holds for the change fails or reads `TBD - BLOCKS EXECUTION`: a gate that is closed stays closed, no change ships or enables an owner process or its supervisor under a gate an earlier change opened, no change wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under such a gate, no change ships or enables a production build that seals a host report under such a gate, and no caller of an ungated pairing write outside the zone loop's actuation ships; and behind step 13's signature, no owner process starts, restarts or takes over a shard warm on a host that a change of an input that step 12's retake rule names bears on. On an open gate, a per-release entry of step 11 that fails or reads `TBD - BLOCKS EXECUTION` leaves the release without the format comparison record or the deployment evidence its send, its `Resume` or its move of a host outside the gate needs: the entry records why it failed, and RB-wave or RB-rollback withholds that act at the step that asked for the entry. |
 | Required access | The proposed change, the fleet's deployment configuration, `{config}` and `{directory_file}` of each zone, and `{report_viewer}`. The release descriptor, the executable of each digest and the command that prints a release's listed sets and a build's declared set, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. The reconciler service's running build, each reconciler executable the service's deployment can start and their declared sets, which steps 11 and 13 read, and the read that binds a deployed report-sealing build's digest to its source revision, which step 11 reads, and their access: `TBD - BLOCKS EXECUTION`. Each listed host's launch record, which step 11 reads and `{approver}` reads again at step 13's signature, and its access: `TBD - BLOCKS EXECUTION`. The reads of step 12 on each host that runs an owner process, a host of a zone's directory whose launch record shows one among them (its architecture, its clock daemon's package and running executable, the daemon's arguments and configuration files, the reading of that executable's writer in machine order, the read that binds each owner executable's digest to its source revision and the proof that the revision holds the commit of the reader's repair, the deployment's evidence that binds each owner reader's paths to the daemon's segment and the hypervisor's device, the sources of the contracts' rate-error bounds, of the daemons' declared values and of the hosts' suspends, and the preflight's three reads), and the reread of each host's architecture, its daemon's running executable digest, its daemon's arguments and configuration files, its order of starts, its time source with its leap-second policy, each owner process's configured clock contract, the deployment revision, the change's commit, the owner processes each host runs with each one's executable digest from its launch record, the builds each one's supervisor would start, the read, independent of both lists, of the hosts that run or can start an owner process, the revision that executable is built from and the commit of the reader's repair that it holds, the paths, the settings, the user and the access each owner's reader takes, the deployment's evidence that binds those paths to the daemon's segment and the hypervisor's device, the deployment's records of the retained state's contracts and of its writing hosts' time sources and leap-second policies, daemon executables with the values they declared and owner executables, and the source of each contract's rate-error bound, of each daemon's declared error bound and drift rate and of each host's suspends, or the maintainers' recorded decision on them, that `{approver}` makes at step 13's signature, and their access: `TBD - BLOCKS EXECUTION`. Each owner reader's own reading behind its construction with its bounds, each host's time source with its leap-second policy, the deployment's records of the contract in effect when each retained checkpoint or suffix was written and its record, across the lineage of the retained state, of the contract and of each writing host's time source and leap-second policy, daemon executable with the values it declared and owner executables, and the maintainers' recorded decision on the rate-error bound, on the daemons' declared values and on the suspend premise where no source shows them, which step 12 reads, and their access: `TBD - BLOCKS EXECUTION`. The read, independent of the deployment's configuration and the zones' directories, of the hosts that run or can start an owner process, which step 12 reads, and its access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{escalation_owner}` approves; `{approver}` checks each step's evidence. |
@@ -41,7 +41,12 @@ in a default build, so it is no shipped owner process or supervisor. Under the l
 `init` and `reset`, which construct no gate and reach no owner process, device or reconciler write: `init`
 writes a lab host's principal key file, its host key and an assignment the host signs itself, through a signer
 that compiles for tests and under the lab cfg alone, and `reset` empties a volume's
-store records, their watermark and its local records and seeds nothing. A build made with the lab cfg stands
+store records, their watermark and its local records and seeds nothing. `reset` runs at the start of a lab
+cycle alone: a restart and a takeover run no `reset`. It neither wipes nor reads the volume, and the store's
+sessions start again behind it. The wipe of a volume ahead of a lab cycle is its operator's precondition, and
+no code checks it: the refusal of a bootstrap over roots that hold a session at or above the store's next one
+compares one open's session with the roots' and is no wipe interlock, since the sessions that start again
+pass the roots' in time and a volume that was not wiped then opens. A build made with the lab cfg stands
 outside this procedure under three conditions, which no code enforces. A setter of the cfg built it: on this
 tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter
 when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of
@@ -56,16 +61,64 @@ The files of a lab host, which a lab build's `init` reads and writes: `init` rea
 configuration at the path it is given and never writes it. It writes the principal key file that the
 configuration's `keys` line names, then the host key, then the assignment, each only where absent, each created
 exclusively and closed to group and others ahead of its first byte, synced, and published by one rename whose
-directory is synced. It refuses a configuration whose own path or whose `keys` line names an entry of the
-owner's state directory or a staging name, or reaches its file through a process's own view. Where a sync
-fails behind a rename, `init` stops and reports the file as standing with its publication unconfirmed; it
-reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. A later change
+directory is synced. That rename replaces no entry: where a file took the name between `init`'s look and the
+publication, `init` ends with status 1, says that a file took the name during the run and is kept, leaves it
+byte for byte as it stood and leaves no staging file, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
+state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
+record, the mappings, the store directory or a retained record; of the other names in that directory, one
+of plain ASCII with no period or space at its end is admitted, and another spelling is refused, since a
+directory that folds names could read it as one of the owner's),
+names a staging name anywhere, stands at or below the store directory, whose files `reset`
+removes, or reaches its file through a process's own view, a view mounted at the file's own name among
+them; a `keys` path that continues past its file's name, or whose directory is a file, is refused as well;
+`reset` refuses the same places ahead of the owner
+lock. Both refuse a path that runs through an entry of the state directory under such a name or under a
+staging name, the entries of a link's target among them, through the store directory, or through the entry
+under the key file's staging name beside the key file. Neither removes an
+entry that is no regular file: `init` ends with status 1 over a link or a directory under the staging name of
+a file it is about to write, and `reset` over one under a local record's name, each with nothing removed.
+`init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
+that zone cannot be read it ends with status 1 and writes nothing, and an assignment that stands for another
+zone is refused as one no start accepts. Where a write or a sync fails and the file's name links a file,
+`init` stops and reports the file as
+standing with its publication unconfirmed; where the name cannot be read behind the failure it says so; it
+reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. That later
+sync covers a sync an earlier run did not reach; it proves no publication whose own sync failed, and such a
+file is proven by removing it, with an assignment signed under an unconfirmed host key, and running `init`
+again. That advice is for a file the failed run itself wrote: a file that `init` only kept, and whose
+directory's sync failed in that run, is reported as kept with that sync failed, which is no ground to remove
+it, since `init` writes no kept file again as it was; where an earlier run reported the same file's own
+publication as unconfirmed, that run's advice stands. A file that
+stands is kept only where a start accepts it: `init` loads a key file that stands and verifies an assignment
+that stands, and where either refuses it ends with status 1, names the file and writes nothing. A later change
 of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,
-syncs that file and its directory, and then replaces the configuration, whose `keys` line names the new file,
-by one synced rename with its directory synced: that rename is the one publication point of both files. The
+created exclusively and closed to group and others ahead of its first byte, as the new configuration is,
+syncs that file and its directory, and then replaces the configuration: it writes the new configuration, whose
+`keys` line names the new file, beside the old one, syncs that file, renames it into place and syncs the
+directory. That rename is the one publication point of both files. The
 earlier key file stays until every owner process that started before the replacement has ended and the
 directory sync behind the replacement has succeeded; until then both key files stand. The configuration, each
-key file and the directories that lead to them stand on storage that outlasts a boot and honours a sync.
+key file and the directories that lead to them stand on storage that outlasts a boot and honours a sync. The
+state directory has no case folding: a lookup there matches a name byte for byte, which no code checks. The
+spellings by ASCII case and by a trailing period or space that `init` and `reset` refuse or remove are a
+guard beyond that premise, and a file system that gives a name a second spelling by another rule is outside
+what they tell. `init` and `reset` judge the places once, at their admission, and
+guard their paths against other users alone: they read the configuration through one descriptor and admit
+its place by a second resolution of its path, and they resolve the key file's
+directory by its path behind the admission, so a move of it by the same user or root between the two
+is not seen; where its admission read a store directory, `reset` compares the directory under the store's
+name with it once, ahead of its first removal, and refuses another one with nothing removed. `reset` also
+compares each entry it is about to remove, in the store directory and among the local records, with the
+configuration and the key file by device and inode, and removes nothing where an entry is one of them under
+another name, as a hard link or a file system's second spelling gives one; a key file that does not stand at
+the reset has no numbers to compare, and for it the rule on the state directory's file system is the one
+protection. On a state
+directory that does not fold case, `reset` also removes the regular files whose
+names are an ASCII-case spelling of `authority` or a staged spelling of it (`.tmp` in any ASCII case, with a
+trailing period behind it among them), or that open with
+`authority-refused-` or `authority-unconfirmed-` in any ASCII case; no writer of the owner's makes such a
+name, the admission refuses the configuration and the key file under each, and only the directory's user or
+root can place one.
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -394,11 +447,13 @@ key file and the directories that lead to them stand on storage that outlasts a 
 - **Effect:** READ-ONLY
 - **Precondition:** the deployment the change leaves can run an owner process: the change ships one or its
   supervisor, enables one or its supervisor under a gate an earlier change opened, or opens a gate for an owner
-  process or a supervisor that an earlier change shipped.
+  process or a supervisor that an earlier change shipped; or the change opens a production gate of a sealed kind.
 - **Target proof:** each place that builds an owner process's serving duties in the code the deployment the
   change leaves runs, in this change or in the earlier change that shipped it (`Duties::new`,
-  `host/duties.rs`), with the builder calls behind it, and each place of that code that calls `bring_up` or the
-  cold fallback.
+  `host/duties.rs`), with the builder calls behind it, each place of that code that calls `bring_up` or the cold
+  fallback, and each sealed kind whose production gate the change opens, with the measured figure of the bootstrap
+  deadline for that kind and, for a kind served over the SPDK driver, the case of a sealed warm open over the native
+  fake through the real tick.
 - **Action:** confirm that every such place builds the duties through `Duties::capturing`, `Duties::rolling`,
   `Duties::requesting` and `Duties::linked` (`host/duties_status.rs`), and ends the tenure before it serves when
   `Duties::capturing` refuses the policy (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes
@@ -440,10 +495,29 @@ key file and the directories that lead to them stand on storage that outlasts a 
   - A store client keeps the checkpoint presence it last observed across its own restart. On this tree the
     watermark holds that presence in the process alone (`Presence`, `storage/store/watermark.rs`), and a client
     that opens takes its first observation of each shard record as given: `TBD - BLOCKS EXECUTION`.
-  - On a kind whose metadata area is admitted as sealed blocks, each root read of the bootstrap ends by a
-    deadline. On this tree the bootstrap's root reads carry none (`storage/volume/metadata.rs`), so a read of the
-    root gate that never completes holds the warm open of a healthy device, and a cold root read behind a
-    refused load that never completes holds that refusal's end: `TBD - BLOCKS EXECUTION`.
+  - A bootstrap metadata command whose completion never arrives ends the open held. On this tree the open ends held
+    at a check of the metadata step in a drained tick, a tick whose pick ran with room, returned no completion and
+    whose driver stated its queue empty (`Disk::drained`), on a valid sample of the platform's monotonic clock
+    strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a suspend of the host
+    adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding: the sample of its
+    accepted submit where that sample is at or above the highest sample the bootstrap has observed or, where that
+    sample failed or fell below it, once, the first valid sample of a later check at or above that highest sample.
+    For a command stamped at a later check, the count starts at that check: it omits the awake time between the
+    acceptance and the stamp, can run short of the command's awake age and never over it, and is no admission age. A
+    failed sample, and a sample below that highest one, starts no count and shows no expiry, and nothing is rebased;
+    while samples keep failing no count starts or advances and no finite time to a held exit holds. The bound
+    assumes faithful monotonic readings: a single false forward reading raises the highest sample, so every lower
+    reading after it starts no count and shows no expiry until the clock reaches that reading, and a check in a
+    drained tick that takes that reading compares every older stamp with it, while a check in any other tick
+    compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does
+    not act in that tick, while a loss the same pick observed still ends the bootstrap lost. No finite time to a
+    held exit holds without drained ticks and progress of the
+    clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
+    does not state the queue empty. A driver that states nothing reads no expiry, the measurement cell's capped
+    driver among them, which forwards no word. With a standing authority, a stamp and valid advancing
+    samples, the open ends held at the first drained tick strictly past the bound with the command still
+    outstanding. The device command itself stays in the command table's custody. The bound of 30,000,000
+    microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
   - The caller hands the fallback the checkpoint its load refused as a value of its own. On this tree
     `fall_back_owner` takes the refused checkpoint from the read the drop conditions on, so the comparison of
     the two holds by construction: `TBD - BLOCKS EXECUTION`.
@@ -458,19 +532,50 @@ key file and the directories that lead to them stand on storage that outlasts a 
     of that incarnation reads `unloadable`, and the shard record keeps the checkpoint. On an `Unbrought` that
     holds no verdict of drop, `fall_back` issues no store request. On this tree the cases of the crate's test
     build alone call `bring_up`.
+
+  Every change that opens a production gate of a sealed kind, whether or not a place of it calls the cold fallback,
+  meets one more condition: a measured figure of the bootstrap deadline stands for each kind it gates, on that
+  kind's real devices under load and the recovery share's throttle, from the accepted submit to the terminal the
+  owner observes, poll delay included: a healthy warm recovery, a refused load's scan with long slots and its
+  confirming read, and a cold bootstrap with its RESET writes and retries; the bound is adopted against that figure
+  with its margin: `TBD - BLOCKS EXECUTION`. No single case of this tree is both a sealed warm attempt and a native
+  SPDK poll: the warm fixtures write their medium through the simulated device, the SPDK driver's native fake keeps
+  its medium as a sector map, and the reservation report, the sealed verdict and the opened data gate over that fake
+  are set by helpers private to three test files. Three cases stand together: over the native fake the SPDK driver
+  reads `drained` false behind a poll that returns its whole effective budget and stages nothing, and true behind
+  the next poll below that budget
+  (`storage::device::spdk::disk_tests::a_poll_that_spends_its_effective_budget_reads_false`); a sealed warm attempt
+  over the reserving test double, whose spent pick models that statement and runs no native poll, keeps an overdue
+  read loading behind it and opens warm with the gate's two root reads
+  (`storage::volume::bootstrap_deadline_tests::an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_warm`);
+  and on a cold bootstrap over the fake the SPDK driver's own report reaches the tick through the command table, and
+  the overdue probe read stays outstanding and applies at the next pick
+  (`storage::device::spdk::reach_tests::an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next`).
+  They compose because the deadline check reads every outstanding bootstrap command alike, warm or cold
+  (`Volume::deadline` in `storage/volume/metadata.rs`). The one case, a sealed warm open over the native fake
+  through the real tick, stands in no test of this tree; until it and the real-device measurement stand, no gate
+  rests on the bound over the SPDK driver.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders,
   a composition that drops meets the first four conditions, and every `Unbrought` that a `bring_up` returns
-  reaches `fall_back`.
+  reaches `fall_back`. A change that opens a production gate of a sealed kind carries the bootstrap deadline's
+  measured figure for each kind it gates and, for a kind served over the SPDK driver, stands on the case of a sealed
+  warm open over the native fake through the real tick.
 - **Timeout:** none.
 - **Deviation:** a place builds serving duties without one of the four builders, or lets a tenure serve after
   `Duties::capturing` refused its policy: the gate stays closed. A place calls the cold fallback with one of the
   first four conditions unmet, or a place calls `bring_up` and leaves an `Unbrought` it returns without the call
-  of `fall_back`: the gate stays closed.
+  of `fall_back`: the gate stays closed. A change opens a production gate of a sealed kind with no measured figure
+  of the bootstrap deadline for a kind it gates: the gate stays closed. A change opens a production gate of a
+  sealed kind served over the SPDK driver while the case of a sealed warm open over the native fake through the real
+  tick does not stand: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each place that builds serving duties, with its four builder calls and what it does with
   `Uncaptured`; each place that calls the cold fallback, with the evidence of each of the first four conditions;
-  each place that calls `bring_up`, with its call of `fall_back` on each `Unbrought` returned.
+  each place that calls `bring_up`, with its call of `fall_back` on each `Unbrought` returned; for a change that
+  opens a production gate of a sealed kind, the measured figure for each kind it gates and the margin the bound is
+  adopted with, and for a kind served over the SPDK driver the case of a sealed warm open over the native fake
+  through the real tick with its result.
 
 ### Step 10: A change of the report schema has a stated rollout
 

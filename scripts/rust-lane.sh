@@ -148,9 +148,19 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory
   lab_tests::the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
   lab_tests::init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte
+  lab_tests::init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_cannot_be_read
+  lab_tests::init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was
   lab_tests::a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock
   lab_tests::init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock
+  lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
+  lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock)
+# The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
+# `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
+# block's passing line, up to its line number, and behind the colon the count of blocks under that head.
+LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
+  "crates/kestrike/src/net/serving.rs - net::serving::LabStop:1"
+  "crates/kestrike/src/host/lab.rs - host::lab:1")
 # With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
 # `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
@@ -462,6 +472,8 @@ native_pc() {
 
 pins() {
   local header spdk dpdk
+  [[ :$SPDK_PKG_CONFIG_PATH: != *:[!/]* ]] \
+    || fail "SPDK_PKG_CONFIG_PATH is \`$SPDK_PKG_CONFIG_PATH\`; each of its entries must be an absolute path"
   target_dir
   # SPDK installs its headers under the bundled DPDK's prefix, and only
   # libdpdk's metadata names the include directory.
@@ -555,7 +567,7 @@ step() {
 # lineage, `unrecorded` otherwise. native_identity appends NATIVE_LINEAGE to PINS.
 native_identity() {
   local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer record records=() output compilers archives
-  local configure_sha configure_keys measured lineage installs targets=() forms i
+  local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls
   libdir=$(native_pc --variable=libdir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
@@ -576,7 +588,7 @@ native_identity() {
   line="Target: $(uname -m)-unknown-linux-gnu.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
   installs=(crates/spdk-sys/src/generated/installs/*)
   for record in "${installs[@]}"; do
-    targets+=("$(grep -m1 '^Target: ' "$record" || true)")
+    targets+=("$(grep -a -m1 '^Target: ' "$record" || true)")
   done
   normalized=$(crates/spdk-sys/native/install.sh normalize "$line" "${targets[@]}") \
     || fail "normalizing the install records' target lines failed"
@@ -585,6 +597,8 @@ native_identity() {
     [ "${forms[i + 1]:-}" != "${forms[0]}" ] || records+=("${installs[i]}")
   done
   [ "${#records[@]}" -eq 1 ] || fail "${#records[@]} install records name \`$line\`"
+  nuls=$(LC_ALL=C tr -cd '\0' < "${records[0]}" | wc -c) || fail "reading ${records[0]} failed"
+  [ "$nuls" -eq 0 ] || fail "${records[0]} holds a NUL byte; an install record is text"
   output=$(sed -n 's/^Output: //p' "${records[0]}")
   [ -d "crates/spdk-sys/src/generated/outputs/$output" ] \
     || fail "${records[0]} names the output $output, which crates/spdk-sys/src/generated/outputs lacks"
@@ -593,15 +607,25 @@ native_identity() {
   compilers=$(sed -n 's/^Compilers: //p' <<<"$measured")
   configure_sha=$(sed -n 's/^Configure: //p' <<<"$measured")
   archives=$(sha256sum < "$EVIDENCE/native-archives.txt" | cut -c1-64)
-  # A record carrying the controlled build's lineage must name the pinned commits and what this install
-  # measures; the record's digest is the identity receipts and envelopes bind.
-  lineage=$(grep -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "${records[0]}" | LC_ALL=C sort || true)
+  linked=$(sed -n '/^Archive: /p' <<<"$measured" | sha256sum | cut -c1-64)
+  grep -qaE $'(^|\r)(Build inputs|Compilers|Configure|Archive): ' "${records[0]}" || status=$?
+  case $status in
+    0) fail "${records[0]} holds a Build inputs, Compilers, Configure or Archive line, which measures one build; write its lineage again with crates/spdk-sys/native/install.sh record" ;;
+    1) ;;
+    *) fail "reading ${records[0]} failed" ;;
+  esac
+  lineage=$(grep -aoE $'(^|\r)(Source|Patches): [^\r]*' "${records[0]}") || found=$?
+  case $found in
+    0|1) ;;
+    *) fail "reading ${records[0]} failed" ;;
+  esac
+  lineage=${lineage//$'\r'/}
   if [ -n "$lineage" ]; then
-    ! grep -qxE 'Build inputs: (unrecorded|stale)' <<<"$lineage" \
-      || fail "${records[0]} records no digest of its build inputs"
-    printf '%s\n' "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT" "$measured" | LC_ALL=C sort > "$EVIDENCE/native-lineage.txt"
+    lineage=$(LC_ALL=C sort <<<"$lineage")
+    { echo "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT"; sed -n '/^Patches: /p' <<<"$measured"; } \
+      | LC_ALL=C sort > "$EVIDENCE/native-lineage.txt"
     [ "$lineage" = "$(cat "$EVIDENCE/native-lineage.txt")" ] \
-      || fail "${records[0]} records a lineage this install does not measure (native-lineage.txt); a changed source, patch set, compiler, configuration or archive needs a new controlled build record"
+      || fail "${records[0]} records a lineage this install does not measure (native-lineage.txt); a changed source or patch set needs a new controlled build record"
     NATIVE_LINEAGE=$(sha256sum < "${records[0]}" | cut -c1-64)
   else
     NATIVE_LINEAGE=unrecorded
@@ -610,6 +634,8 @@ native_identity() {
   NATIVE_RECORD=${records[0]} NATIVE_OUTPUT=crates/spdk-sys/src/generated/outputs/$output
   NATIVE_SANITIZER=$sanitizer NATIVE_COMPILERS=$compilers NATIVE_LIBDIR=$libdir
   NATIVE_CONFIGURE=$configure_sha NATIVE_ARCHIVES=$archives
+  # crates/spdk-sys/build.rs reruns on a change of this value.
+  export SPDK_SYS_ARCHIVES=$linked
   PINS+=("- install record ${records[0]} lineage $NATIVE_LINEAGE")
   {
     echo "- selected install $includedir; record ${records[0]} with generated crates/spdk-sys/src/generated/outputs/$output for \`$line\`"
@@ -902,7 +928,7 @@ same_features() {
 }
 
 workspace() {
-  local built library tools_library record began status=0 lab lab_flags lab_case
+  local built library tools_library record began status=0 lab lab_flags lab_case lab_doc passed
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -1002,7 +1028,7 @@ workspace() {
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   step build-failover deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
-  step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
+  step build-storage deadline 10m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
   step build-tools-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
@@ -1051,8 +1077,10 @@ workspace() {
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
     || fail "the protocol contract case $CONTRACT_CASE did not run and pass; see contract.txt in the evidence"
   # The lab step lints and tests the owner binary's package under the lab cfg, the build cfg under which the lab
-  # constructors of the host gate and the standby gate compile. Each of its two commands sets the cfg in its own
-  # RUSTFLAGS with CARGO_ENCODED_RUSTFLAGS unset, names the one package with `-p`, and builds into a target
+  # constructors of the host gate and the standby gate compile, and runs the kernel crate's documentation cases
+  # that hold the lab items' `compile_fail` blocks. Each of its three commands sets the cfg in its own
+  # RUSTFLAGS and RUSTDOCFLAGS with their encoded forms unset, names its one package with `-p`, and builds into
+  # a target
   # directory of the step's own, which CARGO_BUILD_BUILD_DIR names as well: Cargo writes a build's intermediate
   # units and its build lock into its build directory, which an inherited variable or a `build.build-dir` of a
   # configuration file would otherwise place elsewhere. So the step hands the cfg to no other command of the
@@ -1063,28 +1091,45 @@ workspace() {
   # targets and the library of each workspace crate the package depends on, the kernel crate's among them, with
   # the lab items compiled; the kernel crate's test targets stand outside the build. A set RUSTFLAGS replaces the
   # flags of `.cargo/config.toml`, and the lab cfg is no exemption of the kernel crate's LSE guard, so on aarch64
-  # the flags carry the `lse` target feature. The step runs no doctest: the `compile_fail` doctests that name a
-  # lab constructor pass only where the cfg is unset. A run that selects no case exits 0, so the lane also
-  # requires the passing line of each lab case. The line ahead of the step states its flags, its package and its
+  # the flags carry the `lse` target feature. The third command runs the kernel crate's documentation cases whose
+  # names hold `host::lab`, `lab_client` or `LabStop`: the `compile_fail` blocks of the lab door, of the lab
+  # client and of the stop guard, which
+  # compile in no other build. A block there that compiles fails its case and the step. The filter selects none
+  # of the `compile_fail` doctests that name a lab constructor, which pass only where the cfg is unset, and the
+  # pinned stable's rustdoc holds a block to its failure and not to its stated error code. A run that selects
+  # no case exits 0, so the lane also
+  # requires the passing line of each lab case and, of each entry of LAB_DOC_CASES, its count of passing lines.
+  # The line ahead of the step states its flags, its packages and its
   # target and build directory in the lane's output.
   # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
   # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
   # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
-  # These two figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
+  # Behind those two on such a host with no quota, `lab-doc` took 10 s of wall clock and 44 s of CPU time: it
+  # builds nothing the two left unbuilt, reads the kernel crate once and compiles its few cases, all but one to
+  # their first error, so its minute holds four CPUs' share of that run several times; it is not measured in a
+  # runner's
+  # cgroup. Its minute comes from `build-storage`, whose ten minutes still hold twice its 281 s.
+  # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
-  # figures these five deadlines are judged by: a step whose run there stands under the multiple its deadline
+  # figures these deadlines are judged by: a step whose run there stands under the multiple its deadline
   # is stated to hold is rebalanced inside the lane's sum.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
-  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
-    CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
-  echo "lab: RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab"
+  lab=(env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_ENCODED_RUSTDOCFLAGS RUSTFLAGS="$lab_flags" RUSTDOCFLAGS="$lab_flags"
+    CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab" CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
+  echo "lab: RUSTFLAGS and RUSTDOCFLAGS=\"$lab_flags\" with their encoded forms unset, packages kestrike-aws and kestrike (its documentation cases), target and build directory $CARGO_TARGET_DIR-lab"
   step lab-clippy deadline 2m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
   step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
   for lab_case in "${LAB_CASES[@]}"; do
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
+  done
+  step lab-doc deadline 1m "${lab[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
+  for lab_doc in "${LAB_DOC_CASES[@]}"; do
+    passed=$(grep -F "test ${lab_doc%:*} (line " "$EVIDENCE/lab-doc.txt" | grep -cE '\) - compile fail \.\.\. ok$' || true)
+    [ "$passed" = "${lab_doc##*:}" ] \
+      || fail "of the lab documentation cases ${lab_doc%:*}, $passed ran and passed where ${lab_doc##*:} are required; see lab-doc.txt in the evidence"
   done
   unheld_kept
 }

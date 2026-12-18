@@ -202,7 +202,16 @@ pub struct Handover<'w> {
     /// ```
     ///
     /// Before hand-over, on its own thread, [`bring_up`] offers the entire record to `sink` in a single `write` call,
-    /// so a short write emits only a prefix of the record. The caller supplies a nonblocking sink.
+    /// so a short write emits only a prefix of the record. The caller supplies a sink that never blocks, in its
+    /// call and in the drop of what it answers. [`bring_up`] drops that answer on its own thread with the owner in
+    /// custody, inside an unwind boundary that drops the payload of an unwind it catches there too, and it ends
+    /// no wait of the call or of either drop. A sink that reaches a descriptor of the process also needs
+    /// `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process, or blocked on each thread that writes to it and
+    /// left blocked for the thread's life. The default action of `SIGXFSZ` and of `SIGPIPE` ends the process with
+    /// its custody held, and an unblock delivers the signal a refused write left pending. `SIGTTOU` answers a
+    /// background job's write to its controlling terminal while the terminal's `TOSTOP` is set, unless the job's
+    /// process group is orphaned, and its default action stops the whole process, the owner's thread with the
+    /// thread that wrote, until it is continued.
     pub sink: &'w mut dyn std::io::Write,
 }
 
@@ -866,9 +875,17 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// a tenure by returning an exit or through `stop`, except that a planned transfer's duties close the owner in their withdrawal turn; while
 /// the submitted transfer is outstanding the loop polls the closed owner and reads `stop`, so the tenure ends at the
 /// first exit the duties or [`ended`] return, or [`Exit::Stopped`] at a stop request.
-/// `record` is written on the owner's thread too, so the caller passes a sink that never blocks, a bounded buffer
-/// or a handoff it drains on another thread; a sink that blocks stalls the polls, the stop read and the teardown
-/// for that write.
+/// `record` is written on the owner's thread too, so the caller passes a sink that never blocks, in its call and
+/// in the drop of what it answers, a bounded buffer or a handoff it drains on another thread; a sink that blocks
+/// stalls the polls, the stop read and the teardown for that write. `serve` drops the sink's answer on that
+/// thread, and the payload of an unwind of the call or of that drop where its boundary catches one: a drop that
+/// waits stalls them the same way, and `serve` ends no such wait. A sink that reaches a descriptor of the
+/// process also needs `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process, or blocked on each thread that
+/// writes to it and left blocked for the thread's life. The default action of `SIGXFSZ` and of `SIGPIPE` ends
+/// the process with its custody held, and an unblock delivers the signal a refused write left pending.
+/// `SIGTTOU` answers a background job's write to its controlling terminal while the terminal's `TOSTOP` is set,
+/// unless the job's process group is orphaned, and its default action stops the whole process, the owner's
+/// thread with the thread that wrote, until it is continued.
 ///
 /// Once the recovery report's first-safe-hit span has closed, `serve` makes one attempt to write one
 /// [`recovery_line`] to `record`, on the turn that closed the span even when that turn's duties unwound. The
@@ -1223,9 +1240,10 @@ fn clock_line(
     )
 }
 
-/// Holds a process with no tenure while it parks in `waiting`: the role the records name for this host when the
-/// park begins, which is `Restart` after a tenure or an acknowledged bump or takeover of this host, `Fresh` after a
-/// fresh refusal before its bump, and `Retired` for a retired volume. Once per view period it calls `period`, which
+/// Holds a process with no tenure while it parks in `waiting`: the role its caller expects the records to name
+/// for this host behind the attempt that ended, which is `Restart` after a tenure or an acknowledged bump or
+/// takeover of this host, `Fresh` after a fresh refusal before its bump or with a bump of unknown reply, and
+/// `Retired` for a retired volume. Once per view period it calls `period`, which
 /// returns once the period passed, reads `stop`, and rereads its role with [`role`](super::recover::role). A read
 /// of `waiting` or of a retired role keeps the park. A restart or fresh role other than `waiting` ends it with
 /// [`Rerun::RoleChanged`], and so does every standby or unnamed role: the next incarnation's recovery returns
@@ -1296,7 +1314,10 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
 
 #[cfg(test)]
 #[path = "serve_clock_line_tests.rs"]
-mod clock_line_tests;
+pub(super) mod clock_line_tests;
+#[cfg(test)]
+#[path = "serve_deadline_tests.rs"]
+mod deadline_tests;
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;

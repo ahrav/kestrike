@@ -112,6 +112,14 @@ pub(super) enum Plant {
     /// the release stage with the worker left in its wait, so no expiry is
     /// published: only a check that reads the clock finds the deadline.
     Cross(ReleaseStage),
+    /// The release stage refuses, and the scripted clock reaches the teardown
+    /// watchdog's deadline inside its call, behind the refusal, with the
+    /// worker left in its wait: no expiry is published, and only a read of
+    /// the clock at the stage's return finds the deadline. The undo, the
+    /// port's close and the caller's detach refuse as under
+    /// [`Plant::Refuse`]; the environment's finish refuses a registration
+    /// kept as under [`Plant::RetainedRegistration`].
+    Late(ReleaseStage),
     /// The teardown watchdog cannot start.
     NoWatchdog,
     /// The calling thread's core is unreadable.
@@ -184,6 +192,8 @@ pub(super) struct Script {
     /// case scripts one, and the log that stage kept and no caller took.
     pub(super) probe: Cell<Option<&'static str>>,
     kept: RefCell<Option<String>>,
+    /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`] and [`Plant::Late`].
+    deadline: RefCell<Option<watchdog_tests::Scripted>>,
 }
 
 impl Script {
@@ -196,7 +206,16 @@ impl Script {
     /// Records the release `stage` and tells whether the script refuses it.
     fn down(&self, stage: ReleaseStage) -> bool {
         self.log.borrow_mut().push(Step::Down(stage));
-        self.plant.get() == Some(Plant::Refuse(stage))
+        self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
+    }
+
+    /// Brings the scripted clock to the teardown watchdog's deadline, and wakes no worker, where the script plants a refusal of `stage` behind its deadline.
+    fn late_in(&self, stage: ReleaseStage) {
+        if self.plants(Plant::Late(stage)) {
+            let clock = self.deadline.borrow();
+            let clock = clock.as_ref().expect("the release armed the watchdog");
+            clock.cross();
+        }
     }
 
     fn plants(&self, plant: Plant) -> bool {
@@ -233,8 +252,6 @@ struct Scripted {
     receive: Option<MockPool>,
     /// The receive pool's state while [`Plant::LatePool`] holds its release back.
     late: Option<&'static OpsState>,
-    /// The scripted clock of the teardown watchdog under [`Plant::Expire`] and [`Plant::ExpireInFinish`].
-    deadline: Option<watchdog_tests::Scripted>,
     /// How often the start in hand asked for a teardown watchdog.
     armed: u32,
 }
@@ -243,7 +260,8 @@ impl Scripted {
     /// Passes the teardown watchdog's deadline where the script plants `expiry`.
     fn expire(&self, expiry: Plant) {
         if self.script.plants(expiry) {
-            let clock = self.deadline.as_ref().expect("the undo armed the watchdog");
+            let clock = self.script.deadline.borrow();
+            let clock = clock.as_ref().expect("the undo armed the watchdog");
             assert!(clock.pass(), "the deadline passed at {expiry:?}");
         }
     }
@@ -256,7 +274,8 @@ impl Scripted {
     /// Brings the scripted clock to the teardown watchdog's deadline, and wakes no worker, where the script plants a crossing ahead of `stage`.
     fn cross_ahead_of(&self, stage: ReleaseStage) {
         if self.script.plants(Plant::Cross(stage)) {
-            let clock = self.deadline.as_ref().expect("the undo armed the watchdog");
+            let clock = self.script.deadline.borrow();
+            let clock = clock.as_ref().expect("the undo armed the watchdog");
             clock.cross();
         }
     }
@@ -429,7 +448,8 @@ impl Stages<TestPlatform> for Scripted {
             return Err(refused(RegistrationStep::Mode));
         }
         assert_eq!(policy, config().dma);
-        if self.script.plants(Plant::RetainedRegistration) {
+        let unfinished = Plant::Late(ReleaseStage::EnvironmentFinish);
+        if self.script.plants(Plant::RetainedRegistration) || self.script.plants(unfinished) {
             let cleanup = Call::ExtmemUnregister;
             self.fake
                 .fail(Call::SpdkRegister, libc::EIO)
@@ -704,12 +724,17 @@ impl Stages<TestPlatform> for Scripted {
         self.armed += 1;
         match self.script.plant.get() {
             Some(Plant::NoWatchdog) => Err(std::io::ErrorKind::WouldBlock.into()),
-            Some(expiry @ (Plant::Expire(_) | Plant::ExpireInFinish | Plant::Cross(_))) => {
+            Some(
+                expiry @ (Plant::Expire(_)
+                | Plant::ExpireInFinish
+                | Plant::Cross(_)
+                | Plant::Late(_)),
+            ) => {
                 let (watchdog, clock) = scripted(supervisor);
                 if expiry == Plant::Expire(ReleaseStage::Undo) {
                     assert!(clock.pass(), "the deadline passed ahead of the undo");
                 }
-                self.deadline = Some(clock);
+                *self.script.deadline.borrow_mut() = Some(clock);
                 Ok(watchdog)
             }
             _ => {
@@ -728,6 +753,7 @@ impl Stages<TestPlatform> for Scripted {
             self.fake.fail(Call::SpdkUnregister, libc::EIO);
         }
         let undone = registration.unregister(watchdog);
+        self.script.late_in(ReleaseStage::Undo);
         self.expire_ahead_of(ReleaseStage::PortClose);
         self.cross_ahead_of(ReleaseStage::PortClose);
         if self.script.plants(Plant::Cross(ReleaseStage::PortClose)) {
@@ -742,6 +768,7 @@ impl Stages<TestPlatform> for Scripted {
         undone: &Unregistered<'_>,
     ) -> Result<(), Box<(EnaPort<'e>, PortError)>> {
         if self.script.down(ReleaseStage::PortClose) {
+            self.script.late_in(ReleaseStage::PortClose);
             return Err(Box::new((port, PortError::State)));
         }
         let closed = port.close(undone);
@@ -753,7 +780,9 @@ impl Stages<TestPlatform> for Scripted {
     fn finish(&mut self, env: Environment, watchdog: &Watchdog) -> Result<(), Unfinished> {
         self.script.down(ReleaseStage::EnvironmentFinish);
         self.expire_ahead_of(ReleaseStage::EnvironmentFinish);
-        env.finish_with(watchdog, |_| self.expire(Plant::ExpireInFinish))
+        let finished = env.finish_with(watchdog, |_| self.expire(Plant::ExpireInFinish));
+        self.script.late_in(ReleaseStage::EnvironmentFinish);
+        finished
     }
 
     fn drop_view(&mut self, view: PacketPool<'_>) {
@@ -848,6 +877,7 @@ impl CallerStage<TestPlatform> for Caller {
 
     fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Refused> {
         if self.script.down(ReleaseStage::CallerDetach) {
+            self.script.late_in(ReleaseStage::CallerDetach);
             return Err(Refused);
         }
         Ok(())
@@ -953,7 +983,6 @@ impl Process {
                 pci: Dir::new(0x0406, None),
                 receive: None,
                 late: None,
-                deadline: None,
                 armed: 0,
             },
             caller: Caller {
@@ -1688,6 +1717,71 @@ fn each_refused_release_stage_ends_the_release_there() {
             0,
             "{plant:?}: a port the release did not stop stops as its drop stops it"
         );
+    }
+}
+
+/// A watched release stage that refuses behind the teardown's deadline is
+/// contained, and the held outcome keeps the stage and its own cause. For
+/// the undo, the port's close, the caller's detach and the environment's
+/// finish, the scripted clock reaches the deadline inside the stage's
+/// call, behind its refusal, with the watchdog's worker left in its wait:
+/// only a read of the clock at the stage's return finds the deadline, and
+/// the supervisor is asked to contain once before the release returns.
+/// The control, the same refusal with the deadline's time left, holds at
+/// the same stage with the same cause and asks for no containment.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_watched_release_stage_that_refuses_behind_its_deadline_is_contained_with_its_own_cause() {
+    let finish = ReleaseStage::EnvironmentFinish;
+    let cause = |stage: ReleaseStage| match stage {
+        ReleaseStage::Undo => Cause::Registration(RegistrationError {
+            step: RegistrationStep::SpdkUnregister,
+            code: Some(libc::EIO),
+            page: None,
+            retained: true,
+        }),
+        ReleaseStage::PortClose => Cause::Port(PortError::State),
+        ReleaseStage::CallerDetach => Cause::Caller(Refused),
+        _ => Cause::Registered(1),
+    };
+    let stages = [
+        ReleaseStage::Undo,
+        ReleaseStage::PortClose,
+        ReleaseStage::CallerDetach,
+        finish,
+    ];
+    for stage in stages {
+        // The environment's finish refuses a registration its failed stage kept, so that start's release runs no stage ahead of it.
+        let (inside, ran) = match stage == finish {
+            true => (Plant::RetainedRegistration, Vec::new()),
+            false => {
+                let at = DOWN.iter().position(|(down, _)| *down == stage).unwrap();
+                let ran = DOWN[..at].iter().map(|(down, _)| *down).collect();
+                (Plant::Refuse(stage), ran)
+            }
+        };
+        for (plant, contained) in [(inside, 0), (Plant::Late(stage), 1)] {
+            let mut process = Process::new();
+            let (ended, _) = process.served(None, Some(plant));
+            assert_eq!(ended.body.is_ok(), stage != finish, "{plant:?}");
+            let held = Held {
+                stage,
+                cause: cause(stage),
+                ran: ran.clone(),
+            };
+            assert_eq!(ended.release, Err(held), "{plant:?}: its own cause");
+            assert_eq!(process.stages.armed, 1, "{plant:?}: one watchdog");
+            assert_eq!(
+                process.supervisor.requests(),
+                contained,
+                "{plant:?}: containment behind the deadline alone"
+            );
+            assert_eq!(process.unmaps(), 0, "{plant:?}: no unmap call");
+            assert_eq!(process.mapped(), 1, "{plant:?}: the arena stays mapped");
+        }
     }
 }
 

@@ -3,29 +3,48 @@
 //! or port.
 //!
 //! - `init --config FILE`, once a host: it loads the configuration, admits the places of the configuration
-//!   and of its key file, takes the state directory's owner lock, and writes, each only where absent, the
-//!   principal key file, the host key and the assignment the host signs for its own instance and the volume of
-//!   its mappings. It never writes the configuration.
-//! - `reset --config FILE`, at the start of a cycle: it loads the configuration, takes the owner lock, which
-//!   refuses while an owner holds it, and empties the store's records, its watermark and the volume's local
-//!   records. It keeps the host key, the assignment and the key file, and it seeds nothing.
+//!   and of its key file, reads the host's zone from its metadata, takes the state directory's owner lock, and
+//!   writes, each only where absent, the
+//!   principal key file, the host key and the assignment the host signs for its own instance, its zone and the
+//!   volume of
+//!   its mappings. A host whose zone cannot be read is refused ahead of the lock, and nothing is written. A
+//!   file that stands is kept only where a start accepts it: over a key file the key source
+//!   refuses, or an assignment that does not verify or names another zone, `init` ends short and writes
+//!   nothing. It never writes the
+//!   configuration.
+//! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
+//!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
+//!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
+//!   local records. It keeps the
+//!   host key, the assignment and the key file, and it seeds nothing; the key file is kept while the paths
+//!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
+//!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
+//!   stood at the admission, another one under its name at the reset's first step is refused with nothing
+//!   removed, and so is an entry the reset would remove that is the configuration or the key file under
+//!   another name, by its device and inode.
+//!   It runs at the start of a lab cycle
+//!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
+//!   ahead of a cycle is its operator's, and no code checks it.
 //!
 //! Every other invocation is left to the binary's refusal, as a default build answers it: no serving word
 //! stands in this module.
 //!
-//! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a refused configuration
-//! or a command line that is not one of the two forms above, and [`FAILED`] for every other end, a held owner
+//! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line that is
+//! not one of the two forms above and for a configuration that the loader refuses or whose places are not
+//! admitted, a host whose user or mount table the admission cannot read among them, and [`FAILED`] for every
+//! other end, a held owner
 //! lock among them. A refused configuration ends ahead of the owner lock: the loader's refusal and the
-//! provision's refusal of the two files' places both stand before it.
+//! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use kestrike::bind::{Host, OwnerLock};
+use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
+use kestrike::failover::identity::is_az;
 use kestrike::host::config::Config;
-use kestrike::host::lab::{lab_provision, lab_reset};
+use kestrike::host::lab::lab_provision;
 
 /// The command ran to its end.
 pub(crate) const DONE: u8 = 0;
@@ -35,14 +54,32 @@ pub(crate) const FAILED: u8 = 1;
 pub(crate) const REFUSED: u8 = 2;
 
 /// The two command lines this module answers.
-pub(crate) const USAGE: &str =
+const USAGE: &str =
     "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE";
 
-/// What a subcommand reads and writes beside its files: the host, the source of the host's instance, and the
-/// two streams it prints to.
+/// The metadata path of the host's zone, which admission reads as well.
+const ZONE: &str = "placement/availability-zone";
+
+/// The seconds a session with the instance's metadata service lasts: one read.
+const SESSION: u32 = 60;
+
+/// The instance's metadata service, by a session opened at each read: `reset` and a refused command line
+/// open none.
+struct Service;
+
+impl Metadata for Service {
+    fn get(&self, path: &str) -> io::Result<String> {
+        Imds::connect(SESSION)?.get(path)
+    }
+}
+
+/// What a subcommand reads and writes beside its files: the host, the source of the host's instance and boot,
+/// which one read of the host's identity gives, the host's metadata, which names its zone, and the two
+/// streams it prints to.
 pub(crate) struct Lab<'a> {
     pub(crate) host: &'a Host,
-    pub(crate) instance: &'a dyn Fn() -> Option<String>,
+    pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
+    pub(crate) metadata: &'a dyn Metadata,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
 }
@@ -51,11 +88,12 @@ pub(crate) struct Lab<'a> {
 /// is neither, which the binary refuses.
 pub(crate) fn invoked() -> Option<ExitCode> {
     let host = Host::system();
-    let instance = || host.instance_and_boot().map(|(instance, _)| instance);
+    let identity = || host.instance_and_boot();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
         host: &host,
-        instance: &instance,
+        identity: &identity,
+        metadata: &Service,
         out: &mut out,
         err: &mut err,
     };
@@ -90,10 +128,14 @@ impl Lab<'_> {
         status
     }
 
-    /// The configuration at `path`, or the status of its refusal.
-    fn configured(&mut self, command: &str, path: &Path) -> Result<Config, u8> {
-        Config::load(path).map_err(|refusal| {
-            let line = format!("{command}: the configuration is refused: {refusal:?}");
+    /// The value `admitted` holds, the lab door's answer for `command`, or the status of its refusal behind
+    /// the line that says so. The lab door reads the configuration through one descriptor and admits its
+    /// place by a second resolution of its path, so it guards the paths against other users alone: a process
+    /// of the same user or of root that retargets a link on the path between the two can have a
+    /// configuration read from one place admitted under another.
+    fn admitted<P>(&mut self, command: &str, admitted: Result<P, String>) -> Result<P, u8> {
+        admitted.map_err(|refusal| {
+            let line = format!("{command}: the configuration is refused: {refusal}");
             self.ended(REFUSED, line)
         })
     }
@@ -103,7 +145,7 @@ impl Lab<'_> {
         OwnerLock::acquire(&config.state).map_err(|error| {
             let line = match error.kind() {
                 io::ErrorKind::WouldBlock => {
-                    format!("{command}: refused: an owner holds the state directory's lock")
+                    format!("{command}: refused: the state directory's lock is held")
                 }
                 _ => format!("{command}: the state directory's lock: {error}"),
             };
@@ -112,48 +154,51 @@ impl Lab<'_> {
     }
 
     fn init(&mut self, path: &Path) -> u8 {
-        let config = match self.configured("init", path) {
-            Ok(config) => config,
+        let (provision, config) = match self.admitted("init", lab_provision(path, self.host)) {
+            Ok(admitted) => admitted,
             Err(status) => return status,
         };
-        let provision = match lab_provision(path, &config, self.host) {
-            Ok(provision) => provision,
-            Err(refusal) => {
-                let line = format!("init: the configuration is refused: {refusal}");
-                return self.ended(REFUSED, line);
-            }
+        let Some((instance, boot)) = (self.identity)() else {
+            return self.ended(
+                FAILED,
+                "init: the host's instance or its boot cannot be read",
+            );
         };
-        let Some(instance) = (self.instance)() else {
-            return self.ended(FAILED, "init: the host's instance cannot be read");
+        // The zone is read ahead of the lock, so a metadata request that waits holds no owner out. It is the
+        // zone admission reads at a start, held to the same rule of a zone's name: a host whose zone cannot
+        // be read gets no assignment, since one of another zone is one its start refuses.
+        let read = self.metadata.get(ZONE);
+        let Some(az) = read.ok().filter(|az| is_az(az.trim())) else {
+            return self.ended(FAILED, "init: the host's zone cannot be read");
         };
         let lock = match self.locked("init", &config) {
             Ok(lock) => lock,
             Err(status) => return status,
         };
-        match provision.write(&lock, &instance) {
-            Ok(wrote) => {
-                let files = ["the principal key file", "the host key", "the assignment"];
-                let each = |(file, wrote): (&str, bool)| match wrote {
-                    true => format!("{file} written"),
-                    false => format!("{file} kept"),
-                };
-                let line: Vec<String> = files.into_iter().zip(wrote).map(each).collect();
-                self.ended(DONE, format!("init: {}", line.join(", ")))
-            }
+        let host = (instance.as_str(), boot.as_str());
+        // The lock is released ahead of the line, so a stream that blocks holds no owner out.
+        let ended = provision.write(&lock, host, az.trim());
+        drop(lock);
+        match ended {
+            Ok(files) => self.ended(DONE, format!("init: {files}")),
             Err(ended) => self.ended(FAILED, format!("init: {ended}")),
         }
     }
 
     fn reset(&mut self, path: &Path) -> u8 {
-        let config = match self.configured("reset", path) {
-            Ok(config) => config,
+        // The places `init` admits: a reset removes every regular file of the store directory, and neither the
+        // configuration nor its key file stood there at the admission. The admitted value is what resets.
+        let (provision, config) = match self.admitted("reset", lab_provision(path, self.host)) {
+            Ok(admitted) => admitted,
             Err(status) => return status,
         };
         let mut lock = match self.locked("reset", &config) {
             Ok(lock) => lock,
             Err(status) => return status,
         };
-        match lab_reset(&mut lock) {
+        let ended = provision.reset(&mut lock);
+        drop(lock);
+        match ended {
             Ok(removed) => self.ended(DONE, format!("reset: {removed} entries removed")),
             Err(ended) => self.ended(FAILED, format!("reset: {ended}")),
         }

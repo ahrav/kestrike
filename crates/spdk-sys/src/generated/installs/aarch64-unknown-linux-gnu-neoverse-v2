@@ -1,3 +1,5 @@
 Target: aarch64-unknown-linux-gnu. Flags: -I/usr/local/include -include rte_config.h -mcpu=neoverse-v2 -Inative
 Header digest: 6fab61e91044c7e88d58505159d403894ee2e5b7ddb16b1696d253e41f6b3f33
 Output: f843334d60015c40
+Source: SPDK 44b23be7c35469bc0aba4b942c08c935125e2315 DPDK cf36799c473a686fa14fde9af97f917a2125d3d5
+Patches: cc90b993746bce94ce7d7a70f36f21bc8cb1b83755192e4848f6df4c1b7005ce

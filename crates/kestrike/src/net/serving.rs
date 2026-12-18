@@ -14,7 +14,8 @@ use std::time::Instant;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a [`Serving`] holds the SIGTERM disposition; at most one does.
+/// Whether a [`Serving`] holds the SIGTERM disposition, or a [`Claim`] holds it ahead of one; at most one
+/// of either does.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn request_close(_: libc::c_int) {
@@ -70,7 +71,37 @@ pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
     }
 }
 
+/// The refusal of a second holder of `ACTIVE`.
+fn held() -> std::io::Error {
+    std::io::Error::other("one serving loop owns SIGTERM at a time")
+}
+
+/// The hold of `ACTIVE` with no handler installed. While it lives no [`Serving`] stands and none installs,
+/// so its holder sets the signal's action for the process and takes no live guard's handler away. Its drop
+/// gives the hold back.
+pub(crate) struct Claim(());
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::Relaxed);
+    }
+}
+
 impl Serving {
+    /// Takes `ACTIVE` and installs nothing.
+    ///
+    /// # Errors
+    ///
+    /// `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while `ACTIVE` is held:
+    /// by an install on its way, by a live guard, by a guard's drop that has not ended or by another claim.
+    /// `ACTIVE` stays with its holder.
+    pub(crate) fn claimed() -> std::io::Result<Claim> {
+        if ACTIVE.swap(true, Ordering::Relaxed) {
+            return Err(held());
+        }
+        Ok(Claim(()))
+    }
+
     pub(crate) fn start(limit: Duration) -> Self {
         #[cfg_attr(
             not(test),
@@ -111,8 +142,10 @@ impl Serving {
     ///
     /// # Errors
     ///
-    /// - `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while
-    ///   another guard holds `ACTIVE`; `ACTIVE` stays with that guard.
+    /// - `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while `ACTIVE` is
+    ///   held: by another install on its way, which can still fail, by a live guard, by a guard's drop that
+    ///   has not ended, or by a [`Claim`]. `ACTIVE` stays with that holder, and the refusal says nothing of
+    ///   the signal's action.
     /// - The installer returns the `sigaction` error number and releases `ACTIVE`.
     /// - The error number of a refused `pthread_sigmask`; the guard's drop attempts to restore the
     ///   saved action and releases `ACTIVE`.
@@ -120,9 +153,7 @@ impl Serving {
         #[cfg(test)]
         let start = Instant::now();
         if ACTIVE.swap(true, Ordering::Relaxed) {
-            return Err(std::io::Error::other(
-                "one serving loop owns SIGTERM at a time",
-            ));
+            return Err(held());
         }
         REQUESTED.store(false, Ordering::Relaxed);
         let mut previous = MaybeUninit::<libc::sigaction>::zeroed();
@@ -221,12 +252,42 @@ impl Drop for Serving {
 
 /// The stop request of a lab owner process: the guard of the process's SIGTERM and the flag its handler sets.
 /// While the value lives, SIGTERM's action is the close handler and the signal is open on the thread that
-/// installed it. The value is neither `Send` nor `Sync`: its drop runs on the installing thread, blocks the
-/// signal again where that thread had it blocked and restores the action the install replaced. At most one
-/// guard of the process holds the disposition, the crate's own serving guard among them.
+/// installed it. The value is neither `Send` nor `Sync`: its drop runs on the installing thread, where it
+/// blocks the signal again if that thread had it blocked and then tries to put back the action the install
+/// replaced. The drop reports no failure of either call, so a refused one leaves the mask or the action as
+/// the guard had it. At most one guard of the process holds the disposition, the crate's own serving guard
+/// among them.
+///
+/// What stands behind the drop follows from those two calls. Where the restore took effect, a later SIGTERM
+/// meets the action the install replaced, whatever it was: it ends the process only where that action is the
+/// default one and a thread has the signal open. Where the restore was refused, the close handler stays the
+/// signal's action with no guard to read its flag. A caller that takes custody of a device installs the guard
+/// ahead of that custody and keeps it until its last release has ended.
+///
+/// A statement that checks the install's result and names no guard drops the guard where the statement ends,
+/// and the drop gives the signal up again. The type is `must_use`, so a build that denies unused values
+/// refuses that statement and takes the one that names the guard. Both blocks are compiled where this item
+/// is, under the lab cfg alone, so a run of the documentation's cases without that cfg holds neither:
+///
+/// ```no_run
+/// #![deny(unused_must_use)]
+/// fn held() -> std::io::Result<()> {
+///     let _stop = kestrike::host::lab::LabStop::install()?;
+///     Ok(())
+/// }
+/// ```
+///
+/// ```compile_fail
+/// #![deny(unused_must_use)]
+/// fn dropped() -> std::io::Result<()> {
+///     kestrike::host::lab::LabStop::install()?;
+///     Ok(())
+/// }
+/// ```
+#[must_use = "a dropped guard no longer holds SIGTERM: keep it until the last release has ended"]
 #[cfg(kestrike_lab)]
 pub struct LabStop {
-    /// Restores the action the install replaced when the value drops.
+    /// Its drop tries to put back the action the install replaced.
     _serving: Serving,
 }
 
@@ -238,17 +299,28 @@ impl LabStop {
     ///
     /// # Errors
     ///
-    /// `ErrorKind::Other`, with no error number, while another guard holds the disposition; and the error
-    /// number of a refused `sigaction` or `pthread_sigmask`, behind which the signal's action stands as it
-    /// stood.
+    /// - `ErrorKind::Other`, with no error number, while the process's one registration is held: by another
+    ///   install on its way, by a live guard, by a guard's drop that has not ended, or by the claim under which
+    ///   a start of a hosted client's dataplane sets the signal's action. The refusal says nothing of that
+    ///   action, which the holder may still install, fail to install or put back, and its caller holds no
+    ///   guard and no flag.
+    /// - The error number of a refused `sigaction`, behind which the signal's action stands as it stood.
+    /// - The error number of a refused `pthread_sigmask`, behind which the close handler was installed and
+    ///   the install has tried to put the replaced action back, with no report of that attempt.
     pub fn install() -> std::io::Result<Self> {
         Serving::try_installed().map(|serving| Self { _serving: serving })
     }
 
     /// The flag the handler sets: it reads `true` once a SIGTERM reached the handler since the install. The
-    /// borrow ends with the guard, so no caller reads the flag behind the drop that restores the replaced
-    /// action, where no handler sets it. The word itself is the process's one request word, which the next
-    /// install clears.
+    /// borrow ends with the guard, so no caller reads the flag through it behind the drop. The end of the
+    /// borrow says nothing of the handler: one that a SIGTERM started ahead of the drop's restore can set the
+    /// word behind the drop, and so can a later SIGTERM where that restore was refused. The word itself is
+    /// the process's one request word, which the next install clears. A handler that a SIGTERM started on
+    /// another thread under an earlier guard, this type's or the crate's own serving guard, can set the word
+    /// behind that clear, so the flag of a later guard of one process can read a request that an earlier
+    /// guard's handler took. A process with one guard in its whole life has no such handler. No count of
+    /// guards dates a request to a guard's life: a SIGTERM that was pending when the install opened the
+    /// signal reaches the handler inside the install, and the flag reads it.
     pub fn flag(&self) -> &AtomicBool {
         &REQUESTED
     }

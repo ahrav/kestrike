@@ -219,7 +219,7 @@ pub(crate) struct Wide {
 }
 
 impl Wide {
-    /// Slot B's byte offset equals the longer layout's unit. On the first block, [`feed`](Self::feed) expects the root to record `block * area.layout().unit` and returns `Invalid` before starting a fold if the product exceeds `u32::MAX`.
+    /// A slot B candidate at area block `block`. [`feed`](Self::feed) uses its `area` argument to check the candidate's first block.
     pub(crate) fn candidate(block: u64) -> Self {
         Self {
             fold: None,
@@ -237,11 +237,30 @@ impl Wide {
         self.fold.as_ref().map(Fold::unit)
     }
 
-    /// The caller supplies the bytes from [`block`](Self::block) in `area`. For a candidate's first block, `feed` expects the recorded unit to equal `block * area.layout().unit`. It returns `Invalid` if the product exceeds `u32::MAX` or [`Fold::begin`] rejects the block.
+    /// The caller supplies `area.layout().unit` bytes from [`block`](Self::block) in `area`. A candidate's first block must record its byte offset (`block * area.layout().unit`) as its unit. `feed` returns `Probe::Decoded(Err(Undecodable::Invalid))` if that offset exceeds `u32::MAX`, if [`Fold::begin`] returns `None` for the block, or if the crc over the whole root fails.
+    ///
+    /// # Panics
+    ///
+    /// `feed` panics if `bytes.len()` differs from `area.layout().unit`. For the first block, `feed` checks the length before reading the header. For a continuation, [`Fold::piece`] panics first if the length differs from the first block's length.
     pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
         let folded = match self.fold {
-            Some(fold) => fold.piece(bytes),
+            Some(fold) => {
+                let folded = fold.piece(bytes);
+                assert_eq!(
+                    bytes.len(),
+                    area.layout().unit as usize,
+                    "a continuation is one area unit: block {}",
+                    self.next
+                );
+                folded
+            }
             None => {
+                assert_eq!(
+                    bytes.len(),
+                    area.layout().unit as usize,
+                    "a first block is one area unit: candidate block {}",
+                    self.next
+                );
                 let unit = (self.next.checked_mul(u64::from(area.layout().unit)))
                     .and_then(|offset| u32::try_from(offset).ok());
                 let begun = unit.and_then(|unit| {

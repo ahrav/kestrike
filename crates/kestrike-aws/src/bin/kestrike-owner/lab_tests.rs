@@ -10,27 +10,37 @@
 //! configuration, and a state directory with mappings.
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::fs::{DirBuilder, File};
+use std::io::{self, ErrorKind, Read, Write};
+use std::num::NonZeroU32;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::Ordering;
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use kestrike::bind::{DeviceKind, Host, Mappings, NvmeBinding, OwnerLock, WcManifest, WcModule};
+use kept_threads::child::{self, ExactChild};
+use kestrike::bind::{
+    DeviceKind, Eni, EniBinding, Host, Mappings, MappingsError, Metadata, NetState, NvmeBinding,
+    OwnerLock, WcManifest, WcModule,
+};
+use kestrike::failover::admission::{AdmissionError, admit};
 use kestrike::failover::assignment::{self, AssignmentError, AuthenticatedAssignment};
 use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use kestrike::failover::bounds::Bounds;
 use kestrike::failover::reconcile::StandbyGate;
-use kestrike::failover::records::VolumeId;
+use kestrike::failover::records::{Reach, VolumeId};
+use kestrike::failover::single_reach::SingleReachCheck;
 use kestrike::host::config::{Client, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
-use kestrike::host::lab::{LabStop, lab_client, lab_clock};
+use kestrike::host::lab::{LabListing, LabStop, lab_client, lab_clock};
 use kestrike::host::{HostGate, LabQualification};
-use kestrike::storage::ReservationLimits;
 use kestrike::storage::portable::{ClockScale, Trust};
+use kestrike::storage::{OpenReason, ReservationLimits};
 
-use super::lab::{DONE, FAILED, Lab, REFUSED, USAGE};
+use super::lab::{DONE, FAILED, Lab, REFUSED};
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -140,16 +150,20 @@ fn configured(attachment: &str) -> Config {
 }
 
 /// The configured listing names the configuration's own attachment for its own volume, the same at every
-/// call, and lists nothing of another volume.
+/// call, and lists nothing of another volume: one whose ID has the same length and differs in its last digit,
+/// so a listing that compared lengths fails here. The listing is named through the lab door.
 #[test]
 fn the_configured_listing_names_the_configuration_s_attachment_for_its_own_volume_alone() {
     let volume = VolumeId::new("vol-0123456789abcdef0").expect("a volume ID");
-    let mut listing = configured("i-0123456789abcdef0").listing(volume);
+    let mut listing: LabListing = configured("i-0123456789abcdef0").listing(volume);
     let listed = Ok(vec!["i-0123456789abcdef0".to_owned()]);
     assert_eq!(listing.attachments(&volume), listed);
     assert_eq!(listing.attachments(&volume), listed);
-    let other = VolumeId::new("vol-0a").expect("a volume ID");
+    let other = VolumeId::new("vol-0123456789abcdef1").expect("a volume ID");
     assert_eq!(listing.attachments(&other), Err(Unlisted));
+    let mut foreign = configured("i-0123456789abcdef0").listing(other);
+    assert_eq!(foreign.attachments(&volume), Err(Unlisted));
+    assert_eq!(foreign.attachments(&other), listed);
     let mut second = configured("i-0fedcba9876543210").listing(volume);
     assert_eq!(
         second.attachments(&volume),
@@ -158,21 +172,37 @@ fn the_configured_listing_names_the_configuration_s_attachment_for_its_own_volum
     );
 }
 
+/// The directory the cases' scratch root stands under: `home`, the environment's home, where it is absolute,
+/// and this package's directory where it is missing, empty or relative.
+fn scratch_base(home: Option<std::ffi::OsString>) -> PathBuf {
+    home.map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+}
+
 /// A fresh state directory for one row of a case: a 0700 directory of this user under the scratch root of the
-/// user's home, which the state-directory rule admits where the temporary directory is open to others.
+/// user's home, which the state-directory rule admits where the temporary directory is open to others, or
+/// under this package's directory where the environment names no absolute home. The directory is made with
+/// one exclusive `mkdir` under a name with a random part, so it belongs to this call alone, whichever process
+/// shares the root: a name another entry holds is passed over, and that entry stays as it is.
 fn state_dir(row: &str) -> PathBuf {
-    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-    let root = home.join(".tmp/kestrike-owner-lab-tests");
+    let base = scratch_base(std::env::var_os("HOME"));
+    let root = base.join(".tmp/kestrike-owner-lab-tests");
     let owner = std::fs::metadata("/proc/self").expect("this process").uid();
     kestrike::bind::prepare_state_dir(&root, owner).expect("the scratch root");
-    let state = root.join(format!("{}-{row}", std::process::id()));
-    // A run that died under the same process ID can have left the directory behind.
-    let _ = std::fs::remove_dir_all(&state);
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&state)
-        .expect("a state directory");
-    state
+    let mut urandom = File::open("/dev/urandom").expect("/dev/urandom opens");
+    for _ in 0..8 {
+        let mut random = [0; 8];
+        urandom.read_exact(&mut random).expect("/dev/urandom reads");
+        let random = u64::from_ne_bytes(random);
+        let state = root.join(format!("{row}-{}-{random:016x}", std::process::id()));
+        match DirBuilder::new().mode(0o700).create(&state) {
+            Ok(()) => return state,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("create {}: {error}", state.display()),
+        }
+    }
+    panic!("eight names under {} were all taken", root.display());
 }
 
 /// The mappings of a controller of `kind` at the PCI device `device` of Amazon's vendor ID. A record of the
@@ -196,72 +226,427 @@ fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
     }
 }
 
-/// The file store's lab client serves a mapping of shared reach and no other. The mappings of an EBS volume
-/// yield a client, and the state directory gains its store with the watermark and no record. A local NVMe
-/// device, which one instance reaches, an EBS volume recorded as a disk one attachment reaches, a record
-/// whose kind the controller's identity contradicts and one whose kind and identity state no ownership
-/// mechanism each yield no client, ahead of the store directory.
+/// Writes the mappings record of `state` as a bind leaves it: with `nvme` as its bound controller, or, where
+/// `nvme` is `None`, with a network interface and no controller.
+fn record(state: &Path, nvme: Option<&NvmeBinding>) {
+    let interface = || EniBinding {
+        eni: Eni {
+            id: "eni-0123456789abcdef0".into(),
+            mac: [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55],
+            ipv4: [10, 0, 1, 5].into(),
+            subnet: "subnet-0123".into(),
+            cidr: ([10, 0, 1, 0].into(), 24),
+            device_number: 1,
+            network_card: 0,
+            netdev: "ens6".into(),
+            bdf: "0000:00:06.0".into(),
+        },
+        original_driver: "ena".into(),
+        original_override: None,
+        net: NetState {
+            mtu: NonZeroU32::new(9001).expect("an MTU"),
+            up: true,
+            addresses: vec!["10.0.1.5/24 brd 10.0.1.255".into()],
+            routes: vec!["10.0.1.0/24 proto kernel scope link src 10.0.1.5".into()],
+        },
+        next_hops: Vec::new(),
+    };
+    let mappings = Mappings {
+        instance: "i-0123456789abcdef0".into(),
+        boot: "6f2a9a1c-0000-4000-8000-000000000001".into(),
+        wc: WcManifest {
+            kernel: "6.1.0-wc".into(),
+            config_sha256: "aa".repeat(32),
+            patch: "wc-1".into(),
+            modules: Vec::new(),
+        },
+        nvme: nvme.cloned(),
+        eni: nvme.is_none().then(interface),
+    };
+    let written = mappings.write(&state.join("mappings"));
+    written.expect("the mappings record");
+}
+
+/// What a row's state directory records ahead of the lab client's open.
+enum Recorded {
+    /// No mappings record.
+    Nothing,
+    /// A record with this controller.
+    Controller(NvmeBinding),
+    /// A record with a network interface and no controller.
+    Interface,
+}
+
+/// Whether `path` names a regular file with one link, read with no link followed: the fixture's own file,
+/// which a case may read and write by its name. A link, a file with a second name, a FIFO and a directory are
+/// none, and a case touches no such entry by its name.
+fn own_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|entry| entry.file_type().is_file() && entry.nlink() == 1)
+}
+
+/// The most bytes [`read_own`] takes of a file: the lab store's watermark and the fixture's own files are a
+/// few hundred bytes.
+const OWN_BYTES: u64 = 1 << 16;
+
+/// The bytes of `path` where it names the fixture's own file ([`own_file`]) at this look, and `None` for an
+/// entry that is no such file at the look, which is not opened: each read of a file by its name takes the
+/// look anew. The open that follows is by the name again, and it is a plain one: an entry that another
+/// party exchanged for the file between the look and the open is opened, a FIFO there would be waited on,
+/// and no case of this file has such a party. The file the open
+/// returns is held to the look's file, by its device and inode, and to a regular file with one link,
+/// and the read takes at most [`OWN_BYTES`] of it: a longer file reads as `None`.
+fn read_own(path: &Path) -> Option<Vec<u8>> {
+    let looked = std::fs::symlink_metadata(path).ok()?;
+    if !(looked.file_type().is_file() && looked.nlink() == 1) {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    let same = (opened.dev(), opened.ino()) == (looked.dev(), looked.ino());
+    if !(same && opened.file_type().is_file() && opened.nlink() == 1) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let read = file.take(OWN_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (read as u64 <= OWN_BYTES).then_some(bytes)
+}
+
+/// What the lab client's case reads and does behind an open of the store ([`behind_an_open`]): the store's
+/// names with the watermark's bytes, a second open, both reads again, the open over a damaged watermark, and
+/// the watermark's bytes behind it.
+type Behind = (
+    (Result<Vec<String>, ErrorKind>, Option<Vec<u8>>),
+    Result<(), String>,
+    (Result<Vec<String>, ErrorKind>, Option<Vec<u8>>),
+    Result<(), String>,
+    Option<Vec<u8>>,
+);
+
+/// The answer of [`behind_an_open`] for a watermark it did not damage.
+const UNDAMAGED: &str = "the watermark is not damaged behind this second open";
+
+/// The steps of the lab client's case behind an open of the store, with `open` as a further open of it. They
+/// run only where `admitted` holds, which the case sets where its row expects an admission, its open
+/// returned a client and the store is a directory: beside any other open nothing is read, opened or
+/// written, and the answer is `None`. Each read of the watermark by its name stands behind a look, taken
+/// anew, that finds the fixture's own file there ([`read_own`]), and the write that damages it behind such a
+/// look ([`own_file`]) and behind a second open that returned a client: an open that left another entry
+/// there is not read or truncated through. [`fixture_rules`] holds each of the three gates.
+fn behind_an_open(
+    admitted: bool,
+    store: &Path,
+    watermark: &Path,
+    mut open: impl FnMut() -> Result<(), String>,
+) -> Option<Behind> {
+    admitted.then(|| {
+        let seeded = (stored(store), read_own(watermark));
+        let second = open();
+        let kept = (stored(store), read_own(watermark));
+        let damaged = match (&second, own_file(watermark)) {
+            (Ok(()), true) => std::fs::write(watermark, DAMAGED)
+                .map_err(|error| error.to_string())
+                .and_then(|()| open()),
+            _ => Err(UNDAMAGED.to_owned()),
+        };
+        (seeded, second, kept, damaged, read_own(watermark))
+    })
+}
+
+/// The fixture's own rules, which the cases rest on. The scratch base is the home where it is absolute and
+/// the package's directory otherwise. Two calls of [`state_dir`] for one row give two directories, and the
+/// second call and its directory's removal leave a file of the first as it was. [`own_file`] takes a regular
+/// file with one link and refuses a link to it, the file once it has a second name, a directory and an
+/// absent name, and [`read_own`] reads the file's bytes and opens neither a link to it nor the file once it
+/// has a second name, nor a FIFO, which an open would wait on, and reads no file past its bound. The steps
+/// behind an open ([`behind_an_open`]) run nothing beside an open that is not the admitted one, and write
+/// nothing behind a refused second open or over a link or a FIFO in the watermark's place.
+fn fixture_rules() {
+    let package = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for home in [None, Some(""), Some("relative/home")] {
+        assert_eq!(scratch_base(home.map(Into::into)), package, "{home:?}");
+    }
+    let home = scratch_base(Some("/home/user".into()));
+    assert_eq!(home, PathBuf::from("/home/user"));
+
+    let first = state_dir("twice");
+    let sentinel = first.join("sentinel");
+    std::fs::write(&sentinel, b"kept").expect("the sentinel");
+    let second = state_dir("twice");
+    let beside = std::fs::read(&sentinel).ok();
+    std::fs::remove_dir_all(&second).expect("the second directory's removal");
+    let behind = std::fs::read(&sentinel).ok();
+    let (link, twin) = (first.join("link"), first.join("twin"));
+    std::os::unix::fs::symlink(&sentinel, &link).expect("a link");
+    let own = [&sentinel, &link, &first, &twin].map(|path| own_file(path));
+    let read = [&sentinel, &link].map(|path| read_own(path));
+    // A FIFO under a name: the look refuses it and no open waits on it. A file past the bound reads as none.
+    let (fifo, long) = (first.join("fifo"), first.join("long"));
+    let made = sent(
+        "mkfifo",
+        &[fifo.to_str().expect("a path of text")],
+        Instant::now() + Duration::from_secs(30),
+    );
+    std::fs::write(&long, vec![0; OWN_BYTES as usize + 1]).expect("a long file");
+    let apart = (
+        made.map(|status| status.success()),
+        own_file(&fifo),
+        read_own(&fifo),
+        read_own(&long).map(|bytes| bytes.len()),
+    );
+    // The steps behind an open, over a link to the sentinel, the FIFO and a file of the fixture's own in the
+    // watermark's place, with a counted stand-in for the further open.
+    let plain = first.join("plain");
+    std::fs::write(&plain, b"kept").expect("a file of the fixture's own");
+    let opens = std::cell::Cell::new(0);
+    let open = |answer: Result<(), String>| {
+        let opens = &opens;
+        move || {
+            opens.set(opens.get() + 1);
+            answer.clone()
+        }
+    };
+    let standing = || [&sentinel, &plain].map(|path| std::fs::read(path).ok());
+    let kept = Some(b"kept".to_vec());
+    let undamaged = || Err::<(), _>(UNDAMAGED.to_owned());
+    // Beside an open that is not the admitted one: nothing is read, opened or written.
+    let idle =
+        [&link, &fifo, &plain].map(|at| behind_an_open(false, &first, at, open(Ok(()))).is_none());
+    assert_eq!(
+        (idle, opens.get(), standing()),
+        ([true; 3], 0, [kept.clone(), kept.clone()]),
+        "beside an open that is not the admitted one"
+    );
+    // Behind an admitted open whose second open is refused: the fixture's own file is not written.
+    let closed = behind_an_open(true, &first, &plain, open(Err("refused".to_owned())));
+    assert_eq!(
+        (closed.map(|steps| steps.3), standing()),
+        (Some(undamaged()), [kept.clone(), kept.clone()]),
+        "behind a refused second open"
+    );
+    // Behind an admitted open that left a link in the watermark's place: the link's target is as it stood.
+    let linked = behind_an_open(true, &first, &link, open(Ok(())));
+    assert_eq!(
+        (linked.map(|steps| (steps.3, steps.4)), standing()),
+        (Some((undamaged(), None)), [kept.clone(), kept.clone()]),
+        "over a link in the watermark's place"
+    );
+    // And one that left a FIFO there: no step opens it, so none waits on it.
+    let piped = behind_an_open(true, &first, &fifo, open(Ok(())));
+    assert_eq!(
+        piped.map(|steps| (steps.3, steps.4)),
+        Some((undamaged(), None)),
+        "over a FIFO in the watermark's place"
+    );
+    std::fs::hard_link(&sentinel, &twin).expect("a second name");
+    let shared = [&sentinel, &twin].map(|path| own_file(path));
+    let unread = [&sentinel, &twin].map(|path| read_own(path));
+    std::fs::remove_dir_all(&first).expect("the first directory's removal");
+    assert_ne!(first, second, "two calls for one row");
+    assert_eq!((beside, behind), (kept.clone(), kept.clone()));
+    assert_eq!(
+        own,
+        [true, false, false, false],
+        "the file, a link to it, a directory, an absent name"
+    );
+    assert_eq!(shared, [false, false], "a file with two names");
+    assert_eq!(read, [kept, None], "the file's bytes, and a link unopened");
+    assert_eq!(unread, [None, None], "a file with two names is not opened");
+    assert_eq!(
+        apart,
+        (Ok(true), false, None, None),
+        "(a FIFO is made, it is no file of the fixture's, it is not opened, a file past the bound)"
+    );
+}
+
+/// The bound soak's refusal of a mapping of `kind` whose single reach is `reach`, with its code.
+fn single(kind: &str, reach: Reach) -> String {
+    let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
+    format!(
+        "the mappings record kind {kind} on single reach, whose store the soak does not open: {code}"
+    )
+}
+
+/// The driver's refusal of a mapping whose kind and controller state no ownership mechanism.
+fn unattached(kind: &str) -> String {
+    format!("the mappings record kind {kind}, which the driver does not attach")
+}
+
+/// The names in the directory `store`, in order, or the kind of the error that kept them unread.
+fn stored(store: &Path) -> Result<Vec<String>, ErrorKind> {
+    let entries = std::fs::read_dir(store).map_err(|error| error.kind())?;
+    let named = entries.map(|entry| {
+        let name = entry.map_err(|error| error.kind())?.file_name();
+        name.into_string().map_err(|_| ErrorKind::InvalidData)
+    });
+    let mut names = named.collect::<Result<Vec<String>, ErrorKind>>()?;
+    names.sort_unstable();
+    Ok(names)
+}
+
+/// The text the store gives for a watermark whose bytes are [`DAMAGED`].
+const UNREAD: &str = "soak watermark: invalid data";
+
+/// Bytes no watermark log decodes from.
+const DAMAGED: &[u8] = b"damaged";
+
+/// The file store's lab client serves the shared mapping its locked directory records and no other. Of the
+/// nine pairs of a kind and a controller of Amazon's, the EBS volume's yields a client; the three of single
+/// reach are refused with the bound soak's text and code, and the five that state no ownership mechanism with
+/// the driver's. A shared mapping with another volume's serial, with no namespace or with no sector size is
+/// refused by the driver's rule; a mapping that breaks the reach's rule and the driver's by the reach's; and a
+/// shared mapping its directory does not record, or records with another address, as another kind of
+/// controller at the same address, or as a network interface with no controller, by the comparison with the
+/// directory's record. Each refusal's whole text is compared, and each stands ahead of the store directory.
+/// Behind the admitted open, whose view reads the directory's record while a lane thread of a scope the lock
+/// outlives owns the client, the store holds
+/// the watermark and no record; a second open leaves the store's names and the watermark's bytes as they
+/// stood; and an open over a damaged watermark is refused and leaves its bytes. The case reads and damages
+/// the watermark by its name only where the open ahead of each step returned a client, the store is a
+/// directory and a look taken anew at each step finds the fixture's own regular file with one link there
+/// ([`own_file`], [`read_own`]); [`fixture_rules`] holds the
+/// fixture's helpers to their own rules first.
 #[test]
 fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory() {
+    fixture_rules();
+    let _locks = locking();
+    let ebs = || mapping(DeviceKind::Ebs, 0x8061);
+    let local = || mapping(DeviceKind::Nvme, 0xcd01);
+    let pair = |row, kind, device, refusal| {
+        let nvme = mapping(kind, device);
+        (row, Recorded::Controller(nvme.clone()), nvme, refusal)
+    };
+    let broken =
+        |row, nvme: NvmeBinding, refusal: String| (row, Recorded::Nothing, nvme, Some(refusal));
+    let another = || {
+        Some(
+            "soak store: the mappings of the locked state directory record another binding"
+                .to_owned(),
+        )
+    };
+    let serial = NvmeBinding {
+        serial: "vol0123456789abcdef1".into(),
+        ..ebs()
+    };
+    let moved = NvmeBinding {
+        bdf: "0000:00:1e.0".into(),
+        ..ebs()
+    };
+    let absent = std::io::Error::from_raw_os_error(2);
     let rows = [
-        ("shared", mapping(DeviceKind::Ebs, 0x8061), None),
-        (
-            "instance",
-            mapping(DeviceKind::Nvme, 0xcd01),
-            Some("kind nvme on single reach"),
+        pair("shared", DeviceKind::Ebs, 0x8061, None),
+        pair("instance", DeviceKind::Nvme, 0xcd01, Some(single("nvme", Reach::Instance))),
+        pair("attached", DeviceKind::Hdd, 0x8061, Some(single("hdd", Reach::Attached))),
+        pair("disk", DeviceKind::Hdd, 0xcd02, Some(single("hdd", Reach::Instance))),
+        pair("ebs-local", DeviceKind::Ebs, 0xcd01, Some(unattached("ebs"))),
+        pair("ebs-disk", DeviceKind::Ebs, 0xcd02, Some(unattached("ebs"))),
+        pair("nvme-volume", DeviceKind::Nvme, 0x8061, Some(unattached("nvme"))),
+        pair("nvme-disk", DeviceKind::Nvme, 0xcd02, Some(unattached("nvme"))),
+        pair("hdd-local", DeviceKind::Hdd, 0xcd01, Some(unattached("hdd"))),
+        broken(
+            "serial",
+            serial,
+            "the mappings record kind ebs with serial \"vol0123456789abcdef1\", whose identity row the driver refuses for volume vol-0123456789abcdef0".to_owned(),
         ),
-        (
-            "attached",
-            mapping(DeviceKind::Hdd, 0x8061),
-            Some("kind hdd on single reach"),
+        broken(
+            "namespace",
+            NvmeBinding { nsid: 0, ..ebs() },
+            "the mappings record namespace ID 0x0, which names no single namespace".to_owned(),
         ),
-        (
-            "contradicted",
-            mapping(DeviceKind::Ebs, 0xcd01),
-            Some("the driver"),
+        broken(
+            "geometry",
+            NvmeBinding { sector_size: 0, ..ebs() },
+            "the mappings record sector size 0 and capacity 1073741824, which no attach accepts".to_owned(),
         ),
-        (
-            "unowned",
-            mapping(DeviceKind::Nvme, 0x8061),
-            Some("the driver"),
+        broken(
+            "both",
+            NvmeBinding { nsid: 0, ..local() },
+            single("nvme", Reach::Instance),
         ),
+        broken(
+            "unrecorded",
+            ebs(),
+            format!("mappings: {:?}", MappingsError::Io(absent)),
+        ),
+        ("moved", Recorded::Controller(moved), ebs(), another()),
+        // The directory records a controller of local storage at the shared mapping's own address, and then
+        // a network interface with no controller: a comparison of the address alone, or one that passes
+        // over a record with no controller, admits these.
+        ("single", Recorded::Controller(local()), ebs(), another()),
+        ("interface", Recorded::Interface, ebs(), another()),
     ];
-    for (row, nvme, refusal) in rows {
+    for (row, recorded, nvme, refusal) in rows {
         let state = state_dir(row);
-        let lock = OwnerLock::acquire(&state).expect("the state directory's owner lock");
-        let client = lab_client(&lock, &nvme).map(drop);
+        let mut lock = OwnerLock::acquire(&state).expect("the state directory's owner lock");
+        match &recorded {
+            Recorded::Nothing => {}
+            Recorded::Controller(recorded) => record(&state, Some(recorded)),
+            Recorded::Interface => record(&state, None),
+        }
         let store = state.join(kestrike::soak::STORE_DIR);
-        let stored: Vec<String> = std::fs::read_dir(&store).map_or_else(
-            |_| Vec::new(),
-            |entries| {
-                entries
-                    .map(|entry| {
-                        entry
-                            .expect("an entry")
-                            .file_name()
-                            .into_string()
-                            .expect("a name")
-                    })
-                    .collect()
-            },
-        );
-        let existed = store.exists();
+        let watermark = store.join("watermark");
+        // The view the call returns reads the directory's record while the client lives: a lane thread of a
+        // scope the lock outlives owns the client until the caller's read is done, which the closed channel
+        // tells it.
+        let first = lab_client(&mut lock, &nvme).map(|(view, client, _)| {
+            std::thread::scope(|lanes| {
+                let (done, read_done) = std::sync::mpsc::channel::<()>();
+                let lane = lanes.spawn(move || {
+                    let _ = read_done.recv();
+                    drop(client);
+                });
+                let read = view.mappings().ok().and_then(|mappings| mappings.nvme);
+                drop(done);
+                lane.join().expect("the lane's thread");
+                read
+            })
+        });
+        let made = std::fs::symlink_metadata(&store)
+            .map(|entry| entry.is_dir())
+            .map_err(|error| error.kind());
+        // Behind an admitted open: what it left, a second open, and an open over a damaged watermark. The
+        // steps run only where the open the row expects is the open it got. Each read of the watermark by
+        // its name stands behind a look, taken anew, that finds the fixture's own file there ([`read_own`]),
+        // and the write that damages it behind such a look and behind a second open that returned a client:
+        // an open that left another entry there is not read or truncated through, and the row fails below.
+        let admitted = refusal.is_none() && first.is_ok() && made == Ok(true);
+        let reopened = behind_an_open(admitted, &store, &watermark, || {
+            lab_client(&mut lock, &nvme).map(drop)
+        });
         drop(lock);
         std::fs::remove_dir_all(&state).expect("the state directory's removal");
-        match refusal {
-            None => {
-                assert_eq!(client, Ok(()), "{row}");
-                assert_eq!(stored, ["watermark"], "{row}: a store with no record");
-            }
-            Some(text) => {
-                let refused = client.expect_err("a mapping of another reach yields no client");
-                assert!(refused.contains(text), "{row}: {refused}");
-                assert!(
-                    !existed,
-                    "{row}: the refusal stands ahead of the store directory"
-                );
-            }
-        }
+        let Some(text) = refusal else {
+            assert_eq!((first, made), (Ok(Some(nvme)), Ok(true)), "{row}");
+            let (seeded, second, kept, damaged, left) = reopened.expect("an admitted row");
+            let names = Ok(vec!["watermark".to_owned()]);
+            assert_eq!(seeded.0, names, "{row}: a store with no record");
+            assert!(
+                seeded.1.is_some(),
+                "{row}: the watermark is the store's own file and reads"
+            );
+            assert_eq!(second, Ok(()), "{row}: a second open of the store");
+            assert_eq!(
+                kept, seeded,
+                "{row}: the second open leaves the store as it stood"
+            );
+            assert_eq!(
+                damaged,
+                Err(UNREAD.to_owned()),
+                "{row}: a damaged watermark"
+            );
+            assert_eq!(
+                left.as_deref(),
+                Some(DAMAGED),
+                "{row}: the refused open's bytes"
+            );
+            continue;
+        };
+        assert_eq!(first, Err(text), "{row}");
+        assert_eq!(
+            made,
+            Err(ErrorKind::NotFound),
+            "{row}: the refusal stands ahead of the store directory"
+        );
     }
 }
 
@@ -273,40 +658,170 @@ fn catches_sigterm() -> bool {
     caught & (1 << 14) != 0
 }
 
-/// The lab stop's flag reads unset behind the install and set once a SIGTERM reached the process, and one
-/// guard holds the signal: a second install is refused while the first lives and admitted behind its drop,
-/// where it clears the flag. The case holds every use of the guard, since the disposition is the process's, and
-/// sends its signal only where the process catches it.
-#[test]
-fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal() {
+/// The libtest ID of the lab stop's case, which its child runs alone.
+const STOP_CASE: &str =
+    "lab_tests::the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal";
+
+/// The report the lab stop's child writes once its first guard stands, reads unset and has refused a second
+/// install: the parent sends the signal behind it and not before.
+const ARMED: &str = "armed";
+
+/// The owner locks of this process's cases against the child processes it starts. A child holds a copy of
+/// every descriptor of the process from its fork to its exec, an owner lock's among them, and the lock
+/// stands until the last copy closes: a case that releases a lock in that window and takes it again, itself
+/// or through a command it runs in this process, is refused. A case that takes an owner lock holds this for
+/// reading from its start to its end ([`locking`]), and each start of a child holds it for writing across
+/// the start alone ([`spawning`]), which returns behind the child's exec: no child is forked while a case
+/// holds an owner lock's descriptor. A case that does both starts its children first.
+static CHILDREN: RwLock<()> = RwLock::new(());
+
+/// Held by a case from ahead of its first owner lock to its end.
+fn locking() -> RwLockReadGuard<'static, ()> {
+    CHILDREN.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Held across the start of a child process alone.
+fn spawning() -> RwLockWriteGuard<'static, ()> {
+    CHILDREN.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `program` with `args` as this process's own child, its three streams at the null device, polls it
+/// until `deadline`, and kills and reaps it there: the sender is waited for on every path, so none outlives
+/// the call, and nothing it prints reaches a stream of this process or of a supervised child. The child is
+/// started while no case holds an owner lock ([`spawning`]). Returns its
+/// exit status, or the words of what kept it from one.
+fn sent(program: &str, args: &[&str], deadline: Instant) -> Result<ExitStatus, String> {
+    let started = {
+        let _alone = spawning();
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    };
+    let mut sender = started.map_err(|error| format!("{program} did not start: {error}"))?;
+    loop {
+        match sender.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            polled => {
+                let killed = sender.kill();
+                let reaped = sender.wait().map(|status| status.to_string());
+                return Err(format!(
+                    "{program} ran past its deadline or its poll failed ({polled:?}): killed {killed:?}, reaped {reaped:?}"
+                ));
+            }
+        }
+    }
+}
+
+/// The lab stop's guard in a process of its own, the child of the case below: the flag reads unset behind
+/// the install, a second install is refused while the first lives and leaves the flag unset, and the child
+/// reports [`ARMED`]. Once a SIGTERM reached the process the flag reads set; a second install is refused
+/// again, with the request the live guard holds left set, and admitted behind the first one's drop, where it
+/// clears the flag.
+fn guarded_stop() {
+    let busy = || {
+        let second = LabStop::install()
+            .err()
+            .expect("one guard holds the signal");
+        (second.kind(), second.raw_os_error())
+    };
     let stop = LabStop::install().expect("the first guard");
     assert!(!stop.flag().load(Ordering::Acquire));
-    let second = LabStop::install()
-        .err()
-        .expect("one guard holds the signal");
-    assert_eq!(
-        (second.kind(), second.raw_os_error()),
-        (std::io::ErrorKind::Other, None)
-    );
     assert!(catches_sigterm(), "the install set no handler for SIGTERM");
-    let sent = std::process::Command::new("kill")
-        .args(["-TERM", &std::process::id().to_string()])
-        .status()
-        .expect("the kill command runs");
-    assert!(sent.success(), "{sent:?}");
-    let bound = Instant::now() + Duration::from_secs(10);
+    assert_eq!(busy(), (ErrorKind::Other, None));
+    assert!(
+        !stop.flag().load(Ordering::Acquire),
+        "the refused install left the live guard's request unset"
+    );
+    child::report(ARMED);
+    let bound = Instant::now() + Duration::from_secs(30);
     while !stop.flag().load(Ordering::Acquire) {
         assert!(
             Instant::now() < bound,
-            "the handler set no flag in ten seconds"
+            "no SIGTERM set the flag in thirty seconds"
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(busy(), (ErrorKind::Other, None));
+    assert!(
+        stop.flag().load(Ordering::Acquire),
+        "the refused install left the live guard's request set"
+    );
     drop(stop);
     let next = LabStop::install().expect("a guard behind the first one's drop");
     assert!(
         !next.flag().load(Ordering::Acquire),
         "the install clears the flag"
+    );
+}
+
+/// The lab stop's flag reads unset behind the install and set once a SIGTERM reached the process, and one
+/// guard holds the signal: a second install is refused while the first lives, ahead of the signal with the
+/// flag left unset and behind it with the request left set, and admitted behind its drop, where it clears
+/// the flag ([`guarded_stop`]). The guard lives in a child process of the case alone, so the test runner
+/// keeps its own action for SIGTERM. The case itself owns the sender: it starts the `kill` command only
+/// behind the child's report that its guard stands, on the ID of its own child, which names no other process
+/// while that child is unreaped, and it kills and reaps the sender at the deadline, ahead of the child's
+/// reaping ([`sent`]). The sender's streams are the null device, so nothing it prints enters the supervisor's
+/// transcript. The case holds [`sent`] to both rules first: a sender finds its three streams at the null
+/// device, and one that runs past its deadline is killed and reaped there.
+#[test]
+fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal() {
+    let caller = std::thread::current();
+    assert_eq!(caller.name(), Some(STOP_CASE), "the case names its own ID");
+    if child::is_child(STOP_CASE) {
+        child::report(&child::entered(STOP_CASE));
+        guarded_stop();
+        return;
+    }
+    let null =
+        "for fd in 0 1 2; do [ \"$(readlink /proc/$$/fd/$fd)\" = /dev/null ] || exit 9; done";
+    let quiet = sent(
+        "sh",
+        &["-c", null],
+        Instant::now() + Duration::from_secs(30),
+    );
+    assert_eq!(
+        quiet.map(|status| status.code()),
+        Ok(Some(0)),
+        "the sender's three streams are the null device"
+    );
+    let started = Instant::now();
+    let stalled = sent("sleep", &["20"], started + Duration::from_millis(200));
+    let ran = started.elapsed();
+    assert!(
+        stalled.as_ref().is_err_and(
+            |ended| ended.ends_with("killed Ok(()), reaped Ok(\"signal: 9 (SIGKILL)\")")
+        ),
+        "a sender past its deadline is killed and reaped: {stalled:?}"
+    );
+    assert!(
+        ran < Duration::from_secs(10),
+        "the sender's deadline bounds it: {ran:?}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let started = {
+        let _alone = spawning();
+        ExactChild::spawn(STOP_CASE, &[])
+    };
+    let mut guarded = started.unwrap_or_else(|error| panic!("spawn {STOP_CASE}: {error}"));
+    let armed = std::iter::from_fn(|| guarded.next_report(deadline)).any(|report| report == ARMED);
+    let target = guarded.id().to_string();
+    let delivered = armed.then(|| sent("kill", &["-TERM", &target], deadline));
+    let outcome = guarded.finish(deadline);
+    assert!(armed, "the child's guard never stood: {outcome:?}");
+    assert_eq!(
+        delivered.map(|sent| sent.map(|status| status.success())),
+        Some(Ok(true)),
+        "the kill command delivers the signal"
+    );
+    assert!(
+        child::credited(STOP_CASE, &outcome),
+        "{STOP_CASE} in a fresh child: {outcome:?}"
     );
 }
 
@@ -382,15 +897,49 @@ fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
     entries
 }
 
+/// The boot the lab host of the `init` and `reset` cases reads as its own, which its mappings name.
+const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+
+/// The zone the lab host of the `init` and `reset` cases reads from its metadata.
+const ZONE: &str = "lab-1a";
+
+/// A metadata reader that knows the zone's path alone. Its body is the zone with the line's end a service
+/// may send, and the read fails where it holds none.
+struct Reader(Option<&'static str>);
+
+impl Metadata for Reader {
+    fn get(&self, path: &str) -> io::Result<String> {
+        match (path, self.0) {
+            ("placement/availability-zone", Some(zone)) => Ok(format!("{zone}\n")),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+}
+
 /// The status and the text of the two streams of one invocation with `words`, on a host whose instance reads
-/// as `instance`.
+/// as `instance`, in the boot its mappings were written in.
 fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, String) {
+    invoked_in(words, instance.map(|instance| (instance, BOOT)))
+}
+
+/// As [`invoked`], on a host whose instance and boot read as `identity`.
+fn invoked_in(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, String, String) {
+    invoked_on(words, identity, &Reader(Some(ZONE)))
+}
+
+/// As [`invoked_in`], on a host whose metadata reads as `metadata`.
+fn invoked_on(
+    words: &[&str],
+    identity: Option<(&str, &str)>,
+    metadata: &dyn Metadata,
+) -> (Option<u8>, String, String) {
     let host = Host::system();
-    let instance = || instance.map(str::to_owned);
+    let identity = || identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned()));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
         host: &host,
-        instance: &instance,
+        identity: &identity,
+        metadata,
         out: &mut out,
         err: &mut err,
     };
@@ -402,9 +951,12 @@ fn invoked(words: &[&str], instance: Option<&str>) -> (Option<u8>, String, Strin
 /// `init` in a temporary state directory writes the principal key file, the host key and the assignment, each
 /// closed to group and others. The key source loads the key file for the configuration's clients, and the
 /// owner lock verifies the assignment, whose qualification names this host's instance and the volume of its
-/// mappings. A second `init` keeps all three and changes no byte of either directory.
+/// mappings, and which names the zone the host's metadata reports. A second `init` keeps all three and
+/// changes no byte of either directory.
 #[test]
 fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
+    let _locks = locking();
+    assert_eq!((DONE, FAILED, REFUSED), (0, 1, 2), "the statuses' table");
     let (files, state, config) = lab_host("init", None);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
     let first = invoked(&words, Some(INSTANCE));
@@ -427,6 +979,7 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
         (qualification.instance(), qualification.volume()),
         (INSTANCE, "vol-0123456789abcdef0")
     );
+    assert_eq!(&*verified.fields().az, ZONE);
     for path in [
         files.join("principals.1"),
         state.join("host.key"),
@@ -440,20 +993,176 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
     let kept = "init: the principal key file kept, the host key kept, the assignment kept\n";
     assert_eq!(second, (Some(DONE), kept.to_owned(), String::new()));
     assert_eq!(snapshot([&files, &state]), before);
+    // A run that finds the host key standing and no assignment signs under the kept key, and its line names
+    // each file with its own word.
+    std::fs::remove_file(state.join("assignment")).expect("the assignment's removal");
+    let third = invoked(&words, Some(INSTANCE));
+    let signed = "init: the principal key file kept, the host key kept, the assignment written\n";
+    assert_eq!(third, (Some(DONE), signed.to_owned(), String::new()));
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    lock.verified_assignment()
+        .expect("the assignment verifies under the kept host key");
+    drop(lock);
+    assert_eq!(snapshot([&files, &state]), before);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `init` signs the assignment for the zone the host's metadata reports and publishes nothing where that zone
+/// cannot be read. A reader that fails, and one whose body is no zone's name, each end `init` with status 1
+/// ahead of the owner lock with no byte of either directory changed. A reader that names another zone than
+/// the other cases' gives an assignment of that zone, which admission takes for a shared volume on that zone
+/// and refuses on another. An assignment that stands for another zone than the
+/// reader names is refused, since a start's admission refuses it, and is kept as it stands.
+#[test]
+fn init_signs_for_the_zone_the_metadata_reports_and_publishes_nothing_where_it_cannot_be_read() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("zone", None);
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    let host = Some((INSTANCE, BOOT));
+    let unread = "kestrike-owner: init: the host's zone cannot be read\n";
+    let before = snapshot([&files, &state]);
+    for reader in [Reader(None), Reader(Some("Lab 1a"))] {
+        assert_eq!(
+            invoked_on(&words, host, &reader),
+            (Some(FAILED), String::new(), unread.to_owned())
+        );
+        assert_eq!(snapshot([&files, &state]), before, "nothing is published");
+    }
+    // The refusal stands ahead of the lock: under a held lock the line is still the zone's.
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    assert_eq!(
+        invoked_on(&words, host, &Reader(None)),
+        (Some(FAILED), String::new(), unread.to_owned())
+    );
+    drop(lock);
+    let wrote =
+        "init: the principal key file written, the host key written, the assignment written\n";
+    assert_eq!(
+        invoked_on(&words, host, &Reader(Some("lab-1b"))),
+        (Some(DONE), wrote.to_owned(), String::new())
+    );
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let verified = lock.verified_assignment().expect("the assignment verifies");
+    drop(lock);
+    assert_eq!(&*verified.fields().az, "lab-1b");
+    // Admission over the files `init` wrote under the zone its seam gave: a shared volume is admitted on
+    // that zone and refused on another.
+    let shared = ("vol-0123456789abcdef0", Reach::Shared);
+    let zone = |az: &'static str| move || Ok(az.to_owned());
+    assert!(admit(&verified, INSTANCE, zone("lab-1b"), shared).is_ok());
+    let elsewhere = admit(&verified, INSTANCE, zone(ZONE), shared);
+    assert_eq!(elsewhere.err(), Some(AdmissionError::Az));
+    let before = snapshot([&files, &state]);
+    let (status, out, err) = invoked_on(&words, host, &Reader(Some(ZONE)));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""));
+    let refused =
+        "the assignment that stands is one no start of this host accepts (Az); it is kept";
+    assert!(err.contains(refused), "{err}");
+    assert_eq!(snapshot([&files, &state]), before, "the assignment stands");
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `init` under a link at a staging name and `reset` under a link at a local record's name each end with
+/// status 1 and remove nothing: a record write removes the entry under its file's staging name, and a reset
+/// removes the local records, and neither removes an entry that is no regular file. The link an operator
+/// placed, the file it names and every other entry of both directories stand as they were.
+#[test]
+fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("removed", None);
+    let config = config.to_str().expect("a path of text");
+    let target = files.join("kept");
+    std::fs::write(&target, b"an operator's file").expect("the operator's file");
+    let placed = |link: &Path| std::os::unix::fs::symlink(&target, link).expect("a link");
+    let stands = |link: &Path| {
+        assert_eq!(std::fs::read_link(link).expect("the link"), target);
+        assert_eq!(
+            std::fs::read(&target).expect("the file"),
+            b"an operator's file"
+        );
+    };
+    let staged = state.join("host.key.tmp");
+    placed(&staged);
+    // The lock's file stands from here on, as behind any command that took the lock.
+    drop(OwnerLock::acquire(&state).expect("the owner lock"));
+    let before = snapshot([&files, &state]);
+    let (status, out, err) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let refused = "init: the staging name of the host key links an entry that is no regular file";
+    assert!(
+        err.contains(refused) && err.ends_with("none of the three files stands\n"),
+        "{err}"
+    );
+    assert_eq!(snapshot([&files, &state]), before, "nothing is written");
+    stands(&staged);
+    std::fs::remove_file(&staged).expect("the link's removal");
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    // A first reset makes the store directory, as every open of the store does.
+    let (status, ..) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    std::fs::write(state.join("authority"), b"a local record").expect("the local record");
+    let record = state.join("authority-refused-0a1b");
+    placed(&record);
+    let before = snapshot([&files, &state]);
+    let (status, out, err) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let refused = "the entry \"authority-refused-0a1b\" of the state directory is no regular file";
+    assert!(err.contains(refused), "{err}");
+    assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
+    stands(&record);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
 }
 
 /// A bad configuration exits 2 before the owner lock is taken, for `init` and for `reset`: a configuration
-/// file that is absent, and for `init` one whose key file is named as a record's staging name or as an entry
-/// of the state directory. A command line of one of the two words in another form than the usage's exits 2
+/// file that is absent, and one whose key file is named as a record's staging name, as an entry of the state
+/// directory, as a file of the store directory, which a reset empties, by a path that continues past its
+/// file's name, or by one whose directory is a regular file, which the record writer refuses. A command line of one of the two
+/// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is neither word, `run` among them, is left to the binary's refusal and prints nothing.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
+    let _locks = locking();
     let staged: &dyn Fn(&Path) -> PathBuf = &|state| state.join("host.key.tmp");
     let entry: &dyn Fn(&Path) -> PathBuf = &|state| state.join("assignment");
+    let stored: &dyn Fn(&Path) -> PathBuf = &|state| {
+        let store = state.join(kestrike::soak::STORE_DIR);
+        let mut private = std::fs::DirBuilder::new();
+        private
+            .mode(0o700)
+            .create(&store)
+            .expect("the store directory");
+        store.join("principals.1")
+    };
+    // A key file reached through a link of the state directory under a retained record's name, which a reset
+    // removes: the link and the directory it names stand as they were behind both commands.
+    let linked: &dyn Fn(&Path) -> PathBuf = &|state| {
+        let target = state.join("elsewhere");
+        let mut private = std::fs::DirBuilder::new();
+        private.mode(0o700).create(&target).expect("a directory");
+        let link = state.join("authority-refused-0a1b");
+        std::os::unix::fs::symlink(&target, &link).expect("a link");
+        link.join("principals.1")
+    };
+    // A key path that continues past its file's name, which the record writer refuses: neither command runs
+    // under it, so a reset empties nothing for a configuration `init` ends on.
+    let past: &dyn Fn(&Path) -> PathBuf =
+        &|state| PathBuf::from(format!("{}/principals.1/", state.display()));
+    let dot: &dyn Fn(&Path) -> PathBuf =
+        &|state| PathBuf::from(format!("{}/principals.1/.", state.display()));
+    // A key path whose directory is a regular file: the record writer opens no directory there.
+    let under: &dyn Fn(&Path) -> PathBuf = &|state| {
+        let plain = state.join("plain");
+        std::fs::write(&plain, b"a file").expect("a regular file");
+        plain.join("principals.1")
+    };
     let rows = [
         ("staged", Some(staged), "staging name"),
         (
@@ -461,19 +1170,32 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
             Some(entry),
             "an entry of the owner's state directory",
         ),
+        ("stored", Some(stored), "at or below the store directory"),
+        ("linked", Some(linked), "runs through"),
+        ("past", Some(past), "continues past its file's name"),
+        ("dot", Some(dot), "continues past its file's name"),
+        // The refusal names the file in the directory's place, where the admission ends, and not the path
+        // below it.
+        ("under", Some(under), "/plain\n"),
     ];
     for (row, keys, refusal) in rows {
         let (files, state, config) = lab_host(row, keys);
         let before = snapshot([&files, &state]);
         let config = config.to_str().expect("a path of text");
-        let (status, out, err) = invoked(&["init", "--config", config], Some(INSTANCE));
-        assert_eq!((status, out.as_str()), (Some(REFUSED), ""), "{row}: {err}");
-        let opening = "kestrike-owner: init: the configuration is refused: ";
-        assert!(
-            err.starts_with(opening) && err.contains(refusal),
-            "{row}: {err}"
-        );
-        assert_eq!(snapshot([&files, &state]), before, "{row}");
+        for command in ["init", "reset"] {
+            let (status, out, err) = invoked(&[command, "--config", config], Some(INSTANCE));
+            assert_eq!(
+                (status, out.as_str()),
+                (Some(REFUSED), ""),
+                "{row}, {command}: {err}"
+            );
+            let opening = format!("kestrike-owner: {command}: the configuration is refused: ");
+            assert!(
+                err.starts_with(&opening) && err.contains(refusal),
+                "{row}, {command}: {err}"
+            );
+            assert_eq!(snapshot([&files, &state]), before, "{row}, {command}");
+        }
         for dir in [files, state] {
             std::fs::remove_dir_all(dir).expect("the directory's removal");
         }
@@ -497,7 +1219,8 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         let usage = (
             Some(REFUSED),
             String::new(),
-            format!("kestrike-owner: {USAGE}\n"),
+            "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n"
+                .to_owned(),
         );
         let lines: [&[&str]; 4] = [
             &[command],
@@ -529,14 +1252,15 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     }
 }
 
-/// `init` on a host whose instance cannot be read fails with status 1 ahead of the owner lock and writes
-/// nothing.
+/// `init` on a host whose instance or boot cannot be read fails with status 1 ahead of the owner lock and
+/// writes nothing: the host's identity is one read of both, and the line names both.
 #[test]
 fn init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock() {
+    let _locks = locking();
     let (files, state, config) = lab_host("unread", None);
     let before = snapshot([&files, &state]);
     let words = ["init", "--config", config.to_str().expect("a path of text")];
-    let unread = "kestrike-owner: init: the host's instance cannot be read\n";
+    let unread = "kestrike-owner: init: the host's instance or its boot cannot be read\n";
     assert_eq!(
         invoked(&words, None),
         (Some(FAILED), String::new(), unread.to_owned())
@@ -547,12 +1271,103 @@ fn init_on_a_host_whose_instance_cannot_be_read_fails_ahead_of_the_owner_lock() 
     }
 }
 
+/// `init` on a host whose instance is another than the one its mappings were written on fails with status 1
+/// under the lock, with a line that says why and that none of the three files stands. `init` while an owner
+/// holds the state directory's lock fails with status 1 and writes nothing, the key file outside the locked
+/// directory among what it leaves unwritten.
+#[test]
+fn init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("short", None);
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    let carried = "kestrike-owner: init: the mappings are of another instance than this host; none of the \
+                   three files stands\n";
+    assert_eq!(
+        invoked(&words, Some("i-0fffffffffffffff0")),
+        (Some(FAILED), String::new(), carried.to_owned())
+    );
+    // Mappings of an earlier boot: nothing is signed from them.
+    let earlier = "kestrike-owner: init: the mappings are of another boot than this one; none of the three \
+                   files stands\n";
+    let later = Some((INSTANCE, "6f2a9a1c-0000-4000-8000-000000000002"));
+    assert_eq!(
+        invoked_in(&words, later),
+        (Some(FAILED), String::new(), earlier.to_owned())
+    );
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let locked = snapshot([&files, &state]);
+    let written = [
+        files.join("principals.1"),
+        state.join("host.key"),
+        state.join("assignment"),
+    ];
+    for path in &written {
+        assert!(!path.exists(), "{} is not written", path.display());
+    }
+    let held = "kestrike-owner: init: refused: the state directory's lock is held\n";
+    assert_eq!(
+        invoked(&words, Some(INSTANCE)),
+        (Some(FAILED), String::new(), held.to_owned())
+    );
+    assert_eq!(snapshot([&files, &state]), locked);
+    drop(lock);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `init` over a file that stands and that no start accepts fails with status 1, names the file with the
+/// loader's refusal and changes no byte of either directory: a principal key file the key source refuses,
+/// and an assignment that does not verify under the host key.
+#[test]
+fn init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("kept", None);
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    let (status, ..) = invoked(&words, Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    let stand =
+        "of the three files these stand: the principal key file, the host key, the assignment";
+    let keys = files.join("principals.1");
+    let loaded = std::fs::read(&keys).expect("the key file");
+    std::fs::write(&keys, b"no key line\n").expect("another key file");
+    let before = snapshot([&files, &state]);
+    let refused = format!(
+        "kestrike-owner: init: the principal key file that stands is one no start loads (Line(1)); it is \
+         kept as it stands and nothing is written; {stand}\n"
+    );
+    assert_eq!(
+        invoked(&words, Some(INSTANCE)),
+        (Some(FAILED), String::new(), refused)
+    );
+    assert_eq!(snapshot([&files, &state]), before);
+    std::fs::write(&keys, &loaded).expect("the key file again");
+    let assignment = state.join("assignment");
+    let mut other = std::fs::read(&assignment).expect("the assignment");
+    *other.last_mut().expect("an assignment's last byte") ^= 1;
+    std::fs::write(&assignment, &other).expect("another assignment");
+    let before = snapshot([&files, &state]);
+    let (status, out, err) = invoked(&words, Some(INSTANCE));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let opening = "kestrike-owner: init: the assignment that stands is one no start of this host accepts \
+                   (Assignment(";
+    let closing = format!("); it is kept as it stands and nothing is written; {stand}\n");
+    assert!(err.starts_with(opening) && err.ends_with(&closing), "{err}");
+    assert_eq!(snapshot([&files, &state]), before);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 /// `reset` refuses with status 1 while an owner holds the state directory's lock and removes nothing. With the
 /// lock free it empties the store's watermark and the volume's local record, keeps the key file, the host key,
 /// the assignment and the mappings byte for byte, and seeds nothing: the store directory stands empty. The
-/// assignment still verifies behind it, and a second `reset` removes nothing.
+/// assignment still verifies behind it, and a second `reset` removes nothing. The door's reset under another
+/// directory's lock is refused and removes nothing of either directory. A `reset` that the store
+/// directory refuses, for an entry that is no regular file, ends with status 1 and names the entry.
 #[test]
 fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock() {
+    let _locks = locking();
     let (files, state, config) = lab_host("reset", None);
     let config = config.to_str().expect("a path of text");
     let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
@@ -569,13 +1384,13 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
             .map(|path| std::fs::read(path).expect("an identity"))
     };
     let kept = bytes();
-    let lock = OwnerLock::acquire(&state).expect("the owner lock");
-    lab_client(&lock, &mapping(DeviceKind::Ebs, 0x8061))
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061))
         .map(drop)
         .expect("the store's client");
     std::fs::write(state.join("authority"), b"a local record").expect("the local record");
     let before = snapshot([&files, &state]);
-    let held = "kestrike-owner: reset: refused: an owner holds the state directory's lock\n";
+    let held = "kestrike-owner: reset: refused: the state directory's lock is held\n";
     assert_eq!(
         invoked(&["reset", "--config", config], Some(INSTANCE)),
         (Some(FAILED), String::new(), held.to_owned())
@@ -611,7 +1426,30 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
             String::new()
         )
     );
-    for dir in [files, state] {
+    // The door's reset under the lock of another directory than the one its places were admitted for
+    // removes nothing of either host and makes no store directory.
+    let (other_files, other_state, _) = lab_host("reset-other", None);
+    std::fs::write(other_state.join("authority"), b"a local record").expect("the local record");
+    let (provision, _) = kestrike::host::lab::lab_provision(Path::new(config), &Host::system())
+        .expect("the configuration's places");
+    let mut other = OwnerLock::acquire(&other_state).expect("the other host's lock");
+    let before = snapshot([&state, &other_state]);
+    let refused = provision
+        .reset(&mut other)
+        .expect_err("another directory's lock");
+    assert!(
+        refused.starts_with("the owner lock is of another directory"),
+        "{refused}"
+    );
+    assert_eq!(snapshot([&state, &other_state]), before);
+    drop(other);
+    // A reset that ends short behind a configuration it accepted ends with status 1 and its reason.
+    std::fs::create_dir(store.join("below")).expect("a directory in the store directory");
+    let (status, out, err) = invoked(&["reset", "--config", config], Some(INSTANCE));
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let opening = "kestrike-owner: reset: soak store: the entry \"below\" of the store directory";
+    assert!(err.starts_with(opening), "{err}");
+    for dir in [files, state, other_files, other_state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
 }

@@ -3,33 +3,102 @@
 //! under that cfg in the file that declares it.
 //!
 //! - [`lab_client`]: the client of the state directory's file store, which one host reads and writes. It
-//!   refuses a mapping of another reach than `Shared`.
+//!   refuses a mapping of another reach than `Shared` or than the one its locked directory records, takes the
+//!   owner lock exclusively for its life and returns the shared view of it, so a lock has one client at a
+//!   time. The lock keeps another process's writer out only of a store directory that stays under its name in
+//!   the locked state directory while the client lives, which is the caller's to hold.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
-//!   as its stop request.
+//!   as its stop request. Its caller installs it ahead of its first custody of a device and keeps it until its
+//!   last release has ended: the drop tries to put back the action the install replaced and reports no
+//!   failure, and where that took effect a SIGTERM sets no flag and can end the process where it stands.
 //! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.
-//! - [`lab_provision`]: the provision `init` runs once a host: it admits the places of a configuration and of
-//!   its key file ahead of the owner lock, and under the lock writes the principal key file, the host key and
-//!   the assignment the host signs itself, each only where absent.
-//! - [`lab_reset`]: the reset of a cycle's start, which empties the store's records, its watermark and the
-//!   volume's local records under the owner lock, keeps the host's identity and seeds nothing.
+//! - [`lab_provision`]: the admission of a configuration's places and of its key file, ahead of the owner lock,
+//!   and the value it returns for the two commands that run behind it under the lock. Its `write` is the
+//!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
+//!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it empties the store's
+//!   records, its watermark and the volume's local records, keeps the host's identity and seeds nothing. A
+//!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:
+//!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. The
+//!   provision holds the admitted
+//!   state directory by a descriptor from its admission on and compares the lock's directory with it, so no
+//!   item of the door writes or resets under another state directory's lock. Where a store directory stood
+//!   at the admission, a reset compares the directory under the store's name with the identity the admission
+//!   read of it and removes nothing under another one; a store directory made where none stood was judged
+//!   against no place. In either, and among the local records, a reset removes no entry that is the
+//!   configuration or the key file under another name: it compares each entry it is about to remove with
+//!   both, by device and inode, ahead of its first removal. The store directory and the key
+//!   file's directory are resolved by name at
+//!   the reset, so a move of either behind the reset's comparison, which the same user or root can make, is
+//!   not seen.
 //! - [`lab_withheld_attach`]: the attach of the volume's controller that the owner's stage runs ahead of the
 //!   ownership sequence's records, with both host identifiers zero, no authority and the medium withheld. It
 //!   returns a [`LabPending`], on which the sequence's connect installs its authority, once, through the
 //!   admission the standing attach runs. Every end gives the controller to one stop as a [`LabHanded`], whose
 //!   proven stop is a [`LabStopped`] that detaches against the proof of the registration's undo.
 //!
+//! In the tree as it stands the door is the one path to the client, the stop guard, the lab clock and the
+//! withheld attach with its three types, whose
+//! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
+//! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
+//! modules or of this one, and a wider visibility of `soak::store`, of `net::serving` or of the withheld
+//! attach's module, would give an item a
+//! second public path and pass the rule. The listing's type also stands in the public module `host::config`,
+//! and its constructor is a method of the configuration, so a lab build can name both beside the door; each
+//! stands under the lab cfg there.
+//!
 //! Limits every record of a run under these items states: the fixture clock ran, so a lab owner's portable
-//! deadlines do not advance across a restart; the listing is configured; a volume written under the fixture is
-//! wiped before any use outside the lab. No such run is evidence for a trusted clock on aarch64, for expiry
-//! across a restart or a takeover, or for a control plane that reports the loss of an attachment.
+//! deadlines do not advance across a restart; the listing is configured; a warm restart counts only with the
+//! filled keys covered by a published checkpoint; a volume written under the fixture is wiped before any use
+//! outside the lab. No such run is evidence for a trusted clock on aarch64, for expiry across a restart or a
+//! takeover, or for a control plane that reports the loss of an attachment.
+//!
+//! The wipe holds inside the lab as well, wherever the provider changes. A lab build still compiles
+//! `SegmentV2`, which the soak's bound run reads, and no record names the provider that wrote a deadline:
+//! every writer's stored clock contract names `SegmentV2`, and a load compares the contract's scale alone. So
+//! every tenure that loads a retained checkpoint and its suffixes, a restart's, a takeover's or another
+//! program's over the same state directory, reads the lab clock, and that covers a deadline a newer
+//! checkpoint carries over from an older one. A `SegmentV2` reader holds the fixture's deadlines, which lie
+//! within one lifetime of the fixture's fixed instant, against the true time and omits each such entry from
+//! its warm load as expired, with no refusal. The lab clock, whose reading lies before every instant a trusted
+//! provider wrote at, refuses a deadline `SegmentV2` wrote as a backward step. Neither direction extends an
+//! entry's life, and no load detects the change: a change of provider, and a volume whose history is not
+//! known, start on a wiped volume and an emptied store.
+//!
+//! The file store is the soak's, and a run's record states its three limits, which [`lab_client`] states
+//! with their reasons:
+//!
+//! - A record file or the watermark that is bind-mounted into the store directory is not told from the
+//!   directory's own files.
+//! - A slot whose writeback failed can be read back from the page cache as durable by a later descriptor.
+//! - A create whose directory sync failed is followed by exact writes that sync the record's file alone.
+//!
+//! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset.
+//!
+//! A reset ends the store cycle. The store ties a value read through a client, and every witness built on
+//! such a value, to no cycle, and a record made behind a reset starts again at its first version, so a
+//! value read ahead of a reset can match a record of the next cycle. The caller's duty follows: it discards
+//! every value read through a client, and every witness built on one, ahead of the reset, and uses none
+//! behind it. No code holds a caller to that duty. What the types hold is the client itself: the client
+//! holds its lock's exclusive borrow for its life and the reset takes the lock exclusively, so a reset under
+//! a lock whose client still lives does not compile:
+//!
+//! ```compile_fail,E0499
+//! fn live(mut lock: kestrike::bind::OwnerLock, nvme: &kestrike::bind::NvmeBinding) {
+//!     let host = kestrike::bind::Host::system();
+//!     let config = std::path::Path::new("owner.conf");
+//!     let (provision, _) = kestrike::host::lab::lab_provision(config, &host).unwrap();
+//!     let client = kestrike::host::lab::lab_client(&mut lock, nvme);
+//!     let removed = provision.reset(&mut lock);
+//!     drop((client, removed));
+//! }
+//! ```
 
 pub use super::config::LabListing;
 pub use super::provision::lab_provision;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::lab_client;
-pub use crate::soak::store::lab_reset;
 pub use crate::storage::device::withheld::LabHanded;
 pub use crate::storage::device::withheld::LabPending;
 pub use crate::storage::device::withheld::LabStopped;

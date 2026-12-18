@@ -16,10 +16,7 @@
 //!   install) reach the result as the text of their [`Exit::Fault`], which [`Cause::Exit`] holds; and a connect
 //!   that attached and then failed a readiness step leaves only its sequence's `Check::Ready`, the fresh path's
 //!   `Check::HostId`, or `SingleReachCheck::Ready` inside [`Cause::Open`] for a record of single reach. The ends
-//!   an incarnation adds around these steps are listed where it states this rule (`incarnation`'s CAUSE-KEPT):
-//!   the reach check its `begin` builds for a record of another reach, and the exits that stand for a refused
-//!   `Starting` status, a failed or unwound role read, serving periods that pass their window, a lane that
-//!   failed to start and a refused capture policy.
+//!   an incarnation adds around these steps are listed where it states this rule (`incarnation`'s CAUSE-KEPT).
 
 use std::fmt;
 

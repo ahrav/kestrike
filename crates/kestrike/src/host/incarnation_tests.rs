@@ -2,11 +2,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, OPEN, OpenLine, Opening,
-    Point, Serving, Stopped, UNANNOUNCED, UNWINDOWED, begin, dutied, incarnate, settle, written,
+    Point, Serving, Stopped, UNANNOUNCED, UNVETTED, UNWINDOWED, begin, dutied, incarnate, settle,
+    written,
 };
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
@@ -14,9 +16,10 @@ use crate::failover::evidence::Pair;
 use crate::failover::fresh::tests::{self as fresh_tests, registrant};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::planned::{Deadline, RequestKey};
+use crate::failover::poll::Holder;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    EXECUTION, Execution, Host, Namespace, Reach, ShardRecord, VolumeRecord, VolumeState,
+    EXECUTION, Execution, Host, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Ended as Label, Phase, Reader, RecoveryKind, RecoveryStatus};
 use crate::failover::restart;
@@ -26,6 +29,7 @@ use crate::failover::serving::{Cause as Withdrawal, Event, State};
 use crate::failover::sim::host;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::takeover::tests::{c_host, c_pair, rewrite};
+use crate::failover::withhold::Withhold;
 use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs as Turn, RESTART_GRACE_US, STALE_US, Synced};
 use crate::host::cause::Cause;
@@ -36,9 +40,10 @@ use crate::host::fencer_tests::{Driving, commands, shared_table};
 use crate::host::inputs::Inputs;
 use crate::host::lane::{Job, Lane, Plane};
 use crate::host::link::tests::run;
-use crate::host::link::{Link, Status};
+use crate::host::link::{Incarnation, Link, Run, Status};
 use crate::host::recover::{Recovery, Role, Sources, survey};
 use crate::host::recover_tests::{fresh_own, inputs, own_holds, recovered_on};
+use crate::host::serve::clock_line_tests::Dropping;
 use crate::host::serve::tests::{
     Wire, attachment, earlier_format, endpoint, host_over, inline, turns, warm_volume_with,
 };
@@ -147,15 +152,73 @@ enum Start {
     Starts,
     /// Fails with the client left in its place.
     Fails,
+    /// Fails with the client left in its place, by an error of another kind that carries a payload whose drop
+    /// is quiet.
+    Carries,
     /// Unwinds with the client left in its place.
     Unwinds,
-    /// Takes the client, drops it with the lane it started, and fails.
+    /// Fails with the client left in its place, by an error whose drop unwinds.
+    Bursts,
+    /// Takes the client, drops it with the lane it started, and fails with another kind of error than a start
+    /// that leaves the client.
     Drops,
+    /// Takes the client, drops it with the lane it started, and unwinds.
+    Loses,
     /// Starts, and hands over a lane with a job outstanding.
     Busy,
+    /// Fails with the client left in its place, by an error that unwinds as it drops.
+    Sours,
+    /// Takes the client, drops it with the lane it started, and fails by an error that unwinds as it drops.
+    SoursTaken,
+}
+
+/// The payload of the start's error under [`Start::Carries`]: a text, which no part of the incarnation's end
+/// holds.
+const PAYLOAD: &str = "the start's own words";
+
+/// The payload of the start's error under [`Start::Bursts`]: its drop unwinds.
+#[derive(Debug)]
+struct Bursting;
+
+impl std::fmt::Display for Bursting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a start's error whose drop unwinds")
+    }
+}
+
+impl std::error::Error for Bursting {}
+
+impl Drop for Bursting {
+    fn drop(&mut self) {
+        panic!("the drop of the start's error unwinds");
+    }
 }
 
 type Reading = Box<dyn FnMut(u32, &SimControl, &AtomicBool)>;
+
+/// A case's vetting step: what the caller's closure answers the records of the role read with.
+type Vet = Box<
+    dyn FnMut(
+        &mut Client<Recorder, MemLog>,
+        Role,
+        &VolumeRecord,
+        &ShardRecord,
+    ) -> Result<(), String>,
+>;
+
+/// The vetting step of a caller with nothing to vet.
+fn admitted<S, L>(
+    _: &mut Client<S, L>,
+    _: Role,
+    _: &VolumeRecord,
+    _: &ShardRecord,
+) -> Result<(), String> {
+    Ok(())
+}
+
+/// What a case's hook applies to the authority in a turn, from the state of the duties' open and the withhold's
+/// inputs as the turn's duties left them.
+type Applying = Box<dyn FnMut(Open, Withhold) -> Vec<Event>>;
 
 /// What a case runs at a reading of the turn clock behind a bring-up that ended short: it takes the device's
 /// control and the reading's count.
@@ -173,9 +236,9 @@ struct Drive<'d> {
     /// The hook of the first serving turn withdraws the authority for a recorded force detach, returns no exit
     /// and sets no stop: the state it leaves the owner in ends the tenure with a request to retire.
     detached: bool,
-    /// The hook withdraws the authority for a recorded force detach in the turn for which this returns true,
-    /// from the state of the duties' open; it returns no exit and sets no stop in any turn.
-    withdrawing: Option<Box<dyn FnMut(Open) -> bool>>,
+    /// The hook applies to the authority, in order, the events this returns in a turn, and none in a turn for
+    /// which it returns none; the hook returns no exit and sets no stop in any turn.
+    applying: Option<Applying>,
     /// Holds the hook back until the owner has an entry to report: its turns return no exit and set no stop
     /// before the first serving turn whose owner holds a recorded view.
     entered: bool,
@@ -207,7 +270,8 @@ struct Drive<'d> {
     reading: Reading,
     serving: Serving,
     log: MemLog,
-    /// Makes the caller's stop refuse the driver it is handed, as a stop that is not proven.
+    /// Makes the caller's stop refuse every custody it is handed, the driver and a transport alone among them,
+    /// as a stop that is not proven.
     unproven: bool,
     /// Runs where [`incarnate`] takes a bring-up that ended short of `Live`, ahead of its fallback.
     short: Box<dyn FnMut()>,
@@ -235,21 +299,45 @@ struct Drive<'d> {
     /// Plants a second write of the open's line (`incarnation::TWICE`). The harness then leaves the judgment
     /// by [`one_line`] to the case.
     twice: bool,
-    /// Makes the open writer refuse every line it is offered, in this way. The harness then leaves the judgment
-    /// by [`one_line`] to the case.
+    /// Makes the open writer refuse the open lines it is offered in this way, each of them or the first alone
+    /// as the way states.
     opens_refuse: Option<Refusing>,
+    /// The run the incarnation is announced with.
+    run: Run,
+    /// The holder of the incarnation's inputs, whose volume the open line names.
+    holder: Holder,
+    /// Gives the open writer one whole line of another tag ahead of the incarnation, so the stream holds a
+    /// line that is no open beside the open's.
+    beside: bool,
+    /// The caller's vetting step.
+    vet: Vet,
+    /// The tenure's serving clock.
+    clock: Box<dyn ServingClock>,
+    /// The exit label of the volume's last end that the run is started with ([`Announce::ended`]).
+    ended: Option<Label>,
 }
 
-/// How the harness's open writer refuses a line.
+/// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
+const BESIDE: &[u8] = b"another volume=vol-0123456789abcdef0\n";
+
+/// How the harness's open writer refuses an open line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refusing {
     /// Answers `BrokenPipe`.
     Errs,
-    /// Answers `Interrupted` to its first call, and takes the line at a later one.
+    /// Answers `Interrupted` to its first open line, and takes the line at a later call.
     Interrupted,
+    /// Unwinds inside the call.
     Unwinds,
-    /// Takes the line's first byte and answers that it took one.
+    /// Takes the line but its last two bytes and answers that count, so what it holds begins with the open
+    /// line's tag and ends inside the line's last field.
     Part,
+    /// Answers an error that unwinds as it drops.
+    Sours,
+    /// Answers `WouldBlock` to its first open line, and takes the line at a later call.
+    Full,
+    /// Answers that it took no byte of its first open line, and takes the line at a later call.
+    Zero,
 }
 
 impl Drive<'_> {
@@ -260,7 +348,7 @@ impl Drive<'_> {
             halted: false,
             hooked: None,
             detached: false,
-            withdrawing: None,
+            applying: None,
             entered: false,
             start: Start::Starts,
             connecting: Box::new(|| {}),
@@ -289,6 +377,12 @@ impl Drive<'_> {
             untrusted: false,
             twice: false,
             opens_refuse: None,
+            run: run(2),
+            holder: *inputs().holder(),
+            beside: false,
+            vet: Box::new(admitted),
+            clock: Box::new(ZeroClock),
+            ended: None,
         }
     }
 }
@@ -304,6 +398,10 @@ struct Ran {
     opened: Option<Opening>,
     events: Vec<&'static str>,
     opening: Vec<&'static str>,
+    /// The incarnation's trace: every entry of `events` in its place among the lane's start (`start`), every
+    /// reading of the turn clock (`clock`) and every call of the record writer (`record`) and of the sink
+    /// (`sink`), from the incarnation's first reading to its last.
+    order: Vec<&'static str>,
     status: RecoveryStatus,
     recorder: Recorder,
     /// What the caller's stop was handed, `None` where no stop ran.
@@ -315,8 +413,16 @@ struct Ran {
     lines: (Vec<u8>, Vec<u8>),
     /// The bytes the incarnation's open writer took.
     opens: Vec<u8>,
-    /// For each offer to the open writer, the events that stood at the offer.
-    offered: Vec<usize>,
+    /// Each `write` call the open writer was given, in order.
+    offered: Vec<Offer>,
+    /// The flushes the open writer was given.
+    flushes: usize,
+    /// The incarnation of the run the incarnation was announced with.
+    numbered: Incarnation,
+    /// The volume of the inputs the incarnation was composed with.
+    volume: VolumeId,
+    /// The drops of the errors that unwind as they drop: a souring writer's and a souring start's.
+    soured: usize,
     /// For each serving turn whose duties returned an exit, the events that stood at the point of that exit.
     duty_ends: Vec<usize>,
 }
@@ -346,38 +452,125 @@ impl Drop for Planted {
     }
 }
 
-/// The open writer of the harness. It keeps the bytes the incarnation offered it and, for each `write` call,
-/// how many events stood at the call, so a case holds an offer to the point its caller was told at. With
-/// `refuses` it answers `BrokenPipe`, answers `Interrupted` once, unwinds or takes one byte. The driver calls
-/// no flush: a flush is recorded as an offer at no event, which [`one_line`] refuses.
+/// One `write` call the open writer was given: how many entries of the incarnation's trace ([`Ran::order`])
+/// stood at the call, the bytes it carried, whole, and how many of them the writer took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Offer {
+    at: usize,
+    bytes: Vec<u8>,
+    taken: usize,
+}
+
+impl Offer {
+    /// A call at `at` whose bytes the writer took whole.
+    fn whole(at: usize, bytes: &[u8]) -> Self {
+        Self {
+            at,
+            bytes: bytes.to_vec(),
+            taken: bytes.len(),
+        }
+    }
+
+    /// Whether the call carried text of the open line's tag.
+    fn opens(&self) -> bool {
+        self.bytes.starts_with(OPEN.as_bytes())
+    }
+}
+
+/// The open writer of the harness. It keeps each `write` call it was given as an [`Offer`], ahead of its
+/// answer, with the count of bytes it took of the call, and the bytes it took. With `refuses` it refuses the offers of the open line's tag in that way, each
+/// of them or the first alone as the way states, and takes text of another tag whole. The driver calls no
+/// flush: the writer counts each, and [`one_line`] refuses a count above none.
 struct Opens {
     bytes: Vec<u8>,
-    offered: Vec<usize>,
-    events: Rc<RefCell<Vec<&'static str>>>,
+    offered: Vec<Offer>,
+    flushes: usize,
+    order: Rc<RefCell<Vec<&'static str>>>,
     refuses: Option<Refusing>,
+    /// Counts the drops of the errors a souring writer answered.
+    soured: Arc<AtomicUsize>,
+}
+
+impl Opens {
+    fn new(order: &Rc<RefCell<Vec<&'static str>>>, refuses: Option<Refusing>) -> Self {
+        Self {
+            bytes: Vec::new(),
+            offered: Vec::new(),
+            flushes: 0,
+            order: Rc::clone(order),
+            refuses,
+            soured: Arc::default(),
+        }
+    }
 }
 
 impl std::io::Write for Opens {
     fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
-        self.offered.push(self.events.borrow().len());
-        match self.refuses {
+        let offer = Offer {
+            at: self.order.borrow().len(),
+            bytes: line.to_vec(),
+            taken: 0,
+        };
+        let refuses = self.refuses.filter(|_| offer.opens());
+        self.offered.push(offer);
+        let opens = self.offered.iter().filter(|offer| offer.opens()).count();
+        let part = match refuses {
             Some(Refusing::Errs) => return Err(std::io::ErrorKind::BrokenPipe.into()),
-            Some(Refusing::Interrupted) if self.offered.len() == 1 => {
+            Some(Refusing::Interrupted) if opens == 1 => {
                 return Err(std::io::ErrorKind::Interrupted.into());
             }
-            Some(Refusing::Unwinds) => std::panic::resume_unwind(Box::new("the writer unwound")),
-            Some(Refusing::Part) => {
-                self.bytes.extend_from_slice(&line[..1]);
-                return Ok(1);
+            Some(Refusing::Full) if opens == 1 => {
+                return Err(std::io::ErrorKind::WouldBlock.into());
             }
-            Some(Refusing::Interrupted) | None => {}
+            Some(Refusing::Zero) if opens == 1 => return Ok(0),
+            Some(Refusing::Unwinds) => std::panic::resume_unwind(Box::new("the writer unwound")),
+            Some(Refusing::Part) => line.len().saturating_sub(2),
+            Some(Refusing::Sours) => {
+                let sours = Dropping(Arc::clone(&self.soured));
+                return Err(std::io::Error::other(sours));
+            }
+            Some(Refusing::Interrupted | Refusing::Full | Refusing::Zero) | None => line.len(),
+        };
+        self.bytes.extend_from_slice(&line[..part]);
+        if let Some(offer) = self.offered.last_mut() {
+            offer.taken = part;
         }
+        Ok(part)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes += 1;
+        Ok(())
+    }
+}
+
+/// The record writer and the sink of the harness. Each takes what it is given whole and adds its name to the
+/// incarnation's trace at each `write` call, so the trace orders a call of either among the open's offer and
+/// the caller's report.
+struct Traced {
+    name: &'static str,
+    bytes: Vec<u8>,
+    order: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Traced {
+    fn new(name: &'static str, order: &Rc<RefCell<Vec<&'static str>>>) -> Self {
+        Self {
+            name,
+            bytes: Vec::new(),
+            order: Rc::clone(order),
+        }
+    }
+}
+
+impl std::io::Write for Traced {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.order.borrow_mut().push(self.name);
         self.bytes.extend_from_slice(line);
         Ok(line.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.offered.push(usize::MAX);
         Ok(())
     }
 }
@@ -395,16 +588,19 @@ where
 }
 
 /// One incarnation over `world` that publishes to `link`, through [`incarnate`], with the recovery helpers and
-/// the store lane inline. The caller's stop takes a driver as stopped and refuses every other custody. Every
-/// incarnation is held to [`paired`], and to [`one_line`] unless its case planted a second write of the open's
-/// line or a writer that refuses.
+/// the store lane inline. The caller's stop takes a driver, or a transport alone, as stopped and refuses every
+/// other custody; where the case sets `unproven` it refuses every custody. Every incarnation that ended is
+/// held to [`paired`]; a role that waits has no end and is not. Every run, a role that waits among them, is
+/// held to [`one_line`] unless its case planted a second write of the open's line. The rule reads what the
+/// driver offered, so it holds a run over a writer that refuses as well; what such a writer took is its case's
+/// to hold.
 fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let Drive {
         exit,
         halted,
         mut hooked,
         detached,
-        mut withdrawing,
+        mut applying,
         entered,
         start,
         mut connecting,
@@ -433,6 +629,12 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         untrusted,
         twice,
         opens_refuse,
+        run: announced,
+        holder,
+        beside,
+        vet,
+        clock,
+        ended,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -457,14 +659,15 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
     let stop = AtomicBool::new(false);
-    let (mut record, mut sink) = (Vec::new(), Vec::new());
     let events = Rc::new(RefCell::new(Vec::new()));
-    let mut opens = Opens {
-        bytes: Vec::new(),
-        offered: Vec::new(),
-        events: Rc::clone(&events),
-        refuses: opens_refuse,
-    };
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let (mut record, mut sink) = (Traced::new("record", &order), Traced::new("sink", &order));
+    let mut opens = Opens::new(&order, opens_refuse);
+    if beside {
+        let took = std::io::Write::write(&mut opens, BESIDE);
+        assert_eq!(took.ok(), Some(BESIDE.len()), "a line of another tag");
+    }
+    let soured = Arc::clone(&opens.soured);
     let physical = match untrusted {
         true => {
             let (clock, script) = ScriptedClock::with_script();
@@ -474,13 +677,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         false => ScriptedClock::trusted(),
     };
     let gate = HostGate::qualified();
-    let inputs = match window {
-        Some(window) => {
-            let (fixed, bounds) = (inputs(), bounds_with(limits(), window, 0));
-            Inputs::new(fixed.shard(), *fixed.holder(), bounds, limits(), 4).unwrap()
-        }
-        None => inputs(),
-    };
+    let fixed = inputs();
+    let bounds = window.map_or(fixed.bounds(), |window| bounds_with(limits(), window, 0));
+    let inputs = Inputs::new(fixed.shard(), holder, bounds, limits(), 4).expect("the inputs");
     let unbound = move |_| {
         if lookup_unwinds {
             std::panic::resume_unwind(Box::new("the lookup unwound"));
@@ -499,7 +698,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let incarnation = Composition {
         announce: Announce {
             link,
-            run: run(2),
+            run: announced,
+            ended,
             tries: NonZeroU32::new(tries).expect("a try"),
             taken_us,
         },
@@ -515,7 +715,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             arena: &arena,
             clock: &*steps,
         },
-        clock: Box::new(ZeroClock),
+        clock,
         recovery: &mut status,
         attachment: Attachment {
             clock: physical,
@@ -532,8 +732,11 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let opened = RefCell::new(None);
     let opening = RefCell::new(Vec::new());
-    let note = |event| events.borrow_mut().push(event);
-    let points = Rc::clone(&events);
+    let note = |event| {
+        events.borrow_mut().push(event);
+        order.borrow_mut().push(event);
+    };
+    let points = (Rc::clone(&events), Rc::clone(&order));
     let duty_ends = Rc::new(RefCell::new(Vec::new()));
     let ends = Rc::clone(&duty_ends);
     let planted = move |point| {
@@ -542,9 +745,10 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             Point::Handed => "handed",
             Point::LaneEnds => "lane",
             // The point of a duties' exit is counted apart from the events, which the cases hold in full.
-            Point::DutyEnds => return ends.borrow_mut().push(points.borrow().len()),
+            Point::DutyEnds => return ends.borrow_mut().push(points.0.borrow().len()),
         };
-        points.borrow_mut().push(event);
+        points.0.borrow_mut().push(event);
+        points.1.borrow_mut().push(event);
         if point == Point::Unbrought {
             short();
         }
@@ -569,17 +773,30 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         stop.store(periods.get() == 2, Ordering::Release);
         true
     };
+    let sours = Arc::clone(&soured);
     let lane = |client: &mut Option<Client<Recorder, MemLog>>| {
         opening.borrow_mut().push("start");
+        order.borrow_mut().push("start");
         started();
         let mut inline = || Lane::inline(client.take().expect("the client"), &volume);
         match start {
             Start::Starts => Ok(inline()),
             Start::Fails => Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
+            Start::Carries => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, PAYLOAD)),
             Start::Unwinds => panic!("the lane's start unwinds"),
+            Start::Bursts => Err(std::io::Error::other(Bursting)),
+            Start::Sours => Err(std::io::Error::other(Dropping(sours))),
+            Start::SoursTaken => {
+                drop(inline());
+                Err(std::io::Error::other(Dropping(sours)))
+            }
             Start::Drops => {
                 drop(inline());
-                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+                Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+            }
+            Start::Loses => {
+                drop(inline());
+                panic!("the lane's start unwinds behind its take of the client")
             }
             Start::Busy => {
                 let mut lane = inline();
@@ -649,10 +866,11 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 owner.authority_event(Event::Withdraw(Withdrawal::ForceDetach), now);
                 return never;
             }
-            if let Some(withdraws) = withdrawing.as_mut() {
-                if withdraws(duties.open()) {
-                    owner.authority_event(Event::Withdraw(Withdrawal::ForceDetach), now);
-                    over.set(true);
+            if let Some(applies) = applying.as_mut() {
+                let events = applies(duties.open(), owner.withhold());
+                over.set(!events.is_empty());
+                for event in events {
+                    owner.authority_event(event, now);
                 }
                 return never;
             }
@@ -671,6 +889,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         let (short, drained) = (Rc::clone(&events), Cell::new(0_u32));
         let now = || {
             readings += 1;
+            order.borrow_mut().push("clock");
             reading(readings, &control, &stop);
             if over.take() {
                 closing();
@@ -690,7 +909,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             gates,
             incarnation,
             now,
-            (lane, told),
+            (vet, lane, told),
             hook,
             stopped,
             parking,
@@ -730,29 +949,30 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         opened: opened.into_inner(),
         events,
         opening: opening.into_inner(),
+        order: order.take(),
         status,
         recorder,
         custody: custody.get(),
         readings,
         waits,
-        lines: (record, sink),
+        lines: (record.bytes, sink.bytes),
         opens: opens.bytes,
         offered: opens.offered,
+        flushes: opens.flushes,
+        numbered: announced.1,
+        volume: inputs.holder().volume,
+        soured: soured.load(Ordering::SeqCst),
         duty_ends: duty_ends.take(),
     };
-    if !twice && opens_refuse.is_none() {
-        assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.events);
+    if !twice {
+        assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.order);
     }
     ran
 }
 
-/// Serving periods are checked against the bounds the tenure serves under, the bounds of the incarnation's
-/// inputs, ahead of its `Starting` status. Periods validated under a window one microsecond above their sum,
-/// composed with inputs whose window equals the sum, start no incarnation: the caller is told of a refused open,
-/// no status is published, no store request is issued, nothing connects, no stop and no lane run, and the client
-/// returns. The same periods under other bounds that hold them run their incarnation to its stop.
-#[test]
-fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation() {
+/// Serving periods validated under a window one microsecond above their sum, with that sum: inputs whose window
+/// is the sum do not hold them.
+fn periods_past_their_sum() -> (u64, Periods) {
     let (view_us, store_us, listing_us) = (2_500, 500, 1_000);
     // The sum POLL-WITHIN-WINDOW keeps below the window: the Report deadline, the view period, the longer of the
     // listing deadline and two store calls, and the two store calls of a view.
@@ -760,12 +980,31 @@ fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnatio
     let above = bounds_with(limits(), sum + 1, 0);
     let periods = Periods::new(&above, view_us, 50 * view_us, (store_us, listing_us))
         .expect("a window one microsecond above the sum admits the periods");
-    for window in [Some(sum), None] {
+    (sum, periods)
+}
+
+/// Serving periods are checked against the bounds the tenure serves under, the bounds of the incarnation's
+/// inputs, ahead of its `Starting` status. Periods validated under a window one microsecond above their sum,
+/// composed with inputs whose window equals the sum, start no incarnation: the caller is told of a refused open,
+/// no status is published, no store request is issued, nothing connects, no stop and no lane run, and the client
+/// returns. The same periods under other bounds that hold them run their incarnation to its stop. The refused
+/// run's inputs name another volume than the fixtures', and the open line names that volume, so a line that
+/// took its volume from another source than the incarnation's inputs reads otherwise.
+#[test]
+fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation() {
+    let (sum, periods) = periods_past_their_sum();
+    let fixture = *inputs().holder();
+    let other = Holder {
+        volume: VolumeId::new("vol-0c").expect("a volume"),
+        ..fixture
+    };
+    for (window, holder) in [(Some(sum), other), (None, fixture)] {
         let (world, link) = (World::warm(false), Link::default());
         let connected = Rc::new(Cell::new(false));
         let connecting = Rc::clone(&connected);
         let drive = Drive {
             window,
+            holder,
             serving: Serving {
                 periods,
                 ..linked()
@@ -774,6 +1013,7 @@ fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnatio
             ..Drive::plain()
         };
         let ran = incarnation(&world, &link, drive);
+        let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
         let ending = ran.ending.expect("an owner role ends its incarnation");
         if window.is_none() {
             assert_eq!(ending.exit, Exit::Stopped, "bounds that hold the periods");
@@ -781,6 +1021,13 @@ fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnatio
             continue;
         }
         let fault = Exit::Fault(UNWINDOWED.to_owned());
+        assert_eq!(
+            lines,
+            [
+                "open volume=vol-0c incarnation=3 refused Exit::Fault incarnation: the serving periods pass \
+              the window of the inputs' bounds"
+            ]
+        );
         assert_eq!(ending.open, Opening::Refused(Cause::Exit(fault.clone())));
         assert_eq!(ran.opened, Some(ending.open));
         assert_eq!(
@@ -987,6 +1234,7 @@ fn begun(
     let announce = Announce {
         link,
         run: run(2),
+        ended: None,
         tries: NonZeroU32::new(tries).expect("a try"),
         taken_us: 0,
     };
@@ -995,7 +1243,12 @@ fn begun(
     let begun = begin(
         &HostGate::qualified(),
         &announce,
-        (&inputs(), &unbound, Execution::new([0; EXECUTION])),
+        (
+            &inputs(),
+            &unbound,
+            Execution::new([0; EXECUTION]),
+            admitted,
+        ),
         Sources {
             client: &mut client,
             local: &mut local,
@@ -1145,6 +1398,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
         let announce = Announce {
             link: &link,
             run: run(2),
+            ended: None,
             tries: NonZeroU32::MIN,
             taken_us: u64::MAX,
         };
@@ -1166,7 +1420,12 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
         let begun = begin(
             &HostGate::qualified(),
             &announce,
-            (&inputs(), &unbound, Execution::new([0; EXECUTION])),
+            (
+                &inputs(),
+                &unbound,
+                Execution::new([0; EXECUTION]),
+                admitted,
+            ),
             Sources {
                 client: &mut client,
                 local: &mut local,
@@ -1530,6 +1789,14 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
     let (world, link) = (World::warm(false), Link::default());
     world.registry.borrow_mut().budget = Some(0);
     let ran = incarnation(&world, &link, Drive::plain());
+    assert_eq!(
+        open_lines(&ran),
+        [
+            "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::FirstReport \
+          failed=Failed(None)"
+        ],
+        "the open line keeps the check's field behind its code"
+    );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(
         matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == 4),
@@ -1660,6 +1927,13 @@ fn paired<F>(short: bool, fallback: Option<F>) -> Result<(), &'static str> {
 #[test]
 fn a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back() {
     let (ran, commits, record) = held_load(Short::Clears);
+    assert_eq!(
+        open_lines(&ran),
+        [
+            "open volume=vol-0123456789abcdef0 incarnation=3 refused LoadRefusal::StaleWrite cause=Saved"
+        ],
+        "the open line keeps the refusal's cause behind its code"
+    );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(
         matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == 5),
@@ -1714,6 +1988,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
     let announce = Announce {
         link: &link,
         run: run(2),
+        ended: None,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -1726,7 +2001,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         let begun = begin(
             &gate,
             &announce,
-            (&inputs, &unbound, Execution::new([0; EXECUTION])),
+            (&inputs, &unbound, Execution::new([0; EXECUTION]), admitted),
             Sources {
                 client: &mut client,
                 local: &mut local,
@@ -1839,7 +2114,8 @@ fn a_fall_back_whose_clear_is_refused_returns_the_unpublished_final_status_to_th
 
 /// A bring-up held on a clock refusal leaves its one line in the caller's sink, and the tenure's record writer
 /// takes nothing: the incarnation keeps its two writers apart. The attachment's physical clock gives an
-/// untrusted reading here, so the warm load refuses on the clock and the bring-up holds.
+/// untrusted reading here, so the warm load refuses on the clock and the bring-up holds. The incarnation's
+/// trace holds the sink's one call, ahead of the caller's report, and no call of the record writer.
 #[test]
 fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to_the_record() {
     let (world, link) = (World::warm(false), Link::default());
@@ -1848,6 +2124,14 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
         ..Drive::plain()
     };
     let ran = incarnation(&world, &link, drive);
+    assert_eq!(
+        open_lines(&ran),
+        [
+            "open volume=vol-0123456789abcdef0 incarnation=3 refused LoadRefusal::Unrestorable cause=Clock \
+          reason=MissingInput sub_reason=Missing"
+        ],
+        "the open writer takes the refused open's line, its fields behind its code"
+    );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(
         matches!(ending.exit, Exit::Held { .. }),
@@ -1864,6 +2148,13 @@ fn a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to
         ),
         "the load refused on the clock: {:?}",
         ending.open
+    );
+    let traced = ["record", "sink", "told"];
+    let calls = ran.order.iter().filter(|entry| traced.contains(entry));
+    assert_eq!(
+        calls.collect::<Vec<_>>(),
+        [&"sink", &"told"],
+        "the trace holds the sink's one call ahead of the report, and no call of the record writer"
     );
     let (record, sink) = ran.lines;
     let line = String::from_utf8(sink).expect("the line is text");
@@ -2149,7 +2440,7 @@ fn build_at<R>(
         instance: &|_| None,
     };
     let gates = (&HostGate::qualified(), StandbyGate::qualified());
-    let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT);
+    let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT, None);
     let (mut started, mut built) = (Some(Lane::inline(client, &volume)), None);
     let building = (&mut started, &mut built);
     dutied(gates, building, records, serving, linking, (budget, now_us))?;
@@ -2239,9 +2530,7 @@ fn first_word(open: &Opening) -> String {
 /// with its module. Nobody holds the reservation here, so the restart refuses `Unheld` before its bump and parks.
 #[test]
 fn a_refused_restart_is_a_refused_open_whose_first_word_is_the_restart_s_check() {
-    let (mut world, link) = (World::warm(false), Link::default());
-    let unheld = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
-    world.registry = shared_table(unheld);
+    let (world, link) = (unheld(), Link::default());
     let ran = incarnation(&world, &link, Drive::plain());
     let ending = ran.ending.expect("a restart role runs its sequence");
     let check = restart::Check::Unheld;
@@ -2281,6 +2570,14 @@ fn a_restart_s_request_to_retire_ahead_of_its_tenure_publishes_nothing_behind_st
     let unrecorded = vec![registrant(own(), 1, true), registrant(foreign(), 2, false)];
     world.registry = shared_table(unrecorded);
     let ran = incarnation(&world, &link, Drive::plain());
+    assert_eq!(
+        open_lines(&ran),
+        [
+            "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::NotHolding \
+          refusal=ForeignRegistrant"
+        ],
+        "the open line keeps the check's field behind its code"
+    );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
     assert_eq!(first_word(&ending.open), "restart::Check::NotHolding");
@@ -2346,34 +2643,98 @@ fn a_refused_volume_attach_is_a_refused_open_that_keeps_the_attach_error() {
     );
 }
 
-/// What an incarnation's open writer took, as text.
-fn open_text(ran: &Ran) -> &str {
-    std::str::from_utf8(&ran.opens).expect("the open writer holds text")
-}
-
-/// The lines of the open line's tag that an incarnation's open writer took, without their line feeds. A line
-/// of another tag on the same writer is no open line.
+/// The whole lines of the open line's tag among the bytes an incarnation's open writer took, without their
+/// line feeds. A line of another tag on the same writer is no open line, whatever bytes it holds, and neither
+/// is a part that stands without its line feed: neither fails the read. A whole line of the tag is text, as
+/// [`one_line`] holds each call of the driver to, and one that is not fails the read.
 fn open_lines(ran: &Ran) -> Vec<&str> {
-    let tagged = |line: &&str| line.starts_with(OPEN);
-    open_text(ran).lines().filter(tagged).collect()
+    let whole = ran.opens.split_inclusive(|byte| *byte == b'\n');
+    let lines = whole.filter_map(|line| line.strip_suffix(b"\n"));
+    let opens = lines.filter(|line| line.starts_with(OPEN.as_bytes()));
+    let texts = opens.map(|line| std::str::from_utf8(line).expect("an open line is text"));
+    texts.collect()
 }
 
-/// The rule of ONE-LINE over what an incarnation offered its open writer: one line that begins with the open
-/// line's tag for an incarnation that ended, whose open was accepted or refused, and none for a role that
-/// waits; the writer's text ends in a line feed; and each offer stands directly ahead of the caller's report,
-/// so the event that follows it is that report.
+/// The rule of ONE-LINE over what an incarnation offered its open writer, whatever the writer took. Each
+/// `write` call carries one whole line: text, then its one line feed, so a call whose bytes are no text fails
+/// as a call with no line feed does. The calls of the open line's tag are one for an incarnation that ended,
+/// whose open was accepted or refused, and none for a run that returned that its role waits; a line of another
+/// tag is no open. The caller's reports are as many as those calls, so a run that waits and told its caller of
+/// an open fails with no line offered. The driver calls no flush. The open's offer stands directly ahead of
+/// the caller's report in the incarnation's trace, which holds the lane's start, each reading of the turn
+/// clock and each call of the record writer and of the sink beside the calls of the caller's closures, so a
+/// call of either writer between the offer and the report fails as a second call of the open writer there
+/// does. And its line is the line of the open the result carries, which is the open the caller was told of:
+/// the rule states that line itself ([`stated`]) and takes none of it from the driver's formatter.
 fn one_line(ran: &Ran) -> Result<(), &'static str> {
-    if open_lines(ran).len() != usize::from(ran.ending.is_some()) {
+    let whole = |offer: &Offer| {
+        let feeds = offer.bytes.iter().filter(|byte| **byte == b'\n').count();
+        let text = std::str::from_utf8(&offer.bytes).is_ok();
+        text && feeds == 1 && offer.bytes.len() > 1 && offer.bytes.ends_with(b"\n")
+    };
+    if !ran.offered.iter().all(whole) {
+        return Err("a write call carried another text than one whole line");
+    }
+    let opens: Vec<&Offer> = ran.offered.iter().filter(|offer| offer.opens()).collect();
+    let ends = usize::from(ran.ending.is_some());
+    if opens.len() != ends {
         return Err("an open wrote another count of open lines than one");
     }
-    if !(ran.opens.is_empty() || ran.opens.ends_with(b"\n")) {
-        return Err("an open line stands without its line feed");
+    let told = ran.order.iter().filter(|entry| **entry == "told");
+    if told.count() != ends || ran.opened.iter().count() != ends {
+        return Err("the caller was told of another count of opens than the run's result holds");
     }
-    let reported = |at: &usize| ran.events.get(*at) == Some(&"told");
-    if !ran.offered.iter().all(reported) {
+    if ran.flushes != 0 {
+        return Err("the open writer was flushed");
+    }
+    let copied = |taken: &Vec<u8>| {
+        let mut lines = taken.split_inclusive(|byte| *byte == b'\n');
+        lines.any(|line| line.starts_with(OPEN.as_bytes()))
+    };
+    if copied(&ran.lines.0) || copied(&ran.lines.1) {
+        return Err("an open line stands in the record writer or in the sink");
+    }
+    let (Some(ending), [open]) = (&ran.ending, &opens[..]) else {
+        return Ok(());
+    };
+    // No other call stands between the open's call and the report: none behind it at its place in the trace.
+    let mut behind = ran
+        .offered
+        .iter()
+        .skip_while(|offer| !offer.opens())
+        .skip(1);
+    if ran.order.get(open.at) != Some(&"told") || behind.any(|offer| offer.at == open.at) {
         return Err("an open line was offered at another point than the caller's report");
     }
+    let line = stated(ran.volume, ran.numbered, &ending.open);
+    if open.bytes != line.as_bytes() || ran.opened.as_ref() != Some(&ending.open) {
+        return Err("an open line names another open than the result and the caller's report");
+    }
     Ok(())
+}
+
+/// An open's line with its line feed, stated here from the form [`Composition::opens`] documents and apart from
+/// the formatter the driver prints with: the volume and the incarnation the run was composed with, then
+/// `opened`, the temperature and the tenure's `(g, a)`, or `refused` and the cause as it prints, with each line
+/// feed and carriage return of the cause's text written as a space. A line that the driver's formatter prints
+/// otherwise differs from this one, so [`one_line`] fails on it.
+fn stated(volume: VolumeId, incarnation: Incarnation, open: &Opening) -> String {
+    let (volume, incarnation) = (volume.as_str(), incarnation.get());
+    let head = format!("open volume={volume} incarnation={incarnation}");
+    let (temperature, g, a) = match open {
+        Opening::Warm(g, a) => ("warm", g, a),
+        Opening::Cold(g, a) => ("cold", g, a),
+        Opening::Fresh(g, a) => ("fresh", g, a),
+        Opening::Refused(cause) => {
+            let cause = cause.to_string().replace(['\n', '\r'], " ");
+            return format!("{head} refused {cause}\n");
+        }
+    };
+    format!(
+        "{head} opened {temperature} tenure={}.{}\n",
+        g.get(),
+        a.get()
+    )
 }
 
 /// The warm volume with nobody holding the reservation, so its restart refuses `Unheld`.
@@ -2381,6 +2742,13 @@ fn unheld() -> World {
     let mut world = World::warm(false);
     let registrants = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
     world.registry = shared_table(registrants);
+    world
+}
+
+/// The warm volume behind an incarnation that cleared its record's checkpoint, so its next restart opens cold.
+fn cold() -> World {
+    let world = World::warm(true);
+    let _cleared = incarnation(&world, &Link::default(), Drive::plain());
     world
 }
 
@@ -2428,9 +2796,7 @@ fn the_open_line_of_a_refused_volume_attach_is_exact() {
 /// serves at generation 3 and the activated epoch of attempt 6.
 #[test]
 fn the_open_line_of_an_accepted_cold_open_is_exact() {
-    let world = World::warm(true);
-    let _cleared = incarnation(&world, &Link::default(), Drive::plain());
-    let ran = incarnation(&world, &Link::default(), Drive::plain());
+    let ran = incarnation(&cold(), &Link::default(), Drive::plain());
     let ending = ran
         .ending
         .as_ref()
@@ -2502,9 +2868,26 @@ fn the_open_line_prints_the_incarnation_the_generation_and_the_epoch_each_in_its
     );
 }
 
+/// The driver prints the incarnation of the run it was announced with, at its full width. This run's
+/// incarnation is above `u32::MAX` and differs from its process id plus one, from the generation and from the
+/// epoch, so a line that named another of them, or a narrowed number, reads otherwise.
+#[test]
+fn the_open_line_of_a_driven_open_names_its_run_s_incarnation_at_full_width() {
+    let numbered = Incarnation::new(4_294_967_303).expect("an incarnation");
+    let drive = Drive {
+        run: (2, numbered),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&World::warm(false), &Link::default(), drive);
+    assert_eq!(
+        open_lines(&ran),
+        ["open volume=vol-0123456789abcdef0 incarnation=4294967303 opened warm tenure=3.10"]
+    );
+}
+
 /// Each open is offered exactly one open line, the accepted ones and the refused ones, directly ahead of the
 /// one report its caller gets, and the line is the outcome that report and the result carry. The harness holds
-/// every incarnation of this file to the same rule.
+/// every incarnation of this file to the same rule, but one whose case planted a second write of the line.
 #[test]
 fn each_open_writes_exactly_one_open_line() {
     let refused = Drive {
@@ -2519,35 +2902,108 @@ fn each_open_writes_exactly_one_open_line() {
         start: Start::Fails,
         ..Drive::plain()
     };
-    let rows: [(&str, World, Drive<'_>); 7] = [
-        ("warm", World::warm(false), Drive::plain()),
-        ("fresh", World::fresh(), Drive::plain()),
-        ("a refused restart", unheld(), Drive::plain()),
-        ("a refused driver attach", World::warm(false), refused),
-        ("a refused volume attach", World::warm(false), closed),
-        ("a lane that does not start", World::warm(false), unstarted),
-        ("a retired role", World::retired(), Drive::plain()),
+    // Each row builds its world as its turn comes, so one world's media stands at a time.
+    type Row<'d> = (&'static str, fn() -> World, Drive<'d>);
+    let warm: fn() -> World = || World::warm(false);
+    let rows: [Row<'_>; 8] = [
+        ("warm", warm, Drive::plain()),
+        ("cold", cold, Drive::plain()),
+        ("fresh", World::fresh, Drive::plain()),
+        ("a refused restart", unheld, Drive::plain()),
+        ("a refused driver attach", warm, refused),
+        ("a refused volume attach", warm, closed),
+        ("a lane that does not start", warm, unstarted),
+        ("a retired role", World::retired, Drive::plain()),
     ];
-    let (fixed, numbered) = (inputs(), run(2).1);
     for (row, world, drive) in rows {
-        let ran = incarnation(&world, &Link::default(), drive);
+        let ran = incarnation(&world(), &Link::default(), drive);
         assert_eq!(one_line(&ran), Ok(()), "{row}");
-        let ending = ran.ending.as_ref().expect("the incarnation ended");
-        let line = OpenLine {
-            volume: fixed.holder().volume,
-            incarnation: numbered,
-            open: &ending.open,
-        };
-        assert_eq!(open_lines(&ran), [line.to_string()], "{row}");
-        assert_eq!(ran.opened.as_ref(), Some(&ending.open), "{row}");
+        assert!(ran.ending.is_some(), "{row}: the incarnation ended");
         let told = ran.events.iter().filter(|event| **event == "told");
-        assert_eq!((told.count(), ran.offered.len()), (1, 1), "{row}");
+        assert_eq!(told.count(), 1, "{row}");
     }
 }
 
-/// A writer that refuses the open's line, by an error, by `Interrupted`, by an unwind or by taking a part of
-/// it, is offered it once, in one `write` call. The tenure serves as it does over a writer that takes the line,
-/// and its caller is still told of the open; so is the caller of a refused open.
+/// The one call of the open line's tag among what an incarnation offered its open writer, whatever calls of
+/// another tag stand beside it.
+fn open_call(ran: &mut Ran) -> &mut Offer {
+    let mut tagged = ran.offered.iter_mut().filter(|offer| offer.opens());
+    let open = tagged.next().expect("a call of the open's line");
+    assert!(tagged.next().is_none(), "one call of the open's line");
+    open
+}
+
+/// The one call of the open line's tag among what an open writer was offered, where the writer was offered
+/// the open's line once: no second call of the tag, and no call for the rest of the line. A call for the rest
+/// stands behind the open's call and carries a tail of the bytes the writer left of that call. A call ahead of
+/// the open's call is none, whatever bytes it shares with the line; neither is a call that carries more than
+/// the writer left, nor any call behind a line the writer took whole.
+fn offered_once(offered: &[Offer]) -> Result<&Offer, &'static str> {
+    let mut tagged = offered
+        .iter()
+        .enumerate()
+        .filter(|(_, offer)| offer.opens());
+    let (Some((place, open)), None) = (tagged.next(), tagged.next()) else {
+        return Err("a writer was offered another count of calls of the open's line than one");
+    };
+    let left = &open.bytes[open.taken..];
+    let rest = |offer: &Offer| !left.is_empty() && left.ends_with(&offer.bytes);
+    match offered[place + 1..].iter().any(rest) {
+        true => Err("a writer was offered a call for the rest of the open's line"),
+        false => Ok(open),
+    }
+}
+
+/// What a writer that refuses in the way `refusing` was offered and took of one open: one call of the open
+/// line's tag, which carried the open's whole line, and no call for the rest of it ([`offered_once`]), whatever
+/// whole lines of another tag the stream holds beside it. Of that call the writer took nothing, or for a part
+/// taken the line but its last two bytes, which begin with the open line's tag and are no whole line; and an
+/// error that unwinds as it drops was dropped once.
+fn refused_once(ran: &Ran, refusing: Refusing) {
+    let once = offered_once(&ran.offered);
+    let open = once.unwrap_or_else(|refused| panic!("{refusing:?}: {refused}"));
+    let part = match refusing {
+        Refusing::Part => open.bytes.len() - 2,
+        Refusing::Errs
+        | Refusing::Interrupted
+        | Refusing::Unwinds
+        | Refusing::Sours
+        | Refusing::Full
+        | Refusing::Zero => 0,
+    };
+    assert_eq!(
+        open.taken, part,
+        "{refusing:?}: what the writer took of the open's call"
+    );
+    let others = ran.offered.iter().filter(|offer| !offer.opens());
+    let mut took: Vec<u8> = others.flat_map(|offer| offer.bytes.clone()).collect();
+    took.extend_from_slice(&open.bytes[..part]);
+    assert_eq!(
+        ran.opens, took,
+        "{refusing:?}: the lines of another tag, whole, and the open's part"
+    );
+    assert_eq!(
+        (
+            open.bytes[..part].starts_with(OPEN.as_bytes()),
+            open_lines(ran).len()
+        ),
+        (refusing == Refusing::Part, 0),
+        "{refusing:?}: a part keeps the tag and counts as no open line"
+    );
+    assert_eq!(
+        ran.soured,
+        usize::from(refusing == Refusing::Sours),
+        "{refusing:?}"
+    );
+}
+
+/// A writer that refuses the open's line, by an error, by `Interrupted`, by an unwind, by taking a part of it,
+/// by an error that unwinds as it drops, by `WouldBlock` or by taking no byte, is offered it once, in one
+/// `write` call. The tenure runs its whole
+/// course as it does over a writer that takes the line, and its caller is still told of the open; so does the
+/// refused restart, to its stop and its park. The accepted open runs a second time over a stream that holds a
+/// whole line of another tag ahead of the open's: the writer takes that line whole, it is no open, and the
+/// open's line is still offered once.
 #[test]
 fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves() {
     let ways = [
@@ -2555,45 +3011,141 @@ fn a_writer_that_refuses_the_open_line_is_offered_it_once_and_the_tenure_serves(
         Refusing::Interrupted,
         Refusing::Unwinds,
         Refusing::Part,
+        Refusing::Sours,
+        Refusing::Full,
+        Refusing::Zero,
     ];
-    for refusing in ways {
-        let taken = usize::from(refusing == Refusing::Part);
+    for (refusing, beside) in ways.into_iter().flat_map(|way| [(way, false), (way, true)]) {
         let drive = Drive {
             opens_refuse: Some(refusing),
+            beside,
             ..Drive::plain()
         };
-        let ran = incarnation(&World::warm(false), &Link::default(), drive);
+        let world = World::warm(false);
+        let ran = incarnation(&world, &Link::default(), drive);
+        refused_once(&ran, refusing);
+        let others: Vec<&[u8]> = match beside {
+            true => vec![BESIDE],
+            false => Vec::new(),
+        };
+        let calls = ran.offered.iter().filter(|offer| !offer.opens());
+        assert_eq!(
+            calls.map(|offer| &offer.bytes[..]).collect::<Vec<_>>(),
+            others,
+            "{refusing:?}: the calls of another tag"
+        );
         let ending = ran.ending.as_ref().expect("a restart role runs");
-        assert!(matches!(ending.open, Opening::Warm(..)), "{refusing:?}");
+        let Opening::Warm(generation, epoch) = ending.open else {
+            panic!("{refusing:?}: the open ended {:?}", ending.open);
+        };
+        assert_eq!(
+            (generation, epoch.get()),
+            (shard_now(&world.store).generation, 10),
+            "{refusing:?}: the session pair of attempt 5"
+        );
+        drop(world);
         assert_eq!(ran.opened.as_ref(), Some(&ending.open), "{refusing:?}");
         assert_eq!(
-            (&ran.events[..], &ending.exit),
-            (&["told", "turn", "stop", "lane"][..], &Exit::Stopped),
+            (&ran.events[..], &ending.exit, &ending.left),
+            (&["told", "turn", "stop", "lane"][..], &Exit::Stopped, &None),
             "{refusing:?}"
         );
         assert_eq!(
-            (&ran.offered[..], ran.opens.len()),
-            (&[0][..], taken),
-            "{refusing:?}: one offer, ahead of the report, and no second call for the rest"
+            (&ending.stopped, ran.custody, ending.client.is_some()),
+            (&Stopped::Custody(Ok(())), Some(Handed::Driver), true),
+            "{refusing:?}: the stop takes the driver and the client returns"
         );
+        if beside {
+            continue;
+        }
         let drive = Drive {
             opens_refuse: Some(refusing),
             ..Drive::plain()
         };
         let ran = incarnation(&unheld(), &Link::default(), drive);
+        refused_once(&ran, refusing);
         let ending = ran.ending.as_ref().expect("a restart role runs");
-        assert!(matches!(ending.open, Opening::Refused(_)), "{refusing:?}");
-        assert_eq!(ran.opened.as_ref(), Some(&ending.open), "{refusing:?}");
+        let check = restart::Check::Unheld;
+        let refused = Opening::Refused(Cause::Restart(check.clone()));
         assert_eq!(
-            (&ran.offered[..], ran.opens.len(), ran.events[0]),
-            (&[0][..], taken, "told"),
+            (&ending.open, ran.opened.as_ref()),
+            (&refused, Some(&refused)),
             "{refusing:?}"
+        );
+        assert_eq!(
+            (&ending.exit, &ending.left),
+            (
+                &Exit::Refused(Refusal::Restart(check)),
+                &Some(Exit::Stopped)
+            ),
+            "{refusing:?}"
+        );
+        assert_eq!(
+            (&ran.events[..], &ending.stopped, ran.custody),
+            (
+                &["told", "stop", "park", "park"][..],
+                &Stopped::Custody(Ok(())),
+                Some(Handed::Driver)
+            ),
+            "{refusing:?}: the stop takes the fencer's driver ahead of the park, which ends at the stop flag"
         );
     }
 }
 
+/// Control of [`offered_once`], over the record of a run whose writer took the open's line but its last two
+/// bytes. A whole line of another tag that equals those two bytes, ahead of the open's call, is no call for the
+/// rest, and the check of a writer that refuses passes the record; neither is a call behind the open's call
+/// that carries more than the writer left. A call behind the open's call for the bytes the writer left, for a
+/// tail of them or for no byte fails the rule, at the caller's report and behind it, and a second call of the
+/// tag fails the count. Behind a line the writer took whole, no call is one for the rest.
+#[test]
+fn control_a_call_for_the_rest_of_the_open_line_fails_the_rule_of_one_offer() {
+    let rest = Some("a writer was offered a call for the rest of the open's line");
+    let count = Some("a writer was offered another count of calls of the open's line than one");
+    let drive = Drive {
+        opens_refuse: Some(Refusing::Part),
+        ..Drive::plain()
+    };
+    let mut ran = incarnation(&World::warm(false), &Link::default(), drive);
+    let open = open_call(&mut ran).clone();
+    let left = &open.bytes[open.taken..];
+    assert_eq!(left, b"0\n", "what the writer left of a warm open's line");
+    ran.offered.insert(0, Offer::whole(0, left));
+    ran.opens = [left, &ran.opens[..]].concat();
+    let ahead = "a whole line ahead of the open's call that equals a tail of the open's line";
+    assert_eq!(offered_once(&ran.offered), Ok(&open), "{ahead}");
+    refused_once(&ran, Refusing::Part);
+    let far = ran.order.len();
+    ran.offered.push(Offer::whole(far, b"10\n"));
+    let more = "a call behind the open's call that carries more than the writer left";
+    assert_eq!(offered_once(&ran.offered), Ok(&open), "{more}");
+    ran.offered.pop();
+    for (at, bytes) in [
+        (open.at, left),
+        (far, left),
+        (far, &left[1..]),
+        (far, &left[2..]),
+    ] {
+        ran.offered.push(Offer::whole(at, bytes));
+        let once = offered_once(&ran.offered).err();
+        assert_eq!(
+            once, rest,
+            "a call for {bytes:?} at entry {at} of the trace"
+        );
+        ran.offered.pop();
+    }
+    ran.offered.push(open.clone());
+    let once = offered_once(&ran.offered).err();
+    assert_eq!(once, count, "a second call of the open line's tag");
+    ran.offered.pop();
+    open_call(&mut ran).taken = open.bytes.len();
+    ran.offered.push(Offer::whole(far, left));
+    let whole = "a call behind a line the writer took whole";
+    assert_eq!(offered_once(&ran.offered).err(), None, "{whole}");
+}
+
 /// A fault whose text holds a line feed or a carriage return is still one line of the open writer: each is
-/// written as a space.
+/// written as a space, by the line's own form, and the writer is given the line with its line feed in one call.
 #[test]
 fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
     let open = Opening::Refused(Cause::Exit(Exit::Fault("first\nsecond\rthird".to_owned())));
@@ -2602,22 +3154,37 @@ fn a_line_feed_inside_a_fault_s_text_is_written_as_a_space() {
         incarnation: run(2).1,
         open: &open,
     };
-    let mut opens = Vec::new();
+    let text =
+        "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Fault first second third";
+    assert_eq!(line.to_string(), text);
+    let mut opens = Opens::new(&Rc::default(), None);
     written(&mut opens, line);
-    assert_eq!(
-        std::str::from_utf8(&opens),
-        Ok(
-            "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Fault first second third\n"
-        )
-    );
+    let whole = format!("{text}\n");
+    let texts = opens.offered.iter();
+    let calls: Vec<_> = texts
+        .map(|offer| std::str::from_utf8(&offer.bytes))
+        .collect();
+    assert_eq!(calls, [Ok(&whole[..])]);
+    assert_eq!((&opens.bytes[..], opens.flushes), (whole.as_bytes(), 0));
 }
 
-/// Control of [`one_line`]: a planted second write of the open's line fails the count, for an accepted open and
-/// for a refused one; so does an ended incarnation with no line and a waiting role with one; and an offer
-/// that stands at another point than the caller's report fails the rule's last clause.
+/// Control of [`one_line`], a clause at a time. A planted second write of the open's line fails the count, for
+/// an accepted open and for a refused one; so does an ended incarnation with no line and a waiting role with
+/// one. A second report of an ended incarnation, and a report of a run that waits and offered no line, fail
+/// the count of reports. A line and its line feed in two calls, a line without its line feed, a call whose
+/// bytes are no text and a flush each fail their clause. An offer behind the report, one ahead of the lane's
+/// start and one ahead of the teardown that stands between a failed start and the report fail the clause on
+/// its point, and so does a line of another tag that the record writer or the sink takes between the open's
+/// offer and the report. A line of another open than the result carries, and a report of another, fail the
+/// last clause. A whole line of another tag, ahead of the open's line and behind the report, fails nothing
+/// and is no open line, and the reader of the open's lines passes over one whose bytes are no text.
 #[test]
 fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
     let count = Err("an open wrote another count of open lines than one");
+    let reports = Err("the caller was told of another count of opens than the run's result holds");
+    let whole = Err("a write call carried another text than one whole line");
+    let point = Err("an open line was offered at another point than the caller's report");
+    let names = Err("an open line names another open than the result and the caller's report");
     let refused = Drive {
         refused: Some(SpdkAttachError::Connect),
         ..Drive::plain()
@@ -2628,18 +3195,145 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
             ..drive
         };
         let ran = incarnation(&World::warm(false), &Link::default(), twice);
+        let opens: Vec<_> = ran.offered.iter().filter(|offer| offer.opens()).collect();
+        assert!(
+            matches!(&opens[..], [first, second] if first.bytes == second.bytes),
+            "the plant writes the open's line a second time: {opens:?}"
+        );
         assert_eq!(one_line(&ran), count);
     }
-    let mut ended = incarnation(&World::warm(false), &Link::default(), Drive::plain());
-    let line = std::mem::take(&mut ended.opens);
-    assert_eq!(one_line(&ended), count, "an open with no line");
-    ended.opens = line.clone();
-    ended.offered = vec![1];
+    let ended = |world: World| incarnation(&world, &Link::default(), Drive::plain());
+    let mut split = ended(cold());
+    let tagged = split.offered.iter().position(Offer::opens);
+    let offer = split.offered.remove(tagged.expect("the open's offer"));
+    assert_eq!(one_line(&split), count, "an open with no line");
+    let (text, feed) = offer.bytes.split_at(offer.bytes.len() - 1);
+    let parts = [text, feed].map(|bytes| Offer::whole(offer.at, bytes));
+    split.offered = parts.to_vec();
+    let halves = "a cold open's line and its line feed in two calls ahead of the report";
+    assert_eq!(one_line(&split), whole, "{halves}");
+    split.offered.pop();
+    assert_eq!(one_line(&split), whole, "a line without its line feed");
+    let mut flushed = ended(World::warm(false));
+    let mut writer = Opens::new(&Rc::default(), Some(Refusing::Errs));
+    std::io::Write::flush(&mut writer).expect("the harness's writer flushes");
+    flushed.flushes = writer.flushes;
+    assert_eq!(one_line(&flushed), Err("the open writer was flushed"));
+    // The writer that refuses takes text of another tag whole and refuses the open line's tag alone.
+    let (other, open) = (b"another line\n", b"open line\n");
+    let took = std::io::Write::write(&mut writer, other).ok();
+    let refused = std::io::Write::write(&mut writer, open).is_err();
     assert_eq!(
-        one_line(&ended),
-        Err("an open line was offered at another point than the caller's report"),
-        "a line offered behind the report, ahead of the first serving turn"
+        (took, refused, &writer.bytes[..]),
+        (Some(13), true, &other[..])
     );
+    let mut moved = ended(World::warm(false));
+    let told = open_call(&mut moved).at;
+    open_call(&mut moved).at = told + 1;
+    let late = "a line offered behind the report, ahead of the first serving turn";
+    assert_eq!(one_line(&moved), point, "{late}");
+    let started = |ran: &Ran| ran.order.iter().position(|entry| *entry == "start");
+    open_call(&mut moved).at = started(&moved).expect("the lane's start");
+    assert_eq!(
+        one_line(&moved),
+        point,
+        "a line offered ahead of the lane's start"
+    );
+    open_call(&mut moved).at = told;
+    moved.order.push("told");
+    let again = "a second report of an ended incarnation";
+    assert_eq!(one_line(&moved), reports, "{again}");
+    moved.order.pop();
+    moved.opened = Some(Opening::Refused(Cause::Exit(Exit::Stopped)));
+    assert_eq!(one_line(&moved), names, "a report of another open");
+    let unstarted = Drive {
+        start: Start::Fails,
+        ..Drive::plain()
+    };
+    let mut early = incarnation(&World::warm(false), &Link::default(), unstarted);
+    let torn = started(&early).expect("the lane's start") + 1;
+    let reads = "the teardown reads the turn clock between the failed start and the report";
+    assert_eq!(early.order[torn], "clock", "{reads}");
+    open_call(&mut early).at = torn;
+    let ahead = "a line offered ahead of the teardown, with the report behind it";
+    assert_eq!(one_line(&early), point, "{ahead}");
+    let unbuilt = Drive {
+        serving: uncaptured(),
+        ..Drive::plain()
+    };
+    let mut other = incarnation(&World::warm(false), &Link::default(), unbuilt);
+    assert!(
+        started(&other).is_some(),
+        "the duties refuse behind the lane's start"
+    );
+    let warm = "open volume=vol-0123456789abcdef0 incarnation=3 opened warm tenure=3.10\n";
+    open_call(&mut other).bytes = warm.as_bytes().to_vec();
+    let provisional = "a warm line for an open the duties went on to refuse";
+    assert_eq!(one_line(&other), names, "{provisional}");
+    let mut beside = ended(World::warm(false));
+    let tagged = BESIDE.to_vec();
+    let told = open_call(&mut beside).at;
+    let (first, behind) = (Offer::whole(0, BESIDE), Offer::whole(told + 2, BESIDE));
+    beside.offered.insert(0, first);
+    beside.offered.push(behind);
+    beside.opens = [&tagged[..], &beside.opens, &tagged].concat();
+    let others = "a whole line of another tag ahead of the open's line and behind the report";
+    assert_eq!(one_line(&beside), Ok(()), "{others}");
+    assert_eq!(open_lines(&beside), [warm.trim_end()], "{others}");
+    // A whole line of another tag whose bytes are no text is no open line and fails no read.
+    beside.opens.extend_from_slice(b"another \xC3\n");
+    let untexted = "a whole line of another tag whose bytes are no text";
+    assert_eq!(open_lines(&beside), [warm.trim_end()], "{untexted}");
+    // A part cut inside a character of more bytes than one, at the writer's end, is no line and fails no read.
+    beside
+        .opens
+        .extend_from_slice(&[b'o', b'p', b'e', b'n', b' ', 0xC3]);
+    assert_eq!(open_lines(&beside), [warm.trim_end()], "a torn tail");
+    let far = beside.order.len();
+    let texts: [&[u8]; 6] = [
+        b"\n",
+        b"another line",
+        b"another line\nand one more\n",
+        b"\nanother line",
+        b"another line\nopen volume=vol-0123456789abcdef0 incarnation=3 opened warm tenure=3.10\n",
+        b"another line \xC3\n",
+    ];
+    for text in texts {
+        beside.offered.push(Offer::whole(far, text));
+        assert_eq!(one_line(&beside), whole, "a call of another tag: {text:?}");
+        beside.offered.pop();
+    }
+    let after = beside.offered.iter().position(Offer::opens);
+    let after = after.expect("the open's call") + 1;
+    beside.offered.insert(after, Offer::whole(told, b"0\n"));
+    let between = "the rest of a part, offered between the open's call and the report";
+    assert_eq!(one_line(&beside), point, "{between}");
+    beside.offered.remove(after);
+    assert_eq!(one_line(&beside), Ok(()));
+    // The record writer and the sink each add an entry to the trace they are given at a call. A line of another
+    // tag that either takes between the open's offer and the report stands between the two in the trace.
+    for name in ["record", "sink"] {
+        let trace = Rc::default();
+        let mut writer = Traced::new(name, &trace);
+        let took = std::io::Write::write(&mut writer, BESIDE).ok();
+        assert_eq!(took, Some(BESIDE.len()), "{name}: a line of another tag");
+        beside.order = [&beside.order[..told], &trace.take(), &beside.order[told..]].concat();
+        let strays = "took a line of another tag between the open's offer and the report";
+        assert_eq!(one_line(&beside), point, "the {name} writer {strays}");
+        beside.order.remove(told);
+        assert_eq!(one_line(&beside), Ok(()));
+    }
+    let copy = warm.as_bytes();
+    beside.lines.0.extend_from_slice(copy);
+    let stray = Err("an open line stands in the record writer or in the sink");
+    assert_eq!(
+        one_line(&beside),
+        stray,
+        "a copy of the line in the record writer"
+    );
+    beside.lines.0.truncate(beside.lines.0.len() - copy.len());
+    beside.lines.1.extend_from_slice(copy);
+    assert_eq!(one_line(&beside), stray, "a copy of the line in the sink");
     let world = World::warm(false);
     rewrite(&world.store, |record| ShardRecord {
         owner: c_host(),
@@ -2651,8 +3345,15 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
         (waits.waits, one_line(&waits)),
         (Some(Role::Unnamed), Ok(()))
     );
-    waits.opens = line;
+    waits.offered.push(offer);
     assert_eq!(one_line(&waits), count, "a role that waits with a line");
+    waits.offered.pop();
+    waits.order.push("told");
+    waits.opened = Some(Opening::Refused(Cause::Exit(Exit::Stopped)));
+    let unoffered = "a run that waits and told its caller of an open, with no line offered";
+    assert_eq!(one_line(&waits), reports, "{unoffered}");
+    waits.opens = vec![b'o', b'p', b'e', b'n', b' ', 0xC3];
+    assert!(open_lines(&waits).is_empty(), "a torn tail alone");
 }
 
 /// The serving inputs of a tenure whose capture holds no headroom for a pass, so the duties refuse its policy.
@@ -2665,11 +3366,16 @@ fn uncaptured() -> Serving {
 }
 
 /// A `Live` owner whose duties are not built is a refused open the caller learns of exactly once, ahead of its
-/// stop: a lane that fails to start, duties that refuse their capture policy, and a lane whose start unwinds. The
-/// caller's hook runs in no turn and the owner tears down to its driver. A start that fails or unwinds with the
+/// stop: a lane that fails to start, duties that refuse their capture policy, a lane whose start unwinds, and
+/// a start whose error unwinds as it drops, with the client left in its place or already taken, which ends as
+/// a start that unwound. The open writer takes each
+/// refusal's line, the fault with its text among them. A start that fails by an error that carries a payload
+/// ends with the kind of its error alone, as a start whose error carries none does: its fault and its line
+/// hold that kind and no word of the payload.
+/// The caller's hook runs in no turn and the owner tears down to its driver. A start that fails or unwinds with the
 /// client still in its place leaves it there, and the client returns; a start that took the client and dropped
-/// it returns none; duties that refused their policy hold the started lane, which ends behind the caller's stop
-/// and returns its client, as every started lane does.
+/// it returns none, whatever its error; duties that refused their policy hold the started lane, which ends behind the caller's stop
+/// and returns its client, as every lane the start hands back does.
 #[test]
 fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_stop() {
     let fault = |text: &str| Exit::Fault(text.to_owned());
@@ -2677,21 +3383,41 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
     assert_eq!(served.events, ["told", "turn", "stop", "lane"]);
     let unstarted: &[&str] = &["told", "stop"];
     let started: &[&str] = &["told", "stop", "lane"];
-    for (start, serving, exit, events) in [
-        (Start::Fails, linked(), fault("lane WouldBlock"), unstarted),
-        (Start::Drops, linked(), fault("lane WouldBlock"), unstarted),
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let (failed, rerun) = ("Exit::Fault lane WouldBlock", "Exit::Rerun rerun=Unwound");
+    for (start, serving, exit, events, cause) in [
+        (
+            Start::Fails,
+            linked(),
+            fault("lane WouldBlock"),
+            unstarted,
+            failed,
+        ),
+        (
+            Start::Carries,
+            linked(),
+            fault("lane TimedOut"),
+            unstarted,
+            "Exit::Fault lane TimedOut",
+        ),
+        (
+            Start::Drops,
+            linked(),
+            fault("lane BrokenPipe"),
+            unstarted,
+            "Exit::Fault lane BrokenPipe",
+        ),
         (
             Start::Starts,
             uncaptured(),
             fault("capture Budget"),
             started,
+            "Exit::Fault capture Budget",
         ),
-        (
-            Start::Unwinds,
-            linked(),
-            Exit::Rerun(Rerun::Unwound),
-            unstarted,
-        ),
+        (Start::Unwinds, linked(), unwound.clone(), unstarted, rerun),
+        (Start::Loses, linked(), unwound.clone(), unstarted, rerun),
+        (Start::Sours, linked(), unwound.clone(), unstarted, rerun),
+        (Start::SoursTaken, linked(), unwound, unstarted, rerun),
     ] {
         let (world, link) = (World::warm(false), Link::default());
         let drive = Drive {
@@ -2700,6 +3426,13 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             ..Drive::plain()
         };
         let ran = incarnation(&world, &link, drive);
+        let line = format!("open volume=vol-0123456789abcdef0 incarnation=3 refused {cause}");
+        assert_eq!(open_lines(&ran), [line], "{start:?}");
+        let soured = usize::from(matches!(start, Start::Sours | Start::SoursTaken));
+        assert_eq!(
+            ran.soured, soured,
+            "{start:?}: the start's error drops once"
+        );
         let ending = ran.ending.expect("a restart role runs its sequence");
         assert_eq!(ending.exit, exit, "{start:?}");
         let refused = Opening::Refused(Cause::Exit(exit));
@@ -2710,7 +3443,9 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             (events, Stopped::Custody(Ok(())), None),
             "{start:?}"
         );
-        assert_eq!(ending.client.is_some(), start != Start::Drops, "{start:?}");
+        assert_eq!(ran.custody, Some(Handed::Driver), "{start:?}");
+        let lost = matches!(start, Start::Drops | Start::Loses | Start::SoursTaken);
+        assert_eq!(ending.client.is_some(), !lost, "{start:?}");
         let unread = if events == started { 1 } else { 2 };
         assert_eq!(
             ran.readings + unread,
@@ -2811,16 +3546,21 @@ fn a_builder_of_the_duties_that_unwinds_leaves_its_started_lane_to_end_behind_th
     assert_eq!(seen, kept);
 }
 
-/// STOP-BEFORE-WAIT behind a lane that does not start: a start that fails, and a start that unwinds, each with
-/// the client still in the place the incarnation gave it, leaves the client there. The caller's stop takes the
-/// driver while the client lives, by the count of the flag its log holds, read inside the stop; no lane ends;
-/// and the client returns in the result.
+/// STOP-BEFORE-WAIT behind a lane that does not start: a start that fails, a start that unwinds, and a start
+/// that fails by an error whose drop unwinds, each with the client still in the place the incarnation gave it,
+/// leaves the client there. The error of a failed start drops inside the start's unwind boundary, so such a
+/// start ends as the second does and reaches the teardown and the stop; the table holds it twice, with the
+/// payload of [`Start::Bursts`] and with the one of [`Start::Sours`]. The caller's stop takes the driver while
+/// the client lives, by the count of the flag its log holds, read inside the stop; no lane ends; and the client
+/// returns in the result.
 #[test]
 fn a_lane_that_does_not_start_leaves_the_client_to_return_behind_the_stop() {
     let fault = Exit::Fault("lane WouldBlock".to_owned());
     let starts = [
         (Start::Fails, fault),
         (Start::Unwinds, Exit::Rerun(Rerun::Unwound)),
+        (Start::Bursts, Exit::Rerun(Rerun::Unwound)),
+        (Start::Sours, Exit::Rerun(Rerun::Unwound)),
     ];
     // For each start: the exit; the custody the stop took, the stop's result and the count of the log's flag at
     // the stop; the caller's closures, in order; and whether the client returned.
@@ -3134,6 +3874,10 @@ fn a_release_whose_last_driver_call_unwinds_ends_unwound_through_the_stop() {
         (ending.stopped, ending.left),
         (Stopped::Custody(Err(())), None)
     );
+    assert!(
+        ending.client.is_some(),
+        "the client the failed start left in its place returns"
+    );
 }
 
 /// A park waits in the role its incarnation's outcome implies, and judges its first role read by that role as
@@ -3361,24 +4105,24 @@ fn a_hook_that_changes_the_exit_of_a_turn_the_duties_ended_parks_on_the_status_b
         let (unwinding, settled) = (log.clone(), log.clone());
         let ended = Rc::new(Cell::new(false));
         let fired = Rc::clone(&ended);
-        let withdraws = move |open| {
+        let withdraws = move |open, _| {
             if open != Open::Stopped {
                 unwinding.unwind.set(true);
-                return false;
+                return Vec::new();
             }
             settled.unwind.set(false);
             fired.set(true);
             if freed {
                 drop(freeing.borrow_mut().take());
             }
-            true
+            vec![Event::Withdraw(Withdrawal::ForceDetach)]
         };
         let stopped = Rc::new(Cell::new(None));
         let taking = Rc::clone(&stopped);
         let drive = Drive {
             log,
             entered: true,
-            withdrawing: Some(Box::new(withdraws)),
+            applying: Some(Box::new(withdraws)),
             started: Box::new(move || {
                 if held {
                     *holding.borrow_mut() = Some(Box::new(link.status.hold()));
@@ -3438,6 +4182,192 @@ fn a_hook_that_changes_the_exit_of_a_turn_the_duties_ended_parks_on_the_status_b
             (entry.serving, entry.flip),
             (Some(State::Withdrawn), true),
             "{row:?}: the entry of the state the hook left"
+        );
+    }
+}
+
+/// A serving clock that reads what a case set it to.
+#[derive(Clone, Default)]
+struct Set(Rc<Cell<u64>>);
+
+impl ServingClock for Set {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0.get())
+    }
+}
+
+/// What the status cell held of a tenure whose duties ended a turn unwound while the owner served, with the
+/// hook of that turn applying to the authority the events `events` returns for the withhold's inputs as the
+/// duties left them: the tenure's exit, the status the hook took from the cell ahead of its events, which is
+/// the duties' build, and the status the cell held at the caller's stop, which is a build behind the hook. The
+/// serving clock reads zero until the hook arms the unwind and `late_us` from then on, so the duties' last
+/// refresh of the withhold is `late_us` old at the turn they end.
+fn ended_unwound_applying(
+    late_us: u64,
+    mut events: impl FnMut(Withhold) -> Vec<Event> + 'static,
+) -> (Exit, Option<Status>, Option<Status>) {
+    let (world, log) = (World::warm(false), MemLog::default());
+    let link: &'static Link = Box::leak(Box::default());
+    let (unwinding, settled) = (log.clone(), log.clone());
+    let built = Rc::new(Cell::new(None));
+    let (taken, stopped) = (Rc::clone(&built), Rc::new(Cell::new(None)));
+    let taking = Rc::clone(&stopped);
+    let clock = Set::default();
+    let late = clock.clone();
+    let applies = move |open, withhold| {
+        if open != Open::Stopped {
+            unwinding.unwind.set(true);
+            late.0.set(late_us);
+            return Vec::new();
+        }
+        settled.unwind.set(false);
+        taken.set(link.status.take());
+        events(withhold)
+    };
+    let drive = Drive {
+        log,
+        entered: true,
+        applying: Some(Box::new(applies)),
+        stopping: Box::new(move || taking.set(link.status.take())),
+        clock: Box::new(clock),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(ending.unpublished.is_none(), "{:?}", ending.unpublished);
+    (ending.exit, built.take(), stopped.take())
+}
+
+/// [`ended_unwound_applying`] with a hook that withdraws the authority for `withdrawal`, under a serving clock
+/// that stands at zero.
+fn ended_unwound_under(withdrawal: Option<Withdrawal>) -> (Exit, Option<Status>, Option<Status>) {
+    ended_unwound_applying(0, move |_| {
+        withdrawal.map(Event::Withdraw).into_iter().collect()
+    })
+}
+
+/// A hook that withdraws the authority on the turn the duties ended, for a cause that names no exit, leaves the
+/// turn's exit the duties' and has the status built again: the duties end the turn unwound while the owner
+/// serves, so their status reads `Serving` with no withdrawal, and the hook of that turn withdraws for an unheld
+/// registrant, which the owner's state answers with no exit. The status the cell holds at the caller's stop is
+/// the one of the state the hook left: `Withdrawn`, with that cause and no flip flag.
+#[test]
+fn a_hook_that_withdraws_for_no_exit_on_a_turn_the_duties_ended_has_the_status_built_behind_it() {
+    let (exit, built, last) = ended_unwound_under(Some(Withdrawal::Unheld));
+    assert_eq!(exit, Exit::Rerun(Rerun::Unwound), "the duties' exit");
+    let built = built.expect("the cell took the status the duties built");
+    let entry = built.entry.expect("the duties' status has an entry");
+    assert_eq!(
+        (built.phase, entry.serving, entry.withdrawal, entry.flip),
+        (Phase::Serving, Some(State::Serving), None, false),
+        "the duties' build, ahead of the hook"
+    );
+    let last = last.expect("the status built behind the hook");
+    let entry = last.entry.expect("the status behind the hook has an entry");
+    assert_eq!(
+        (last.phase, entry.serving, entry.withdrawal, entry.flip),
+        (
+            Phase::Withdrawn,
+            Some(State::Withdrawn),
+            Some(Withdrawal::Unheld.into()),
+            false
+        ),
+        "the state the hook left"
+    );
+}
+
+/// A hook that changes nothing on the turn the duties ended leaves their status as the tenure's last one, built
+/// and published once: the hook takes the duties' status from the cell, and the cell holds none at the caller's
+/// stop.
+#[test]
+fn a_hook_that_changes_nothing_on_a_turn_the_duties_ended_leaves_their_status_built_once() {
+    let (exit, built, last) = ended_unwound_under(None);
+    assert_eq!(exit, Exit::Rerun(Rerun::Unwound), "the duties' exit");
+    let built = built.expect("the cell took the status the duties built");
+    assert_eq!(built.phase, Phase::Serving);
+    assert_eq!(last, None, "no status was built behind the hook");
+}
+
+/// A hook that closes the window on the turn the duties ended has the status built again, though the serving
+/// machine keeps its state, its withdrawal cause and its flip request: the duties end the turn unwound while
+/// the owner serves and its read gate admits, so their entry reads no refusal, and the hook of that turn
+/// expires the window at the serving clock's reading. The status the cell holds at the caller's stop is built
+/// behind the hook, still `Serving`, and its entry carries the read gate's refusal.
+#[test]
+fn a_hook_that_expires_the_window_on_a_turn_the_duties_ended_has_the_status_built_behind_it() {
+    let (exit, built, last) = ended_unwound_applying(0, |_| vec![Event::Expire { now: 0 }]);
+    assert_eq!(exit, Exit::Rerun(Rerun::Unwound), "the duties' exit");
+    let built = built.expect("the cell took the status the duties built");
+    let entry = built.entry.expect("the duties' status has an entry");
+    assert_eq!(
+        (built.phase, entry.serving, entry.refusal, entry.withheld),
+        (Phase::Serving, Some(State::Serving), None, false),
+        "the duties' build, ahead of the hook"
+    );
+    // The tenure's last status: the one built behind the hook, and the duties' own where none was.
+    let last = last.unwrap_or(built);
+    let entry = last.entry.expect("the tenure's last status has an entry");
+    assert_eq!(
+        (last.phase, entry.serving, entry.withdrawal, entry.flip),
+        (Phase::Serving, Some(State::Serving), None, false),
+        "the hook changed no state, no withdrawal cause and no flip request"
+    );
+    assert_eq!(
+        (entry.refusal, entry.withheld),
+        (Some(crate::failover::report::Refusal::Admission), false),
+        "the tenure's last entry carries the refusal of the window the hook closed"
+    );
+}
+
+/// A hook that moves the withhold's inputs on the turn the duties ended has the status built again. The serving
+/// clock stands more than `W` past the duties' last refresh at that turn, with no failed read and no peer's read
+/// recorded, so the duties' entry is not withheld; the hook records a failed read behind the refresh and a
+/// peer's read more than `M` behind that, which withholds at the same reading. The status the cell holds at
+/// the caller's stop is built behind the hook and its entry is withheld, with no refusal. In the control row
+/// the hook applies the peer's read time the withhold already holds, which changes no input: the duties'
+/// status stands, built and published once, under the same clock.
+#[test]
+fn a_hook_that_moves_the_withhold_s_inputs_on_a_turn_the_duties_ended_has_the_status_built_behind_it()
+ {
+    use crate::failover::withhold::{M_US, W_US};
+    for moves in [true, false] {
+        let (exit, built, last) = ended_unwound_applying(2 * W_US, move |withhold| {
+            let refreshed = withhold.refreshed_at().expect("the duties' refresh");
+            assert_eq!(
+                (withhold.failed_at(), withhold.peer_read_at(), refreshed),
+                (None, None, 0),
+                "premise: a refresh at the clock's zero, no failed read and no peer's read"
+            );
+            let failed = refreshed + 1;
+            match moves {
+                true => vec![
+                    Event::ReadFailed { sent_at: failed },
+                    Event::Peer {
+                        read_at: Some(failed + M_US + 1),
+                    },
+                ],
+                false => vec![Event::Peer { read_at: None }],
+            }
+        });
+        assert_eq!(exit, Exit::Rerun(Rerun::Unwound), "{moves}");
+        let built = built.expect("the cell took the status the duties built");
+        let entry = built.entry.expect("the duties' status has an entry");
+        assert_eq!(
+            (built.phase, entry.serving, entry.refusal, entry.withheld),
+            (Phase::Serving, Some(State::Serving), None, false),
+            "{moves}: the duties' build, ahead of the hook"
+        );
+        if !moves {
+            assert_eq!(last, None, "no status was built behind the hook");
+            continue;
+        }
+        // The tenure's last status: the one built behind the hook, and the duties' own where none was.
+        let last = last.unwrap_or(built);
+        let entry = last.entry.expect("the tenure's last status has an entry");
+        assert_eq!(
+            (last.phase, entry.serving, entry.refusal, entry.withheld),
+            (Phase::Serving, Some(State::Serving), None, true),
+            "the tenure's last entry is withheld by the inputs the hook moved"
         );
     }
 }
@@ -3768,8 +4698,8 @@ fn an_unnamed_role_publishes_starting_reads_its_role_and_returns_that_it_waits()
     assert!(ran.ending.is_none() && ran.opened.is_none());
     assert_eq!(ran.waits, Some(Role::Unnamed));
     assert!(
-        ran.opens.is_empty() && ran.offered.is_empty(),
-        "a role that waits opens nothing and is offered no open line"
+        open_lines(&ran).is_empty() && !ran.offered.iter().any(Offer::opens),
+        "a role that waits opens nothing and is offered no call of the open line's tag"
     );
     let requests = ran.recorder.take();
     assert!(
@@ -3804,6 +4734,16 @@ fn started<R: HoldSource + HoldRecords>(
     local: &mut R,
     refused: SpdkAttachError,
 ) -> Unstarted {
+    started_under(store, local, refused, false)
+}
+
+/// [`started`] under a lookup of a host's instance that unwinds where `lookup_unwinds` says so.
+fn started_under<R: HoldSource + HoldRecords>(
+    store: impl crate::storage::store::Store,
+    local: &mut R,
+    refused: SpdkAttachError,
+    lookup_unwinds: bool,
+) -> Unstarted {
     use crate::storage::device::connect::Connected;
     let (arena, steps) = (arena_with(16, 9), Ticking::default());
     let mut plane = fresh_tests::plane();
@@ -3812,10 +4752,16 @@ fn started<R: HoldSource + HoldRecords>(
     let announce = Announce {
         link: &link,
         run: run(2),
+        ended: None,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
-    let unbound = |_| None;
+    let unbound = |_| {
+        if lookup_unwinds {
+            std::panic::resume_unwind(Box::new("the lookup unwound"));
+        }
+        None
+    };
     let (reads, connects) = (Cell::new(0_u32), Cell::new(0_u32));
     let connect = || -> Connected<Reserving> {
         connects.set(connects.get() + 1);
@@ -3825,7 +4771,12 @@ fn started<R: HoldSource + HoldRecords>(
     let begun = begin(
         &HostGate::qualified(),
         &announce,
-        (&inputs(), &unbound, Execution::new([0; EXECUTION])),
+        (
+            &inputs(),
+            &unbound,
+            Execution::new([0; EXECUTION]),
+            admitted,
+        ),
         Sources {
             client: &mut client,
             local,
@@ -3911,16 +4862,22 @@ enum Ahead {
 /// Gives the volume record of `world` the attach of another host, which binds no instance, by a raw
 /// exact-version write: a role read's record then names a host the caller's lookup is asked for.
 fn another_host_attaches(world: &World) {
+    attached_by_another(&world.store);
+}
+
+/// Records an attach of another host in the volume record `store` holds, so a role that reads its peers has a
+/// host to ask the caller's lookup about.
+fn attached_by_another(store: &Shared) {
     use crate::failover::records::{ERA, EventKind, Record};
     let key = Key::Volume(inputs().holder().volume);
-    let item = world.store.0.borrow().current(&key).cloned().unwrap();
+    let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut record = VolumeRecord::decode(&item.value).unwrap();
     record.push(EventKind::Attach, c_host(), ERA).unwrap();
     let write = Write::Exact {
         expect: item.version,
         value: record.encode(),
     };
-    let committed = Store::write(&mut world.store.clone(), &key, &write);
+    let committed = Store::write(&mut store.clone(), &key, &write);
     assert!(matches!(committed, Outcome::Committed(_)));
 }
 
@@ -3945,6 +4902,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
         let announce = Announce {
             link: &link,
             run: run(2),
+            ended: None,
             tries: NonZeroU32::MIN,
             taken_us: match ahead {
                 Ahead::Wait => STATUS_US,
@@ -3967,7 +4925,12 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
         let begun = begin(
             &HostGate::qualified(),
             &announce,
-            (&inputs(), &instance, Execution::new([0; EXECUTION])),
+            (
+                &inputs(),
+                &instance,
+                Execution::new([0; EXECUTION]),
+                admitted,
+            ),
             Sources {
                 client: &mut client,
                 local: &mut local,
@@ -4022,6 +4985,65 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
     }
 }
 
+/// The peers are the restart sequence's, so no other role asks the caller's lookup. Over a volume record that
+/// holds another host's attach, which a lookup would be asked for, a fresh role, a retired one, a standby and
+/// an unnamed one each end with a lookup that unwinds as they end with one that answers.
+#[test]
+fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
+    let world = |role: &str| {
+        let world = match role {
+            "fresh" => World::fresh(),
+            "retired" => World::retired(),
+            _ => World::warm(false),
+        };
+        let own = inputs().holder().host;
+        match role {
+            "unnamed" => rewrite(&world.store, |record| ShardRecord {
+                owner: c_host(),
+                standby: None,
+                ..record
+            }),
+            "standby" => rewrite(&world.store, |record| ShardRecord {
+                owner: c_host(),
+                standby: Some(own),
+                ..record
+            }),
+            _ => {}
+        }
+        another_host_attaches(&world);
+        world
+    };
+    let mut differing = Vec::new();
+    for role in ["fresh", "retired", "standby", "unnamed"] {
+        let [answers, unwinds] = [false, true].map(|lookup_unwinds| {
+            let (world, link) = (world(role), Link::default());
+            let drive = Drive {
+                lookup_unwinds,
+                ..Drive::plain()
+            };
+            let ran = incarnation(&world, &link, drive);
+            let ending = ran.ending.map(|ending| (ending.exit, ending.left));
+            (ending, ran.waits, ran.opened, ran.events)
+        });
+        match role {
+            "fresh" => assert!(answers.0.is_some() && answers.2.is_some(), "{answers:?}"),
+            "retired" => assert_eq!(
+                answers.0.as_ref().map(|ending| &ending.0),
+                Some(&Exit::Retired)
+            ),
+            "standby" => assert!(
+                matches!(answers.1, Some(Role::Standby { .. })),
+                "{answers:?}"
+            ),
+            _ => assert_eq!(answers.1, Some(Role::Unnamed)),
+        }
+        if unwinds != answers {
+            differing.push((role, unwinds, answers));
+        }
+    }
+    assert!(differing.is_empty(), "{differing:?}");
+}
+
 /// Through the driver, an unwind of the caller's code ahead of the sequence is a refused open: the caller is
 /// told of it once, with the exit as its cause; no custody was taken and the exit does not park, so no stop runs
 /// and the transport returns in the result; the store client returns; and no device command was issued. The rows
@@ -4072,10 +5094,463 @@ fn an_unwind_ahead_of_the_sequence_is_a_refused_open_that_returns_the_client_and
     }
 }
 
+/// The caller's vetting step stands between the role read and the sequence. For a restart role and for a fresh
+/// one it is called once, with the role, the volume record and the shard record that the role read returned and
+/// with the client the sequence would go on through, which answers the step's own read. A step that returns a
+/// reason ends the incarnation [`Exit::Fault`] with [`UNVETTED`] and that reason, and one that unwinds ends it
+/// [`Rerun::Unwound`], each with no write to the store, no operation of the local record, no connect and
+/// nothing released.
+#[test]
+fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_write_and_of_the_connect()
+ {
+    use crate::storage::device::connect::Connected;
+    for (fresh, unwinds) in [(false, false), (true, false), (false, true), (true, true)] {
+        let world = match fresh {
+            true => World::fresh(),
+            false => World::warm(false),
+        };
+        let recorder = Recorder::new(&world.store);
+        let log = fresh_tests::Log::default();
+        let mut local = match fresh {
+            true => fresh_tests::records(&log),
+            false => fresh_tests::holding(&log, crate::failover::assignment_tests::record()),
+        };
+        let (arena, steps) = (arena_with(16, 9), Ticking::default());
+        let mut plane = fresh_tests::plane();
+        let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+        let link = Link::default();
+        let announce = Announce {
+            link: &link,
+            run: run(2),
+            ended: None,
+            tries: NonZeroU32::MIN,
+            taken_us: 0,
+        };
+        let fixed = inputs();
+        let mut other = Client::open(world.store.clone(), MemLog::default()).unwrap();
+        let (_, volume, record) = survey(&mut other, fixed.shard(), fixed.holder()).unwrap();
+        let unbound = |_| None;
+        let connects = Cell::new(0_u32);
+        let connect = || -> Connected<Reserving> {
+            connects.set(connects.get() + 1);
+            Err(ConnectError::Attach(SpdkAttachError::Connect))
+        };
+        let seen = RefCell::new(Vec::new());
+        let vet = |client: &mut Client<Recorder, MemLog>,
+                   role: Role,
+                   volume: &VolumeRecord,
+                   record: &ShardRecord| {
+            let again = client.read::<ShardRecord>(Key::Shard(record.shard));
+            let again = again.map(|read| *read.value()).ok();
+            seen.borrow_mut()
+                .push((role, volume.clone(), *record, again));
+            if unwinds {
+                std::panic::resume_unwind(Box::new("the vetting step unwound"));
+            }
+            Err("the records read otherwise".to_owned())
+        };
+        let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+        let begun = begin(
+            &HostGate::qualified(),
+            &announce,
+            (&fixed, &unbound, Execution::new([0; EXECUTION]), vet),
+            Sources {
+                client: &mut client,
+                local: &mut local,
+                plane: &mut plane,
+                refusals: &mut refusals,
+            },
+            Device {
+                connect,
+                arena: &arena,
+                clock: &steps,
+            },
+            Box::new(ZeroClock),
+            (&mut status, || 0),
+        );
+        let Begun::Ended(ended) = begun else {
+            panic!("fresh {fresh}, unwinds {unwinds}: the incarnation acquired a tenure or waits");
+        };
+        let row = format!("fresh {fresh}, unwinds {unwinds}");
+        let role = match fresh {
+            true => Role::Fresh,
+            false => Role::Restart,
+        };
+        let (exit, named) = match unwinds {
+            true => (Exit::Rerun(Rerun::Unwound), None),
+            false => {
+                let fault = format!("{UNVETTED}: the records read otherwise");
+                (Exit::Fault(fault), Some(role))
+            }
+        };
+        assert!(!exit.parks(), "{row}");
+        assert_eq!(ended.cause, Cause::Exit(exit.clone()), "{row}");
+        assert_eq!(ended.exit, exit, "{row}");
+        assert_eq!(ended.role, named, "{row}");
+        assert!(
+            matches!(ended.device, crate::host::fencer::Release::Unconnected),
+            "{row}"
+        );
+        assert!(
+            ended.refusal.is_none() && ended.unpublished.is_none(),
+            "{row}"
+        );
+        assert_eq!(connects.get(), 0, "{row}");
+        assert_eq!(
+            seen.take(),
+            [(role, volume, record, Some(record))],
+            "{row}: one call, with the records of the role read and a client that reads"
+        );
+        let requests = recorder.take();
+        let reads = requests
+            .iter()
+            .all(|request| matches!(request, Request::Read(_)));
+        assert!(reads && !requests.is_empty(), "{row}: {requests:?}");
+        assert!(
+            log.borrow().is_empty(),
+            "{row}: the local record took no operation: {:?}",
+            log.borrow()
+        );
+    }
+}
+
+/// Through the driver, records the caller's vetting step refused are a refused open: the caller is told of it
+/// once, with the fault as its cause; no custody was taken and the fault does not park, so no stop runs and the
+/// transport returns in the result; the store client returns; and no device command was issued. A role that
+/// runs no sequence is not vetted: a retired role ends as it does with a step that would refuse.
+#[test]
+fn records_the_vetting_step_refuses_are_a_refused_open_and_a_role_with_no_sequence_is_not_vetted() {
+    let refusing =
+        || -> Vet { Box::new(|_, _, _, _| Err("the records read otherwise".to_owned())) };
+    for world in [World::warm(false), World::fresh()] {
+        let link = Link::default();
+        let drive = Drive {
+            vet: refusing(),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran
+            .ending
+            .expect("the incarnation ends ahead of its sequence");
+        let fault = Exit::Fault(format!("{UNVETTED}: the records read otherwise"));
+        assert_eq!(ending.exit, fault);
+        let refused = Opening::Refused(Cause::Exit(fault));
+        assert_eq!(ending.open, refused);
+        assert_eq!(ran.opened, Some(refused));
+        assert_eq!(ran.events, ["told"], "one report and no stop");
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (Stopped::Nothing(()), None, None)
+        );
+        assert!(ending.client.is_some());
+        assert!(commands(&world.registry).is_empty());
+    }
+
+    let (world, link) = (World::retired(), Link::default());
+    let drive = Drive {
+        vet: refusing(),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a retired role ends its incarnation");
+    assert_eq!(ending.exit, Exit::Retired);
+}
+
+/// What a case's vetting step holds: it counts its drops, and its drop unwinds where `bursts`.
+struct Captured {
+    drops: Rc<Cell<u32>>,
+    bursts: bool,
+}
+
+impl Drop for Captured {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+        assert!(
+            !self.bursts,
+            "the drop of the vetting step's capture unwinds"
+        );
+    }
+}
+
+/// A vetting step that admits and counts its calls, over a capture that counts its drops.
+fn capturing_step(calls: &Rc<Cell<u32>>, drops: &Rc<Cell<u32>>, bursts: bool) -> Vet {
+    let calls = Rc::clone(calls);
+    let captured = Captured {
+        drops: Rc::clone(drops),
+        bursts,
+    };
+    Box::new(move |_, _, _, _| {
+        let _held = &captured;
+        calls.set(calls.get() + 1);
+        Ok(())
+    })
+}
+
+/// A path of an incarnation on which [`begin`] does not call the vetting step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Uncalled {
+    /// A retired role, whose end parks.
+    Retired,
+    /// An unnamed role, which waits.
+    Waits,
+    /// A restart role over a record of another reach, whose refusal parks.
+    Reach,
+    /// Serving periods that pass the window of the inputs' bounds, refused ahead of [`begin`].
+    Periods,
+}
+
+impl Uncalled {
+    const ALL: [Self; 4] = [Self::Retired, Self::Waits, Self::Reach, Self::Periods];
+
+    /// The refused open's cause on this path, `None` for the role that waits, which refuses no open.
+    fn cause(self) -> Option<Cause> {
+        use crate::failover::single_reach::SingleReachCheck;
+        match self {
+            Self::Retired => Some(Cause::Exit(Exit::Retired)),
+            Self::Waits => None,
+            Self::Reach => {
+                let check = SingleReachCheck::Reach(Reach::Attached);
+                Some(Cause::Open(OpenReason::SingleReach(check)))
+            }
+            Self::Periods => Some(Cause::Exit(Exit::Fault(UNWINDOWED.to_owned()))),
+        }
+    }
+}
+
+/// What one incarnation on a path that leaves the vetting step uncalled left.
+struct Dropped {
+    ran: Ran,
+    /// The calls of the vetting step and the drops of its capture.
+    step: (u32, u32),
+    /// The device commands the registry took.
+    commands: usize,
+}
+
+/// One incarnation on `path`, with a vetting step whose capture's drop unwinds where `bursts`.
+fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
+    use crate::failover::single_reach::tests::single;
+    let world = match path {
+        Uncalled::Retired => World::retired(),
+        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods => World::warm(false),
+    };
+    match path {
+        Uncalled::Waits => rewrite(&world.store, |record| ShardRecord {
+            owner: c_host(),
+            standby: None,
+            ..record
+        }),
+        Uncalled::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
+        Uncalled::Retired | Uncalled::Periods => {}
+    }
+    let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (sum, periods) = periods_past_their_sum();
+    let drive = Drive {
+        vet: capturing_step(&calls, &drops, bursts),
+        ..Drive::plain()
+    };
+    let drive = match path {
+        Uncalled::Periods => Drive {
+            window: Some(sum),
+            serving: Serving {
+                periods,
+                ..linked()
+            },
+            ..drive
+        },
+        Uncalled::Retired | Uncalled::Waits | Uncalled::Reach => drive,
+    };
+    let ran = incarnation(&world, &Link::default(), drive);
+    Dropped {
+        ran,
+        step: (calls.get(), drops.get()),
+        commands: commands(&world.registry).len(),
+    }
+}
+
+/// A vetting step that [`begin`] does not call is dropped inside an unwind boundary of the driver, and a drop
+/// that unwinds ends the incarnation [`Rerun::Unwound`] as a refused open, on each path that leaves the step
+/// uncalled: a retired role, a role that waits, a restart role the reach check refuses, and serving periods
+/// refused ahead of [`begin`]. No unwind leaves through [`incarnate`]; the caller is told of the refused open
+/// once, which keeps the cause of its refusal and reads the exit for the role that waits; the exit does not park
+/// and no path took a custody, so no stop, no park and no lane's end run and the transport returns; the store
+/// client returns; the step was not called to dispose of it and its capture dropped once; and no device command
+/// was issued.
+#[test]
+fn a_vetting_step_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refused_open() {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let mut left = Vec::new();
+    for path in Uncalled::ALL {
+        let run = std::panic::AssertUnwindSafe(|| uncalled(path, true));
+        let Ok(dropped) = std::panic::catch_unwind(run) else {
+            left.push(path);
+            continue;
+        };
+        let Dropped {
+            ran,
+            step,
+            commands,
+        } = dropped;
+        assert_eq!(ran.waits, None, "{path:?}: the incarnation ended");
+        let ending = ran.ending.expect("an incarnation that ended");
+        assert_eq!(ending.exit, unwound, "{path:?}");
+        let cause = path.cause().unwrap_or(Cause::Exit(unwound.clone()));
+        assert_eq!(ending.open, Opening::Refused(cause), "{path:?}");
+        assert_eq!(ran.opened, Some(ending.open), "{path:?}");
+        assert_eq!(ran.events, ["told"], "{path:?}: one report alone");
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (Stopped::Nothing(()), None, None),
+            "{path:?}: no stop and no park, and the transport returns"
+        );
+        assert!(ending.client.is_some(), "{path:?}: the client returns");
+        assert!(ending.unpublished.is_none(), "{path:?}");
+        assert_eq!(step, (0, 1), "{path:?}: no call, and one drop");
+        assert_eq!(commands, 0, "{path:?}: no device command");
+    }
+    assert!(
+        left.is_empty(),
+        "an unwind left through incarnate on {left:?}"
+    );
+}
+
+/// The controls of the case above. A vetting step whose capture drops in quiet leaves each path that does not
+/// call it as a step that admits leaves it: a retired role and a refused reach park behind the stop of their
+/// transport, a role that waits returns that it waits and is told of no open, and the refused periods end on
+/// their fault with no stop; the step is not called and its capture drops once. A restart role and a fresh role
+/// call the step once, and its capture drops once, with that call.
+#[test]
+fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_calls_it_once() {
+    for path in Uncalled::ALL {
+        let Dropped {
+            ran,
+            step,
+            commands,
+        } = uncalled(path, false);
+        assert_eq!(step, (0, 1), "{path:?}: no call, and one drop");
+        assert_eq!(commands, 0, "{path:?}: no device command");
+        let Some(cause) = path.cause() else {
+            assert!(ran.ending.is_none() && ran.opened.is_none(), "{path:?}");
+            assert_eq!(ran.waits, Some(Role::Unnamed), "{path:?}");
+            assert!(ran.events.is_empty(), "{path:?}: {:?}", ran.events);
+            continue;
+        };
+        let ending = ran.ending.expect("an incarnation that ended");
+        assert_eq!(ending.open, Opening::Refused(cause.clone()), "{path:?}");
+        assert_eq!(ran.opened, Some(ending.open), "{path:?}");
+        assert!(ending.client.is_some(), "{path:?}: the client returns");
+        let parks = path != Uncalled::Periods;
+        let exit = match cause {
+            Cause::Exit(exit) => exit,
+            _ => Exit::Refused(Refusal::SingleReach(
+                crate::failover::single_reach::SingleReachCheck::Reach(Reach::Attached),
+            )),
+        };
+        assert_eq!(exit.parks(), parks, "{path:?}");
+        assert_eq!(ending.exit, exit, "{path:?}");
+        let (events, stopped, left, custody) = match parks {
+            true => (
+                &["told", "stop", "park", "park"][..],
+                Stopped::Custody(Ok(())),
+                Some(Exit::Stopped),
+                Some(Handed::Transport),
+            ),
+            false => (&["told"][..], Stopped::Nothing(()), None, None),
+        };
+        assert_eq!(ran.events, events, "{path:?}");
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (stopped, left, custody),
+            "{path:?}"
+        );
+    }
+
+    for world in [World::warm(false), World::fresh()] {
+        let (calls, drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let drive = Drive {
+            vet: capturing_step(&calls, &drops, false),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &Link::default(), drive);
+        let ending = ran.ending.expect("an owner role runs its sequence");
+        assert_eq!(ending.exit, Exit::Stopped);
+        assert_eq!(
+            (calls.get(), drops.get()),
+            (1, 1),
+            "one call, which consumed the step"
+        );
+    }
+}
+
+/// A run carries the exit label its starter gave it in each status it publishes while it runs: the `Starting`
+/// status, the ordinary statuses of its duties, and the status of its last turn, whether the cell took it or it
+/// returns unpublished. A parked status carries the label of the run's own exit in its place.
+#[test]
+fn the_statuses_of_a_run_carry_the_exit_label_its_starter_gave_it() {
+    let given = Some(Label::Held);
+    for held in [false, true] {
+        let world = World::warm(false);
+        let link: &'static Link = Box::leak(Box::default());
+        let seen = Rc::new(RefCell::new(Vec::<(Phase, Option<Label>)>::new()));
+        let taken = Rc::clone(&seen);
+        let hold: Rc<RefCell<Option<Hold>>> = Rc::default();
+        let holding = Rc::clone(&hold);
+        let drive = Drive {
+            ended: given,
+            entered: true,
+            reading: Box::new(move |_, _, _| {
+                if let Some(status) = (!held).then(|| link.status.take()).flatten() {
+                    taken.borrow_mut().push((status.phase, status.ended));
+                }
+            }),
+            started: Box::new(move || {
+                if held {
+                    *holding.borrow_mut() = Some(Box::new(link.status.hold()));
+                }
+            }),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        drop(hold.borrow_mut().take());
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert_eq!(ending.exit, Exit::Stopped, "{held}");
+        if held {
+            let last = (ending.unpublished).expect("the last turn's status returns unpublished");
+            assert_eq!((last.phase, last.ended), (Phase::Serving, given), "{held}");
+            continue;
+        }
+        // The readings behind the last turn took its status from the cell, or it still stands there.
+        let mut seen = seen.take();
+        seen.extend((link.status.take()).map(|status| (status.phase, status.ended)));
+        assert_eq!(seen.first(), Some(&(Phase::Starting, given)), "{seen:?}");
+        assert_eq!(seen.last(), Some(&(Phase::Serving, given)), "{seen:?}");
+        assert!(
+            seen.len() > 1 && seen.iter().all(|(_, label)| *label == given),
+            "the ordinary statuses of the run: {seen:?}"
+        );
+    }
+
+    let (world, link) = (World::warm(false), Link::default());
+    let drive = Drive {
+        ended: given,
+        exit: Some(Exit::Retired),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let parked = link.status.take().expect("the parked status");
+    assert_eq!(
+        (parked.phase, parked.ended),
+        (Phase::Parked, Some(Label::from(&ending.exit)))
+    );
+    assert_ne!(parked.ended, given);
+}
+
 /// A restart role over a record of another reach than `Shared` is refused ahead of its sequence: the reserving
 /// fencer serves no single reach, and the sequence of single reach would write ahead of the check that refuses
 /// it. The incarnation ends with a refusal that parks, the record's reach as its cause, no store write and no
-/// connect.
+/// connect. The refusal stands ahead of the lookup of the peers, which a refused role does not ask: under a
+/// lookup that unwinds, over volume records that hold another host's attach to ask it about, each record ends
+/// in the same refusal.
 #[test]
 fn a_record_of_another_reach_is_refused_ahead_of_its_sequence_with_no_write_and_no_connect() {
     use crate::failover::single_reach::SingleReachCheck;
@@ -4084,33 +5559,39 @@ fn a_record_of_another_reach_is_refused_ahead_of_its_sequence_with_no_write_and_
     };
     let restarting = single(restart::tests::shard_record(3), instance());
     let fresh = single(fresh_tests::shard_record(0), Reach::Attached);
-    let holding = Locals::holding(crate::failover::assignment_tests::record(), false);
-    for (record, store, mut local) in [
-        (restarting, restart_store(restarting), holding),
-        (fresh, fresh_store(fresh), Locals::default()),
-    ] {
-        let recorder = Recorder::new(&store);
-        let start = started(recorder.clone(), &mut local, SpdkAttachError::Connect);
-        let reach = record.reach;
-        assert_eq!(
-            (local.persists, local.markers, local.stands()),
-            (0, 0, false),
-            "{reach:?}: the local record and the hold stay unwritten"
-        );
-        let check = SingleReachCheck::Reach(reach);
-        assert_eq!(
-            start.exit,
-            Exit::Refused(Refusal::SingleReach(check.clone())),
-            "{reach:?}"
-        );
-        assert!(start.exit.parks());
-        assert_eq!(start.cause, Cause::Open(OpenReason::SingleReach(check)));
-        assert_eq!((start.connects, start.unconnected), (0, true), "{reach:?}");
-        let requests = recorder.take();
-        let reads = requests
-            .iter()
-            .all(|request| matches!(request, Request::Read(_)));
-        assert!(reads && !requests.is_empty(), "{reach:?}: {requests:?}");
+    for lookup_unwinds in [false, true] {
+        let holding = Locals::holding(crate::failover::assignment_tests::record(), false);
+        for (record, store, mut local) in [
+            (restarting, restart_store(restarting), holding),
+            (fresh, fresh_store(fresh), Locals::default()),
+        ] {
+            let recorder = Recorder::new(&store);
+            if lookup_unwinds {
+                attached_by_another(&store);
+            }
+            let refused = SpdkAttachError::Connect;
+            let start = started_under(recorder.clone(), &mut local, refused, lookup_unwinds);
+            let reach = (record.reach, lookup_unwinds);
+            assert_eq!(
+                (local.persists, local.markers, local.stands()),
+                (0, 0, false),
+                "{reach:?}: the local record and the hold stay unwritten"
+            );
+            let check = SingleReachCheck::Reach(record.reach);
+            assert_eq!(
+                start.exit,
+                Exit::Refused(Refusal::SingleReach(check.clone())),
+                "{reach:?}"
+            );
+            assert!(start.exit.parks());
+            assert_eq!(start.cause, Cause::Open(OpenReason::SingleReach(check)));
+            assert_eq!((start.connects, start.unconnected), (0, true), "{reach:?}");
+            let requests = recorder.take();
+            let reads = requests
+                .iter()
+                .all(|request| matches!(request, Request::Read(_)));
+            assert!(reads && !requests.is_empty(), "{reach:?}: {requests:?}");
+        }
     }
 }
 
@@ -4291,10 +5772,8 @@ fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
 /// as the park lasts.
 #[test]
 fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace() {
-    let mut world = World::warm(false);
+    let world = unheld();
     let link: &'static Link = Box::leak(Box::default());
-    let unheld = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
-    world.registry = shared_table(unheld);
     rewrite(&world.store, |record| ShardRecord {
         standby: Some(c_host()),
         ..record

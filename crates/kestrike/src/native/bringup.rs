@@ -36,6 +36,14 @@
 //!   supervisor is the caller's: the port and the
 //!   watchdog ask it to contain, and what containment does is the caller's
 //!   to decide.
+//! - Every exit behind the teardown watchdog's arming reads the deadline.
+//!   A release that runs to its end reads it at the environment's finish,
+//!   and a stage the deadline passed ahead of does not begin. A watched
+//!   stage that refuses, the undo, the port's close, the caller's detach
+//!   or the environment's finish, reads it at its return: where the
+//!   deadline has passed by then, the watchdog asks the supervisor to
+//!   contain before the release returns, and the held outcome keeps the
+//!   stage and its own cause.
 //! - A release makes no stop of a port that reaches it stopped, so it
 //!   writes no register of a stopped port's function. It takes the proof
 //!   such a port holds. A stopped port that holds no proof, as where the
@@ -628,6 +636,13 @@ impl Native {
             log: Some(String::new()),
         }
     }
+
+    /// Whether these calls keep the environment's native log for their
+    /// caller, as [`keeping_log`](Self::keeping_log) makes them.
+    #[cfg(test)]
+    pub(crate) fn keeps_log(&self) -> bool {
+        self.log.is_some()
+    }
 }
 
 impl<P: Platform> Stages<P> for Native {
@@ -1057,6 +1072,17 @@ fn in_time<E>(watchdog: &Watchdog, stage: ReleaseStage) -> Result<(), Refused<E>
     Ok(())
 }
 
+/// The exit of a watched release stage that refused: reads the teardown's
+/// deadline as the exit of a release that ran to its end reads it, through
+/// the watchdog's final checkpoint, and returns `refused`, the stage and
+/// its own cause, unchanged. A deadline the read finds passed is latched
+/// as expired, so the watchdog asks the supervisor to contain before its
+/// drop returns; one with time left ends there, as its drop would end it.
+fn behind<E>(watchdog: &Watchdog, refused: Refused<E>) -> Refused<E> {
+    watchdog.disarm();
+    refused
+}
+
 /// One start's fixed inputs and the release stages that completed so far.
 struct Start<'s, P, S> {
     stages: &'s mut S,
@@ -1234,7 +1260,8 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     /// pools. Returns the teardown watchdog,
     /// armed ahead of the undo, which also covers the port's close, the
     /// caller's detach and the environment's finish: a stage the watchdog
-    /// expired ahead of does not run. A lease of the caller's that no proof
+    /// expired ahead of does not run, and a stage behind the arming that
+    /// refuses reads the deadline at its return, through [`behind`]. A lease of the caller's that no proof
     /// retired ends the release ahead of that watchdog.
     fn descend<C: CallerStage<P>>(
         &mut self,
@@ -1317,20 +1344,26 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         let undone = self
             .stages
             .unregister(registration, &watchdog)
-            .map_err(|retained| (ReleaseStage::Undo, Cause::Registration(retained.error)))?;
+            .map_err(|retained| {
+                let cause = Cause::Registration(retained.error);
+                behind(&watchdog, (ReleaseStage::Undo, cause))
+            })?;
         self.ran.push(ReleaseStage::Undo);
         if let Some(port) = port {
             in_time(&watchdog, ReleaseStage::PortClose)?;
-            self.stages
-                .close_port(port, &undone)
-                .map_err(|refused| (ReleaseStage::PortClose, Cause::Port(refused.1)))?;
+            self.stages.close_port(port, &undone).map_err(|refused| {
+                behind(&watchdog, (ReleaseStage::PortClose, Cause::Port(refused.1)))
+            })?;
             self.ran.push(ReleaseStage::PortClose);
         }
         if attached {
             in_time(&watchdog, ReleaseStage::CallerDetach)?;
-            caller
-                .detach(&undone)
-                .map_err(|error| (ReleaseStage::CallerDetach, Cause::Caller(error)))?;
+            caller.detach(&undone).map_err(|error| {
+                behind(
+                    &watchdog,
+                    (ReleaseStage::CallerDetach, Cause::Caller(error)),
+                )
+            })?;
             self.ran.push(ReleaseStage::CallerDetach);
         }
         Ok(watchdog)
@@ -1359,7 +1392,9 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         self.stages
             .finish(env, &watchdog)
             .map_err(|unfinished| match unfinished {
-                Unfinished::Registered(_, live) => (stage, Cause::Registered(live)),
+                Unfinished::Registered(_, live) => {
+                    behind(&watchdog, (stage, Cause::Registered(live)))
+                }
                 Unfinished::Expired(_) | Unfinished::Contained(_) => (stage, Cause::Expired),
             })?;
         self.ran.push(stage);
