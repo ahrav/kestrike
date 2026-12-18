@@ -8242,9 +8242,15 @@ struct Hung {
     doubled: Doubled,
 }
 
-/// The lines of the writes record of `dir` behind its header, each whole.
+/// The lines of the writes record of `dir` behind its header, each whole. The record is read through the
+/// cell's bounded reader, which follows no link at the name, waits on no pipe and takes no byte past the
+/// bound: an entry that is no regular file, and one past the bound, fail the case.
 fn lines_behind(dir: &Path) -> Vec<Value> {
-    let text = std::fs::read_to_string(dir.join(WRITES)).unwrap();
+    let limit = 64 << 20;
+    let record = state::read_bounded(dir, WRITES, limit).unwrap();
+    let record = record.expect("the writes record");
+    assert!(record.len() <= limit, "a writes record of {limit} bytes");
+    let text = String::from_utf8(record).unwrap();
     let lines = text.lines().skip(1);
     lines
         .map(|line| serde_json::from_str(line).unwrap())
@@ -8626,7 +8632,8 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
             // The refused start's open record, which the cell's start prints as its `OPEN` line, states
             // the code; the reason stands in the tenure's outcome, which the owner tells on its error
             // stream. The check behind it prints the cell's failed rule with the reading beside it.
-            let line = std::fs::read_to_string(dir.join(record_name("open", 2))).unwrap();
+            let line = state::read(&dir, &record_name("open", 2)).unwrap();
+            let line = line.expect("the refused start's open record");
             let coded =
                 line.contains(r#""open":"refused""#) && line.contains(r#""reason_code":"local""#);
             assert!(coded && !line.contains("Retained"), "{line}");
