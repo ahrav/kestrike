@@ -271,9 +271,10 @@ fn a_bind_over_a_record_names_the_directory_and_the_requested_volume_and_leaves_
 /// request, and the entry's content does not decide it: over an entry at
 /// that name that no reader takes as a record, it refuses a request of a
 /// volume the host does not list, ahead of that volume's resolution, and a
-/// request that names no device, ahead of the request's own check. The
-/// entry's bytes stand as they stood. The case does not watch the entry for
-/// a read.
+/// request that names no device, ahead of the request's own check, as it
+/// refuses a request of an ENI alone whose peer list that check refuses.
+/// The entry's bytes stand as they stood. The case does not watch the entry
+/// for a read.
 #[test]
 fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_bound() {
     let fixture = Fixture::new(4096);
@@ -315,6 +316,36 @@ fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_boun
                  was not performed",
                 fixture.state_dir()
             )
+        );
+    }
+    // A request of an ENI alone whose peer list the request's own check refuses, empty or one longer
+    // than the key ring counts: the refusal by the entry comes first for it as well, and names no
+    // volume.
+    let metadata = FakeMetadata::new();
+    let crowded: Vec<Ipv4Addr> = (0..=u16::MAX as u32)
+        .map(|at| Ipv4Addr::from(0x0a00_0000 + at))
+        .collect();
+    for peers in [&[][..], &crowded[..]] {
+        let request = BindRequest {
+            device: None,
+            eni: Some(EniRequest {
+                id: ENI,
+                peers,
+                metadata: &metadata,
+            }),
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: &[],
+        };
+        let refusal = binder.bind(&request).unwrap_err();
+        assert!(
+            matches!(
+                &refusal,
+                BindError::AlreadyBound { state_dir, requested_volume: None }
+                    if *state_dir == fixture.state_dir()
+            ),
+            "a peer list of {}: {refusal:?}",
+            peers.len()
         );
     }
     assert_eq!(fs::read(&record).unwrap(), b"no record\n");
