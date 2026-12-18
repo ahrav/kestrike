@@ -16,9 +16,12 @@
 //!   paths then name one file each for the writer and for every start, and a reset removes neither, while the
 //!   paths stay as they were admitted. The places are judged once, here: the admission holds the state
 //!   directory by a descriptor and the store directory by the identity it read of it, which a reset compares
-//!   with the directory under the store's name, so a reset empties no store directory but the one the places
-//!   were judged against. A move of the configuration or of the key file's directory
-//!   behind it, which the same user or root can make, is not seen. The names it refuses are spellings by
+//!   with the directory under the store's name ahead of its first removal: where a store directory stood at
+//!   the admission, a reset that finds another one under the name removes nothing. The comparison reads the
+//!   name once, and the removals open it again; a store directory made where none stood at the admission
+//!   passes it, and was judged against no place. A move of the configuration, of the key file's directory or
+//!   of the store directory between the comparison and the removals,
+//!   behind the admission, which the same user or root can make, is not seen. The names it refuses are spellings by
 //!   ASCII case and by such an ending and no more: a file system that gives a name a second spelling by
 //!   another rule, a short alias or a fold beyond ASCII, can resolve an admitted name to an entry of the
 //!   owner's, so the state directory stands on a file system with no such rule, which no code checks. It reads
@@ -719,8 +722,10 @@ impl Provision {
     /// by the identity the admission read: the entry under the store's name in the directory `lock` holds,
     /// read with no link followed. A store directory that took the name since, and one that another view of
     /// the state directory shows under it, is another directory, whose entries no place was judged against.
-    /// Where no store stood at the admission no place could stand in one, and where none stands now a reset
-    /// removes nothing of one: both pass.
+    /// Where no store stood at the admission no place could stand in one then, and a store directory made
+    /// since passes with no place judged against it; where none stands now a reset removes nothing of one.
+    /// The look reads the name once: the removals open it again, so a store directory exchanged between
+    /// the two, which the same user or root can do, is not seen.
     ///
     /// # Errors
     ///
@@ -1007,11 +1012,13 @@ impl LabProvision {
     /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as
     /// they were admitted (PLACES-BEFORE-LOCK). The places are judged once, at the admission: the state
     /// directory is held to the lock, through the descriptor the provision holds of it, and the store
-    /// directory to the identity the admission read of it, so a reset empties no store directory but the one
-    /// the places were judged against; the store directory is resolved by its name under the lock at the
-    /// reset, and the
-    /// key file's directory by its path. A move of the configuration or of its key
-    /// file's directory behind the admission, which the same user or root can make, is
+    /// directory to the identity the admission read of it: where a store directory stood at the admission,
+    /// a reset that finds another one under the store's name removes nothing. The store directory is
+    /// resolved by its name under the lock, once for that comparison and again by the removals, and the
+    /// key file's directory by its path; a store directory made where none stood at the admission was judged
+    /// against no place. A move of the configuration, of its key
+    /// file's directory or of the store directory between the comparison and the removals, behind the
+    /// admission, which the same user or root can make, is
     /// not seen, and it asks for a new admission. The caller holds
     /// the owner lock, so no owner process runs over the directory meanwhile, and holds it exclusively, so
     /// no client of the store that borrows this lock lives across the reset: the lab door's documentation

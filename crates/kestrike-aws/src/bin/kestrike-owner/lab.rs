@@ -18,8 +18,9 @@
 //!   local records. It keeps the
 //!   host key, the assignment and the key file, and it seeds nothing; the key file is kept while the paths
 //!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
-//!   file's directory behind it, which the same user or root can make, is not seen; a store directory that
-//!   is another than the one the places were judged against is refused with nothing removed.
+//!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
+//!   stood at the admission, another one under its name at the reset's first step is refused with nothing
+//!   removed.
 //!   It runs at the start of a lab cycle
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.

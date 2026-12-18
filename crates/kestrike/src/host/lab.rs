@@ -20,13 +20,16 @@
 //!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it empties the store's
 //!   records, its watermark and the volume's local records, keeps the host's identity and seeds nothing. A
 //!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:
-//!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. No
-//!   item of the door resets a directory whose places were not admitted: the provision holds the admitted
-//!   state directory by a descriptor from its admission on and compares the lock's directory with it, and it
-//!   compares the directory under the store's name with the identity the admission read of the store
-//!   directory, so a reset empties no store directory but the one the places were judged against. The key
-//!   file's directory is resolved by its path at
-//!   the reset, so a move of it behind the admission, which the same user or root can make, is not seen.
+//!   the wipe of a volume ahead of a cycle is its operator's, and no code checks it. The
+//!   provision holds the admitted
+//!   state directory by a descriptor from its admission on and compares the lock's directory with it, so no
+//!   item of the door writes or resets under another state directory's lock. Where a store directory stood
+//!   at the admission, a reset compares the directory under the store's name with the identity the admission
+//!   read of it and removes nothing under another one; a store directory made where none stood was judged
+//!   against no place. The store directory and the key
+//!   file's directory are resolved by name at
+//!   the reset, so a move of either behind the reset's comparison, which the same user or root can make, is
+//!   not seen.
 //!
 //! In the tree as it stands the door is the one path to the client, the stop guard and the lab clock, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so

@@ -104,8 +104,9 @@ period or space, which no code checks. `init` and `reset` judge the places once,
 guard their paths against other users alone: they read the configuration through one descriptor and admit
 its place by a second resolution of its path, and they resolve the key file's
 directory by its path behind the admission, so a move of it by the same user or root between the two
-is not seen; `reset` refuses, with nothing removed, a store directory that is another than the one its
-admission read. On a state directory that does not fold case, `reset` also removes the regular files whose
+is not seen; where its admission read a store directory, `reset` compares the directory under the store's
+name with it once, ahead of its first removal, and refuses another one with nothing removed. On a state
+directory that does not fold case, `reset` also removes the regular files whose
 names are an ASCII-case spelling of `authority` or a staged spelling of it (`.tmp` in any ASCII case, with a
 trailing period behind it among them), or that open with
 `authority-refused-` or `authority-unconfirmed-` in any ASCII case; no writer of the owner's makes such a
