@@ -268,6 +268,23 @@ fn exact(report: &Report) {
                 some
             })
             .collect();
+        let marks: Vec<usize> = (0..tick.fenced.len())
+            .filter(|at| tick.fenced[*at].0 == Kind::ReleaseAttach)
+            .collect();
+        let waiting: Vec<Tick> = (waiting.iter())
+            .flat_map(|some| {
+                (0..1u32 << marks.len()).map(|held| {
+                    let mut some = some.clone();
+                    let mut at = 0;
+                    some.fenced.retain(|_| {
+                        let place = marks.iter().position(|of| *of == at);
+                        at += 1;
+                        place.is_none_or(|place| held & (1 << place) == 0)
+                    });
+                    some
+                })
+            })
+            .collect();
         let sent = |key: &Key| {
             let found = tick.sent.iter().find(|(of, _)| of == key);
             found.map_or((0, 0), |(_, sent)| (sent.reads, sent.writes))
@@ -2184,7 +2201,7 @@ fn a_store_window_s_heal_bound_grants_a_refused_end_no_request() {
 /// none prints the text a derived `Debug` prints for a tick of its eight other fields, so the line of a run whose
 /// plans refuse no `End` reads as it does with no such field. The same tick with a refused `End` of s2 prints that
 /// text with `refused` and its entry between `steps` and `sent`, so two ticks that differ in the field alone print
-/// two forms.
+/// two forms. The report's closing line hashes the `fenced` entries as part of the tick's `Debug` text.
 #[test]
 fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
     let volume = crate::failover::records::VolumeId::new("vol-0a1").expect("a volume id");
@@ -2201,6 +2218,7 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
         actuated: true,
         steps: vec![(Kind::Reserve, 1), (Kind::Designate, 2)],
         refused: Vec::new(),
+        fenced: Vec::new(),
         sent: vec![(Key::Standbys(Zone(1)), read)],
     };
     let head = format!(
@@ -2211,10 +2229,16 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
     assert_eq!(format!("{plain:?}"), format!("{head}, {tail}"));
     let refusing = Tick {
         refused: vec![(Kind::End, 2)],
-        ..plain
+        ..plain.clone()
     };
     let named = format!("{head}, refused: [(End, 2)], {tail}");
     assert_eq!(format!("{refusing:?}"), named);
+    let fencing = Tick {
+        fenced: vec![(Kind::End, 2)],
+        ..plain
+    };
+    let named = format!("{head}, fenced: [(End, 2)], {tail}");
+    assert_eq!(format!("{fencing:?}"), named);
 }
 
 /// The steps of a logged tick are the outcomes its actuation returned: the unplanned rule compares the steps of the

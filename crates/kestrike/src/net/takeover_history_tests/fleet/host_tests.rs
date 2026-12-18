@@ -14123,6 +14123,7 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
         actuated: false,
         steps: Vec::new(),
         refused: Vec::new(),
+        fenced: Vec::new(),
         sent: Vec::new(),
     };
     let key = Key::Standbys(crate::failover::standbys::Zone(2));

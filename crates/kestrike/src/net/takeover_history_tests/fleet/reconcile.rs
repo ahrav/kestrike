@@ -1772,7 +1772,7 @@ impl Fleet<'_> {
             self.ticked(r, before, None);
             return;
         }
-        let logged = Logged::of(survey.plan());
+        let logged = Logged::of(&survey);
         self.plant_storm(r);
         self.actuate_turn(r, survey);
         self.check_census(r);
@@ -2417,7 +2417,7 @@ impl Fleet<'_> {
             .race_queue
             .take()
             .expect("reconciler 1's survey of the round");
-        self.race_logged = Some(Logged::of(surveyed.plan()));
+        self.race_logged = Some(Logged::of(&surveyed));
         let mut other = self.reconcilers[1]
             .zone_loop
             .take()
