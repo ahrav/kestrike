@@ -698,3 +698,71 @@ fn a_zero_slot_watermark_neither_proves_a_live_log_nor_reads_as_a_staged_empty_o
         "(the kept entries, the stage's bytes stand)"
     );
 }
+
+#[test]
+fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_and_that_load_refuses()
+ {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut marked = Watermark::default();
+    let key = Key::Page(Shard::new(1).unwrap(), 0);
+    assert_eq!(
+        marked.observe(key, (Version::new(3).unwrap(), (7, 0))),
+        Ok(true)
+    );
+    let (marks, empty) = (marked.encode(), Watermark::default().encode());
+    let put = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .unwrap();
+    };
+    let mut seen = Vec::new();
+    for live in ["shared", "linked"] {
+        let directory =
+            crate::scratch::own_dir(&std::env::temp_dir(), "watermark-refused-live", 0o700);
+        let (log_path, staging) = (directory.join("watermark"), directory.join("watermark.tmp"));
+        put(&staging, &marks);
+        match live {
+            "shared" => {
+                put(&log_path, &empty);
+                std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o644))
+                    .unwrap();
+            }
+            _ => {
+                put(&directory.join("elsewhere"), &empty);
+                std::os::unix::fs::symlink("elsewhere", &log_path).unwrap();
+            }
+        }
+        let held = std::fs::File::open(&directory).unwrap();
+        let log = FileLog::new(log_path.clone()).unwrap();
+        let loaded = log.load().map(drop).map_err(|error| error.kind());
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let left = std::fs::read(&staging).ok();
+        let read = std::fs::read(&log_path).ok();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(loaded.is_err(), "{live}: the load refuses the log");
+        assert!(
+            matches!(&kept[..], [line] if line.contains("does not load")),
+            "{live}: {kept:?}"
+        );
+        seen.push((
+            live,
+            left.as_ref() == Some(&marks),
+            read.as_ref() == Some(&empty),
+        ));
+    }
+    assert_eq!(
+        seen,
+        [("shared", true, true), ("linked", true, true)],
+        "(the live log, the stage stands, the log stands)"
+    );
+}
