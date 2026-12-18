@@ -1305,22 +1305,31 @@ fn the_class_characterization_is_this_case_s_alone_and_the_measure_case_takes_th
     assert!(refused.starts_with("KESTRIKE_CELL_CLASS: "), "{refused}");
 }
 
-/// A limit below the seconds of the raw run's five timed sections is refused by the limit's variable, and a limit equal to them is taken: at the kind's durations, three steady spans of 300 s and two saturation spans of 60 s make 1,020 s.
+/// A limit at or below the seconds of the raw run's five timed sections is refused by the limit's variable, and the smallest limit above them is taken: at the kind's durations, three steady spans of 300 s and two saturation spans of 60 s make 1,020 s, so 1,020 is refused and 1,021 is taken. The comparison is of 128 bits: a sum past the greatest limit refuses every limit, and the greatest limit is refused where the sum equals it.
 #[test]
-fn a_limit_below_the_seconds_of_the_timed_jobs_is_refused_by_its_variable() {
-    assert_eq!(limit_admitted(1020, (300, 60)), Ok(()));
+fn a_limit_at_or_below_the_seconds_of_the_timed_jobs_is_refused_by_its_variable() {
+    let not_above = "KESTRIKE_CELL_LIMIT_S: not above the 1020 seconds of the raw run's timed jobs";
+    assert_eq!(limit_admitted(1021, (300, 60)), Ok(()), "one above");
     assert_eq!(limit_admitted(604_800, (300, 60)), Ok(()));
-    let refused = limit_admitted(1019, (300, 60)).unwrap_err();
-    assert_eq!(
-        refused,
-        "KESTRIKE_CELL_LIMIT_S: below the 1020 seconds of the raw run's timed jobs"
-    );
+    for (limit_s, row) in [(1020, "equal"), (1019, "one below"), (0, "none")] {
+        let refused = limit_admitted(limit_s, (300, 60));
+        assert_eq!(refused, Err(not_above.to_owned()), "{row}");
+    }
     assert!(limit_admitted(u64::MAX - 1, (u64::MAX, u64::MAX)).is_err());
     assert!(
         limit_admitted(u64::MAX, (u64::MAX, u64::MAX)).is_err(),
         "the greatest limit lies below five times the greatest span"
     );
-    assert_eq!(limit_admitted(u64::MAX, (u64::MAX / 3, 0)), Ok(()));
+    assert_eq!(
+        u64::MAX % 3,
+        0,
+        "premise: three spans can sum to the greatest limit"
+    );
+    assert!(
+        limit_admitted(u64::MAX, (u64::MAX / 3, 0)).is_err(),
+        "the greatest limit equals the sum"
+    );
+    assert_eq!(limit_admitted(u64::MAX, (u64::MAX / 3 - 1, 1)), Ok(()));
 }
 
 /// fio's variable gives the program's path and the digest of its file. It is refused by its name where it is unset, relative, at a name the cell's run writes in the state directory, at the name the measure case publishes its capture samples under there or at that name's staging name, a directory, a file with no execute bit, or absent.

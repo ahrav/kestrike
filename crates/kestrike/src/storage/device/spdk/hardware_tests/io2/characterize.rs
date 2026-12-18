@@ -123,7 +123,7 @@ and no other, so with no KESTRIKE_CELL_TARGETS, and with
                              measure-judge fio takes the output of fio 3.32 alone, which it reads behind
                              the run: a fio of another release fills the span and yields no line
 The shared input check runs whole, so a shape or a CPU set it refuses for the cache is refused here as well.
-KESTRIKE_CELL_LIMIT_S is refused below the seconds of the raw run's five timed sections, three of
+KESTRIKE_CELL_LIMIT_S is refused at or below the seconds of the raw run's five timed sections, three of
 durations.steady_s and two of durations.saturation_s; the job that fills the span ahead of them takes its own
 time on top, so set the limit well above that sum. Ahead of fio-run the limit is read once: a run that has
 less than that sum left at that reading starts no tool, ends with exit 1 and has written no byte of the
@@ -357,13 +357,13 @@ pub(super) fn timed_s((steady_s, saturation_s): (u64, u64)) -> u128 {
     u128::from(steady_s) * 3 + u128::from(saturation_s) * 2
 }
 
-/// The limit a run needs at the least: the seconds of the raw run's five timed sections, as [`timed_s`] gives them. The job that fills the span ahead of them has no stated length, so a limit that passes this floor can still end the run. A limit below it is refused by its variable behind the signal's setting, the step gate, the reads of the workload, the shared input checks, the admission of the class, the check of the capture samples' names and the form of fio's variable, and ahead of every tool's start and every write, since a limit that ends `fio-run` can leave the fio it started running. A limit equal to the floor is admitted and then always ends at the check ahead of `fio-run`, which reads less than the floor left.
+/// The limit a run needs to pass: the seconds of the raw run's five timed sections, as [`timed_s`] gives them. The job that fills the span ahead of them has no stated length, and the admission and the judge take time of their own, so a limit above this floor can still end the run: the check ahead of `fio-run` reads what is left. A limit at or below the floor leaves no time beside the timed sections and is refused by its variable behind the signal's setting, the step gate, the reads of the workload, the shared input checks, the admission of the class, the check of the capture samples' names and the form of fio's variable, and ahead of the state directory's creation, the guard, the owner lock, every tool's start and every write, since a limit that ends `fio-run` can leave the fio it started running. The sum and the comparison are of 128 bits, so a sum above the greatest limit refuses every limit.
 pub(super) fn limit_admitted(limit_s: u64, spans: (u64, u64)) -> Result<(), String> {
     let timed_s = timed_s(spans);
-    match u128::from(limit_s) >= timed_s {
+    match u128::from(limit_s) > timed_s {
         true => Ok(()),
         false => Err(format!(
-            "KESTRIKE_CELL_LIMIT_S: below the {timed_s} seconds of the raw run's timed jobs"
+            "KESTRIKE_CELL_LIMIT_S: not above the {timed_s} seconds of the raw run's timed jobs"
         )),
     }
 }
