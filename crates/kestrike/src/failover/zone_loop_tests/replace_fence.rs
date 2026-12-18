@@ -1162,6 +1162,7 @@ fn a_flip_another_loop_commits_inside_the_writing_step_waits_moved_and_drops_the
     assert_eq!(past.step.and_then(|step| step.replaced), None);
     assert_eq!(cell.store().0.borrow().flips, [lost.generation.get()]);
     assert!(!cell.zone.fences.contains_key(&shard(1)));
+    assert!(record_of(&cell, lost.active).state < VolumeState::Retired);
 }
 
 #[test]
