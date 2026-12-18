@@ -40,7 +40,17 @@ block device.
   the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
   `bash scripts/tool.sh select-tests check` and
   `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
-  not exercise these contracts. Run `check` as well before pushing a change
+  not exercise these contracts. The obligation catalog,
+  `verification/obligations.json`, stands in one form: its records in the byte
+  order of their ids, each member and each item on a line of its own with two
+  spaces a level, a record's members in the order the record holds them, each
+  character outside ASCII as an escape, and one final line feed. After a
+  change to the catalog, write the file anew with
+  `jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`,
+  into a new file that then takes the catalog's place; lay no part of the file
+  out by hand. `check` holds the order and the layout byte for byte: it names
+  the first record out of order or the first line that differs, and its
+  refusal prints that line of `jq`. Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
