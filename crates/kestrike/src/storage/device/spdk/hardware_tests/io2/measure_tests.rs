@@ -1125,7 +1125,28 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
     );
 }
 
-/// An external hard link can pass path checks while sharing a device and inode with the claim mark, the identity record or another entry that `aliased_input` compares, each also at its `.tmp` name. Under the owner lock, `probing` uses `aliased_input` to identify the input variable and reject admission before the device read, preserving the mark entry and input bytes.
+/// The admission of `given` in its state directory with `device` as the read of its device, inside the input checks of [`probing`], which keep the variable they refuse in `refused`. It is asked again for up to ten seconds while its refusal names the owner lock: a child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
+fn probing_once_free(
+    given: &Inputs,
+    refused: &Cell<Option<&'static str>>,
+    device: impl Fn(&OwnerLock) -> Result<Device, String> + Copy,
+) -> Result<Admission, String> {
+    let asked = std::time::Instant::now();
+    loop {
+        let probe = probing(&unset, given, refused, device);
+        match admitted_held(&given.base(), owner(&given.state), probe) {
+            Err(held)
+                if held.contains("the owner lock")
+                    && asked.elapsed() < std::time::Duration::from_secs(10) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            entry => return entry,
+        }
+    }
+}
+
+/// An external hard link can pass path checks while sharing a device and inode with the claim mark, the identity record or another entry that `aliased_input` compares, each also at its `.tmp` name. Under the owner lock, `probing` uses `aliased_input` to identify the input variable and reject admission before the device read, with a hard link at the claim mark's name as with one at the owner file's, preserving the entry and the input's bytes.
 #[test]
 fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside_the_probe() {
     use super::super::cell::binding::HANDOFF;
@@ -1188,27 +1209,29 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     }
     assert_eq!(refusals, 12, "each name and its staging name");
 
-    let marked = held.join(&mark);
-    std::fs::hard_link(&input, &marked).unwrap();
-    let before = entries(held);
-    let refused = Cell::new(None);
-    let probe = probing(&unset, &given, &refused, device);
-    let entry = admitted_held(&given.base(), owner(held), probe);
-    assert!(entry.is_err(), "the admission is refused at its probe");
-    assert_eq!(refused.get(), Some("KESTRIKE_CELL_WORKLOAD"));
-    assert_eq!(read.get(), 1, "the device is not read again");
-    for kept in [&marked, &input] {
-        let bytes = std::fs::read_to_string(kept).unwrap();
-        assert_eq!(bytes, "an operator's input\n", "{}", kept.display());
-    }
     let names = |all: &[Entry]| -> Vec<PathBuf> {
         all.iter()
             .map(|(name, ..)| name.clone())
             .filter(|name| !name.to_string_lossy().contains("lock"))
             .collect()
     };
-    let after = entries(held);
-    assert_eq!(names(&after), names(&before), "no entry made or removed");
+    for name in [mark.as_str(), OWNER] {
+        let marked = held.join(name);
+        std::fs::hard_link(&input, &marked).unwrap();
+        let before = entries(held);
+        let refused = Cell::new(None);
+        let entry = probing_once_free(&given, &refused, device);
+        assert!(entry.is_err(), "refused at the probe: {name}");
+        assert_eq!(refused.get(), Some("KESTRIKE_CELL_WORKLOAD"), "{name}");
+        assert_eq!(read.get(), 1, "the device is not read again: {name}");
+        for kept in [&marked, &input] {
+            let bytes = std::fs::read_to_string(kept).unwrap();
+            assert_eq!(bytes, "an operator's input\n", "{}", kept.display());
+        }
+        let after = entries(held);
+        assert_eq!(names(&after), names(&before), "no entry changed: {name}");
+        std::fs::remove_file(&marked).unwrap();
+    }
 
     let source = include_str!("measure.rs");
     let wrapped = source.split("\npub(super) fn probing<").nth(1);
@@ -1274,6 +1297,162 @@ fn an_input_that_is_an_entry_of_the_handoff_directory_by_device_and_inode_is_ref
         None,
         "a regular file at the directory's name"
     );
+}
+
+/// An input below a reserved directory is refused by that directory's numbers. The store's cleanup unlinks the records of the soak store and of its kept and removed forms, and the release clears a handoff directory, so a workload file inside one of them, at its first level or deeper, is refused by its variable: by the directory's name, and through a link to the state directory, which is another spelling of the same levels. The comparison holds from both sides: below a directory beside the store, whose name the cell does not reserve, and below any other directory of the state directory, the same file is admitted. Inside the admission's probe the input in the store is refused with the device unread and every entry of the store as it stood, and the input below the other directory is admitted with one read of the device.
+#[test]
+fn an_input_below_a_reserved_directory_is_refused_by_the_directory_s_numbers_ahead_of_the_probe() {
+    use super::super::cell::binding::HANDOFF;
+    use super::measure::aliased_input;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    let store = crate::soak::STORE_DIR;
+    let private = |dir: &Path| {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let record = |dir: &Path, name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, "a workload\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    };
+    let free = inputs(held, false);
+    let at = |workload: PathBuf| Inputs {
+        workload,
+        ..free.clone()
+    };
+    let alias = outside.path().join("alias");
+    symlink(held, &alias).unwrap();
+    let forms = ["", ".kept", ".removed", ".tmp"].map(|form| format!("{store}{form}"));
+    let reserved = forms.iter().map(String::as_str).chain([HANDOFF]);
+    let mut refusals = 0;
+    for name in reserved {
+        let dir = held.join(name);
+        private(&dir);
+        private(&dir.join("shard-1"));
+        record(&dir, "watermark");
+        record(&dir.join("shard-1"), "record");
+        for below in ["watermark", "shard-1/record"] {
+            for spelled in [held, alias.as_path()] {
+                let given = at(spelled.join(name).join(below));
+                let refused = aliased_input(&unset, &given, held);
+                assert_eq!(refused, Some("KESTRIKE_CELL_WORKLOAD"), "{name}/{below}");
+                refusals += 1;
+            }
+        }
+    }
+    assert_eq!(refusals, 20, "each directory, both levels, both spellings");
+    for name in [format!("{store}-notes"), "plain".to_owned()] {
+        let dir = held.join(&name);
+        private(&dir);
+        let beside = at(record(&dir, "watermark"));
+        assert_eq!(aliased_input(&unset, &beside, held), None, "{name}");
+    }
+
+    let read = Cell::new(0u32);
+    let device = |_: &OwnerLock| {
+        read.set(read.get() + 1);
+        Ok(probed(&free))
+    };
+    let stored = entries(&held.join(store));
+    let given = at(alias.join(store).join("watermark"));
+    let refused = Cell::new(None);
+    let entry = probing_once_free(&given, &refused, device);
+    assert!(entry.is_err(), "the admission is refused at its probe");
+    assert_eq!(refused.get(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(read.get(), 0, "the device is not read");
+    assert!(entries(&held.join(store)) == stored, "the store's entries");
+    drop(entry);
+    let given = at(held.join("plain").join("watermark"));
+    let refused = Cell::new(None);
+    let entry = probing_once_free(&given, &refused, device);
+    assert!(entry.is_ok(), "{:?}", entry.err());
+    assert_eq!((refused.get(), read.get()), (None, 1), "not reserved");
+}
+
+/// An input reached through a link at a staging name is refused by the link's numbers. The retirement and the publication unlink and rename over the entry at a staging name, so an input whose path leads through a link there is refused by its variable, though the input's own numbers are no reserved entry's: the same file by a path that leads through no reserved entry is admitted. A link outside the state directory that leads through the staging link is refused as well.
+#[test]
+fn an_input_reached_through_a_link_at_a_staging_name_is_refused_by_the_link_s_numbers() {
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::aliased_input;
+    use std::os::unix::fs::symlink;
+    let (state, outside) = (Dir::new(), Dir::new());
+    let held = state.path();
+    let real = outside.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("workload.json"), "an operator's input\n").unwrap();
+    let free = inputs(held, false);
+    let at = |workload: PathBuf| Inputs {
+        workload,
+        ..free.clone()
+    };
+    let direct = at(real.join("workload.json"));
+    let way = outside.path().join("way");
+    let mut refusals = 0;
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        let staging = held.join(format!("{name}.tmp"));
+        symlink(&real, &staging).unwrap();
+        let through = staging.join("workload.json");
+        symlink(&through, &way).unwrap();
+        for path in [through, way.clone()] {
+            let refused = aliased_input(&unset, &at(path), held);
+            assert_eq!(refused, Some("KESTRIKE_CELL_WORKLOAD"), "{name}");
+            refusals += 1;
+        }
+        assert_eq!(aliased_input(&unset, &direct, held), None, "{name}");
+        std::fs::remove_file(&staging).unwrap();
+        std::fs::remove_file(&way).unwrap();
+    }
+    assert_eq!(refusals, 6, "each staging name, by both paths");
+    let kept = std::fs::read_to_string(real.join("workload.json")).unwrap();
+    assert_eq!(kept, "an operator's input\n");
+}
+
+/// An input that is an entry of the cell's device directory is refused by its variable. That directory holds the authorization of each device's warm open, which the zeroing retires for the run's device, so every entry of its listing is reserved: the authorization file given as an input, and a hard link of it outside the directory. An input that is another file is admitted, and so is every input where no device directory stands. A device directory that cannot be listed refuses the run by the state's variable. The run's own check names the cell's device directory.
+#[test]
+fn an_input_that_is_an_entry_of_the_device_directory_is_refused() {
+    use super::super::cell::owner::entry;
+    use super::measure::aliased_beside;
+    let (state, device, outside) = (Dir::new(), Dir::new(), Dir::new());
+    let held = state.path();
+    let authorization = device.path().join(entry("vol0abc"));
+    std::fs::write(&authorization, "an authorization\n").unwrap();
+    let linked = outside.path().join("linked.json");
+    std::fs::hard_link(&authorization, &linked).unwrap();
+    let other = outside.path().join("other.json");
+    std::fs::write(&other, "an operator's input\n").unwrap();
+    let free = inputs(held, false);
+    let beside = |workload: &Path, device: &Path| {
+        let given = Inputs {
+            workload: workload.to_owned(),
+            ..free.clone()
+        };
+        aliased_beside(&unset, &given, held, device)
+    };
+    let refused = Some("KESTRIKE_CELL_WORKLOAD");
+    assert_eq!(beside(&authorization, device.path()), refused, "the file");
+    assert_eq!(beside(&linked, device.path()), refused, "a hard link of it");
+    assert_eq!(beside(&other, device.path()), None, "another file");
+    let absent = outside.path().join("no-directory");
+    assert_eq!(beside(&linked, &absent), None, "no device directory");
+    assert_eq!(
+        beside(&other, &other),
+        Some("KESTRIKE_CELL_STATE"),
+        "a device directory that cannot be listed"
+    );
+    let kept = std::fs::read_to_string(&authorization).unwrap();
+    assert_eq!(kept, "an authorization\n", "the file stays");
+    let source = include_str!("measure.rs");
+    let own = source.split("\npub(super) fn aliased_input(").nth(1);
+    let own = own.expect("the run's check").split("\n}\n").next().unwrap();
+    for step in [
+        "let device = Path::new(super::super::cell::device::DEVICE_DIR);",
+        "aliased_beside(var, inputs, held, device)",
+    ] {
+        assert_eq!(own.matches(step).count(), 1, "{step}");
+    }
 }
 
 /// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.

@@ -441,45 +441,50 @@ pub(super) fn retired_earlier(
     (whole, ended)
 }
 
-/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links nested one in another, or by where the path leads through links. Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved, and so is a path with a level that cannot be read for another reason than a missing entry: the check holds what it cannot read as taken. The cell's own check of the inputs reserves the names its run writes, and this name is none of them. The check compares paths and not directories, so an input that reaches the entry at the name by another spelling passes it: through a second mount of the state directory, by a name the directory folds onto this one, or as a hard link. A run compares each input with the entries at its names by their numbers ahead of the retirement ([`aliased_input`]).
-pub(super) fn reserved(state: &Path, path: &Path) -> bool {
-    fn missing(error: &std::io::Error) -> bool {
-        use std::io::ErrorKind::{NotADirectory, NotFound};
-        matches!(error.kind(), NotFound | NotADirectory)
-    }
-    // `None` holds a path that no level of could be resolved for another reason than a missing entry: the walk holds such a path as reserved.
-    fn resolved(path: &Path) -> Option<PathBuf> {
-        for above in path.ancestors() {
-            let here = above.as_os_str().is_empty();
-            match std::fs::canonicalize(if here { Path::new(".") } else { above }) {
-                Ok(real) => return Some(real.join(path.strip_prefix(above).ok()?)),
-                Err(error) if missing(&error) => {}
-                Err(_) => return None,
-            }
+/// Whether `error` reads a missing entry: nothing at the name, or a level above it that is no directory.
+fn missing(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    matches!(error.kind(), NotFound | NotADirectory)
+}
+
+/// `path` resolved at its deepest standing directory, with the rest of the path below it. `None` holds a path that no level of could be resolved for another reason than a missing entry: a check of such a path holds it as taken.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    for above in path.ancestors() {
+        let here = above.as_os_str().is_empty();
+        match std::fs::canonicalize(if here { Path::new(".") } else { above }) {
+            Ok(real) => return Some(real.join(path.strip_prefix(above).ok()?)),
+            Err(error) if missing(&error) => {}
+            Err(_) => return None,
         }
-        Some(path.to_owned())
     }
-    fn walked(path: &Path, links: usize, own: &dyn Fn(&Path) -> bool) -> bool {
-        let levels: Vec<&Path> = path.ancestors().collect();
-        levels.into_iter().rev().any(|level| {
-            let (Some(parent), Some(name)) = (level.parent(), level.file_name()) else {
-                return false;
-            };
-            let Some(parent) = resolved(parent) else {
-                return true;
-            };
-            let entry = parent.join(name);
-            let target = match std::fs::read_link(&entry) {
-                Ok(target) => target,
-                Err(error) if error.raw_os_error() == Some(libc::EINVAL) || missing(&error) => {
-                    return own(&entry);
-                }
-                Err(_) => return true,
-            };
-            let through = |fewer| walked(&parent.join(&target), fewer, own);
-            own(&entry) || links.checked_sub(1).is_none_or(through)
-        })
-    }
+    Some(path.to_owned())
+}
+
+/// Whether `own` holds for the entry of a level of `path`: each level as given, with its parent resolved ([`resolved`]) and no link followed at the level itself, and each level of the target of a link that the path leads through, to `links` links nested one in another. A path that leads through more links than that is held as one `own` holds for, and so is a level that cannot be read for another reason than a missing entry.
+fn walked(path: &Path, links: usize, own: &dyn Fn(&Path) -> bool) -> bool {
+    let levels: Vec<&Path> = path.ancestors().collect();
+    levels.into_iter().rev().any(|level| {
+        let (Some(parent), Some(name)) = (level.parent(), level.file_name()) else {
+            return false;
+        };
+        let Some(parent) = resolved(parent) else {
+            return true;
+        };
+        let entry = parent.join(name);
+        let target = match std::fs::read_link(&entry) {
+            Ok(target) => target,
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) || missing(&error) => {
+                return own(&entry);
+            }
+            Err(_) => return true,
+        };
+        let through = |fewer| walked(&parent.join(&target), fewer, own);
+        own(&entry) || links.checked_sub(1).is_none_or(through)
+    })
+}
+
+/// Whether the input at `path` stands at or below the name the run publishes the capture samples under in `state`, or that name with the suffix `.tmp`: by the entry of any level of the path as given, so a link at the name counts where it stands, by the entry of any level of a link's target that the path leads through, to forty links nested one in another, or by where the path leads through links ([`walked`]). Each path is resolved at its deepest standing directory, with the rest of the path below it. A path that leads through more links than that is held as reserved, and so is a path with a level that cannot be read for another reason than a missing entry: the check holds what it cannot read as taken. The cell's own check of the inputs reserves the names its run writes, and this name is none of them. The check compares paths and not directories, so an input that reaches the entry at the name by another spelling passes it: through a second mount of the state directory, by a name the directory folds onto this one, or as a hard link. A run compares each level of each input with the reserved entries by their numbers, inside its admission's probe and again ahead of the retirement ([`aliased_input`]).
+pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     let Some(state) = resolved(state) else {
         return true;
     };
@@ -549,16 +554,18 @@ pub(super) fn colliding_input(
 /// The names of the entries that the cell's release unlinks inside a handoff directory an earlier run left, as the cell's binding lists them: the copy's mappings file, its staging entry and its lock file.
 const HANDED: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 
-/// `aliased_input` returns the variable of the first input whose path entry or resolved target matches a reserved entry in `held` by device and inode. Comparing the reserved entry's own metadata catches hard links, alternate mounts, and case-folded aliases that pass [`reserved_input`] and [`colliding_input`]. The comparison covers each reserved name whose entry a step of a measure run or of a characterization removes, renames over or truncates, and each name's `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; and `binding::HANDOFF`, a directory that the release clears and removes. Inside that directory the comparison covers the three entries of [`HANDED`], which the release unlinks when it clears a handoff directory that an earlier run left; a regular file at the directory's name has none. The cell reserves `cell-tape`, `cell-measures`, and `bind.lock` by spelling, and no step removes or replaces an operator's file at them. The tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither `cell-tape` nor `cell-measures`; the owner lock opens `bind.lock` with no truncation and locks it, and no step unlinks it or renames over it. The run checks aliases under the owner lock during [`probing`], before admission removes the claim mark, and again before retirement. `aliased_input` reads the targets path from `var`, skips missing entries, and returns the input variable for other input lookup errors or the state variable for other reserved-entry lookup errors.
-pub(super) fn aliased_input(
-    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-    inputs: &Inputs,
+/// The device and inode numbers of each reserved entry: the entries of the state directory `held`, and beside them those of the device directory `device`, that a step of a measure run or of a characterization removes, renames over, truncates or clears. With the numbers it returns the open descriptor of `device` they were listed through, where that directory stands, so that it stays open through its caller's comparisons. In `held` each entry is read at its name with no link followed, each name also in its `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; `binding::HANDOFF`, a directory that the release clears and removes, with the three entries of [`HANDED`] inside it, which the release unlinks when it clears a handoff directory that an earlier run left; and the soak store, `crate::soak::STORE_DIR`, with its `.kept` and `.removed` names, directories whose records the zeroing's cleanup of the store unlinks. The store's names are read from the listing of `held` as well: the cell reserves every name whose part ahead of its first dot is the store's, so each such entry that stands is read, whatever follows the dot. In `device`, which holds the authorization of each device's warm open and which the zeroing retires the run's own in, every entry of the listing is read, through one descriptor of the directory opened with no link followed; a device directory that does not stand has none. The cell reserves `cell-tape`, `cell-measures` and `bind.lock` by spelling, and no step removes or replaces an operator's file at them: the tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither name, and the owner lock opens `bind.lock` with no truncation and locks it. A name with no entry gives no numbers; another error of a lookup or of a listing is returned.
+fn reserved_numbers(
     held: &Path,
-) -> Option<&'static str> {
+    device: &Path,
+) -> std::io::Result<(Vec<(u64, u64)>, Option<std::fs::File>)> {
     use std::io::ErrorKind::{NotADirectory, NotFound};
-    use std::os::unix::fs::MetadataExt;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let numbers = |entry: &std::fs::Metadata| (entry.dev(), entry.ino());
     let mut named = Vec::new();
+    let store = crate::soak::STORE_DIR;
+    let (kept, removed) = (format!("{store}.kept"), format!("{store}.removed"));
     let compared = [
         record::RECORD,
         SAMPLES,
@@ -569,13 +576,16 @@ pub(super) fn aliased_input(
         state::OWNER,
         state::SCOPE,
         binding::HANDOFF,
+        store,
+        &kept,
+        &removed,
     ];
     for name in compared {
         for entry in [held.join(name), held.join(format!("{name}.tmp"))] {
             match std::fs::symlink_metadata(entry) {
                 Ok(entry) => named.push(numbers(&entry)),
                 Err(error) if error.kind() == NotFound => {}
-                Err(_) => return Some("KESTRIKE_CELL_STATE"),
+                Err(error) => return Err(error),
             }
         }
     }
@@ -584,18 +594,76 @@ pub(super) fn aliased_input(
         match std::fs::symlink_metadata(handed.join(name)) {
             Ok(entry) => named.push(numbers(&entry)),
             Err(error) if matches!(error.kind(), NotFound | NotADirectory) => {}
-            Err(_) => return Some("KESTRIKE_CELL_STATE"),
+            Err(error) => return Err(error),
         }
     }
+    // An entry that left its directory between the listing and its read has no numbers to compare.
+    let mut listed = |dir: &Path, reserved: &dyn Fn(&std::ffi::OsStr) -> bool| {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if !reserved(&entry.file_name()) {
+                continue;
+            }
+            match entry.metadata() {
+                Ok(entry) => named.push(numbers(&entry)),
+                Err(error) if error.kind() == NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    };
+    let stored = |name: &std::ffi::OsStr| {
+        let first = name.to_str().and_then(|name| name.split('.').next());
+        first == Some(store)
+    };
+    listed(held, &stored)?;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(device);
+    let device = match opened {
+        Ok(device) => Some(device),
+        Err(error) if error.kind() == NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if let Some(device) = &device {
+        let through = Path::new("/proc/thread-self/fd").join(device.as_raw_fd().to_string());
+        listed(&through, &|_| true)?;
+    }
+    Ok((named, device))
+}
+
+/// `aliased_input` returns the variable of the first input that is, or lies below, a reserved entry of the state directory `held` or of the cell's device directory, by device and inode ([`aliased_beside`]). The run makes this check under the owner lock inside [`probing`], before the admission removes the claim mark and ahead of the device's read, and again ahead of the retirement.
+pub(super) fn aliased_input(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    held: &Path,
+) -> Option<&'static str> {
+    let device = Path::new(super::super::cell::device::DEVICE_DIR);
+    aliased_beside(var, inputs, held, device)
+}
+
+/// [`aliased_input`] with `device` as the cell's device directory: the variable of the first input whose path leads to or through a reserved entry ([`reserved_numbers`]), by the entry's device and inode. The numbers of each level of the input are compared ([`walked`]): the entry at each level of the path as given, each level of the target of a link the path leads through, and so each level of the path the input resolves to. So an input that is a reserved entry is refused, and so is an input below a reserved directory, whatever spelling leads there: a hard link, another mount of the state directory, a name the directory folds onto the reserved one and a link at a staging name all read the same numbers, where [`reserved_input`] and [`colliding_input`] compare spellings and pass them. A level beside a reserved entry has other numbers and refuses nothing. `aliased_beside` reads the targets path from `var`, skips missing levels, and returns the input's variable for another error of an input's lookup and the state's variable where a reserved entry cannot be read.
+pub(super) fn aliased_beside(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    inputs: &Inputs,
+    held: &Path,
+    device: &Path,
+) -> Option<&'static str> {
+    use std::os::unix::fs::MetadataExt;
+    // The device directory's descriptor stays open through the comparisons.
+    let Ok((named, _device)) = reserved_numbers(held, device) else {
+        return Some("KESTRIKE_CELL_STATE");
+    };
+    let taken = |entry: &Path| match std::fs::symlink_metadata(entry) {
+        Ok(found) => named.contains(&(found.dev(), found.ino())),
+        Err(error) => !missing(&error),
+    };
     let targets = var("KESTRIKE_CELL_TARGETS").map(PathBuf::from);
     let aliased = |(name, path): &(&'static str, Option<&PathBuf>)| {
         let path = (*path)?;
-        let reads = [std::fs::metadata(path), std::fs::symlink_metadata(path)];
-        let taken = reads.iter().any(|read| match read {
-            Ok(input) => named.contains(&numbers(input)),
-            Err(error) => !matches!(error.kind(), NotFound | NotADirectory),
-        });
-        taken.then_some(*name)
+        let through = resolved(path).is_none_or(|real| taken(&real)) || walked(path, 40, &taken);
+        through.then_some(*name)
     };
     given(targets.as_ref(), inputs).iter().find_map(aliased)
 }

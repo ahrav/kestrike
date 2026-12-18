@@ -326,7 +326,7 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
     }
 }
 
-/// `aliased` checks shared inputs first, then `fio`, against reserved entries present in `held` at lookup time. [`aliased_input`] compares both the input path and its resolved target by device and inode. The reserved names are the ones [`aliased_input`] lists, each with its `.tmp` form: the record, the samples, the capture samples, the identity record, the bind's mappings file, the custody mark, the owner file, its scope and the release's handoff directory, with the three entries that the release unlinks inside that directory. A missing input passes; on a match or other input lookup error, `aliased` returns the input's variable (`FIO` for `fio`).
+/// `aliased` checks shared inputs first, then `fio`, against reserved entries present in `held` and in the cell's device directory at lookup time. [`aliased_input`] compares each level of the input's path, and of each link's target it leads through, with those entries by device and inode, so an input that is a reserved entry or lies below a reserved directory is refused. The reserved entries are the ones [`aliased_input`] reads, each name of the state directory with its `.tmp` form: the record, the samples, the capture samples, the identity record, the bind's mappings file, the custody mark, the owner file, its scope, the release's handoff directory with the three entries that the release unlinks inside that directory, the soak store with its kept and removed forms, and every entry of the device directory. A missing input passes; on a match or other input lookup error, `aliased` returns the input's variable (`FIO` for `fio`).
 pub(super) fn aliased(
     var: &dyn Fn(&str) -> Option<OsString>,
     inputs: &Inputs,
