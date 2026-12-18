@@ -1514,7 +1514,7 @@ fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_th
 /// as `RUSTFLAGS` and as `RUSTDOCFLAGS` and the step's own
 /// directory as Cargo's target directory and as its build directory, and names one package with
 /// `-p`: the owner binary's for the lint and for the binaries' tests, and the kernel crate's for its
-/// documentation cases, selected by the two names that hold the lab items' `compile_fail` blocks; the flags
+/// documentation cases, selected by the three names that hold the lab items' `compile_fail` blocks; the flags
 /// deny warnings and carry `lse` on aarch64. The lane prints the step's flags
 /// ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]` functions of
 /// the binary's lab cases in their file's order, and of each entry of `LAB_DOC_CASES` its count of passing
@@ -1540,7 +1540,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         "    grep -qxF \"test $lab_case ... ok\" \"$EVIDENCE/lab-test.txt\" \\\n",
         "      || fail \"the lab case $lab_case did not run and pass; see lab-test.txt in the evidence\"\n",
         "  done\n",
-        "  step lab-doc deadline Nm \"${lab[@]}\" test --locked -p kestrike --doc -- host::lab lab_client\n",
+        "  step lab-doc deadline Nm \"${lab[@]}\" test --locked -p kestrike --doc -- host::lab lab_client LabStop\n",
         "  for lab_doc in \"${LAB_DOC_CASES[@]}\"; do\n",
         "    passed=$(grep -F \"test ${lab_doc%:*} (line \" \"$EVIDENCE/lab-doc.txt\" | grep -cE '\\) - compile fail \\.\\.\\. ok$' || true)\n",
         "    [ \"$passed\" = \"${lab_doc##*:}\" ] \\\n",
@@ -1591,6 +1591,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         held,
         [
             ("crates/kestrike/src/soak/store.rs", 3),
+            ("crates/kestrike/src/net/serving.rs", 1),
             ("crates/kestrike/src/host/lab.rs", 1)
         ]
     );

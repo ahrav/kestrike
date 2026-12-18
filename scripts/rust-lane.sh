@@ -156,9 +156,10 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
   lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
-# `compile_fail` blocks of the lab client and of the lab door. Each entry is the head of a block's passing line,
-# up to its line number, and behind the colon the count of blocks under that head.
+# `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
+# block's passing line, up to its line number, and behind the colon the count of blocks under that head.
 LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
+  "crates/kestrike/src/net/serving.rs - net::serving::LabStop:1"
   "crates/kestrike/src/host/lab.rs - host::lab:1")
 # With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
 # `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
@@ -1091,7 +1092,8 @@ workspace() {
   # the lab items compiled; the kernel crate's test targets stand outside the build. A set RUSTFLAGS replaces the
   # flags of `.cargo/config.toml`, and the lab cfg is no exemption of the kernel crate's LSE guard, so on aarch64
   # the flags carry the `lse` target feature. The third command runs the kernel crate's documentation cases whose
-  # names hold `host::lab` or `lab_client`: the `compile_fail` blocks of the lab door and of the lab client, which
+  # names hold `host::lab`, `lab_client` or `LabStop`: the `compile_fail` blocks of the lab door, of the lab
+  # client and of the stop guard, which
   # compile in no other build. A block there that compiles fails its case and the step. The filter selects none
   # of the `compile_fail` doctests that name a lab constructor, which pass only where the cfg is unset, and the
   # pinned stable's rustdoc holds a block to its failure and not to its stated error code. A run that selects
@@ -1104,8 +1106,9 @@ workspace() {
   # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
   # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
   # Behind those two on such a host with no quota, `lab-doc` took 10 s of wall clock and 44 s of CPU time: it
-  # builds nothing the two left unbuilt, reads the kernel crate once and compiles four cases to their first
-  # error, so its minute holds four CPUs' share of that run several times; it is not measured in a runner's
+  # builds nothing the two left unbuilt, reads the kernel crate once and compiles its few cases, all but one to
+  # their first error, so its minute holds four CPUs' share of that run several times; it is not measured in a
+  # runner's
   # cgroup. Its minute comes from `build-storage`, whose ten minutes still hold twice its 281 s.
   # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
@@ -1122,7 +1125,7 @@ workspace() {
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
   done
-  step lab-doc deadline 1m "${lab[@]}" test --locked -p kestrike --doc -- host::lab lab_client
+  step lab-doc deadline 1m "${lab[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
   for lab_doc in "${LAB_DOC_CASES[@]}"; do
     passed=$(grep -F "test ${lab_doc%:*} (line " "$EVIDENCE/lab-doc.txt" | grep -cE '\) - compile fail \.\.\. ok$' || true)
     [ "$passed" = "${lab_doc##*:}" ] \
