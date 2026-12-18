@@ -1082,6 +1082,7 @@ impl Run<'_> {
             Recovery::Takeover => {
                 let standby = self.standby(world);
                 self.unauthorized(world);
+                super::fence_ahead(&world.records, world.shard, standby);
                 self.outage(world, 1);
                 let (taken, _) = world.takeover(standby);
                 let taken = self.refusable(taken, "the standby's takeover")?;
@@ -1096,6 +1097,7 @@ impl Run<'_> {
                 let before = world.evidence();
                 let (mut card, local) = world.host(standby);
                 card.stop_at = Some(3);
+                super::fence_ahead(&world.records, world.shard, standby);
                 let path = takeover_of(&world.records, standby);
                 let taken = path.run(&mut store_client(&world.records), &local, &mut card);
                 let stopped = taken.is_err_and(|r| matches!(r.check, Check::FirstReport(_)));
@@ -1116,6 +1118,7 @@ impl Run<'_> {
                 let standby = self.standby(world);
                 let before = world.evidence();
                 let (mut card, local) = world.host(standby);
+                super::fence_ahead(&world.records, world.shard, standby);
                 let path = takeover_of(&world.records, standby);
                 for arm in [Arm::Pass, Arm::Pass, Arm::Timeout { commit: true }] {
                     world.records.schedule(arm);
