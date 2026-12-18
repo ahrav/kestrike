@@ -7,8 +7,8 @@ use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by
 use super::super::super::commands_tests::euid;
 use super::super::super::inputs::{Inputs, Reader};
 use super::super::super::measure::{
-    NO_END, NODE_POLL, NodeRead, Reads, Standing, Steps, Stopped, bind, concluded, custody_ended,
-    device as probed, returned,
+    NO_END, NODE_POLL, NodeRead, Reads, Standing, Steps, Stopped, Unlocated, bind, concluded,
+    custody_ended, device as probed, returned,
 };
 use super::super::super::measure_steps_tests::{freed, made_host};
 use super::super::super::measure_tests::{
@@ -131,7 +131,7 @@ impl Planted {
     }
 
     fn record(&self) -> Option<Vec<u8>> {
-        std::fs::read(mappings_path(&self.state)).ok()
+        standing_record(&self.state)
     }
 
     fn driver(&self) -> Option<PathBuf> {
@@ -193,7 +193,13 @@ fn an_nvme_entry_requests_its_stated_serial_under_a_cache_name_stated_apart_from
     );
     let named = crate::bind::serial_of(CACHE_NAME).unwrap();
     let unstated = format!("the serial {named:?} is not the stated one");
-    assert_eq!(local.resolved(&named), Err(unstated));
+    assert_eq!(local.resolved(&named), Err(unstated.clone()));
+    let mismatch = Unlocated {
+        answer: unstated,
+        absent: false,
+        unread: None,
+    };
+    assert_eq!(local.located(&named).map(drop), Err(mismatch));
     assert_eq!(cell.host.resolved(&named), Err("NotFound".to_owned()));
     assert_eq!(cell.host.resolved(LOCAL_SERIAL), Err("VolumeId".to_owned()));
     let bare = read_stated(&var(&[(VOLUME, named.as_str()), (SERIAL, LOCAL_SERIAL)])).unwrap();
@@ -674,6 +680,7 @@ fn a_bind_whose_record_is_of_another_stated_part_releases_the_whole_record_it_wr
 struct Handed {
     cell: Planted,
     local: Local,
+    approved: Record,
     recorded: Recorded,
     attribute: PathBuf,
     boot: String,
@@ -697,6 +704,7 @@ impl Handed {
         Self {
             cell,
             local,
+            approved: record,
             recorded,
             attribute,
             boot,
@@ -819,7 +827,13 @@ fn the_spare_disk_and_a_directly_attached_rotating_disk_are_refused_with_nothing
     let spare = probed(&cell.inputs("nvme2n1").base(), &local, &lock).unwrap_err();
     assert!(spare.starts_with("the controller: the serial "), "{spare}");
     let unstated = format!("the serial {SPARE_SERIAL:?} is not the stated one");
-    assert_eq!(local.resolved(SPARE_SERIAL), Err(unstated));
+    assert_eq!(local.resolved(SPARE_SERIAL), Err(unstated.clone()));
+    let mismatch = Unlocated {
+        answer: unstated,
+        absent: false,
+        unread: None,
+    };
+    assert_eq!(local.located(SPARE_SERIAL).map(drop), Err(mismatch));
     assert!(probed(&cell.inputs("nvme1n1").base(), &local, &lock).is_ok());
     assert_eq!((listing(&cell.state), cell.record()), (before, None));
 
@@ -1335,6 +1349,24 @@ fn a_release_is_refused_where_the_stated_serial_shows_at_another_address_than_th
     }
 }
 
+fn standing_record(state: &Path) -> Option<Vec<u8>> {
+    match std::fs::read(mappings_path(state)) {
+        Ok(record) => Some(record),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("the mappings file: {error}"),
+    }
+}
+
+#[test]
+fn a_mappings_entry_that_cannot_be_read_fails_the_record_snapshot() {
+    let scratch = Scratch::new();
+    let state = scratch.path();
+    assert_eq!(standing_record(state), None, "no entry");
+    std::fs::create_dir(mappings_path(state)).unwrap();
+    let read = std::panic::catch_unwind(|| standing_record(state));
+    assert!(read.is_err(), "a directory at the name: {read:?}");
+}
+
 struct Cycle {
     _scratch: Scratch,
     state: PathBuf,
@@ -1412,10 +1444,7 @@ impl Cycle {
     }
 
     fn stood(&self) -> (Vec<std::ffi::OsString>, Option<Vec<u8>>) {
-        (
-            listing(&self.state),
-            std::fs::read(mappings_path(&self.state)).ok(),
-        )
+        (listing(&self.state), standing_record(&self.state))
     }
 
     fn binder(&self) -> Binder {
@@ -1598,7 +1627,7 @@ impl super::super::super::units::Units for Running {
 }
 
 impl Cycle {
-    /// The refusal `stopping` gives under this cycle's variables with those of `without` unset.
+    /// `unstopped` returns any refusal from `stopping` with the names in `without` unset. `stopping` must preserve the state observed by `stood()` even when preflight returns a refusal.
     fn unstopped(&self, without: &[&str]) -> Option<String> {
         let unset: Vec<String> = without.iter().map(|short| Reader::name(short)).collect();
         let var = |name: &str| {
@@ -1606,7 +1635,10 @@ impl Cycle {
             let stated = stated.filter(|_| !unset.iter().any(|unset| unset == name));
             stated.map(std::ffi::OsString::from)
         };
-        stopping(&var, self.binder()).err()
+        let before = self.stood();
+        let refused = stopping(&var, self.binder()).err();
+        assert_eq!(self.stood(), before, "stopping's preflight: {refused:?}");
+        refused
     }
 
     /// `stop_by` over the cycle's one live unit, with no workload and a limit of one second on a clock that steps 100 ms a reading: its exit, the units it stopped and the cycle's unit. `None` on a cycle outside the commands' guard.
@@ -2902,6 +2934,11 @@ fn a_release_ends_its_wait_at_an_answer_that_states_another_device_than_the_reco
             "KindPci { kind: nvme, read: Some((4660, 52481)) }",
             true,
             |handed| std::fs::write(function(handed).join("vendor"), "0x1234\n").unwrap(),
+        ),
+        (
+            "KindPci { kind: nvme, read: Some((7439, 52482)) }: the stated kind is nvme and the identity table holds the PCI pair 1d0f:cd02 under kind hdd",
+            true,
+            |handed| std::fs::write(function(handed).join("device"), "0xcd02\n").unwrap(),
         ),
         ("Attribute(\"nsid\")", true, |handed| {
             std::fs::write(class(handed).join("nvme1n1/nsid"), "one\n").unwrap();
@@ -5518,6 +5555,11 @@ fn a_planted_cell_whose_root_names_another_directory_writes_its_record_into_the_
 const DIRECT_SERIAL: &str = "AWSDIRECT0123456789";
 const DIRECT_PAIRS: [(&str, &str); 3] =
     [(VOLUME, CACHE_NAME), (SERIAL, DIRECT_SERIAL), (KIND, "hdd")];
+const ON_CD02: &str =
+    "the stated kind is nvme and the identity table holds the PCI pair 1d0f:cd02 under kind hdd";
+const ON_CD01: &str =
+    "the stated kind is hdd and the identity table holds the PCI pair 1d0f:cd01 under kind nvme";
+const ON_EBS: &str = "the stated kind is nvme and the identity table holds the model \"Amazon Elastic Block Store\" under kind ebs and kind hdd";
 
 impl Record {
     fn direct() -> Self {
@@ -5557,7 +5599,13 @@ fn a_directly_attached_disk_is_requested_by_its_stated_serial_under_kind_hdd() {
     );
     let named = crate::bind::serial_of(CACHE_NAME).unwrap();
     let unstated = format!("the serial {named:?} is not the stated one");
-    assert_eq!(local.resolved(&named), Err(unstated));
+    assert_eq!(local.resolved(&named), Err(unstated.clone()));
+    let mismatch = Unlocated {
+        answer: unstated,
+        absent: false,
+        unread: None,
+    };
+    assert_eq!(local.located(&named).map(drop), Err(mismatch));
     let lock = cell.lock();
     let device = probed(&cell.inputs("nvme1n1").base(), &local, &lock).unwrap();
     assert_eq!(
@@ -5594,10 +5642,6 @@ fn a_directly_attached_disk_is_requested_by_its_stated_serial_under_kind_hdd() {
         (Reader::name(SERIAL), DIRECT_SERIAL.to_owned()),
     ];
     assert_eq!(local.passed(), passed);
-    let set: Vec<(&str, &str)> = (passed.iter())
-        .map(|(name, value)| (name.as_str(), value.as_str()))
-        .collect();
-    assert_eq!(read_stated(&unit_environment(&set, &[], &[])), Ok(stated));
     let unkind = read_stated(&var(&DIRECT_PAIRS[..2])).unwrap();
     assert_eq!(unkind.kind, DeviceKind::Nvme);
     let refused = cell.local(unkind).held(&lock, record.pair()).unwrap_err();
@@ -5730,7 +5774,7 @@ fn a_controller_of_another_kind_s_identity_row_is_refused_with_both_kinds_named(
                 kind: DeviceKind::Nvme,
                 read: Some((0x1d0f, 0xcd02)),
             },
-            "the stated kind is nvme and the identity table holds the PCI pair 1d0f:cd02 under kind hdd",
+            ON_CD02,
         ),
         (
             "hdd on 1d0f:cd01",
@@ -5741,7 +5785,7 @@ fn a_controller_of_another_kind_s_identity_row_is_refused_with_both_kinds_named(
                 kind: DeviceKind::Hdd,
                 read: Some((0x1d0f, 0xcd01)),
             },
-            "the stated kind is hdd and the identity table holds the PCI pair 1d0f:cd01 under kind nvme",
+            ON_CD01,
         ),
         (
             "nvme on an EBS controller",
@@ -5752,7 +5796,7 @@ fn a_controller_of_another_kind_s_identity_row_is_refused_with_both_kinds_named(
                 kind: DeviceKind::Nvme,
                 read: Some(ebs_model),
             },
-            "the stated kind is nvme and the identity table holds the model \"Amazon Elastic Block Store\" under kind ebs and kind hdd",
+            ON_EBS,
         ),
     ];
     for (what, stated, serial, identity, error, others) in rows {
@@ -5776,6 +5820,12 @@ fn a_controller_of_another_kind_s_identity_row_is_refused_with_both_kinds_named(
         let before = stood();
         let why = format!("{error:?}: {others}");
         assert_eq!(local.resolved(serial), Err(why.clone()), "{what}");
+        let mismatch = Unlocated {
+            answer: why.clone(),
+            absent: false,
+            unread: None,
+        };
+        assert_eq!(local.located(serial).map(drop), Err(mismatch), "{what}");
         let probe = probed(&cell.inputs("nvme1n1").base(), &local, &lock);
         assert_eq!(
             probe.unwrap_err(),
@@ -5827,8 +5877,7 @@ fn a_controller_of_another_kind_s_identity_row_is_refused_with_both_kinds_named(
         read: None,
     };
     let handed = Handed::of(&Record::direct(), DIRECT_SERIAL, INSTANCE_STORAGE, direct());
-    let plain = (handed.local).bound_as(Err(BindError::Identity(unread.clone())));
-    let plain = plain.unwrap_err();
+    let plain = ((handed.local).bound_as(Err(BindError::Identity(unread.clone())))).unwrap_err();
     assert_eq!(plain.why, format!("identity: {unread}"));
     assert!(!plain.unrestored && !plain.manifest, "{plain:?}");
     let stood = handed.device();
@@ -5861,114 +5910,117 @@ fn a_release_hands_a_directly_attached_disk_back_under_its_stated_serial() {
     assert!(!handed.cell.state.join(HANDOFF).exists());
 }
 
-/// `stop` uses `KESTRIKE_CELL_KIND` to select the device kind. When the variable is unset, `DIRECT_SERIAL` selects `nvme`, so `stop` rejects the direct disk's `hdd` record.
+/// When `KESTRIKE_CELL_KIND` is unset, `DIRECT_SERIAL` selects `nvme`, so `stop` rejects the direct disk's `hdd` record. A state-directory device serial mismatch takes precedence over the controller kind error for `DIRECT_SERIAL`.
 #[test]
 fn a_stop_of_a_directly_attached_disk_takes_its_kind_from_the_stated_variable() {
     let _quiet = spawn_quiet();
     let another = |part: &str| Some(format!("the mappings file records another {part}"));
-    let wrote = |record: Record| move |state: &Path| record.write(state);
-    let booted = |boot: &'static str| {
-        move |state: &Path| {
-            Record::direct().write(state);
-            rebooted(state, boot);
-        }
+    let booted = |boot: &str| {
+        let mut record = Record::direct();
+        record.0.boot = boot.to_owned();
+        Some(record)
     };
     let (earlier, current) = (booted(EARLIER_BOOT), booted(super::super::BOOT));
-    let of_nvme = wrote(changed(&Record::direct(), |nvme| {
-        nvme.kind = DeviceKind::Nvme
-    }));
-    let paired = wrote(changed(&Record::direct(), |nvme| {
-        nvme.pci = (0x1d0f, 0xcd01)
-    }));
-    let respun = wrote(changed(&Record::direct(), |nvme| {
+    let of_nvme = changed(&Record::direct(), |nvme| nvme.kind = DeviceKind::Nvme);
+    let paired = changed(&Record::direct(), |nvme| nvme.pci = (0x1d0f, 0xcd01));
+    let respun = changed(&Record::direct(), |nvme| {
         nvme.serial = SPARE_SERIAL.to_owned()
-    }));
+    });
     let (stated, unkind) = (&["WORKLOAD"][..], &["WORKLOAD", KIND][..]);
-    let unheld = "the state directory's device has another serial than the stated one";
-    let unheld = Some(unheld.to_owned());
+    let unheld =
+        Some("the state directory's device has another serial than the stated one".to_owned());
+    let on_nvme_row = format!("KindPci {{ kind: hdd, read: Some((7439, 52481)) }}: {ON_CD01}");
     type Row<'r> = (
         &'r str,
         &'r str,
-        &'r dyn Fn(&Path),
+        Option<Record>,
         &'r [&'r str],
         Option<String>,
     );
     let rows: [Row<'_>; 11] = [
-        ("no record", DIRECT_SERIAL, &|_| {}, stated, None),
+        ("no record", DIRECT_SERIAL, None, stated, None),
         (
             "the disk's record of an earlier boot",
             DIRECT_SERIAL,
-            &earlier,
+            earlier.clone(),
             stated,
             None,
         ),
         (
             "the disk's record of this boot",
             DIRECT_SERIAL,
-            &current,
+            current.clone(),
             stated,
             None,
         ),
         (
             "an unset kind selects nvme",
             DIRECT_SERIAL,
-            &current,
+            current.clone(),
             unkind,
             another("kind"),
         ),
         (
             "a record of kind nvme",
             DIRECT_SERIAL,
-            &of_nvme,
+            Some(of_nvme),
             stated,
             another("kind"),
         ),
         (
             "a record of another PCI pair",
             DIRECT_SERIAL,
-            &paired,
+            Some(paired),
             stated,
             another("PCI pair"),
         ),
         (
             "an st1 volume's record",
             DIRECT_SERIAL,
-            &wrote(Record::st1()),
+            Some(Record::st1()),
             stated,
             another("cache name or volume ID"),
         ),
         (
             "a record of another serial",
             DIRECT_SERIAL,
-            &respun,
+            Some(respun),
             stated,
             another("serial"),
         ),
         (
             "a device of another serial beside no record",
             SPARE_SERIAL,
-            &|_| {},
+            None,
             stated,
             unheld.clone(),
         ),
         (
             "a device of another serial beside the disk's record of an earlier boot",
             SPARE_SERIAL,
-            &earlier,
+            earlier,
             stated,
             unheld.clone(),
         ),
         (
             "a device of another serial beside the disk's record of this boot",
             SPARE_SERIAL,
-            &current,
+            current,
             stated,
             unheld,
         ),
     ];
-    for (what, serial, plant, without, refusal) in rows {
+    for (what, serial, record, without, refusal) in rows {
         let cycle = Cycle::of("hdd", &DIRECT_PAIRS, serial);
-        plant(&cycle.held());
+        if serial == SPARE_SERIAL {
+            planted(&cycle.host, "nvme1", BDF, DIRECT_SERIAL, INSTANCE_STORAGE);
+            let local = Local::of(&var(&DIRECT_PAIRS), cycle.binder()).unwrap();
+            let resolved = local.resolved(DIRECT_SERIAL);
+            assert_eq!(resolved.map(drop), Err(on_nvme_row.clone()), "{what}");
+        }
+        if let Some(record) = record {
+            record.write(&cycle.held());
+        }
         assert_eq!(cycle.unstopped(without), refusal, "{what}");
     }
 }
@@ -6058,10 +6110,10 @@ fn the_entries_note_states_the_kind_variable_and_the_directly_attached_disk() {
     let note = folded(super::NOTE);
     for limit in [
         "with that text's variables and three of its own:",
-        "fill and check have one case for every kind, the case that text names, and read that text's variables alone.",
-        "While the record of a directly attached disk stands, from start's bind to the release behind stop, fill and check run where the disk's stated serial is the serial of its cache name and exit 2 with any other stated serial:",
+        "fill and check have one case for every kind, the case that the usage text of owner, start, fill, stop and check names, and read that usage text's variables alone.",
+        "While the record of a directly attached disk stands, from start's bind to the release behind stop, the read of the record by fill and check admits it where the disk's stated serial is the serial of its cache name, and fill and check exit 2 with any other stated serial:",
         "and a cache name's serial is the name without its hyphen.",
-        "A disk whose Identify data reports a volatile write cache binds, its release follows a proven driver stop, and its volume's open and the measure's zeroing refuse it at the persistence profile.",
+        "A disk whose Identify data reports a volatile write cache binds, a release behind a driver that attached it follows that driver's proven stop, and its volume's open and the measure's zeroing refuse it at the persistence profile.",
     ] {
         assert!(note.contains(limit), "{limit}: {note}");
     }
@@ -6086,26 +6138,31 @@ fn the_owner_selects_start_s_identity_row_over_a_kind_its_manager_holds() {
         let handed = start.passed();
         let kind = (Reader::name(KIND), stated.kind.name().to_owned());
         assert!(handed.contains(&kind), "row {at}: {handed:?}");
-        let set: Vec<(&str, &str)> = (handed.iter())
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect();
         let manager = [(kind.0.as_str(), "ebs")];
-        let unit = unit_environment(&set, &[], &manager);
+        let unit = unit_environment(&handed, &[], &manager);
         assert_eq!(read_stated(&unit), Ok(stated), "row {at}");
     }
+    let kind = Reader::name(KIND);
+    let twice = [(kind.as_str(), "nvme"), (kind.as_str(), "hdd")];
+    let later = unit_environment(&twice, &[], &[])(&kind);
+    assert_eq!(later, Some("hdd".into()), "the later assignment stands");
 }
 
-/// `unit_environment` models the owner process's environment: an unset name masks both unit and manager values.
-fn unit_environment<'e>(
-    set: &'e [(&'e str, &'e str)],
+/// In the owner process's environment, `unset` masks both sources, unit values override manager values, and the last assignment for each name wins within each source.
+fn unit_environment<'e, S: AsRef<str>>(
+    set: &'e [(S, S)],
     unset: &'e [&'e str],
     manager: &'e [(&'e str, &'e str)],
 ) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'e {
     move |name| {
-        let mut stands = set.iter().chain(manager);
-        let given = stands.find(|(key, _)| *key == name);
-        let given = given.filter(|_| !unset.contains(&name));
-        given.map(|(_, value)| std::ffi::OsString::from(value))
+        if unset.contains(&name) {
+            return None;
+        }
+        let unit = (set.iter().rev()).find(|(key, _)| key.as_ref() == name);
+        let unit = unit.map(|(_, value)| value.as_ref());
+        let managed = || (manager.iter().rev()).find(|(key, _)| *key == name);
+        let given = unit.or_else(|| managed().map(|(_, value)| *value));
+        given.map(std::ffi::OsString::from)
     }
 }
 
@@ -6315,7 +6372,7 @@ fn a_misbound_record_of_a_directly_attached_disk_is_released_by_its_stated_seria
         let before = handed.device();
         assert!(before.0.is_some(), "{what}");
         let bound = freed(|| {
-            let bound = local.bound_as(Ok(handed.recorded.1.clone()));
+            let bound = local.bound_as(Ok(handed.approved.0.clone()));
             bound.map_err(|unbound| {
                 assert!(
                     !unbound.unrestored && !unbound.manifest,
@@ -6386,9 +6443,6 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
         std::fs::create_dir_all(host.sys().join("class")).unwrap();
         std::fs::write(class(host), "").unwrap();
     };
-    let on_cd02 = "the stated kind is nvme and the identity table holds the PCI pair 1d0f:cd02 under kind hdd";
-    let on_ebs = "the stated kind is nvme and the identity table holds the model \"Amazon Elastic Block Store\" under kind ebs and kind hdd";
-    let on_cd01 = "the stated kind is hdd and the identity table holds the PCI pair 1d0f:cd01 under kind nvme";
     let rows: [(&str, Subject<'_>, Plant<'_>, Expect<'_>); 17] = [
         (
             "no controller of the serial",
@@ -6406,7 +6460,7 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
             "a controller of kind hdd's row",
             nvme,
             &hdd_row,
-            Refuses("KindPci { kind: nvme, read: Some((7439, 52482)) }", on_cd02),
+            Refuses("KindPci { kind: nvme, read: Some((7439, 52482)) }", ON_CD02),
         ),
         (
             "a controller of kinds ebs and hdd's model",
@@ -6414,7 +6468,7 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
             &ebs,
             Refuses(
                 "KindModel { kind: nvme, read: Some(\"Amazon Elastic Block Store\") }",
-                on_ebs,
+                ON_EBS,
             ),
         ),
         (
@@ -6487,7 +6541,7 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
             "a direct disk's serial on kind nvme's row",
             direct,
             &stated_row,
-            Refuses("KindPci { kind: hdd, read: Some((7439, 52481)) }", on_cd01),
+            Refuses("KindPci { kind: hdd, read: Some((7439, 52481)) }", ON_CD01),
         ),
         (
             "an st1 volume's serial on the direct disk's controller",
@@ -6512,17 +6566,29 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
                 (Some(answer), Some(refusal), Some(released))
             }
         };
+        let mismatch = (refusal.as_ref())
+            .and(answer.clone())
+            .map(|answer| Unlocated {
+                answer,
+                absent: false,
+                unread: None,
+            });
         for (state, boot) in states {
             let current = boot == Some(super::super::BOOT);
             let what = format!("{row} beside {state}");
             let cycle = Cycle::of(word, pairs, serial);
             plant(&cycle.host, serial);
             if let Some(boot) = boot {
-                record().write(&cycle.held());
-                rebooted(&cycle.held(), boot);
+                let mut booted = record();
+                booted.0.boot = boot.to_owned();
+                booted.write(&cycle.held());
             }
             let local = Local::of(&var(pairs), cycle.binder()).unwrap();
             assert_eq!(local.resolved(serial).map(drop).err(), answer, "{what}");
+            if let Some(mismatch) = &mismatch {
+                let located = local.located(serial).map(drop);
+                assert_eq!(located.as_ref().err(), Some(mismatch), "{what}");
+            }
             let refused = refusal.clone().filter(|_| !current);
             assert_eq!(cycle.unstopped(&["WORKLOAD"]), refused, "{what}");
             let before = cycle.stood();
@@ -6550,18 +6616,20 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
             }
         }
     }
-    let texts = [
-        (
-            super::StatedLocationError::OtherSerial(SPARE_SERIAL.to_owned()),
-            format!("the serial {SPARE_SERIAL:?} is not the stated one"),
-        ),
-        (
-            super::StatedLocationError::OtherController,
-            "the controller's kind, PCI pair or serial is not the stated one".to_owned(),
-        ),
-    ];
-    for (reason, text) in texts {
-        assert_eq!(reason.to_string(), text);
+    let unpinned = super::LocationMismatch::Controller.to_string();
+    let text = "the controller's kind, PCI pair or serial is not the stated one";
+    assert_eq!(unpinned, text);
+    let rows = Host::system().0.identity_rows();
+    for row in &rows {
+        let alike =
+            (rows.iter()).filter(|other| (other.kind, other.serial) == (row.kind, row.serial));
+        assert_eq!(
+            alike.count(),
+            1,
+            "one identity row of kind {} and rule {:?}",
+            row.kind,
+            row.serial
+        );
     }
 }
 
@@ -6580,10 +6648,8 @@ fn captured_direct_disk(capacity: u64) -> Option<crate::storage::AttachFacts> {
 #[test]
 fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_write_cache() {
     use super::super::super::owner::{Cut, zero};
-    use super::super::super::owner_tests::shape;
+    use super::super::super::owner_tests::{Mark, marked, shape};
     use super::super::super::sim::Sim;
-    use crate::storage::Operation;
-    use crate::storage::device::sim::SimControl;
     use crate::storage::device::{
         DeriveRefusal, DeviceAcceptance, Mechanism, ProfileRefusal, SupplyRefusal, SupplyVerdict,
     };
@@ -6612,21 +6678,23 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     let prefix = shape.prefix().unwrap() as usize;
     rig.media.borrow_mut()[..prefix].fill(0xA5);
     rig.facts = Some(captured_direct_disk);
-    let stops = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let (seen, mut live) = (std::rc::Rc::clone(&stops), None::<SimControl>);
-    rig.watch = Some(Box::new(move |control| {
-        if control.is_none() {
-            let accepted = live.as_ref().map(|live| live.accepted(Operation::Write));
-            seen.borrow_mut().push(accepted);
-        }
-        live = control.cloned();
-    }));
-    let zeroed = zero(&mut rig, scratch.path(), &shape, &mut || Ok(()));
+    let dir = scratch.path();
+    let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
+        zero(rig, dir, &shape, &mut || Ok(()))
+    });
     let refused = Cut::new("profile Ineligible(VolatileWriteCache)");
     assert_eq!(zeroed, Err(refused));
     assert!(!rig.attached(), "the driver is stopped");
-    let stops = stops.borrow().clone();
-    assert_eq!(stops, [Some(0)], "one driver's stop, which counts no write");
+    let turns: Vec<Mark> = (marks.iter())
+        .filter(|mark| !matches!(mark, Mark::Step(..)))
+        .copied()
+        .collect();
+    let stopped = Mark::Stop {
+        store: false,
+        writes: 0,
+    };
+    let one = [Mark::Driver { owner: false }, stopped];
+    assert_eq!(turns, one, "one driver, whose stop counts no write");
     let kept = (rig.media.borrow()[..prefix].iter()).all(|&byte| byte == 0xA5);
     assert!(kept, "no write reached the prefix");
 }

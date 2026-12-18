@@ -317,12 +317,15 @@ impl Local {
 
     fn stated_location(&self, serial: &str) -> Result<Resolved, StatedLocationError> {
         if serial != self.stated.serial {
-            return Err(StatedLocationError::OtherSerial(serial.to_owned()));
+            let reason = LocationMismatch::Serial(serial.to_owned());
+            return Err(StatedLocationError::Mismatch(reason));
         }
         let controller =
             (self.host().0.resolve(&self.stated.request())).map_err(|error| {
                 match self.other_kinds(&error) {
-                    Some(others) => StatedLocationError::OtherKind { error, others },
+                    Some(others) => {
+                        StatedLocationError::Mismatch(LocationMismatch::Kind { error, others })
+                    }
                     None => StatedLocationError::Identity(error),
                 }
             })?;
@@ -333,7 +336,7 @@ impl Local {
         );
         match (controller.kind, controller.pci, controller.serial.as_str()) == stated {
             true => Ok(Resolved(controller)),
-            false => Err(StatedLocationError::OtherController),
+            false => Err(StatedLocationError::Mismatch(LocationMismatch::Controller)),
         }
     }
 
@@ -388,21 +391,27 @@ impl Local {
 
 enum StatedLocationError {
     Identity(IdentityError),
-    OtherSerial(String),
-    OtherKind {
+    Mismatch(LocationMismatch),
+}
+
+enum LocationMismatch {
+    /// `Serial` carries the requested serial when it differs from the stated serial.
+    Serial(String),
+    /// `error` preserves the resolver's failure; `others` identifies the other kinds associated with that failure.
+    Kind {
         error: IdentityError,
         others: String,
     },
-    OtherController,
+    /// `Controller` indicates that resolution succeeded but the resolved controller failed the stated-controller check.
+    Controller,
 }
 
-impl std::fmt::Display for StatedLocationError {
+impl std::fmt::Display for LocationMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Identity(error) => write!(f, "{error:?}"),
-            Self::OtherSerial(serial) => write!(f, "the serial {serial:?} is not the stated one"),
-            Self::OtherKind { error, others } => write!(f, "{error:?}: {others}"),
-            Self::OtherController => {
+            Self::Serial(serial) => write!(f, "the serial {serial:?} is not the stated one"),
+            Self::Kind { error, others } => write!(f, "{error:?}: {others}"),
+            Self::Controller => {
                 f.write_str("the controller's kind, PCI pair or serial is not the stated one")
             }
         }
@@ -465,9 +474,7 @@ impl Reads for Local {
     fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
         self.stated_location(serial).map_err(|error| match error {
             StatedLocationError::Identity(error) => super::unlocated(error),
-            reason @ (StatedLocationError::OtherSerial(_)
-            | StatedLocationError::OtherKind { .. }
-            | StatedLocationError::OtherController) => Unlocated {
+            StatedLocationError::Mismatch(reason) => Unlocated {
                 answer: reason.to_string(),
                 absent: false,
                 unread: None,
@@ -1017,7 +1024,7 @@ fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &|binder, word| owned(var, binder, word))
 }
 
-/// `stopping` reads the record as a lock-free preflight. `stop` rereads the record under the owner lock. When the record matches the host's boot ID, release resolves the stated serial under the owner lock. When the record is missing or its boot ID differs, `stopping` resolves the stated serial and refuses `StatedLocationError::OtherSerial`, `StatedLocationError::OtherKind` and `StatedLocationError::OtherController` before polling. Since it asks for the stated serial and the identity table holds one row for each kind and serial rule, `OtherKind` is the one of the three that arises there. For `StatedLocationError::Identity` on that path, `stop` polls the block node until its deadline. On both paths, `stopping` rejects an identity record whose serial differs from the stated serial. If the identity record read fails, `stop` proceeds with unit shutdown.
+/// `stopping` reads the record without locking; `stop` rereads it under the owner lock. If the record matches the host's boot ID, release resolves the stated serial under that lock. If the record is missing or its boot ID differs, `stopping` calls `stated_location` with `local.stated.serial`, so the serial comparison passes. A later `Mismatch` ends preflight before polling. An `Identity` error lets preflight continue; after stopping the unit, `stop` polls the block node until it responds or the deadline expires. On either path, `stopping` rejects a readable identity record with a different serial. If the identity record is unreadable and the remaining preflight checks pass, `stop` ends the unit and leaves the record and device unchanged.
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     let recorded = local.recorded()?;
@@ -1030,11 +1037,11 @@ fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let current = recorded.is_some_and(|(_, current)| current);
     if !current {
         match local.stated_location(&local.stated.serial) {
-            Err(
-                reason @ (StatedLocationError::OtherSerial(_)
-                | StatedLocationError::OtherKind { .. }
-                | StatedLocationError::OtherController),
-            ) => return Err(format!("the stated serial: {reason}")),
+            Err(StatedLocationError::Mismatch(
+                reason @ (LocationMismatch::Serial(_)
+                | LocationMismatch::Kind { .. }
+                | LocationMismatch::Controller),
+            )) => return Err(format!("the stated serial: {reason}")),
             Ok(_) | Err(StatedLocationError::Identity(_)) => {}
         }
     }
@@ -1059,13 +1066,15 @@ with that text's variables and three of its own:
                              directly attached disk. Where unset, a stated serial selects nvme and an unset
                              serial hdd. The workload's kind must be the selected one, and start hands its
                              owner the selected kind
-fill and check have one case for every kind, the case that text names, and read that text's variables alone.
-While the record of a directly attached disk stands, from start's bind to the release behind stop, fill and
-check run where the disk's stated serial is the serial of its cache name and exit 2 with any other stated
-serial: their read of the record holds a record of kind hdd to the serial of its volume ID, and a cache name's
-serial is the name without its hyphen.
-A disk whose Identify data reports a volatile write cache binds, its release follows a proven driver stop, and
-its volume's open and the measure's zeroing refuse it at the persistence profile.";
+fill and check have one case for every kind, the case that the usage text of owner, start, fill, stop and check
+names, and read that usage text's variables alone.
+While the record of a directly attached disk stands, from start's bind to the release behind stop, the read of
+the record by fill and check admits it where the disk's stated serial is the serial of its cache name, and fill
+and check exit 2 with any other stated serial: that read holds a record of kind hdd to the serial of its volume
+ID, and a cache name's serial is the name without its hyphen.
+A disk whose Identify data reports a volatile write cache binds, a release behind a driver that attached it
+follows that driver's proven stop, and its volume's open and the measure's zeroing refuse it at the persistence
+profile.";
 
 const PARTING: &str = "\
 Under these two kinds the owner's release behind its stop takes the end of the parting that the shared text

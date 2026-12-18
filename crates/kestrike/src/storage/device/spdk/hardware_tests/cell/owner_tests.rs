@@ -198,13 +198,13 @@ fn unlink_views<T>(media: &Media, act: impl FnOnce() -> T) -> (T, Vec<bool>, boo
 
 /// `Step` records the attached driver's count of accepted write commands as the record step is reached, or `None` while no driver is attached. `Driver` records whether the owner file exists as the rig hands a driver out. `Stop` records whether the soak store exists as the rig takes a driver back, and that driver's count of accepted write commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mark {
+pub(super) enum Mark {
     Step(RecordStep, Option<usize>),
     Driver { owner: bool },
     Stop { store: bool, writes: usize },
 }
 
-fn marked<'a, T>(
+pub(super) fn marked<'a, T>(
     rig: &mut Sim<'a>,
     dir: &std::path::Path,
     outcomes: Vec<(RecordStep, Scripted)>,
