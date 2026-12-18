@@ -128,7 +128,7 @@ enum Held {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Row {
     word: String,
     name: String,
@@ -149,7 +149,7 @@ struct Row {
 
 /// One case of the runner: its name, its shard, whether it declares a violation, its port, and
 /// its places in the fixture's `commands`, `tails` and `logs`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Made {
     name: String,
     shard: usize,
@@ -160,7 +160,7 @@ struct Made {
     log: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Fixture {
     commands: Vec<String>,
     tails: Vec<String>,
@@ -168,7 +168,7 @@ struct Fixture {
     cases: Vec<Made>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Document {
     /// The SHA-256 of the registry at the recorded commit.
     registry: String,
@@ -1221,7 +1221,7 @@ fn the_receipt_model_group_requires_every_remaining_model() {
 }
 
 /// What one start gave, with each normalization of the document's head applied.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Given {
     status: Option<i32>,
     stdout: String,
@@ -2168,6 +2168,12 @@ fn a_whole_fixture_row_with_an_altered_verdict_fails_the_replay() {
             let credit = judged(&mut document, credits);
             assert_eq!(credit.status, 0);
             credit.status = 1;
+            let Some(Held::Digest { sha256, .. }) = credit.written.get_mut("evidence/receipt.json")
+            else {
+                panic!("the document holds the credit's receipt as a text");
+            };
+            let digit = if sha256.starts_with('0') { "1" } else { "0" };
+            sha256.replace_range(..1, digit);
             let receipt = judged(&mut document, counted)
                 .written
                 .get_mut("evidence/receipt.json")
@@ -2180,13 +2186,16 @@ fn a_whole_fixture_row_with_an_altered_verdict_fails_the_replay() {
             *text = credited;
             let altered = replayed(&document, "judge", &only).expect("the rows run");
             let found = &altered.differences;
-            assert_eq!(found.len(), 2, "{found:?}");
+            assert_eq!(found.len(), 3, "{found:?}");
             let status = format!("judge {credits}: status: the script exited 1, the tool Some(0)");
             assert_eq!(found[0], status);
+            let held =
+                format!("judge {credits}: evidence/receipt.json: the script gave 871351 bytes");
+            assert!(found[1].starts_with(&held), "{found:?}");
             let of = format!("judge {counted}: evidence/receipt.json: ");
-            assert!(found[1].starts_with(&of), "{found:?}");
-            assert!(found[1].contains("\\\"credited\\\": true"), "{found:?}");
-            assert!(found[1].contains("\\\"credited\\\": false"), "{found:?}");
+            assert!(found[2].starts_with(&of), "{found:?}");
+            assert!(found[2].contains("\\\"credited\\\": true"), "{found:?}");
+            assert!(found[2].contains("\\\"credited\\\": false"), "{found:?}");
         },
     );
 }
