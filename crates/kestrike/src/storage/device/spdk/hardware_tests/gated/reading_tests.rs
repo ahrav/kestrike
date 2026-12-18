@@ -3870,9 +3870,7 @@ fn interrupted<'a>(setup: &Setup, rig: &mut Sim<'a>) -> (Vec<Judged>, Doubled) {
     let first = killed(setup, rig, &mut recording, false);
     assert_eq!(first.tenured.open, Opened::Cold, "{:?}", first.tenured);
     assert!(!recording.latched(), "the record holds each line");
-    marked(&setup.state, SECOND_BOOT).unwrap();
-    custody_taken(&setup.state, 2, SECOND_BOOT, true).unwrap();
-    started(&setup.state, 2);
+    restarted(&setup.state);
     let layout = recorded_layout(setup);
     assert_eq!(layout, sized.layout, "the layout the medium was seeded by");
     let record = std::fs::read(setup.state.join(WRITES)).unwrap();
