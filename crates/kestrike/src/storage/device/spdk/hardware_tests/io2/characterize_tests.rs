@@ -17,8 +17,8 @@ use super::admission::admitted;
 use super::characterize::{
     Collected, FIO_BYTES, JOB, NAMED_ELSEWHERE, OUTPUT, RAW, RAW_BLOCK, RECEIPT, Raw, Stated, Sums,
     class_admitted, executable_sha256, fio_of, fio_placed, guarded_lock, guarded_lock_by,
-    held_admitted, limit_admitted, node_of, node_opened, printed, unbound, under_targets,
-    volume_admitted,
+    held_admitted, limit_admitted, misses_admitted, node_of, node_opened, printed, procfs_devices,
+    through_procfs, unbound, under_targets, volume_admitted,
 };
 use super::measure::{CAPTURE_SAMPLES, HELD_BY_A_RUN, reserved_input};
 use super::measure_tests::{inputs, once_free, quoted};
@@ -1515,6 +1515,74 @@ fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
     );
 }
 
+/// `fio_of` rejects the procfs route to an otherwise accepted executable before reading the state directory, including when a symlink introduces that route. `through_procfs` matches devices along the resolved path against the device numbers from `proc` mountinfo entries.
+#[test]
+fn fio_s_program_through_procfs_is_refused_by_its_variable_ahead_of_the_state_directory() {
+    use std::os::unix::fs::MetadataExt;
+    let (state, held) = (Dir::new(), Dir::new());
+    let fio = held.path().join("fio");
+    std::fs::write(&fio, b"#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&fio, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let listed = procfs_devices(&std::fs::read("/proc/self/mountinfo").expect("the mount list"));
+    let proc = std::fs::metadata("/proc").expect("the procfs").dev();
+    assert!(
+        listed.contains(&proc),
+        "the premise: the mount list names the procfs at /proc"
+    );
+    let through = PathBuf::from(format!("/proc/self/root{}", fio.display()));
+    assert_eq!(
+        std::fs::read(&through).ok().as_deref(),
+        Some(&b"#!/bin/sh\n"[..]),
+        "the premise: the path through procfs names the stand-in's file"
+    );
+    let link = held.path().join("link");
+    std::os::unix::fs::symlink(&through, &link).unwrap();
+    let limit_us = clock_us().unwrap() + 600_000_000;
+    let read = |path: &Path, state: &Path| {
+        let named = |_: &str| Some(path.as_os_str().to_owned());
+        fio_of(&named, state, (&mut clock_us, limit_us))
+    };
+    let taken = Ok((fio.clone(), sha256_of(b"#!/bin/sh\n")));
+    assert_eq!(read(&fio, state.path()), taken, "the plain path");
+    // The absent state path yields `KESTRIKE_CELL_STATE` at its first read, so `KESTRIKE_CELL_FIO` shows a refusal made before that read.
+    let absent = held.path().join("absent");
+    let unread = Err("KESTRIKE_CELL_STATE".to_owned());
+    assert_eq!(read(&fio, &absent), unread, "the plain path");
+    for path in [&through, &link] {
+        let refused = Err("KESTRIKE_CELL_FIO".to_owned());
+        assert_eq!(read(path, &absent), refused, "{}", path.display());
+        assert!(through_procfs(path, &listed), "{}", path.display());
+    }
+    assert!(!through_procfs(&fio, &listed), "the plain path");
+    let own = std::fs::metadata(held.path()).unwrap().dev();
+    assert!(through_procfs(&fio, &[own]), "a level on a listed device");
+    let rows = b"22 28 0:21 / /proc rw,nosuid,relatime shared:13 - proc proc rw\n\
+        28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/root rw\n\
+        640 28 0:58 / /srv/jail/proc rw,relatime - proc none rw\n";
+    let mounted = [libc::makedev(0, 21), libc::makedev(0, 58)];
+    assert_eq!(procfs_devices(rows), mounted);
+}
+
+/// `Workload::parse` admits `0`, `0.0`, and `0.000000000` for `rates.miss_share`; `misses_admitted` rejects all three but accepts `0.000000001`.
+#[test]
+fn a_workload_with_a_miss_share_of_0_is_refused_by_the_workload_s_variable() {
+    let shared = |share: &str| {
+        let written = format!("\"miss_share\": {share},");
+        let file = WORKLOAD_GOLDEN.replace("\"miss_share\": 0.25,", &written);
+        assert!(file.contains(&written), "{share}");
+        Workload::parse(file.as_bytes()).expect("a file the cell's reader admits");
+        misses_admitted(file.as_bytes())
+    };
+    for share in ["0.25", "0.000000001", "0.10", "0.5"] {
+        assert_eq!(shared(share), Ok(()), "{share}");
+    }
+    for share in ["0", "0.0", "0.000000000"] {
+        let refused = shared(share).expect_err(share);
+        let named = "KESTRIKE_CELL_WORKLOAD: its rates.miss_share is 0";
+        assert!(refused.starts_with(named), "{share}: {refused}");
+    }
+}
+
 /// The case runs where the cell's probe read no binding on record, and is refused by the device's variable at every other step of that probe: a bound volume and a stale record alike.
 #[test]
 fn a_volume_with_a_binding_on_record_is_refused_by_the_device_s_variable() {
@@ -2314,7 +2382,7 @@ fn a_guarded_directory_that_the_rule_refuses_gets_no_lock_file() {
     assert_eq!(named(state.path()), [PathBuf::from("bind.lock")]);
 }
 
-/// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable, the limit's floor, the sums, the second read of the workload and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory by their paths and then by device and inode, the stop mark through the lock's descriptor and the cell's probe inside that read, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
+/// The driver's admission holds each of its refusals once and in this order, ahead of the run: the signals, the step gate, the shared input check, the class, the names of the measure case's capture samples, the form of fio's variable and its path's walk for procfs, the limit's floor, the sums, the second read of the workload, its miss share and its sealed copy, the caller, the kind, the state directory's creation, the read of fio's file under the limit, the guard, the owner lock and their one directory, the held directory's rule, the shared inputs and fio's program against the held directory by their paths and then by device and inode, the stop mark through the lock's descriptor and the cell's probe inside that read, the volume's span and the node. The driver gives the usage text for a refusal of the admission and of the mark, and hands the run the lock, the timed jobs' length and the host's load.
 #[test]
 fn the_admission_holds_each_refusal_once_and_in_its_order() {
     let source = include_str!("characterize.rs");
@@ -2333,6 +2401,7 @@ fn the_admission_holds_each_refusal_once_and_in_its_order() {
         "limit_admitted(inputs.limit_s, spans)?;",
         "Sums::of_workload(&workload)",
         "reread(&inputs, &workload, first.as_deref())?;",
+        "misses_admitted(&bytes)?;",
         "Pinned::of(&bytes)",
         "libc::geteuid()",
         "admitted(var, host, &inputs.state, &workload.kind)?;",

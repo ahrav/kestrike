@@ -115,7 +115,9 @@ measures no cache and binds no device. Run its own ignored case in place of the 
 with that text's variables as the case measure of this module takes them, under the class characterization
 and no other, so with no KESTRIKE_CELL_TARGETS, and with
   KESTRIKE_CELL_FIO          fio's program, an absolute path that holds no '=', which fio-run refuses in
-                             the program it starts, to a regular file with an execute bit of at most
+                             the program it starts, and whose resolution meets no entry on a mount of
+                             type proc of this process's mount list, /proc/self/mountinfo, which
+                             fio-run refuses as well, to a regular file with an execute bit of at most
                              268435456 bytes, outside the names the cell keeps in the state directory
                              and outside the name of the measure case's capture samples there, which no
                              shared input stands at either; it is read under the command's limit, and a
@@ -258,7 +260,11 @@ greatest window in which bytes completed, each widened where needed to hold the 
 is promised to be the rate of one window. The conversion is the same for every run and
 adjusts no figure to a check. The tools take each whole-block length's share in whole percents and pace each
 length of a paced section as a job of its own at that share, so a workload whose weights give a length no
-whole percent is refused by the workload's variable: its raw jobs would draw another mix.
+whole percent is refused by the workload's variable: its raw jobs would draw another mix. A workload whose
+rates.miss_share is 0 is refused by the workload's variable as well: the raw run would have no write to
+measure. fio-run refuses such a workload, and a path of fio's program through a mount of type proc, before it
+starts fio, with an exit that this entry reads as an end of fio-run that is not proven; so this entry refuses
+both with exit 2 ahead of the state directory's creation, with no mark written and no tool started.
 RECORD states form, the run, the cycle, the kind, the seed, the class, the commit, the digests of the test
 executable, of the sealed tools and of the workload file, rustc, the load averages with their source at the
 start and the end, under working the open-loop rate the tools pace the rated jobs from, the device's node
@@ -313,7 +319,7 @@ pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -
     sha256_within(&file, meta.len(), timely).ok()
 }
 
-/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as the read of fio's file behind `fio-run` is. The variable is refused by its name where it is unset or no absolute path in UTF-8 with no `=` ([`fio_named`]), where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
+/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as the read of fio's file behind `fio-run` is. The variable is refused by its name where it is unset or no absolute path in UTF-8 with no `=` that resolves outside procfs ([`fio_named`]), where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
 pub(super) fn fio_of(
     var: &dyn Fn(&str) -> Option<OsString>,
     state: &Path,
@@ -361,12 +367,95 @@ pub(super) fn aliased(
     }
 }
 
-/// The path `KESTRIKE_CELL_FIO` names, by its form alone: set, UTF-8, absolute and holding no `=`. The driver reads it ahead of the state directory's creation, so a variable of another form is refused by its name with no entry made. `fio-run` passes the fio path to `/usr/bin/env`, which interprets a path containing `=` as an environment assignment.
+const MOUNTS: &str = "/proc/self/mountinfo";
+
+/// `procfs_devices` returns device numbers comparable to `MetadataExt::dev()`. Each row of `list`, the text of the process's mount list, whose file system type is `proc` and whose third field parses as `major:minor` contributes one number.
+pub(super) fn procfs_devices(list: &[u8]) -> Vec<u64> {
+    let device = |row: &str| {
+        let (ahead, behind) = row.split_once(" - ")?;
+        let (major, minor) = ahead.split(' ').nth(2)?.split_once(':')?;
+        let (major, minor) = (major.parse().ok()?, minor.parse().ok()?);
+        (behind.split(' ').next() == Some("proc")).then(|| libc::makedev(major, minor))
+    };
+    let list = String::from_utf8_lossy(list);
+    list.lines().filter_map(device).collect()
+}
+
+/// `through_procfs` returns `true` as soon as resolution of absolute `path` encounters a device in `procfs`, including while resolving a symlink target. It returns `false` if resolution finishes first, a metadata or link read fails, `..` follows a non-directory, or the walk needs to follow a 41st symlink.
+pub(super) fn through_procfs(path: &Path, procfs: &[u64]) -> bool {
+    let parts = |path: &Path| -> Vec<OsString> {
+        let parts = path.components().rev();
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    let (mut pending, mut at) = (parts(path), PathBuf::from("/"));
+    let (mut directory, mut links) = (true, 0);
+    while let Some(part) = pending.pop() {
+        match part.to_str() {
+            Some("/") => at = PathBuf::from("/"),
+            Some(".") => {}
+            Some("..") if !directory || std::fs::symlink_metadata(at.join(".")).is_err() => {
+                return false;
+            }
+            Some("..") => drop(at.pop()),
+            _ => at.push(&part),
+        }
+        let Ok(entry) = std::fs::symlink_metadata(&at) else {
+            return false;
+        };
+        if procfs.contains(&entry.dev()) {
+            return true;
+        }
+        directory = entry.is_dir();
+        if entry.file_type().is_symlink() {
+            links += 1;
+            let Ok(target) = std::fs::read_link(&at) else {
+                return false;
+            };
+            if links > 40 {
+                return false;
+            }
+            at.pop();
+            directory = true;
+            pending.extend(parts(&target));
+        }
+    }
+    false
+}
+
+/// `fio_named` returns `Err("KESTRIKE_CELL_FIO")` if the variable is unset, its value is invalid UTF-8, the path is relative or contains `=`, or `through_procfs` encounters a listed `proc` device. Otherwise it returns `Ok(path)`, including when a read error prevents procfs detection. The driver checks the path before creating the state directory. Before starting fio, `fio-run` rejects `--fio` paths containing `=` (which `/usr/bin/env` treats as assignments) and paths that traverse a `proc` mount. `Writer::Exited` records either refusal as an unproven writer end.
 pub(super) fn fio_named(var: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
     let path = Reader(var).path("FIO")?;
-    match path.as_os_str().as_encoded_bytes().contains(&b'=') {
+    let procfs = std::fs::read(MOUNTS).map(|list| procfs_devices(&list));
+    let assigned = path.as_os_str().as_encoded_bytes().contains(&b'=');
+    match assigned || through_procfs(&path, &procfs.unwrap_or_default()) {
         true => Err(Reader::name("FIO")),
         false => Ok(path),
+    }
+}
+
+/// The driver reports a zero `rates.miss_share` under `KESTRIKE_CELL_WORKLOAD` before creating the state directory. A zero share leaves the raw run without writes to measure, so `fio-run` would reject the workload before starting fio.
+pub(super) fn misses_admitted(bytes: &[u8]) -> Result<(), String> {
+    use json::Value as Read;
+    let top = match json::parse(bytes) {
+        Ok(Read::Object(top)) => top,
+        _ => Vec::new(),
+    };
+    let rates: &[(String, Read)] = match member(&top, "rates") {
+        Some(Read::Object(rates)) => rates,
+        _ => &[],
+    };
+    let none = match member(rates, "miss_share") {
+        Some(Read::Integer(share)) => *share == 0,
+        Some(Read::Decimal(share)) => (share.strip_prefix("0."))
+            .is_some_and(|digits| digits.bytes().all(|digit| digit == b'0')),
+        _ => false,
+    };
+    match none {
+        true => Err(
+            "KESTRIKE_CELL_WORKLOAD: its rates.miss_share is 0, so the raw run has no write to measure, and fio-run refuses it before it starts fio"
+                .to_owned(),
+        ),
+        false => Ok(()),
     }
 }
 
@@ -1137,6 +1226,7 @@ fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admission, String
         "KESTRIKE_CELL_WORKLOAD: its classes give no conversion of a raw rate to body bytes a second: no class has a weight, or the classes of one whole-block length hold no whole percent of the weights",
     )?;
     let bytes = reread(&inputs, &workload, first.as_deref())?;
+    misses_admitted(&bytes)?;
     // The bytes read behind the input check, which equal the read ahead of it and parse to the workload the check admitted, are sealed here and handed to both tools, so the span that `fio-run` writes is derived from them and from no later read of the file's name.
     let sealed = Pinned::of(&bytes).map_err(|error| {
         format!(
