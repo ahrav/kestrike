@@ -1204,7 +1204,11 @@ fn a_handed_over_final_status_whose_take_the_cell_refused_reaches_the_agent_as_t
     let wire = fleet.wire(0, KILLED);
     {
         let held = wire.link.status.hold();
-        assert_eq!(taken(&mut fleet, 0, volume), [], "the cell refused the take");
+        assert_eq!(
+            taken(&mut fleet, 0, volume),
+            [],
+            "the cell refused the take"
+        );
         assert_eq!(*held, Some(last), "the refused take left the status");
     }
     assert!(
