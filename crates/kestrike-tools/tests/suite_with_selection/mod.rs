@@ -7,7 +7,7 @@
 //! call of a run: the build step's two calls, the calls of the three streams and the two calls of each
 //! listing, with what each prints on each stream and how it ends. It prints as Cargo does, the target
 //! headers on standard error and the rest on standard output, puts what a test program writes to standard
-//! error where the call's runner word names it, and records each call: its arguments, its target
+//! error in the `.err` file beside the call's own file where the call holds a runner word, and records each call: its arguments, its target
 //! directory, its working directory and the file its two streams are.
 //!
 //! The plan of a passing run is derived from the inventory as the judge loads it: every declared target
@@ -2073,7 +2073,7 @@ fn standard_output_holds_each_stream_s_text_whole_in_the_table_s_order_ahead_of_
 /// the stream's file than the pipe holds, the tool stands inside a copy that it cannot end. The stream
 /// then prints its text and four times the pipe's size more and ends, and leaves the process behind.
 /// The case now reads the stream's first chunk and one byte more. The copy that printed that byte began
-/// when the tool's earlier copy had ended, behind the end of the stream's call, so it is the stream's
+/// in a pass behind the tool's read of the end of the stream's call, so it is the stream's
 /// last, and the pipe holds less than what is left of it. The process left behind writes its line, and
 /// the case reads on to the end. Standard output and the judged text hold no byte of the line, and the
 /// judge credits the run. A tool whose copy read on to the file's end as it stands would print the line
@@ -2188,8 +2188,8 @@ fn the_judge_reads_what_the_tool_printed_of_a_stream_and_no_byte_written_behind_
 /// between an outcome's word and its line end stays out of the judged text. libtest writes the word and
 /// the line end in two writes. Here a test program of the row `library` writes such a line between the
 /// two writes of its first outcome, and the line reads as the outcome of a test that no listing holds.
-/// The stand-in Cargo puts the line where the call's runner word points a test program's standard
-/// error. In a call without that word it writes the line to its own standard error, into the stream's
+/// The stand-in Cargo puts the line in the `.err` file beside the call's own file where the call holds
+/// a runner word. In a call without that word it writes the line to its own standard error, into the stream's
 /// file, where the judge would read one outcome that names no listed test and refuse the run. The judge
 /// credits this run with the program's listed tests counted. The file the tool hands the judge, which
 /// the first listing call copies for the case, holds the outcome's line whole and no byte of the written
@@ -2234,8 +2234,8 @@ fn a_line_written_to_standard_error_inside_an_outcome_s_line_stays_out_of_the_ju
 }
 
 /// A line that the judge reads as a cancel or timeout marker reaches the judge where a test program
-/// writes it to standard error. With one command such a line stood in the run's text and the judge
-/// refused the run. A test program's standard error now stands apart from the judged text, and the tool
+/// writes it to standard error. Under one command such a line stands in the run's text and the judge
+/// refuses the run. The tool holds a test program's standard error apart from the judged text and
 /// carries each such line of it into that text, behind the streams' texts, cut and judged by the judge's
 /// own rule. This run passes otherwise: every call ends 0 and every listed test is reported. A test
 /// program of the first stream writes a line with the workflow runner's cancel marker between space and
@@ -2299,9 +2299,9 @@ fn a_cancel_or_timeout_marker_on_a_test_program_s_standard_error_reaches_the_jud
 }
 
 /// A cancel or timeout marker that carries terminal formatting reaches the judge as well. The judge
-/// reads a run's text through the selector's reader of an input, which takes each terminal control
-/// sequence out ahead of the parser, and the marker's pattern stands at a line's start: with one
-/// command, a marker inside a color sequence made the judge refuse the run. The tool reads a test
+/// reads a run's text through the selector's reader of an input, which takes each control sequence
+/// of the form of Cargo's colors out ahead of the parser, and the marker's pattern stands at a line's start: under one
+/// command, a marker inside a color sequence makes the judge refuse the run. The tool reads a test
 /// program's standard error for markers through that same reader. This run passes otherwise: every
 /// call ends 0 and every listed test is reported. A test program of the row `library` writes one line
 /// to standard error, the workflow runner's cancel marker between a color sequence and its reset. The
@@ -3596,7 +3596,7 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
 
 /// The first stop signal the tool gets, where it arrives while the tool waits behind a fault and is
 /// no SIGTERM, reaches each call the tool still
-/// waits for, once. This case is the one above with calls that do not end on SIGTERM: the first call
+/// waits for. This case is the one above with calls that do not end on SIGTERM: the first call
 /// of each stream records each stop signal it gets and ends once it has recorded SIGINT. The caller
 /// closes standard output, the tool's next write fails, and the tool sends each of the three SIGTERM
 /// and waits. Once each has recorded SIGTERM and none SIGINT, the case sends the tool SIGINT. Each call
@@ -4300,7 +4300,7 @@ fn a_work_directory_that_cannot_be_removed_ends_the_tool_1_with_its_line() {
     assert!(last.ends_with("(os error 13)\n"), "{last}");
 }
 
-/// A stop signal reaches `uname` as it reaches a Cargo call: once, and the tool then ends with the
+/// A stop signal reaches `uname` as it reaches a Cargo call, and the tool then ends with the
 /// stop. The stand-in `uname` here marks its start, records a SIGTERM and ends on it, and would
 /// else print the architecture after twenty seconds. The case sends the tool SIGTERM once the mark
 /// stands, behind the streams and the listings. The tool ends 128 plus the signal behind the stop's
@@ -4335,13 +4335,13 @@ fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
     assert_eq!(
         fs::read_to_string(&signals).ok().as_deref(),
         Some("TERM\n"),
-        "uname got the stop once"
+        "uname got the stop"
     );
     assert_eq!(sorted_steps(&case.checked()), whole());
 }
 
 /// The runner's entry returns its status where its one line cannot be written. Given a program that
-/// is absent, it ends 126 where its standard error is a pipe that nobody reads, and where it is a
+/// is absent, it ends 126 where its standard error is a pipe with no reader, and where it is a
 /// file that stands at the file size limit of the entry's process: the write fails, and no signal
 /// ends the entry. The standard library sets SIGPIPE to its default ahead of the try to start the
 /// program, and SIGXFSZ ends a process by default.
@@ -4708,7 +4708,8 @@ fn an_entry_at_a_work_file_s_name_ends_the_tool_1_and_is_neither_followed_nor_cu
 /// under a target that no listing holds. This case takes the excluded names from the recorded call of
 /// a run and the field from each member's manifest, the members being the directories of `crates`
 /// that hold one. A member that gains or drops the field without its name's edit in the tool's table
-/// fails here, where a whole run would end at the judge's refusal.
+/// fails here, where a whole run would end at the judge's refusal. It also holds each member excluded
+/// there to no dependency, target or feature table.
 #[test]
 fn the_last_doc_call_excludes_the_members_whose_library_sets_doctest_false_and_no_other() {
     let case = Case::new();
@@ -4751,7 +4752,7 @@ fn the_last_doc_call_excludes_the_members_whose_library_sets_doctest_false_and_n
                 .and_then(|name| name.as_str())
                 .unwrap_or_else(|| panic!("{} names its package", manifest.display()));
             // The call that excludes the member finds the build step's builds while the member
-            // declares no dependency and no feature.
+            // holds no dependency, target or feature table, an empty table among them.
             for table in [
                 "dependencies",
                 "dev-dependencies",

@@ -36,7 +36,9 @@ const DECOYS: usize = 8;
 /// thread group's leader holds the file `decoy` open under [`DECOYS`] numbers, and in the thread's
 /// table those numbers are free and every lower number is taken, so each descriptor that `work`
 /// opens, up to that count at once, takes a number under which the leader holds the decoy. `work`
-/// gets those numbers.
+/// gets those numbers. `work` returns no value that owns a descriptor and leaves none in a place
+/// that outlives the thread: a number that `work` opened names the decoy in the caller's table, and
+/// no file once the caller has closed the decoy there.
 ///
 /// The calling thread shares its table with the leader and opens the decoy there. The new thread
 /// takes a copy of that table with `unshare(CLONE_FILES)`, fills each free number below the highest

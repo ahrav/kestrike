@@ -37,8 +37,10 @@
 //!    status above 0 among the streams in the table's order: Cargo's 101 where a test failed.
 //! 3. The two listings, `-- --list` and `-- --list --ignored`. Each is `cargo test SELECTION` with the
 //!    caller's words ahead of `--` and the listing's words behind it, once for each of the build step's
-//!    two selections, both calls into one file. A listing therefore reads the builds the streams ran
-//!    and builds no further test program, but for `no-python`'s as above; rustdoc compiles a
+//!    two selections, both calls into one file. Where the build step ended 0, a listing reads the builds
+//!    the streams ran and builds no further test program, but for `no-python`'s as above; where the
+//!    build step failed, no stream ran, and each listing call builds again what it selects; rustdoc
+//!    compiles a
 //!    selection's doc tests each time it lists
 //!    them. It gets none of the caller's words behind `--`: a filter on the run is then no
 //!    filter on the listing, and the judge refuses the run for the tests it filtered out. A test filter
@@ -46,10 +48,13 @@
 //!    target's summary counts the tests a filter left out, and the judge takes no count but 0. A listing
 //!    that ends above 0 is printed on standard error, the text of both of its calls.
 //! 4. The selector's `run --cfg ordinary --arch ARCH`, judged in this process, once, over the two
-//!    listings, the streams' files joined in the table's order in one file, and the suite's status, ARCH
+//!    listings, the streams' files joined in the table's order in one file with the carried cancel and
+//!    timeout markers behind them, and the suite's status, ARCH
 //!    being what `uname -m` prints, which the tool starts behind the listings with the null device as
 //!    its standard input. Once the judgment returns, the tool writes the judge's report to
-//!    standard output as one line, and the judge's diagnostic lines to standard error. A listing holds
+//!    standard output as one line, and the judge's diagnostic lines to standard error; where the
+//!    judge refuses its own words, as for an architecture that `uname -m` names and the judge does
+//!    not know, it writes no report, and the closing line names its status. A listing holds
 //!    the targets of `kestrike-tools` ahead of every other package's, which is not the order of one
 //!    `cargo test --workspace`. Where every stream passes and the judge credits the run, its report
 //!    equals one command's over the same listings and outcomes, and the closing line equals one
@@ -81,8 +86,9 @@
 //! selection. The last stream's `--doc` call selects fewer packages than the build step's second call.
 //! It finds the build step's builds where taking the excluded members out together leaves each
 //! package the call still builds with the features and the other build inputs it had. The two
-//! members excluded today declare no dependency and no feature, and a case of the tool holds them to
-//! that; a member that does not meet the condition and is excluded there would have packages built
+//! members excluded today hold no `dependencies`, `dev-dependencies`, `build-dependencies`, `target`
+//! or `features` table, and a case of the tool holds each member excluded there to that, an empty
+//! table among them; a member that does not meet the condition and is excluded there would have packages built
 //! again, under a third selection.
 //!
 //! Every call of a stream that starts test programs through Cargo, which is each but the two `--doc`
@@ -101,15 +107,17 @@
 //! running writes to FILE behind that look stands ahead of the program's first byte, on one line
 //! with it where it ends at no line end. libtest writes an outcome's word and its line end in two writes, and a
 //! line written between the two into the same file leaves an outcome that the judge cannot read, so the
-//! judge would refuse a sound run. Of what stands in FILE the judge still reads one kind of line. With
-//! one command, a cancel or timeout marker that a test program wrote to standard error stood in the
-//! run's text, and the judge refused the run for it: the workflow runner's `##[error]` line that holds
+//! judge would refuse a sound run. Of what stands in FILE the judge still reads one kind of line. Under
+//! one command, a cancel or timeout marker that a test program writes to standard error stands in the
+//! run's text, and the judge refuses the run for it: the workflow runner's `##[error]` line that holds
 //! `was canceled` or `timed out`, a line that holds `(signal: N, SIGKILL` or `(signal: N, SIGTERM`, and
-//! the lines `Killed` and `Terminated`. The tool keeps that refusal. Behind the last stream's text it
+//! the lines `Killed` and `Terminated`. The tool's run is refused for such a line as well. Behind the last stream's text it
 //! appends to the judge's text each line of the standard-error sections it printed that the selector's
 //! reader of a run refuses, alone, as such a marker. It reads the sections for this as the judge reads
 //! its input, through the selector's own reader of an input: a carriage return ends a line, and a
-//! terminal control sequence, as the colors of a line are, is taken out ahead of the parser. A line is
+//! control sequence of the form that reader takes out, `ESC [` with digits, `;` and `?` and one final
+//! byte, as Cargo's colors are, is taken out ahead of the parser; a marker behind other terminal
+//! formatting is found by neither the tool nor the judge. A line is
 //! cut at the line breaks that reader
 //! knows and stands in the judge's text as a line of its own, without its control sequences and without
 //! the space around it, and with the replacement character in the place of an escape character that
@@ -128,7 +136,7 @@
 //! stream's file then holds the test programs' standard error too, which can make the judge refuse a
 //! sound run; the tool checks nothing of what such a runner does. A process that inherits a test
 //! program's standard output
-//! writes into the stream's file. The runner word names the tools binary by its path,
+//! writes into the stream's file, under a caller's runner as far as that runner hands the stream on. The runner word names the tools binary by its path,
 //! and Cargo reads that path at each start of a test program, so the binary stands at its path until
 //! the last test program of a run has started: where it is removed or cannot run by then, the start
 //! fails and Cargo's call ends above 0, and where another build stands there, that build's entry runs.
@@ -147,12 +155,14 @@
 //! to the calls of `-p kestrike-tools` and two streams then run that package's tests.
 //!
 //! Standard output holds the build step's output; then, for each stream in the table's order, the
-//! stream's file whole and behind it the stream's standard-error file whole; then the judge's report.
+//! stream's file whole and behind it the stream's standard-error file whole; then the judge's report,
+//! where the judge wrote one.
 //! No stream's text stands inside another's. The tool copies the first stream's file as it is
 //! written, as it copies the build step's. A later stream's file follows from its start once every
 //! stream ahead of it has ended, and is copied as it is written from then on. A stream's text ends
-//! where its file ended when the tool's first copy behind the end of the stream's last call began:
-//! what a process that outlives that call writes into the file behind that end is neither printed nor
+//! where its file ended when the tool's last copy of it began: the first copy of a pass that began
+//! once the tool had read the end of the stream's last call. What a process that outlives that call
+//! writes into the file behind that end is neither printed nor
 //! judged, and each copy stops at the file's end as it stood when the copy began. Where a
 //! stream's
 //! standard-error file holds a byte, the tool writes ahead of it one line of its own,
@@ -701,12 +711,13 @@ mod linux {
     /// The lines of the streams' standard-error files that the judge reads as a cancel or timeout
     /// marker, in the order the tool printed them.
     ///
-    /// With one command such a line stood in the run's text, and the judge refused the run for it.
-    /// A test program's standard error now stands apart from the judged text, so the tool carries each
+    /// Under one command such a line stands in the run's text, and the judge refuses the run for it.
+    /// The tool holds a test program's standard error apart from the judged text, so it carries each
     /// such line into that text itself, behind the streams' texts. A line is cut and judged by the
     /// judge's own rule. A text between two line ends goes through the selector's reader of an input,
     /// [`read_bytes`](crate::selector::read_bytes), as the run's text does ahead of the judge's parser:
-    /// a carriage return reads as a line end and each terminal control sequence is taken out. That
+    /// a carriage return reads as a line end and each control sequence of the form that reader
+    /// takes out, the form of Cargo's colors, is taken out. That
     /// text, cut again at each line break the judge's reader
     /// knows, with the space around it taken off, is a marker where the selector's reader of a run
     /// refuses that line alone as a cancel or timeout marker. The tool cuts at each line break of
@@ -734,7 +745,7 @@ mod linux {
     /// grow with a file that holds no line end. A line that passes the bound once it is decoded
     /// is a fault as well, ahead of the decoded copy. Neither is ever read as a line with
     /// no marker, since the
-    /// judge refused a run's text of that size from one command.
+    /// judge refuses a run's text of that size from one command.
     pub(super) struct Markers {
         /// The bytes behind the last line end of the pieces taken so far.
         open: Vec<u8>,
@@ -891,8 +902,9 @@ mod linux {
     /// [`section`] of its standard-error file where it has one, with no chain's text inside another's.
     /// The first chain's file is copied every [`TICK`] while its chain runs. A later chain's file
     /// follows from its start once every chain ahead of it is over, and is copied every [`TICK`] from
-    /// then on. A chain's text ends where its file ended at the first copy behind the end of the
-    /// chain's last call: a byte that a process the chain left behind writes later is not copied.
+    /// then on. A chain's text ends where its file ended when the tool's last copy of it began: the
+    /// first copy of a pass that began once the tool had read the end of the chain's last call. A
+    /// byte that a process the chain left behind writes later is not copied.
     ///
     /// Each piece of a chain's file that goes to standard output is appended to `judged`, where one is
     /// given, behind the write that printed it. No other byte of a standard-error file is, but each of
@@ -1045,7 +1057,8 @@ mod linux {
     /// and returns the suite's status: the build step's where that is above 0, else the first above 0
     /// among the streams in the table's order. `runner` gives the runner word of a stream from the
     /// stream's standard-error file. It appends to `judged` the streams' files in the table's order as
-    /// it prints them, the text the judge reads, and nothing where no stream ran.
+    /// it prints them and, behind them, each cancel or timeout marker of the standard-error sections
+    /// it prints, the text the judge reads, and nothing where no stream ran.
     fn suite(
         work: &str,
         words: &Words<'_>,

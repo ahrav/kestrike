@@ -3,7 +3,9 @@
 //!
 //! [`STREAMS`] is the table of the streams, and [`SELECTIONS`] holds the two selections of the build
 //! step and of the listings. Between them the selections select every package of the workspace once, and
-//! each call of a stream selects within one of them, so a call that runs test programs finds them built.
+//! each call of a stream selects within one of them, so a call that runs test programs finds them built,
+//! but for the one package whose check Cargo runs on every build, which the module's documentation
+//! names.
 //! [`Words`] cuts the caller's words and routes them: a word that selects a package goes to the calls that
 //! hold `--workspace`, where Cargo narrows nothing by it, and to no other, where it would add a package
 //! to a row's selection. [`runner`] writes the word under which Cargo starts a test program through the
@@ -31,12 +33,14 @@ const SELECTIONS: [&[&str]; 2] = [&["-p", TOOLS], &["--workspace", "--exclude", 
 /// The last row's `--doc` call excludes by name each member whose library sets `doctest = false`, here
 /// `no-python` and `unit-test-attribute`: `cargo test --doc` runs a library's doc tests whatever that
 /// field says, and with these excluded the call runs the doc tests that `cargo test` runs with no
-/// target word. The names stand in that call and nowhere else in the tool, so a member that sets the
-/// field takes one `--exclude` with its name there. Until it stands there, the member gets a summary
+/// target word. The names stand in that call and in no other place of the tool's code, so a member
+/// that sets the field takes one `--exclude` with its name there; the texts and the cases that state
+/// the call's words follow it. Until it stands there, the member gets a summary
 /// under a target that no listing holds, and the judge refuses the run. The call selects fewer
-/// packages than the build step's second call, and finds its dependencies built while an excluded
-/// member is not the one member that enables a feature of a package the call still builds; the two
-/// excluded here declare no dependency, so they enable none.
+/// packages than the build step's second call, and finds that call's builds where taking the
+/// excluded members out together leaves each package it still builds with the features and the
+/// other build inputs it had; the two excluded here hold no dependency table and no feature table,
+/// which a case of the tool holds.
 pub(super) const STREAMS: [(&str, &[&[&str]]); 3] = [
     ("tools", &[&["-p", TOOLS, "--test", "tools"]]),
     (

@@ -477,8 +477,9 @@ exit status and both listings, and judges them once, as one whole run. Each
 listing holds both streams of two `cargo test` calls, one for each selection
 of the build step, with `-- --list` and with `-- --list --ignored`; the judged
 text holds the streams' output in the table's order as the tool printed it,
-and of what a test program wrote to standard error only the lines the judge
-reads as a cancel or timeout marker. The
+and, under the tool's runner word, of what a test program wrote to standard
+error only the lines the judge reads as a cancel or timeout marker; under a
+caller's runner it holds what that runner hands Cargo. The
 tool takes the arguments and the environment its caller gives it and starts a
 run in two steps. The build step is `cargo test --no-run` with the caller's
 words ahead of `--`, once for `-p kestrike-tools` and once for
@@ -508,7 +509,8 @@ library's doc tests whatever its `doctest` field says, so the last stream's
 `--doc` call excludes by name each member whose library sets
 `doctest = false`. A new member needs no edit of the tool unless its library
 sets that field; it then takes one `--exclude` with its name in that call of
-the tool's table, the one place that holds those names. Until it stands
+the tool's table, the one place of the tool's code that holds those names; the
+texts and the cases that state the call's words follow it. Until it stands
 there the judge refuses the run for
 summaries from unlisted targets, and a case of the tool holds the names to
 the members' manifests. A selection builds its dependencies with the
@@ -517,12 +519,15 @@ under two selections where `cargo test --workspace` builds them under one;
 the last `--doc` call selects fewer packages and finds the build step's builds
 while the members it excludes, taken out together, change no feature and no
 other build input of a package it still builds: the two excluded today
-declare no dependency and no feature, which a case of the tool holds.
+hold no dependency, target or feature table, which a case of the tool holds
+of each member excluded there.
 The suite's status is the first status above 0 among the streams in the
 table's order, a stream's being the first above 0 of its calls: Cargo's 101
 where a test failed. Each listing is two Cargo calls in the build step's two
-selections, joined in one file, so it reads the builds the streams ran and
-builds no further test program, but for `no-python`'s; rustdoc compiles a
+selections, joined in one file. Where the build step ended 0, a listing reads
+the builds the streams ran and builds no further test program, but for
+`no-python`'s; where the build step failed, no stream ran, and each listing
+call builds again what it selects; rustdoc compiles a
 selection's doc tests each
 time it lists them. The tool prints the build step's output and then each
 stream's output whole in the table's order, the first stream's as it is
@@ -567,10 +572,12 @@ line of the standard-error sections it printed that the selector's reader of
 a run refuses as such a marker to the judged text, behind the streams' texts,
 so the judge refuses that run as before and no other status changes. It reads
 the sections for this through the selector's own reader of an input, as the
-judge reads a run's text: a carriage return ends a line and a terminal control
-sequence is taken out ahead of the parser, so a marker inside a color sequence
+judge reads a run's text: a carriage return ends a line and a control
+sequence of the form that reader takes out, the form of Cargo's colors, is
+taken out ahead of the parser, so a marker inside a color sequence
 is found, and it stands in the judged text as a whole line of its own without
-the sequence. No other line of a test program's standard error enters the
+the sequence; a marker behind other terminal formatting is found by neither
+the tool nor the judge. No other line of a test program's standard error enters the
 judged text. A line of more bytes than that reader takes of an input is a
 fault of the tool, which ends 1; the tool counts a line between two line
 breaks of one byte, so across the three longer line breaks that the reader
@@ -592,7 +599,8 @@ checks nothing of it. Where it hands
 a test program its two streams on, the judged text then
 holds the test programs' standard error too, which can make the judge refuse
 a sound run. A process that inherits a test
-program's standard output writes into the judged text. A
+program's standard output writes into the judged text, under a caller's
+runner as far as that runner hands the stream on. A
 package word of the caller, `-p NAME` or one of Cargo's four other spellings
 of it, goes to the calls that hold `--workspace` and to no other; beside
 `--exclude` Cargo neither narrows by such a word nor checks it, so the run is
@@ -605,7 +613,8 @@ The tool ends with the suite's exit status where that
 is nonzero, else with the status of a listing that failed, else with the
 judge's: a suite that passed is red where its build lacks a required test,
 ignores a test that has no registry row, or ran with a listed test filtered
-out. The judge's report and its line follow the streams' output, and the tool
+out. The judge's report and its line follow the streams' output, but for a
+judge that refuses its own words, which writes no report, and the tool
 then writes one line that names the four statuses and the status they give,
 `exit N`. The tool keeps its files in a
 directory it makes under `TMPDIR`, or under `/tmp`, and removes at its end. A
@@ -4313,9 +4322,11 @@ three files those cases read from the tree: the inventory, the registry and
 the catalog that the selector library loads. Its cases start the
 tool's binary and the stand-ins they write, and one of them reads the manifest
 of each member under `crates/` for its library's `doctest` field. No list of
-the row names a member's manifest: a push that changes such a manifest alone
-does not start the row, and that case then first fails in the workspace
-suite. The tool's unit cases, in `tests.rs` of its root directory, are cases of
+the row names a member's manifest: on a ref line with a comparison base, a
+push that changes such a manifest alone does not start the row, and a change
+there that breaks that case first fails in the workspace suite; a ref line
+with no comparison base starts the row at a tip that holds the tool's cases,
+as this guide says of such a line. The tool's unit cases, in `tests.rs` of its root directory, are cases of
 the library's test executable, which the row does not run:
 `cargo test -p kestrike-tools --lib -- suite_with_selection::` runs them, as
 the workspace suite does. The cases of the row

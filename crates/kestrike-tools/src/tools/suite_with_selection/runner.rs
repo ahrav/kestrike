@@ -11,8 +11,8 @@
 //! reorders no variable. A host's shell in the entry's place hands the program another environment:
 //! bash exports its variables in an order of its own and adds `PWD` and `SHLVL`.
 //!
-//! The entry makes no file. The tool makes FILE before it starts the stream, so a FILE that is absent
-//! belongs to a tool that has ended and removed its directory, and the program does not start. The
+//! The entry makes no file. The tool makes FILE before it starts the stream; where FILE is absent at
+//! the entry's look, as it is once the tool has removed its directory, the program does not start. The
 //! entry takes FILE only under a directory of its own user. It opens FILE's directory, follows no
 //! link at the directory's name, and takes the directory only where it is the entry's effective
 //! user's and neither its group nor other users can write it. Under that directory's descriptor it
@@ -38,7 +38,7 @@
 //! appends one line feed ahead
 //! of the start, so each program's standard error starts at a line's start: the judge's markers
 //! are whole lines, and a marker that a program writes first would else stand glued to the open last
-//! line of the program before it, where with one command a line of libtest's or of Cargo's stood
+//! line of the program before it, where under one command a line of libtest's or of Cargo's stands
 //! between the two. The entry reads FILE's last byte once: a process that an earlier program left running
 //! can write to FILE behind that read. Where the line feed cannot be written, the program does not
 //! start. The entry writes it with SIGXFSZ ignored, so a write past the file size limit fails, and
@@ -54,8 +54,9 @@
 //! `exec_last` has taken the start: a start that `exec_last` refuses, as for a name that no file
 //! can have, adds no byte to FILE, and a start that fails at `execve` itself has ended that line.
 //! The entry writes its one line with SIGXFSZ caught and
-//! SIGPIPE ignored, so a standard error that takes no byte fails the write and the entry still returns
-//! its status; a program that starts gets neither setting.
+//! SIGPIPE ignored, so a write to a pipe with no reader, or past the file size limit, fails and the
+//! entry still returns its status; a write to a full pipe whose reader stays open waits for that
+//! reader. A program that starts gets neither setting.
 
 use std::cell::Cell;
 use std::ffi::{CString, OsStr, OsString};
@@ -262,7 +263,7 @@ fn line_ended(mut errors: &File) -> io::Result<()> {
 
 /// Runs the entry over the words behind [`ENTRY`]: FILE, PROGRAM and the program's arguments. It
 /// returns only where the program did not start, behind one line on the standard error the entry was
-/// started with: 2 where the words name no file and program, 1 where FILE is refused, cannot be
+/// started with, which [`entered`] drops in one case: 2 where the words name no file and program, 1 where FILE is refused, cannot be
 /// opened for appending or holds an open last line that cannot be ended, and 126 where the program
 /// cannot be started, a program that is not found
 /// among them.
