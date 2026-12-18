@@ -919,3 +919,91 @@ fn a_boot_inside_the_handoff_s_interval_ends_the_handed_shard_with_the_host_s_ot
         }
     }
 }
+
+/// The planned handoff with H0's two other shards handed off behind it, each once the gate admitted the one
+/// before, and then, for `Some((boot, down))`, a crash of H0 no sooner than 5 rounds after the last release.
+fn drained(root: u64, boot: Option<(Boot, u64)>) -> Row {
+    let case = Case {
+        handed: Some(boot.map(|_| 5)),
+        whole: boot.map(|(_, down)| down),
+        boot: boot.map(|(boot, _)| boot),
+        drain: vec![0, 1],
+        observe: 4 * OBSERVE,
+        ..Case::default()
+    };
+    armed(&Config::planned_handoff(root), case)
+}
+
+/// The controller hands off all three shards H0 owns, one request a tick for the next shard until the gate admits
+/// it. The gate admits each in the round it released the one before, 60 rounds apart, and each shard has no live
+/// endpoint for the 18 or 19 rounds of its own handoff. H0 then crashes whole behind the last release and
+/// returns. Whether its registrations stand through the boot, end at the crash or end at the return, and whether
+/// it is down 2 rounds or 40, every reading equals the drain with no crash: no shard loses its endpoint, no table
+/// changes, no takeover starts and nothing is flipped. The same boot with no handoff ahead of it ends all three
+/// shards (`a_rebooted_host_s_three_shards_have_no_tenure_where_its_registrations_end_at_the_boot`).
+#[test]
+fn a_host_whose_shards_were_all_handed_off_boots_with_no_shard_losing_its_endpoint() {
+    const H4: u64 = 1004;
+    const H5: u64 = 1006;
+    for root in ROOTS {
+        let plain = drained(root, None);
+        let log = &plain.report.waves;
+        let moved: Vec<(u32, u64, u64)> = (log.transfers.iter())
+            .map(|transfer| (transfer.shard, transfer.from, transfer.to))
+            .collect();
+        assert_eq!(
+            moved,
+            [(S3, H0, H5), (1, H0, H4), (2, H0, H4)],
+            "root {root}"
+        );
+        let released: Vec<u64> = log.released.iter().map(|row| row.round).collect();
+        assert_eq!(released.len(), 3, "root {root}");
+        for (next, before) in log.transfers[1..].iter().zip(&released) {
+            assert_eq!(next.round, *before, "root {root}");
+        }
+        assert_eq!(
+            (released[1] - released[0], released[2] - released[1]),
+            (60, 60)
+        );
+        for cell in [0, 1, HANDED_AT] {
+            assert!(
+                (18..=19).contains(&plain.case.not_live[cell]),
+                "root {root}"
+            );
+        }
+        assert_eq!(plain.case.not_live[3..], [0, 0, 0], "root {root}");
+        let forms = [
+            (Boot::Kept, 2),
+            (Boot::Crash, 2),
+            (Boot::Crash, 40),
+            (Boot::Return, 2),
+        ];
+        for (boot, down) in forms {
+            let name = format!("root {root} {boot:?} down {down}");
+            let row = drained(root, Some((boot, down)));
+            let crash = row.case.signals.crash.expect("H0's crash");
+            assert!(crash > released[2], "{name}");
+            assert_eq!(
+                row.case.boots.len(),
+                usize::from(boot != Boot::Kept),
+                "{name}"
+            );
+            assert_eq!(row.case.removed, [], "{name}");
+            assert_eq!(row.case.not_live, plain.case.not_live, "{name}");
+            assert_eq!(row.case.tables, plain.case.tables, "{name}");
+            assert_eq!(
+                row.report.waves.released, plain.report.waves.released,
+                "{name}"
+            );
+            assert!(
+                row.report
+                    .shards
+                    .iter()
+                    .all(|shard| shard.blockers.is_empty()),
+                "{name}"
+            );
+            assert!(row.case.flips.iter().all(|&flips| flips == 0), "{name}");
+            assert_eq!(takeovers(&row.report), [], "{name}");
+        }
+    }
+}

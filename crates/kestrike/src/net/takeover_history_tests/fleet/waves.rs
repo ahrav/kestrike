@@ -137,6 +137,11 @@ pub(crate) fn end_before_transfer(
     (client.replace(&read, next)).expect("the attach end commits");
 }
 
+/// The operation of the handoff of cell `at` of an armed case's drain list.
+fn drain_id(at: usize) -> crate::failover::report::ExitOperation {
+    crate::failover::report::ExitOperation::new([0x17 + at as u8; 16]).expect("a nonzero operation")
+}
+
 /// The planned handoff's operation.
 pub(crate) fn handoff_id() -> crate::failover::report::ExitOperation {
     crate::failover::report::ExitOperation::new([0x16; 16]).expect("a nonzero operation")
@@ -205,6 +210,8 @@ struct Controller {
     injected: bool,
     /// Whether the gate admitted the controller's `Handoff` command, in the planned handoff.
     handed: bool,
+    /// The cells of an armed case's drain that the gate admitted.
+    drained: usize,
     /// Whether a fault cell's controller abandoned the resumed handoff.
     abandoned: bool,
 }
@@ -350,6 +357,12 @@ impl Waves {
     /// host.
     pub(super) fn exit_read(&self, status: crate::failover::report::ExitStatus) -> bool {
         (self.log.borrow().exits.iter()).any(|(.., read)| *read == status)
+    }
+
+    /// The round of each transfer a deploy phase released.
+    pub(super) fn releases(&self) -> Vec<u64> {
+        let log = self.log.borrow();
+        log.released.iter().map(|row| row.round).collect()
     }
 
     pub(super) fn first_transfer(&self) -> Option<(Transfer, Option<u64>)> {
@@ -788,6 +801,9 @@ impl<'c> Fleet<'c> {
         let zone = self.reconcilers[r].zone;
         let booted = self.booted_all() && self.cells.iter().all(|cell| cell.acknowledged);
         let record = self.record_now(super::hosts::HANDED);
+        let drained = (self.waves.controllers.get(&zone.0)).map_or(0, |c| c.drained);
+        let more = super::ended::drain();
+        let next = (more.get(drained)).map(|&at| (drain_id(drained), self.record_now(at)));
         let controller = self.waves.controllers.entry(zone.0).or_default();
         let zone_loop = self.reconcilers[r]
             .zone_loop
@@ -807,6 +823,26 @@ impl<'c> Fleet<'c> {
             controller.abandoned = true;
             let abandoned = zone_loop.command(Command::Abandon { id: handoff_id() });
             abandoned.expect("the deploy phase queues the abandon");
+        }
+        // An armed case's drain: the next cell of its list, queued on each tick until the gate admits it.
+        if let (true, true, Some((id, record))) = (controller.handed, booted, next) {
+            let admitted = (zone_loop.deployed()).is_some_and(|outcome| {
+                (outcome.decisions.iter()).any(
+                    |decision| matches!(decision, Decision::Admitted(action) if action.id == id),
+                )
+            });
+            if admitted {
+                controller.drained += 1;
+                return;
+            }
+            let queued = zone_loop.command(Command::Handoff {
+                id,
+                shard: record.shard,
+                generation: record.generation,
+                attempts: record.attempts,
+            });
+            queued.expect("the deploy phase queues the handoff");
+            return;
         }
         if controller.handed || !booted {
             return;
@@ -956,7 +992,9 @@ impl<'c> Fleet<'c> {
                 return false;
             }
             return (self.reconcilers.iter()).all(|actor| {
-                let handed = (self.waves.controllers.get(&actor.zone.0)).is_some_and(|c| c.handed);
+                let drain = super::ended::drain().len();
+                let handed = (self.waves.controllers.get(&actor.zone.0))
+                    .is_some_and(|c| c.handed && c.drained >= drain);
                 let state = (actor.zone_loop.as_ref())
                     .and_then(|l| l.deployed())
                     .map(|outcome| outcome.state);
