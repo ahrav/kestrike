@@ -519,6 +519,30 @@ fn a_request_queued_at_the_close_never_starts_and_reads_stopped_behind_the_stop(
     );
 }
 
+/// `waiting` reads a cancel's notice and the close each alone. An open table with no request has nothing for the polling side, and neither has one whose only request is driven. A cancel of that request is work with the inbox empty, until a turn takes the notice; and the close is work with the inbox and the cancel list empty.
+#[test]
+fn a_cancel_s_notice_and_the_close_are_each_work_alone() {
+    let mut table = Table::new(1, LIMITS);
+    assert!(!table.waiting(), "an open table with no request");
+    let ticket = get(&mut table, 1, 10, 100).unwrap();
+    let (started, ending) = start(&mut table, 11, Outcome::Cancelled);
+    assert!(!table.waiting(), "the driven request left the inbox");
+
+    assert!(table.cancel(ticket));
+    assert!(table.waiting(), "the cancel's notice is the only work");
+    assert!(matches!(table.next(12), Some(Work::Cancel { started: at }) if at == started));
+    assert!(!table.waiting(), "the notice was taken");
+    assert_eq!(table.publish(started, ending, 13), Ok(false));
+    assert!(table.retired(started));
+
+    table.close();
+    assert!(
+        table.waiting(),
+        "the close is work with nothing queued and no cancel"
+    );
+    assert!(table.next(14).is_none());
+}
+
 /// A request that reuses an entry starts with `admitted_us` set to `None`.
 #[test]
 fn an_admission_stays_with_its_own_request() {
