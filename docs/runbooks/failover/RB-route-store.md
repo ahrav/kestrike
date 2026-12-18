@@ -48,12 +48,13 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   take the label from the value: it is the label the row fired on, also when a later read shows `clear`. A later
   read adds a label and replaces none, for both rows alike: where a later read names another of the three labels,
   record both, each with the read that gave it (the firing, a later report with its writer boot and sequence, a
-  later `status.json` with its `tick` and `observed_at_us`, or the journal line), and open the procedure of each
-  label. For `store-regression-reconciler` the journal line outranks a `status.json` that disagrees with it, as
-  the Deviation states, and does not outrank the firing: the line names the client's alarm and no writer boot and
-  no sequence (`Exit` in `crates/kestrike-reconciler/src/run.rs`), so it is not shown to be of the run whose
-  status raised the firing. The three values say which label matched and which record, and nothing else of the
-  entry or the zone. Where the alarm does not name all three values, take the label from the field read first.
+  later `status.json` with its `tick` and `observed_at_us`, or the journal line with the time the journal prints
+  for it), and open the procedure of each label. For `store-regression-reconciler` the journal line outranks a
+  `status.json` that disagrees with it, as the Deviation states, and does not outrank the firing: the line names
+  the client's alarm and no writer boot and no sequence (`Exit` in `crates/kestrike-reconciler/src/run.rs`), so it
+  is not shown to be of the run whose status raised the firing. The three values say which label matched and which
+  record, and nothing else of the entry or the zone. Where the alarm does not name all three values, take the
+  label from the field read first.
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it: the condition ended; record it. One read is no end:
@@ -68,9 +69,13 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   record against its watermark only when it reads or writes that record, and a report with no entry shows no
   client, so neither read shows a repair of the store; record the later read beside the three values, each with
   its read, and open the procedure the table names for that label in step G2, whose own steps decide, while for a
-  `store-regression` alarm whose firing names none the end this Deviation records stays that of a label read from
-  the field, recorded, where that label read `regression` or `checkpoint`, with the words that the later read
-  shows no repair of the store.
+  `store-regression` alarm whose firing does not name all three values the end this Deviation records stays that
+  of a label read from the field, recorded, where that label read `regression` or `checkpoint`, with the words
+  that the later read shows no repair of the store. A journal line that names another of the three labels ends no
+  label that the firing of a `store-regression-reconciler` alarm names with all three values of the Action: record
+  both and open the procedure of each, as the Action states, and what the journal line decides in the sentences
+  that follow is a `status.json` that disagrees with it and the label of an alarm whose firing does not name all
+  three values.
   For the two reconciler rows the journal line decides. The service replaces `status.sealed`, which
   the alarm reads, before `status.json` (`publish` in `crates/kestrike-reconciler/src/status.rs`), and a
   publish that fails between the two on the withdrawing tick still exits 3. So a `status.json` that reads
@@ -79,8 +84,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Rollback or roll-forward:** none.
 - **Evidence:** the field; for a `store-regression` or `store-regression-reconciler` alarm, the three values its
   firing names, or the words that it does not name all three values, and each later read that the Action or the
-  Deviation has recorded beside them: the read, and the label it names, its `clear`, or the words that it holds no
-  entry.
+  Deviation has recorded beside them: the read, and the label it names, its `clear` (`Clear` in a `status.json`),
+  or the words that it holds no entry; where two labels stand, the procedure opened for each.
 
 ### Step G2: Open the procedure
 

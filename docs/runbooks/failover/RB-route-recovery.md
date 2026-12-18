@@ -69,7 +69,7 @@ recorded as unread.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it: record it. A `load-refused` or `load-refused-clock` alarm is
   uncorrelated where its firing does not name all three values of the Action: record the alarm as uncorrelated and
-  the four fields as unread. The reference firing of the two rows names the three (`Fired` of the reference
+  the four fields as unread. The reference firing of the two rows names the three values (`Fired` of the reference
   evaluator in `failover/report/alarm_tests/mod.rs`) and what a deployed pager shows is unconfirmed, so an alarm
   record that names the row, the series, the time and the severity alone is uncorrelated. An alarm whose firing
   names all three values is not uncorrelated: where the report its writer host, writer boot and sequence name
@@ -79,13 +79,14 @@ recorded as unread.
   holds no such entry, record beside them that report's writer boot and sequence, the value its entry of the series
   reads where it holds one, and the words that the report read is not shown to be the firing report.
 - **Retry or reconcile:** read the next report. For a `load-refused` or `load-refused-clock` alarm a later report is
-  a separate observation, recorded apart under its own sequence: it gives no field of the firing entry.
+  a separate observation, recorded apart under its own writer boot and sequence: it gives no field of the firing
+  entry.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the field and the record's sequence; for a `load-refused` or `load-refused-clock` alarm, the word
-  uncorrelated, or the field and the value its firing names with the writer host, writer boot and sequence of the
-  firing report and, beside them, one of three: the four fields read from that report's entry; the words that the
-  report is unread; or the words that the report read is not shown to be the firing report, with that report's
-  writer boot and sequence and the value its entry of the series reads where it holds one.
+- **Evidence:** the field and the record's writer boot and sequence; for a `load-refused` or `load-refused-clock`
+  alarm, the word uncorrelated, or the field and the value its firing names with the writer host, writer boot and
+  sequence of the firing report and, beside them, one of three: the four fields read from that report's entry; the
+  words that the report is unread; or the words that the report read is not shown to be the firing report, with
+  that report's writer boot and sequence and the value its entry of the series reads where it holds one.
 
 ### Step G2: Open the procedure
 
@@ -103,7 +104,10 @@ recorded as unread.
   (writer host, shard, volume, `entries.tenure`) only where its `entries.tenure` is read and names an activated
   epoch. Where its `entries.tenure` reads null, cannot be read or names an epoch no session activated, the entry
   gives no key: the alarm keeps the fields step G1 read, is attached to no C1 record and takes an escalation of its
-  own through step C1, which says that the entry gives no key. The `load-refused` and `load-refused-clock` alarms
+  own through step C1, which says that the entry gives no key. Both sentences speak of an entry that the test
+  above sends to step C1: its `entries.tenure` gives or withholds the key there and sends no alarm to step C1 by
+  itself, so an alarm that the test does not send there takes its row's route whatever its `entries.tenure` reads.
+  The `load-refused` and `load-refused-clock` alarms
   whose firing entries give one key are one execution of step C1, whose precondition joins them. An alarm whose
   firing names all three values of step G1 and from whose firing report step G1 took no field gives one field of
   its firing entry, the one its firing names: the label routes a `load-refused` alarm as the row's Procedure cell
