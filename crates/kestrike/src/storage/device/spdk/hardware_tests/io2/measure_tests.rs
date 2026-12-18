@@ -2217,7 +2217,7 @@ fn a_start_between_the_tenure_s_close_and_the_release_is_refused_as_busy() {
         state: state.path().to_owned(),
         asked: Cell::new(0),
     };
-    let held = (&binder as &dyn Steps, guard.identity());
+    let held = (&binder as &dyn Steps, &guard);
     let asked = Err("the binder's release was asked".to_owned());
     let busy = Err(std::io::ErrorKind::WouldBlock);
 
@@ -2658,7 +2658,7 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
         state: state.path().to_owned(),
         asked: Cell::new(0),
     };
-    let held = (&binder as &dyn Steps, guard.identity());
+    let held = (&binder as &dyn Steps, &guard);
     let released = unwound(&device, Standing::None, held, u64::MAX);
     assert_eq!(released, Err("no bind stood".to_owned()));
     assert_eq!(binder.asked.get(), 0, "no release is asked");
@@ -2768,7 +2768,7 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
         state: state.path().to_owned(),
         asked: Cell::new(0),
     };
-    let held = (&binder as &dyn Steps, guard.identity());
+    let held = (&binder as &dyn Steps, &guard);
     let released = unwound(&device, standing.clone(), held, u64::MAX);
     let asked = binder.asked.get();
 
@@ -2829,7 +2829,7 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
         "let claim = match left.claim(&lock) {\n        Ok(claim) => claim,\n        Err(reason) => return usage(&reason),\n    };",
         "= retired_earlier(&held, &device.boot, left, standing_of(device.step));",
         "Err((why, standing)) => unbound(why, standing),",
-        "released: unwound(&device, standing, (&binder, admitted.identity()), limit_us),",
+        "released: unwound(&device, standing, (&binder, &admitted), limit_us),",
     ] {
         assert_eq!(driver.matches(text).count(), 1, "{text}");
     }
@@ -4997,7 +4997,24 @@ fn kind_gate(
     reason = "the cell's own item answers on a tree whose cell holds one"
 )]
 fn unwound(device: &Device, standing: Standing, binder: &dyn Steps, limit_us: u64) -> Released {
-    super::measure::unwound(device, standing, (binder, named(binder)), limit_us)
+    let admitted = guarded_once_free(binder.state_dir());
+    super::measure::unwound(device, standing, (binder, &admitted), limit_us)
+}
+
+/// The run's guard on the directory at `state`, asked again for up to ten seconds while its refusal reads that another run holds the directory: a child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of a guard this case released among them, and the guard reads as held until then.
+fn guarded_once_free(state: &Path) -> AdmittedDir {
+    let asked = std::time::Instant::now();
+    loop {
+        match AdmittedDir::at(state) {
+            Err(held)
+                if held == HELD_BY_A_RUN
+                    && asked.elapsed() < std::time::Duration::from_secs(10) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            taken => return taken.expect("the guard"),
+        }
+    }
 }
 
 /// The device and inode numbers of the directory at `binder`'s state path, which a run admitted in that directory holds.
@@ -5088,8 +5105,10 @@ fn a_bind_that_left_nothing_to_hand_back_is_refused_by_the_cell_s_words() {
     for (standing, refusal) in refusals {
         for step in steps {
             let device = device(step);
-            let admitted = (&binder as &dyn Steps, named(&binder));
+            let guard = guarded_once_free(state.path());
+            let admitted = (&binder as &dyn Steps, &guard);
             let own = super::measure::unwound(&device, standing.clone(), admitted, u64::MAX);
+            drop(guard);
             assert_eq!(own, Err(refusal.to_owned()), "{standing:?} {step:?}");
             let cell = cell_unwound()(&device, standing.clone(), &binder, u64::MAX);
             assert_eq!(own, cell, "{standing:?} {step:?}");
@@ -5152,13 +5171,14 @@ impl Steps for Releasing {
     }
 }
 
-/// The release behind a tenure and the hand-back of an unfinished bind go through the binder's saved state path, and each is started only where that path still leads to the directory the run was admitted in. With the admitted directory parked behind the tenure and another private directory at the path, both are refused ahead of the binder: its release is not asked, and the directory at the path keeps every entry. A run whose admitted directory was not read is refused the same way. With the admitted directory back at its name, each goes to the binder.
+/// The release behind a tenure and the hand-back of an unfinished bind go through the binder's saved state path, and each is started only where that path still leads to the directory the run was admitted in. Both are lent the admitted directory itself and read its numbers from its open descriptor inside the call: by the form of the call a caller hands them no numbers, so none of a directory it has dropped, which another directory could have taken since. With the admitted directory parked behind the tenure and another private directory at the path, both are refused ahead of the binder: its release is not asked, and the directory at the path keeps every entry. A directory made at the path behind the removal of the admitted one is refused the same way, since the lent directory, still open, keeps its numbers from passing to the new one. With the admitted directory at its name, each goes to the binder.
 #[test]
 fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_binder() {
     use super::measure::{RELEASED_ELSEWHERE, released_in, unwound};
+    use std::os::unix::fs::PermissionsExt;
     let (state, other, park) = (Dir::new(), Dir::new(), Dir::new());
     std::fs::write(other.path().join("mappings"), "another cell's\n").unwrap();
-    let admitted = AdmittedDir::at(state.path()).unwrap().identity();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
     let binder = Releasing {
         state: state.path().to_owned(),
         asked: Cell::new(0),
@@ -5169,35 +5189,55 @@ fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_b
         bound: Some(binding.clone()),
         ..probed(&inputs(state.path(), false))
     };
-    let released = |numbers| released_in("vol0abc", Some(&binding), (&binder, numbers), u64::MAX);
-    let handed = |numbers| unwound(&device, Standing::Unrestored, (&binder, numbers), u64::MAX);
+    let released = || released_in("vol0abc", Some(&binding), (&binder, &admitted), u64::MAX);
+    let handed = || {
+        unwound(
+            &device,
+            Standing::Unrestored,
+            (&binder, &admitted),
+            u64::MAX,
+        )
+    };
     let refused = Err(RELEASED_ELSEWHERE.to_owned());
 
     let moved = park.path().join("held");
     let pair = Restored::of(state.path(), other.path(), &moved);
     pair.swap();
     let before = entries(state.path());
-    let elsewhere = (released(admitted), handed(admitted));
+    let elsewhere = (released(), handed());
     let (asked, after) = (binder.asked.get(), entries(state.path()));
     drop(pair);
     assert!(
-        admitted.is_some(),
-        "premise: the admitted directory was read"
+        admitted.identity().is_some(),
+        "premise: the admitted directory is read"
     );
     assert_eq!(elsewhere, (refused.clone(), refused.clone()));
     assert_eq!(asked, 0, "the binder's release is not asked");
     assert_eq!(after, before, "the directory at the path");
 
-    assert_eq!((released(None), handed(None)), (refused.clone(), refused));
-    assert_eq!(binder.asked.get(), 0, "a run whose directory was not read");
-
     let asked = Err("the binder's release was asked".to_owned());
-    assert_eq!(
-        (released(admitted), handed(admitted)),
-        (asked.clone(), asked)
-    );
+    assert_eq!((released(), handed()), (asked.clone(), asked));
     assert_eq!(binder.asked.get(), 2, "the admitted directory at its name");
     assert!(state.path().join("released").exists());
+
+    std::fs::remove_dir_all(state.path()).unwrap();
+    std::fs::create_dir(state.path()).unwrap();
+    std::fs::set_permissions(state.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!((released(), handed()), (refused.clone(), refused));
+    assert_eq!(binder.asked.get(), 2, "a directory made at the path since");
+    assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 0);
+
+    let source = include_str!("measure.rs");
+    for call in ["\npub(super) fn released_in(", "\npub(crate) fn unwound("] {
+        let taken = source.split(call).nth(1).expect(call);
+        let taken = taken.split(") -> ").next().unwrap();
+        assert_eq!(
+            taken.matches("(&dyn Steps, &AdmittedDir)").count(),
+            1,
+            "{call}"
+        );
+        assert_eq!(taken.matches("u64, u64").count(), 0, "no numbers: {call}");
+    }
 }
 
 /// Behind the admission the driver builds the steps of the bind, the tenure, the release and the hand-back over the path the admission's lock resolved (`steps_behind`), so a directory that takes the given state path behind the admission is neither bound nor released in. The given path here leads through a link, which is pointed at another private directory behind the admission: the bind, the release and the hand-back take their lock in the admitted directory, the bind writes no mapping, and the other directory keeps every entry, where the gate's own steps, built from the given path, are refused the release and take their lock in the other directory. The driver's source holds the order: the gate, the admission, the resolved path, the steps behind it, and each use of them.
@@ -5252,11 +5292,11 @@ fn a_directory_at_the_given_state_path_behind_the_admission_is_neither_bound_nor
     let unrecorded = Err("release: the mappings file: mappings".to_owned());
     let bound = made(&|| Steps::bind(&behind, &device.serial, &manifest, false).is_err());
     let released = made(&|| {
-        let held: (&dyn Steps, _) = (&behind, numbers);
+        let held: (&dyn Steps, _) = (&behind, &admitted);
         released_in(&device.serial, Some(&binding), held, u64::MAX) == unrecorded
     });
     let handed = made(&|| {
-        let held: (&dyn Steps, _) = (&behind, numbers);
+        let held: (&dyn Steps, _) = (&behind, &admitted);
         unwound(&device, Standing::Unrestored, held, u64::MAX) == unrecorded
     });
     assert_eq!(entries(&other), before, "the other directory");
@@ -5266,7 +5306,7 @@ fn a_directory_at_the_given_state_path_behind_the_admission_is_neither_bound_nor
     assert!(handed, "the hand-back reads the admitted directory");
     assert!(!mappings_path(&state).exists(), "no record is written");
 
-    let gate_s: (&dyn Steps, _) = (&gated, numbers);
+    let gate_s: (&dyn Steps, _) = (&gated, &admitted);
     let refused = released_in(&device.serial, Some(&binding), gate_s, u64::MAX);
     assert_eq!(refused, Err(RELEASED_ELSEWHERE.to_owned()));
     let elsewhere = Steps::bind(&gated, &device.serial, &manifest, false);
@@ -5286,7 +5326,7 @@ fn a_directory_at_the_given_state_path_behind_the_admission_is_neither_bound_nor
         at("unwound(&device, standing, (&binder, "),
         at("bind(&device, manifest, &binder, "),
         at("&binder,\n                );"),
-        at("let held: (&dyn Steps, _) = (&binder, admitted.identity());"),
+        at("let held: (&dyn Steps, _) = (&binder, &admitted);"),
     ];
     assert!(steps.is_sorted(), "{steps:?}");
 }

@@ -1086,14 +1086,15 @@ pub(super) fn publishing_as<'l>(
 /// The refusal of a release or a hand-back where the entry at the binder's state path is not read as the directory the run was admitted in: another entry stands there, nothing does, or the admitted directory's numbers were not read.
 pub(crate) const RELEASED_ELSEWHERE: &str = "the state directory's path is not read as the directory the run was admitted in: nothing was released through it, and the binding stands for stop";
 
-/// The cell's release of the device of `serial`, started only where the binder's state path still leads to the directory the run was admitted in. The binder takes its lock, reads its record and restores the device through that path, the one the admission's owner lock resolved ([`steps_behind`]), so a release behind a path that leads elsewhere would consult and change another directory. The entry at the path is read directly ahead of the release, with no link followed, against `admitted`, the admitted directory's numbers: where it is another entry, or the numbers were not read, nothing is released and nothing at the path is touched. The name can still change between this read and the binder's own open of the path. The bind and the tenure's bind go by the same path: the cell's bind checks it under the admission's lock ahead of the binder's work, and the tenure is refused behind its bind where its lock holds another directory.
+/// The cell's release of the device of `serial`, started only where the binder's state path still leads to the directory the run was admitted in. The binder takes its lock, reads its record and restores the device through that path, the one the admission's owner lock resolved ([`steps_behind`]), so a release behind a path that leads elsewhere would consult and change another directory. `admitted` lends the admitted directory itself, held open: the call reads that directory's numbers from its descriptor inside the call, as `stand::tenured` reads them from the descriptor it is lent, so the borrow keeps the directory open through the comparison and no caller can hand the call numbers of a directory it has dropped, which another directory could have taken since. The entry at the path is read directly ahead of the release, with no link followed, against those numbers: where it is another entry, or the numbers cannot be read, nothing is released and nothing at the path is touched. The name can still change between this read and the binder's own open of the path. The bind and the tenure's bind go by the same path: the cell's bind checks it under the admission's lock ahead of the binder's work, and the tenure is refused behind its bind where its lock holds another directory.
 pub(super) fn released_in(
     serial: &str,
     whole: Option<&Recorded>,
-    (binder, admitted): (&dyn Steps, Option<(u64, u64)>),
+    (binder, admitted): (&dyn Steps, &AdmittedDir),
     limit_us: u64,
 ) -> Released {
     use std::os::unix::fs::MetadataExt;
+    let admitted = admitted.identity();
     let named = std::fs::symlink_metadata(binder.state_dir()).ok();
     let numbers = named.map(|named| (named.dev(), named.ino()));
     match admitted.is_some() && numbers == admitted {
@@ -1102,11 +1103,11 @@ pub(super) fn released_in(
     }
 }
 
-/// Hands back a device whose bind this run did not complete, through `held`, the kind's steps with the admitted directory's numbers: the hand-back is a release held to that directory ([`released_in`]). A run that holds no record of its bind hands nothing back.
+/// Hands back a device whose bind this run did not complete, through `held`, the kind's steps with the admitted directory, lent open: the hand-back is a release held to that directory ([`released_in`]), which reads the directory's numbers from the lent descriptor. A run that holds no record of its bind hands nothing back.
 pub(crate) fn unwound(
     device: &Device,
     standing: Standing,
-    held: (&dyn Steps, Option<(u64, u64)>),
+    held: (&dyn Steps, &AdmittedDir),
     limit_us: u64,
 ) -> Result<String, String> {
     handed_back(standing, |wrote| {
@@ -1586,7 +1587,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     let mut spans: Vec<Phased> = Vec::new();
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
-        released: unwound(&device, standing, (&binder, admitted.identity()), limit_us),
+        released: unwound(&device, standing, (&binder, &admitted), limit_us),
         teardown: None,
         unstopped: false,
         unproven: false,
@@ -1672,7 +1673,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                 (arms.none, stopped)
             });
             // The release goes through the binder's state path, the one the admission's lock resolved, so it is held to the admitted directory directly ahead of its start.
-            let held: (&dyn Steps, _) = (&binder, admitted.identity());
+            let held: (&dyn Steps, _) = (&binder, &admitted);
             concluded(ran, || {
                 released_in(&device.serial, Some(&binding), held, limit_us)
             })
