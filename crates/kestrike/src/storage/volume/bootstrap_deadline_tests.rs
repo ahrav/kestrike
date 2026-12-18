@@ -21,7 +21,7 @@ use super::gate_fixture::{arena as gate_arena, attach_reserving};
 use super::metadata::{BOOTSTRAP_COMMAND_BOUND_NS as BOUND, Phase};
 use super::sealed_sim_tests::{CANDIDATES, torn_wide_beside_valid};
 use super::volume_tests::{
-    TICK, arena_with as open_arena, attach as attach_open, last_submitted, storage as plain,
+    TICK, arena_with as open_arena, attach_laid_out, last_submitted, storage as plain,
 };
 use crate::failover::restart::tests::shard_now;
 use crate::failover::takeover::tests::{Card, a_holds_c_registered, c_host, c_pair, stored_c};
@@ -1254,7 +1254,7 @@ fn an_open_volumes_metadata_command_takes_no_sample_and_never_expires() {
     use super::super::checkpoint::PossiblyNamed;
     let storage = plain(2);
     let arena = open_arena(4, 1);
-    let (mut volume, control) = attach_open(&storage, &arena, TICK);
+    let (mut volume, control) = attach_laid_out(&storage, &arena, TICK);
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
         super::placement_tests::default_prefix_layout(),

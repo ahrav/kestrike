@@ -361,7 +361,9 @@ full text into the receipt's detail:
 A control the sweep ran unnamed never gives broken. A history that declares its
 violation, such as `k9-placement-across-close` of the scenario `ks-escape-2075`, breaks
 its invariant by the second path while its defect stands, and its control run names the
-history's control, such as `k9-placement-judged-open`. Both live paths stand behind
+history's control, such as `k9-placement-judged-open`. The control run of
+`ks-no-fill-admitted-after-close` is a run of `ks-closed-owner-admits-no-fill` under the
+control history `k5-open-fill-judged-closed`, which declares the row's violation. Both live paths stand behind
 `trusted`, which refuses a totals flag. Once such a history expects a pass, a completed
 sweep in which it has at least 64 runs with no pass and no catch lists it under
 `no_pass`, and both judges then return invalid. The flag alone shows no cause: the
