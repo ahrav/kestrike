@@ -258,15 +258,15 @@ fn unheld(reach: Reach, version: u64) -> Vec<String> {
 /// version in the device image, and the open over the cut accepts the store.
 #[test]
 fn each_cut_behind_a_failed_slot_sync_leaves_a_mark_the_device_holds_and_opens_again() {
+    let mut found = Vec::new();
     for (reach, versions) in LIVES {
         for version in versions {
-            assert_eq!(
-                unheld(reach, version),
-                Vec::<String>::new(),
-                "{reach:?}, the write of version {version}"
-            );
+            let cuts = unheld(reach, version);
+            let named = |cut| format!("{reach:?}, the write of version {version}, {cut}");
+            found.extend(cuts.into_iter().map(named));
         }
     }
+    assert_eq!(found, Vec::<String>::new());
 }
 
 /// Negative control: `Plant::set()` makes `read_settled` treat a record-file sync as sufficient to settle the read.
