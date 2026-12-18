@@ -1,9 +1,10 @@
 //! One case holds the private types named `Scratch` to a list. It reads every Rust file under
 //! `crates/`, leaves out the files that `frozen_paths` of `chaos/project.yaml` covers, and holds the
 //! files that define a type of that name to the checked helper's file and the files of
-//! `EXCEPTIONS`. Each listed file says at each such definition, in one sentence of the comment above
-//! it, why the type stays apart from the helper. The helper's own text alone builds its type, its
-//! entries that the `tools` test executable sees check the parent, and its drop removes by the
+//! `EXCEPTIONS`. Each listed file says at each such definition, in one sentence of the line
+//! comment (`//` or `///` lines) directly above it, why the type stays apart from the helper. The
+//! helper's own text alone builds its type, its entries that make a value in the `tools` test
+//! executable check the parent, and its drop removes by the
 //! path the directory was made at, whatever a holder writes into the first field; it ignores a
 //! failed removal and removes nothing once an entry has taken that path. So the case reads
 //! definitions and their sentences and no use of the
@@ -99,17 +100,23 @@ fn defines(line: &str) -> bool {
     })
 }
 
-/// `reason` returns the reason of the exception's sentence in the comment that stands directly
-/// above line `at` of `lines`, attributes passed over, one that wraps over lines included: the
-/// text between `OPENING` and the full stop that ends the sentence. It returns `None` where the
+/// `reason` returns the reason of the exception's sentence in the line comment, of `//` or `///`
+/// lines, that stands directly above line `at` of `lines`, outer attributes passed over, one that
+/// wraps over lines included: the text between `OPENING` and the full stop that ends the
+/// sentence. It reads no block comment. It returns `None` where the
 /// comment holds no such sentence or the reason is empty. A line that ends in `)]` closes a
 /// wrapped attribute only where it is no comment line: a comment line reads as a comment outside
-/// such an attribute, whatever it ends in.
+/// such an attribute, whatever it ends in. An inner attribute, a line that starts with `#![`,
+/// belongs to the item or the file around the definition and ends the walk: no line above it is
+/// the definition's comment.
 fn reason(lines: &[&str], at: usize) -> Option<String> {
     let mut comment = Vec::new();
     let mut attribute = false;
     for line in lines[..at].iter().rev() {
         let line = line.trim();
+        if line.starts_with("#![") {
+            break;
+        }
         if line.starts_with("#[") {
             attribute = false;
         } else if !attribute {
@@ -192,8 +199,8 @@ fn a_private_type_named_scratch_stands_in_a_listed_file_alone_and_says_why() {
          paths of chaos/project.yaml, in {HELPER} and in the files that EXCEPTIONS of \
          crates/kestrike-tools/tests/paths/count.rs lists, and nowhere else. Test code of the tools \
          crate takes `crate::paths::tests::Scratch`. A definition that stays is listed there, and the \
-         comment directly above it holds one sentence that begins \"{OPENING}\", gives the \
-         reason and ends with a full stop.",
+         line comment directly above it, of `//` or `///` lines, holds one sentence that begins \
+         \"{OPENING}\", gives the reason and ends with a full stop.",
         failures.join("\n")
     );
     assert!(
@@ -253,6 +260,19 @@ fn the_scan_finds_each_form_of_a_definition_and_the_sentence_above_it() {
     assert_eq!(
         reason(&closing, 2).as_deref(),
         Some("it keeps [a list (of)] names")
+    );
+    let inner = [
+        "/// This `Scratch` stays apart from the tools crate's checked helper: a module's reason.",
+        "#[cfg(test)]",
+        "mod cases {",
+        "    #![allow(dead_code)]",
+        "    struct Scratch(PathBuf);",
+    ];
+    assert_eq!(reason(&inner, 4), None, "a sentence above the module");
+    assert_eq!(
+        reason(&inner, 2).as_deref(),
+        Some("a module's reason"),
+        "an item behind its outer attribute"
     );
     let opening = "/// This `Scratch` stays apart from the tools crate's checked helper:";
     for (lines, at) in [
