@@ -756,10 +756,15 @@ impl<K: Kernel> Binder<K> {
     ///
     /// # Errors
     ///
-    /// `AlreadyBound` with the state directory and the requested volume
-    /// where the state directory holds a mappings record, ahead of the
-    /// request's own check and of every check of a device.
-    /// `Lock` when another holder has a requested device's lock,
+    /// `Lock` where the state directory's lock cannot be taken, as while a
+    /// bind, a release or an owner holds it, ahead of every other refusal.
+    /// Behind that lock,
+    /// `Mappings` where the entry under the mappings record's name is a
+    /// symbolic link or its lookup fails otherwise than with `NotFound`,
+    /// and `AlreadyBound` with the state directory and the requested volume
+    /// where that entry is anything else than a symbolic link, each ahead
+    /// of the request's own check and of every check of a device.
+    /// `Lock` also when another holder has a requested device's lock,
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// `RecordChanged` with the directory when a lookup of another owner's
     /// record finds an entry and its read returns `NotFound`,
