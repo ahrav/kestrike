@@ -182,32 +182,26 @@ fn geometry_witnesses(name: &str, w: &Witnesses) -> Result<(), String> {
 /// across a failed terminal that a geometry never fired, each named, a
 /// situation by its table name.
 pub(crate) fn geometries(scaled: Scaled) -> Result<Vec<String>, String> {
-    geometries_by(scaled, members)
+    geometries_by(|geometry, w, lines| members(scaled, geometry, w, lines))
 }
 
-/// The geometry run of `scaled` with `run` in the place of [`members`]:
-/// `run` churns one geometry's seeds into the witnesses and lines it is
-/// handed and returns that geometry's checks at the fixture occupancy and
-/// all its checks. Every geometry starts from empty witnesses, so the
-/// checks behind `run` read what that geometry's own members fired and
-/// nothing an earlier geometry did.
+/// The geometry run over a member runner: `run` churns one geometry's
+/// seeds into the witnesses and lines it is handed and returns that
+/// geometry's checks at the fixture occupancy and all its checks, as
+/// [`members`] does for [`geometries`]. Every geometry starts from empty
+/// witnesses, so the checks behind `run` read what that geometry's own
+/// members fired and nothing an earlier geometry did.
 ///
 /// # Errors
 ///
 /// As for [`geometries`], with a refusal of `run` as it stands.
 fn geometries_by(
-    scaled: Scaled,
-    mut run: impl FnMut(
-        Scaled,
-        Geometry,
-        &mut Witnesses,
-        &mut Vec<String>,
-    ) -> Result<(usize, usize), String>,
+    mut run: impl FnMut(Geometry, &mut Witnesses, &mut Vec<String>) -> Result<(usize, usize), String>,
 ) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for geometry in Geometry::LARGER {
         let mut w = Witnesses::default();
-        let (occupied, checks) = run(scaled, geometry, &mut w, &mut lines)?;
+        let (occupied, checks) = run(geometry, &mut w, &mut lines)?;
         let name = label(geometry);
         sustained(&name, occupied, checks)?;
         geometry_witnesses(&name, &w)?;
@@ -279,7 +273,7 @@ fn a_geometry_run_requires_the_failed_terminal_witness_of_each_geometry_s_own_me
     let [first, second] = Geometry::LARGER;
     let run_with = |fired_by_second: bool| {
         let mut ran = Vec::new();
-        let outcome = geometries_by(RUN, |_, geometry, w, _| {
+        let outcome = geometries_by(|geometry, w, _| {
             ran.push(geometry);
             fire_all_but_the_failed_terminal(w);
             if geometry == first || fired_by_second {
