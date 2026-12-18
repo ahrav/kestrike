@@ -8099,7 +8099,8 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
 /// the base over the whole `proc` hides the bind, and the rule for a mount at the base judges the entry. The
 /// whole `proc` mount the bind is attached to is on top at the base by parent links alone: where the
 /// links leave another mount at the base unordered against it and the table lists the bind behind that mount, the
-/// bind is refused whichever of the two base mounts the table lists first. Where `Mounts::on_top` selects a mount
+/// bind is refused whichever of the two base mounts the table lists first. Where `Mounts::on_top`, which takes the
+/// last candidate in list order that is no parent-link ancestor of another, selects a mount
 /// at the base and not the bind, the rule for a mount at the base judges the entry: under one table, a whole `proc`
 /// at the base whose record names itself as its parent, listed behind the bind, the boot ID reads. The tables
 /// behind the loop are read through the entries named with them. A mount on the IPv6 switch's lookup
@@ -8351,7 +8352,8 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
     assert_eq!(
         host.kernel_text(&boot).as_deref(),
         Some(BOOT),
-        "a whole proc at the base whose record names itself as its parent, listed behind the bind: on_top selects it"
+        "a whole proc at the base whose record names itself as its parent, listed behind the bind: the last \
+         candidate in list order that no parent link marks, which on_top selects"
     );
     let aliased = Host {
         proc: host.proc.join("../proc"),

@@ -2032,8 +2032,10 @@ impl Host {
     /// attached to the whole `proc` mount on top at `proc` and on that
     /// mount's device. Parent links alone place that mount on top: a mount
     /// at `proc` that the links leave unordered against it refuses the
-    /// layout. Where [`Mounts::on_top`] selects a mount at `proc` and not
-    /// the bind, the rule for a mount at `proc` judges the entry. A
+    /// layout. Where [`Mounts::on_top`], which takes the last candidate in
+    /// list order that is no parent-link ancestor of another, selects a
+    /// mount at `proc` and not the bind, the rule for a mount at `proc`
+    /// judges the entry. A
     /// container runtime keeps `/proc/sys` read-only by
     /// binding the directory on itself and remounting the bind read-only,
     /// and that bind has this record. It shows the `sys` directory of the
@@ -2138,6 +2140,12 @@ impl Host {
     /// `sys`, the path of such an entry names no one rule, and the `proc`
     /// rule passes a bind that shows no `sysfs`. The bases of
     /// [`Host::system`] stand apart, so no entry lies under both of them.
+    ///
+    /// The answer assumes of its caller a base spelled as [`Host::system`]
+    /// spells it, an absolute path of plain names, and an entry whose
+    /// lookup passes no descriptor link: the rule walks a link by its text,
+    /// and the text of a descriptor link is the path the kernel prints for
+    /// the open file, which a lookup through the link does not walk.
     ///
     /// # Errors
     ///
