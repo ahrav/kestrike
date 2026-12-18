@@ -402,7 +402,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
 }
 
 /// Direct references to the volume's `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written` in
-/// `cell` belong in `head_form!` bodies, the binding forms, or the binding cases.
+/// `cell` belongs in `head_form` macro bodies, binding forms, or binding cases.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     const HEAD_ONLY: [&str; 6] = [
