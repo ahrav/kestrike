@@ -2412,3 +2412,99 @@ fn a_record_of_exit_0_with_a_printed_arm_none_beside_a_samples_sha256_that_is_no
     assert_eq!(withheld, reads("judged:lines"), "a withheld arm none");
     assert_eq!(changed(state, &|_| {}), ok, "the whole record once more");
 }
+
+/// At `exit` 0 or 1, printed and `share`-withheld capture arms require `capture.open.open == "cold"`. The `share` requirement also applies when `cut == "capture-end"`. A `cut`-withheld capture arm permits `capture.open.open == "warm"`.
+#[test]
+fn a_capture_arm_printed_or_withheld_as_share_is_read_beside_a_capture_open_of_cold_alone() {
+    let dir = holding();
+    let state = dir.path();
+    let withheld: Value = serde_json::from_str(&SHARED).unwrap();
+    for record in [&whole(), &withheld] {
+        assert_eq!(record["capture"]["open"]["open"], "cold", "{record}");
+    }
+    let others: [(&str, Change); 9] = [
+        ("warm", &|capture: &mut Value| {
+            capture["open"]["open"] = "warm".into()
+        }),
+        ("refused", &|capture: &mut Value| {
+            capture["open"]["open"] = "refused".into()
+        }),
+        ("a word in capitals", &|capture: &mut Value| {
+            capture["open"]["open"] = "Cold".into()
+        }),
+        ("a word of null", &|capture: &mut Value| {
+            capture["open"]["open"] = Value::Null
+        }),
+        ("a truth", &|capture: &mut Value| {
+            capture["open"]["open"] = true.into()
+        }),
+        ("the word under another member", &|capture: &mut Value| {
+            capture["open"] = json!({"word": "cold"})
+        }),
+        ("an open that is a text", &|capture: &mut Value| {
+            capture["open"] = "cold".into()
+        }),
+        ("an open of null", &|capture: &mut Value| {
+            capture["open"] = Value::Null
+        }),
+        (
+            "a capture with the member removed",
+            &|capture: &mut Value| {
+                capture.as_object_mut().unwrap().remove("open");
+            },
+        ),
+    ];
+    let ended = |record: &mut Value, exit: u64| {
+        if exit != 0 {
+            record["exit"] = exit.into();
+            record["undelivered"] = "BrokenPipe".into();
+        }
+    };
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let cut = (0, Some((json!(false), json!("judged:cut"))));
+    let stands = [(0, ok, share_withheld()), (1, cut.clone(), cut.clone())];
+    for (exit, printed, shared_reads) in stands {
+        let print = |change: Change| {
+            changed(state, &|record| {
+                ended(record, exit);
+                change(&mut record["capture"]);
+            })
+        };
+        let share = |change: Change| {
+            shared(&|record| {
+                ended(record, exit);
+                change(&mut record["capture"]);
+            })
+        };
+        assert_eq!(print(&|_| {}), printed, "exit {exit}: printed beside cold");
+        assert_eq!(
+            share(&|_| {}),
+            shared_reads,
+            "exit {exit}: share beside cold"
+        );
+        for (what, change) in others {
+            let read = print(change);
+            assert_eq!(read, (1, None), "exit {exit}: printed beside {what}");
+            let read = share(change);
+            assert_eq!(read, (1, None), "exit {exit}: share beside {what}");
+        }
+    }
+    let cut_share = |change: Change| {
+        shared(&|record| {
+            record["cut"] = "capture-end".into();
+            change(&mut record["capture"]);
+        })
+    };
+    assert_eq!(cut_share(&|_| {}), cut, "share and a cut beside cold");
+    for (what, change) in others {
+        let read = cut_share(change);
+        assert_eq!(read, (1, None), "share and a cut beside {what}");
+    }
+    let unfresh = changed(state, &|record| {
+        record["arms"]["capture"] = arm_stated(Some("cut"), &[], Some(&OWED_CAPTURE));
+        record["capture"]["cut"] = "open: a warm open".into();
+        record["capture"]["open"]["open"] = "warm".into();
+    });
+    let lines = (0, Some((json!(false), json!("judged:lines"))));
+    assert_eq!(unfresh, lines, "the word cut beside an open of warm");
+}

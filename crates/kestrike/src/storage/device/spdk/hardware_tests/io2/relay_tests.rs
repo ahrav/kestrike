@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::super::cell::json::{self as read, Value as Read};
 use super::super::cell::ops::{Op, Outcome};
-use super::super::cell::owner::{Cut, FORM};
+use super::super::cell::owner::{Cut, FORM, OpenRecord, Opened};
 use super::super::cell::record::Ended;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::tools;
@@ -458,7 +458,22 @@ fn captured(cut: Option<&str>) -> Captured {
 
 /// A capture tenure that stands: no cut, an intact pass and two spans held whole.
 fn held() -> Captured {
-    spanned(None, 0)
+    let open = OpenRecord {
+        open: Opened::Cold,
+        reason_code: "Open".to_owned(),
+        reason: None,
+        stop: None,
+        generation: None,
+        session: None,
+        owner_file: false,
+        fallback: false,
+        unproven: false,
+        cut: None,
+    };
+    Captured {
+        open: Some(open),
+        ..spanned(None, 0)
+    }
 }
 
 fn ended(exit: i32, measures: &[&str]) -> Ended {
