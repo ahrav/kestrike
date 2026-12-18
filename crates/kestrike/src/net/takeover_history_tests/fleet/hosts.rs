@@ -412,6 +412,8 @@ pub(crate) const HANDED: usize = 2;
 pub(crate) const STALL_ROUNDS: u64 = 160;
 pub(crate) const BRIEF_ROUNDS: u64 = 2;
 pub(crate) const IMPAIRED_ROUNDS: u64 = 40;
+/// The period, in host rounds, at which each running host of [`Scenario::ImpairedReread`] reads its zone's shard
+/// records again: every round. The period is the harness's own and states nothing of a production agent's refresh.
 pub(crate) const REREAD_ROUNDS: u64 = 1;
 /// The rounds H4 stays down in [`Scenario::QuorumLoss`].
 pub(crate) const QUORUM_DOWN_ROUNDS: u64 = 60;
@@ -1451,6 +1453,9 @@ pub(crate) struct HostLog {
     /// For a `Stale` takeover refusal, `stale_refusals` stores `(round, standby host, shard)` when
     /// `acked.writes()` is zero and `stopped.commands` is empty.
     pub(crate) stale_refusals: Vec<(u64, u64, u32)>,
+    /// Each tenure a committed takeover deposed before its client session opened, as its shard and the tenure. The
+    /// retained-set check asks no sweep of such a tenure (`Cell::dropped_rising`), and the takeover witness of
+    /// [`Scenario::ImpairedReread`] holds the exemption to a run whose taker swept the same volume's set.
     pub(crate) deposed_unopened: Vec<(u32, Tenure)>,
     pub(crate) reports: u32,
     /// The inputs a host's own agent or the report reader refused: a heartbeat, a probe message, a record sync or a
@@ -1776,8 +1781,13 @@ pub(crate) const CRASH_CELL: &str = "witness crash-cell missing";
 pub(crate) const VOLUME_STALLED: &str = "witness volume-stalled missing";
 pub(crate) const STALLED_TAKEOVER: &str = "witness takeovers-of-stalled-shard missing";
 pub(crate) const NO_TAKEOVER: &str = "witness stall-with-no-takeover missing";
+/// The serve-first branch behind a hold: the stalled shard's record kept its owner, and each nominated period of
+/// its standby was refused `Stale` with no write and no reservation command.
 pub(crate) const STALE_NOMINATIONS: &str = "witness nominations-refused-stale missing";
+/// The takeover branch behind a hold: one takeover committed on the record the held restart's successor bumped.
 pub(crate) const CURRENT_TAKEOVER: &str = "witness takeover-on-bumped-record missing";
+/// The takeover branch's deposed successor opened no session and admitted nothing, and the taker swept the same
+/// volume's whole retained set.
 pub(crate) const SUPERSEDED_UNSERVED: &str = "witness superseded-successor-unserved missing";
 pub(crate) const IMPAIRED: &str = "witness volume-impaired-blocker missing";
 pub(crate) const DEVICE_HOLD: &str = "witness device-failure-hold missing";
@@ -6299,6 +6309,14 @@ fn refused_stale(report: &super::Report, shard: u32) -> bool {
     kept && !rounds.is_empty() && periods.map(|attempt| attempt.round).eq(rounds)
 }
 
+/// The takeover witness of the stalled shard at `row`, as two facts. The first: the shard's record changed owner
+/// once, on the record a same-host restart bumped, to the standby that record names and one attempt above it, by the
+/// run's one committed takeover, whose nominating witness named the bumped record. The second: the tenure the bump
+/// activated stands ahead of the taker's among the shard's activations, was deposed before its client session
+/// opened ([`HostLog::deposed_unopened`]) and has no recovery, so it admitted nothing; and the taker's tenure
+/// recovered on the volume the bumped record names and swept that volume's whole retained set. The retained-set
+/// check asks no sweep of a tenure deposed unopened (`Cell::dropped_rising`), and the second fact holds that
+/// exemption to a run in which a later tenure swept the same volume's set.
 fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool) {
     use crate::failover::retire::Target;
     let shard = &report.shards[row];
@@ -6337,5 +6355,13 @@ fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool) {
         .is_some_and(|(successor, taker)| successor < taker);
     let unserved = report.hosts.deposed_unopened.contains(&(id, successor))
         && (shard.recoveries.iter()).all(|recovery| recovery.tenure != successor);
-    (bumped && current && named && committed, ahead && unserved)
+    let whole = |recovery: &super::Recovered| {
+        (recovery.tenure, recovery.host) == (served, taken.owner)
+            && (recovery.sweep).is_some_and(|(of, received)| of > 0 && of == received)
+    };
+    let swept = taken.active == bump.active && shard.recoveries.iter().any(whole);
+    (
+        bumped && current && named && committed,
+        ahead && unserved && swept,
+    )
 }

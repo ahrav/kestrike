@@ -230,8 +230,30 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     assert_eq!(refused, missing(hosts::CURRENT_TAKEOVER));
     let opened = altered(&taken, |r| r.hosts.deposed_unopened.clear());
     assert_eq!(opened, missing(hosts::SUPERSEDED_UNSERVED));
+    // The tenure deposed unopened owes no sweep because the taker sweeps the same volume's retained set: without
+    // the taker's recovery, with its sweep one object short, and with the takeover's record naming another volume,
+    // the witness reads missing.
     let unswept = altered(&taken, |r| r.shards[FAULTED].recoveries.truncate(1));
-    assert_eq!(unswept, missing(hosts::WARM_AFTER_STALL));
+    assert_eq!(unswept, missing(hosts::SUPERSEDED_UNSERVED));
+    let short = altered(&taken, |r| {
+        let last = r.shards[FAULTED].recoveries.last_mut().unwrap();
+        last.sweep = last.sweep.map(|(of, received)| (of, received - 1));
+    });
+    assert_eq!(short, missing(hosts::SUPERSEDED_UNSERVED));
+    let moved = altered(&taken, |r| {
+        let other = r.shards[FAULTED + 1].placement.volume;
+        let mut histories = r.evidence.histories.iter_mut();
+        let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
+        let changed = (versions.windows(2)).position(|pair| pair[0].owner != pair[1].owner);
+        versions[changed.unwrap() + 1].active = other;
+    });
+    assert_eq!(moved, missing(hosts::SUPERSEDED_UNSERVED));
+    // The taker's whole sweep read as a first recovery, not one behind a crash, keeps the takeover's witnesses and
+    // misses the warm restart's.
+    let cold = altered(&taken, |r| {
+        r.shards[FAULTED].recoveries.last_mut().unwrap().after_crash = false;
+    });
+    assert_eq!(cold, missing(hosts::WARM_AFTER_STALL));
 }
 
 #[test]
