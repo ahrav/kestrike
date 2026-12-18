@@ -52,6 +52,13 @@ const STATE: &str = "startingCase::starting::st";
 const TRIES: u32 = 2;
 const BACKOFF: u64 = 1;
 const PID: u32 = 7;
+/// The model's text of the two witnesses that read its history incarnations, which [`witnessed`]
+/// evaluates on a trace's state.
+const WITNESSES: [&str; 2] = [
+    "  val witnessStartingBehindHandOver =\n    st.ev.act == \"announce\" and st.handed == st.child - 1 and \
+     st.agent == {inc: st.handed, phase: \"Parked\"}\n",
+    "  val witnessUntakenReplaced =\n    st.ev.act == \"announce\" and st.covered != 0 and st.covered < st.child\n",
+];
 
 macro_rules! fixtures {
     ($($name:literal),* $(,)?) => {
@@ -225,13 +232,13 @@ fn phase(name: &str) -> Option<Phase> {
     }
 }
 
-/// Turns each `{"#bigint": "<digits>"}` of the trace into its number.
+/// Turns each `{"#bigint": "<digits>"}` under `v` into its number. `field` names the member that holds `v`.
 ///
 /// # Errors
 ///
-/// `plain` refuses an object that holds `#bigint` beside another member, or whose `#bigint` is no text of an
-/// unsigned 64-bit number.
-fn plain(v: &mut Value) -> Result<(), String> {
+/// `plain` refuses, with the name of the member that holds it, an object that holds `#bigint` beside
+/// another member, or whose `#bigint` is no text of an unsigned 64-bit number.
+fn plain(v: &mut Value, field: &str) -> Result<(), String> {
     match v {
         Value::Object(map) if map.contains_key("#bigint") => {
             let number = map["#bigint"]
@@ -239,12 +246,31 @@ fn plain(v: &mut Value) -> Result<(), String> {
                 .and_then(|text| text.parse::<u64>().ok());
             match number {
                 Some(number) if map.len() == 1 => *v = number.into(),
-                _ => return Err("fixture bigint".into()),
+                _ => return Err(format!("fixture bigint {field}")),
             }
         }
-        Value::Object(map) => map.values_mut().try_for_each(plain)?,
-        Value::Array(list) => list.iter_mut().try_for_each(plain)?,
+        Value::Object(map) => map
+            .iter_mut()
+            .try_for_each(|(key, member)| plain(member, key))?,
+        Value::Array(list) => list.iter_mut().try_for_each(|item| plain(item, field))?,
         _ => {}
+    }
+    Ok(())
+}
+
+/// Turns the `#bigint` objects of the trace's record and of each of its states into their numbers
+/// ([`plain`]), which is every number the replay reads.
+///
+/// # Errors
+///
+/// `plained` returns the refusal of [`plain`], with the state's index behind it for a state.
+fn plained(trace: &mut Value) -> Result<(), String> {
+    if let Some(record) = trace.get_mut("#meta") {
+        plain(record, "#meta")?;
+    }
+    let states = trace.get_mut("states").and_then(Value::as_array_mut);
+    for (i, state) in states.into_iter().flatten().enumerate() {
+        plain(state, "states").map_err(|error| format!("{error} at {i}"))?;
     }
     Ok(())
 }
@@ -586,7 +612,9 @@ impl World {
 ///
 /// # Errors
 ///
-/// `replay` first checks the model digest, the trace's numbers, its length and the recipe length. If those
+/// `replay` first checks the model digest, the trace's numbers, its length and the recipe length; a number
+/// that is no `#bigint` of the form the trace writes is refused with its field's name, and with its state's
+/// index where a state holds it. If those
 /// checks pass, it reports the index of the first step with a mismatch: an action other than its recipe
 /// entry, an outcome other than the model's, a field the step needs that is absent or of another type, or a
 /// state or an answer's payload [`World::check`] refuses.
@@ -599,7 +627,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     if trace["#meta"]["starting"]["model_sha256"] != digest {
         return Err("fixture model digest".into());
     }
-    plain(&mut trace)?;
+    plained(&mut trace)?;
     let states = trace["states"].as_array().ok_or("fixture states")?;
     let steps = n(&trace["#meta"]["starting"], "steps")?;
     if steps.checked_add(1) != Some(states.len() as u64) {
@@ -640,6 +668,24 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
         reached.push((act.to_owned(), res.to_owned()));
     }
     Ok(reached)
+}
+
+/// The two predicates of [`WITNESSES`] on one state of a trace, in their order: whether an `announce` is the
+/// direct successor's behind an accepted hand-over whose final status the agent's row holds, and whether it
+/// replaced an untaken status of an earlier incarnation.
+///
+/// # Errors
+///
+/// `witnessed` refuses a state as [`n`] and [`held`] do.
+fn witnessed(model: &Value) -> Result<[bool; 2], String> {
+    let announce = model["ev"]["act"] == "announce";
+    let (child, handed) = (n(model, "child")?, n(model, "handed")?);
+    let covered = n(model, "covered")?;
+    let row = held(&model["agent"])?;
+    let behind_hand_over =
+        handed.checked_add(1) == Some(child) && row == Some((handed, Phase::Parked));
+    let replaced = covered != 0 && covered < child;
+    Ok([announce && behind_hand_over, announce && replaced])
 }
 
 fn fixture(name: &str) -> &'static str {
@@ -767,22 +813,30 @@ fn entry(entry: &str) -> (&str, Value) {
 }
 
 /// The recipes of the model's two mutants of an early start, driven with no trace beside them on the cell and
-/// the agent's turn. The faithful core starts nothing at the second tick, so the second `announce` finds no
-/// incarnation. Under the driver that starts ahead of the hand-over, the cell takes incarnation 1's accepted
-/// final status over incarnation 2's untaken `Starting` status, and on the longer recipe the agent, whose
-/// row holds incarnation 2, drops that final status.
+/// the agent's turn. A run ends at its first error, and every outcome of each run is compared. The faithful
+/// core starts nothing at the second tick, so the second `announce` finds no incarnation and ends the run.
+/// Under the driver that starts ahead of the hand-over, the cell takes incarnation 1's accepted final status
+/// over incarnation 2's untaken `Starting` status, and on the longer recipe the agent, whose row holds
+/// incarnation 2, drops that final status. A recipe that diverges ahead of the plant, with a `take` of the
+/// empty cell in the place of the first `announce`, ends there and reports no step behind it.
 #[test]
 fn control_under_a_start_ahead_of_the_hand_over_the_cell_and_the_agent_show_the_broken_order() {
     let run = |driver: Driver, recipe: &[&str]| {
         let mut world = World::new(driver);
-        let outcomes: Vec<_> = recipe
-            .iter()
-            .map(|step| {
-                let (act, ev) = entry(step);
-                world.act(act, &ev)
-            })
-            .collect();
+        let mut outcomes = Vec::new();
+        for step in recipe {
+            let (act, ev) = entry(step);
+            let outcome = world.act(act, &ev);
+            let ended = outcome.is_err();
+            outcomes.push(outcome);
+            if ended {
+                break;
+            }
+        }
         (world, outcomes)
+    };
+    let passed = |outcomes: &[&'static str]| -> Vec<Result<&'static str, String>> {
+        outcomes.iter().map(|outcome| Ok(*outcome)).collect()
     };
     let over = [
         "tick(1)",
@@ -793,12 +847,14 @@ fn control_under_a_start_ahead_of_the_hand_over_the_cell_and_the_agent_show_the_
         "handOver(true)",
     ];
     let (_, faithful) = run(Driver::Faithful, &over);
-    assert_eq!(faithful[3], Ok("None"));
-    assert_eq!(faithful[4], Err("no incarnation runs".into()));
+    let mut ended = passed(&["Start", "Published", "Publish", "None"]);
+    ended.push(Err("no incarnation runs".into()));
+    assert_eq!(faithful, ended);
     let (world, outcomes) = run(Driver::StartsAheadOfHandOver, &over);
+    let started = ["Start", "Published", "Publish", "Start", "Published"];
     assert_eq!(
-        outcomes[3..],
-        [Ok("Start"), Ok("Published"), Ok("Accepted")]
+        outcomes,
+        passed(&[&started[..], &["Accepted"][..]].concat())
     );
     assert!(world.replaced);
     let untaken = world
@@ -817,10 +873,17 @@ fn control_under_a_start_ahead_of_the_hand_over_the_cell_and_the_agent_show_the_
         "take",
     ];
     let (world, outcomes) = run(Driver::StartsAheadOfHandOver, &late);
-    assert_eq!(outcomes[5..], [Ok("Kept"), Ok("Accepted"), Ok("Dropped")]);
+    let taken = ["Kept", "Accepted", "Dropped"];
+    assert_eq!(outcomes, passed(&[&started[..], &taken[..]].concat()));
     assert!(world.late && !world.replaced);
     let row = row_of(&world.agent, volume()).map(|((_, run), phase)| (run.get(), phase));
     assert_eq!(row, Some((2, Phase::Starting)));
+    let mut off = over;
+    off[1] = "take";
+    let (_, outcomes) = run(Driver::StartsAheadOfHandOver, &off);
+    let mut ended = passed(&["Start"]);
+    ended.push(Err("the cell holds no status".into()));
+    assert_eq!(outcomes, ended);
 }
 
 /// The replay's list holds each committed trace once and no other name.
@@ -838,6 +901,61 @@ fn the_fixture_list_names_every_committed_trace() {
         .collect();
     assert_eq!(listed.len(), FIXTURES.len(), "a name stands twice");
     assert_eq!(listed, committed);
+}
+
+/// The two witnesses that read the model's history incarnations, evaluated by the model's own text on
+/// every state of the committed traces. `witnessStartingBehindHandOver` holds on one state, the
+/// successor's `announce` behind the accepted hand-over of `hand_over_then_start`, and
+/// `witnessUntakenReplaced` on the three `announce` states whose cell held an earlier incarnation's
+/// untaken status. Each is false on the states that its earlier text held on and it does not, a text
+/// that read `behind` and the agent's row where the history fields now stand: the `announce` behind the
+/// published leave of `published_leave`, where no publish try was accepted, and the `announce` into an
+/// empty cell of `step_b` and of `step_e`. The case evaluates the predicates in Rust and holds the
+/// model to their text; it runs no Quint.
+#[test]
+fn each_history_witness_is_false_on_the_states_its_earlier_text_held_on() {
+    let model = std::str::from_utf8(MODEL).unwrap();
+    for text in WITNESSES {
+        assert!(model.contains(text), "the model states no {text:?}");
+    }
+    let mut held_on = [Vec::new(), Vec::new()];
+    let mut earlier = [Vec::new(), Vec::new()];
+    for (name, json) in FIXTURES {
+        let mut trace: Value = serde_json::from_str(json).unwrap();
+        plained(&mut trace).unwrap();
+        for (at, state) in trace["states"].as_array().unwrap().iter().enumerate() {
+            let model = &state[STATE];
+            let holds = witnessed(model).unwrap();
+            let announce = model["ev"]["act"] == "announce";
+            let row = held(&model["agent"]).unwrap();
+            let child = n(model, "child").unwrap();
+            let parked_ahead =
+                row.is_some_and(|(run, phase)| run + 1 == child && phase == Phase::Parked);
+            let held_earlier = [
+                announce && model["behind"] == "leave" && parked_ahead,
+                announce && row.is_none() && child > 1,
+            ];
+            for (witness, (holds, held_earlier)) in holds.into_iter().zip(held_earlier).enumerate()
+            {
+                if holds {
+                    held_on[witness].push((name, at));
+                } else if held_earlier {
+                    earlier[witness].push((name, at));
+                }
+            }
+        }
+    }
+    assert_eq!(held_on[0], [("hand_over_then_start", 9)]);
+    assert_eq!(
+        held_on[1],
+        [
+            ("kill_restart", 8),
+            ("abandoned_hand_over", 8),
+            ("step_e", 9)
+        ]
+    );
+    assert_eq!(earlier[0], [("published_leave", 7)]);
+    assert_eq!(earlier[1], [("step_b", 13), ("step_e", 6)]);
 }
 
 #[test]
@@ -897,6 +1015,20 @@ fn control_a_perturbed_trace_fails_the_replay_at_the_perturbed_state() {
             "replaced",
             true.into(),
             "history [false, false, false] at 6",
+        ),
+        (
+            "hand_over_then_start",
+            6,
+            "handed",
+            big(0),
+            "history incarnations [1, 0] at 6",
+        ),
+        (
+            "abandoned_hand_over",
+            8,
+            "covered",
+            big(0),
+            "history incarnations [0, 1] at 8",
         ),
     ] {
         assert_eq!(
@@ -1049,10 +1181,17 @@ fn control_a_trace_that_lacks_or_mistypes_a_field_fails_with_that_field_s_name()
     ] {
         assert_eq!(
             broken("kill_restart", &with(1, "child", bigint.clone())),
-            "fixture bigint",
+            "fixture bigint child at 1",
             "{bigint}"
         );
     }
+    assert_eq!(
+        broken("kill_restart", &|trace| {
+            let cell = &mut trace["states"][2][STATE]["cell"];
+            cell["inc"] = serde_json::json!({"#bigint": "-1"});
+        }),
+        "fixture bigint inc at 2"
+    );
     let ticked = |at: usize, dt: u64| {
         move |trace: &mut Value| {
             let big = |value: u64| serde_json::json!({"#bigint": value.to_string()});
