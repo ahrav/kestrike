@@ -122,8 +122,8 @@ impl Outside<'_> {
 ///
 /// `catalog_form` returns the refusal or the fault of [`read_raw_walked`] for a catalog below a
 /// linked directory or that is itself a link, whose open, status, read or close fails, or that is
-/// no regular file of UTF-8 within the selector's bound, and the fault of [`form_problem`] for a
-/// layout that finds no room.
+/// no regular file of UTF-8 within the selector's bound, and the fault of [`judged`] for a layout
+/// or a second reading that finds no room.
 pub(super) fn catalog_form(loaded: &super::check::Loaded) -> Result<Vec<Text>, Error> {
     let text = read_raw_walked(loaded.top, &loaded.top.join(CATALOG))?;
     Ok(judged(&text, &loaded.catalog, Some(loaded.top))?

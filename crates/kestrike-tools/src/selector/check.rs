@@ -1,5 +1,7 @@
 //! `check` holds the committed inventory, registry and catalog to each other and to the sources under the
-//! checkout's top. It loads the declared inventory and the registry at its baseline; a refusal of the load
+//! checkout's top, and the catalog's file to its form: its records in the order of their ids, in the one
+//! layout of the crate's in-order writer. It loads the declared inventory and the registry at its
+//! baseline; a refusal of the load
 //! is the one problem, since every rule reads what the load returns. Then each rule runs in the order of
 //! [`RULES`] and returns its problems, a fault of a rule being the one problem `unexpected <words>`.
 //! With no problem `check` writes nothing and exits 0; otherwise it writes `select-tests: <problem>` for
@@ -35,7 +37,7 @@ use crate::text::{Text, text};
 const HELP: &str = concat!(
     "usage: select-tests check [-h]\n\n",
     "Check the committed inventory, registry and catalog against each other and\n",
-    "against the crates' sources.\n\n",
+    "against the crates' sources, and the catalog's file against its form.\n\n",
     "optional arguments:\n",
     "  -h, --help  show this help message and exit\n",
 );
