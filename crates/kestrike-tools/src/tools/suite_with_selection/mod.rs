@@ -242,7 +242,8 @@
 //! `SA_NOCLDWAIT`, under which the kernel reaps each child and every wait fails: one line and exit 1.
 //! The tool is the one waiter of each command it starts, the Cargo calls and `uname`, so a command's
 //! process id names that command
-//! until the tool's look reads its end. The tool sends a command a signal at three points alone, each
+//! until the tool's look reads its end. The tool sends a command a stop signal or the fault's SIGTERM
+//! at three points alone, each
 //! ahead of a look that has not yet read the command's end: a stop signal at the head of a pass over the
 //! commands that run, ahead of that pass's look at the command; SIGTERM behind a fault, ahead of the
 //! first look of the wait for the command; and in that wait the first stop signal that the tool has
@@ -252,10 +253,20 @@
 //! and does not wait for it, since its process id may by then name another process; a signal sent ahead
 //! of that look stays sent. One look fails with the command still the tool's to end: a look that reads
 //! a wait status which is no end, as the kernel reports the stop of a command that asked to be traced
-//! to its parent. The tool kills that command by its id, waits for its end and takes the fault's road.
-//! Where the kernel refuses a signal that the tool sends a command, the tool
+//! to its parent. Behind that look, and at no other point, the tool sends a fourth signal: it kills
+//! that command by its id with SIGKILL, waits for its end and takes the fault's road. That wait is a
+//! blocking wait: until the kernel reports the command's end, the tool looks at no other command,
+//! sends none a signal, reads no stop signal and copies no output, so it can keep the other streams
+//! and the handling of a stop from their turn. Where the kernel refuses that SIGKILL, or that wait
+//! fails, the tool does not wait for the command further and leaves it as it stands. A refused
+//! SIGKILL gets no line of a signal that could not be sent: in a pass the fault's line names the
+//! status and what failed, and in the wait behind a fault, where a look's error is dropped, it gets
+//! no line at all.
+//! Where the kernel refuses a stop signal or the fault's SIGTERM that the tool sends a command, the tool
 //! writes one line on standard error that names the signal, the command and the error, does not
-//! send that signal to the command again, and waits for the command as before.
+//! make that send again, and waits for the command as before. The fault's SIGTERM is a send of its
+//! own: it goes to each command that still runs, also to one that a stop signal of that number
+//! went to or was refused for, with a line of its own where the kernel refuses it.
 //! The tool catches SIGXFSZ, ahead of the stop signals' handlers, so a write
 //! past the caller's file size limit is a write that fails, with the end stated below.
 //!
@@ -302,7 +313,8 @@
 //!
 //! The one line of a refusal, of a stop, of a fault and of a failed removal is written to standard error
 //! in pieces of at most `PIPE_BUF` bytes, each where the stream takes data at once. Where it takes none,
-//! the rest of the line is dropped and the tool's exit status alone states the end.
+//! the rest of the line is dropped and the tool's exit status alone states the end. The line of a
+//! signal that the kernel refused is written the same way, while commands run.
 //!
 //! A fault ends the tool 1 behind a line that names it: a write that fails, as one does when the caller
 //! has closed standard output, a command that cannot be started, a look at a command that fails, a file
@@ -418,9 +430,12 @@ mod linux {
     }
 
     /// Sends `signal` to `child`, the call of `program` that runs, as [`send`] does, and writes one
-    /// line to standard error where the kernel refuses the send. The caller records the signal as
-    /// sent either way, so a refused send is said once and is not tried again; the tool waits for
-    /// the call as it does behind a send that the kernel took.
+    /// line to standard error where the kernel refuses the send. The caller records a stop signal as
+    /// sent either way, so a refused stop is said once and is not tried again as the stop; the
+    /// fault's SIGTERM is a send of its own, made whatever went to the call ahead of it. The tool
+    /// waits for the call as it does behind a send that the kernel took. The line is written while
+    /// calls run, and the next pass or the fault's wait reads a stop signal that arrives during
+    /// the write.
     fn signalled(child: &Child, signal: i32, program: &str) {
         if let Err(error) = send(child, signal) {
             say(&format!(
@@ -537,15 +552,21 @@ mod linux {
     /// has not been sent it. The record keeps the first stop signal alone, so a stop signal that
     /// arrives behind another goes to no call. The fault stays what `ended` returns.
     ///
-    /// Each signal goes out ahead of a look that has not read the call's end, at three points: the stop
+    /// Each stop signal and the fault's SIGTERM goes out ahead of a look that has not read the call's
+    /// end, at three points: the stop
     /// signal at the head of a pass, ahead of that pass's look at the call; SIGTERM ahead of the first
     /// look behind a fault; and the recorded stop signal ahead of a look of that wait, its first
     /// among them. The
     /// calling process is
     /// each call's one waiter, so a call's id names it at each. A call
-    /// whose look failed is sent nothing further and is not waited for. A send that the kernel
-    /// refuses is said in one line and counts as sent: it is not tried again, and the call is
-    /// waited for as before.
+    /// whose look failed is sent nothing further and is not waited for, but for the look that reads a
+    /// status which is no end: behind it [`halted`] sends the call SIGKILL and waits for its end with
+    /// a blocking wait, and where the kernel refuses that SIGKILL or the wait fails, the call is not
+    /// waited for further; in the wait behind a fault that look's error is dropped. A stop signal or
+    /// a SIGTERM of the fault that the kernel
+    /// refuses is said in one line and counts as sent: that send is not tried again, and the call is
+    /// waited for as before. The fault's SIGTERM goes to each call that runs, whatever stop signal
+    /// went to it or was refused.
     pub(super) fn ended(
         chains: &mut [Vec<Command>],
         mut waiting: impl FnMut(&[bool]) -> Result<(), End>,
@@ -1275,9 +1296,11 @@ mod linux {
     /// data at once, as [`put`] writes its pieces: a pipe that takes data takes such a piece whole, so no
     /// write waits. That holds for a pipe that the tool alone writes: a pipe that another writer fills
     /// between the `poll` and the `write` can hold a piece's write until its reader drains it. `say`
-    /// looks for no stop signal, since the tool has its end when it writes this line: one that arrives
+    /// looks for no stop signal. Where it writes the line of a refusal, of a stop, of a fault or of a
+    /// failed removal, the tool has its end: a stop signal that arrives
     /// during such a write is read by no step behind it and leaves the tool's status as it is when the
-    /// write returns. Where the stream takes no data, or a write fails or moves no byte, the rest of the line
+    /// write returns. Where it writes the line of a signal that the kernel refused, calls still run,
+    /// and the next pass or the fault's wait reads a stop signal that arrives during the write. Where the stream takes no data, or a write fails or moves no byte, the rest of the line
     /// is dropped.
     fn say(line: &str) {
         let mut left = line.as_bytes();

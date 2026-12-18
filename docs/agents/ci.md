@@ -666,9 +666,19 @@ a caller that wants SIGINT or SIGHUP to stop the suite starts the tool with
 that signal at its default action. The tool sends a stop signal on, once, to
 each command that runs, the Cargo calls and `uname -m`, and waits for each; a
 failed write sends each of them
-SIGTERM. Where the kernel refuses a signal that the tool sends a command, the
-tool writes one line that names the signal, the command and the error, sends
-it no second time and waits for the command as before. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
+SIGTERM, whatever stop signal went to it before. Where the kernel refuses a
+stop signal or that SIGTERM, the
+tool writes one line that names the signal, the command and the error, makes
+that send no second time and waits for the command as before. One command it
+does not wait for in that way: a command that stops under a trace, whose stop
+the kernel reports to the tool's wait as a status that is no end. The tool
+sends that command SIGKILL and waits for its end with a blocking wait, in
+which it looks at no other command, reads no stop signal and copies no
+output, so that wait can keep the other streams and the handling of a stop
+from their turn. Where the kernel refuses that SIGKILL, or that wait fails,
+the tool waits no further for the command. Such a refused SIGKILL gets no
+line of a signal that could not be sent: the fault's line names it, and in
+the wait behind a fault it gets no line at all. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
 goes, in the wait
 behind that fault, to each command the tool still waits for and has not sent
 it, whether it came ahead of the fault or during that wait; a stop
