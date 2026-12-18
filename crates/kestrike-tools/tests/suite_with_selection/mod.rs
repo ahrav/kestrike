@@ -2352,7 +2352,7 @@ fn a_marker_inside_terminal_formatting_on_standard_error_reaches_the_judge() {
 /// itself names beside the file that the stand-in recorded as its call's two streams. That
 /// recorded path is one the tool under test chose, so the guard holds `expected` to the name
 /// `tools.err` in a directory that stands directly under `tmp`, the `TMPDIR` the case gave the
-/// tool. The guard opens the file for appending, makes none, follows no link and waits for no
+/// tool, and that no link names. The guard opens the file for appending, makes none, follows no link and waits for no
 /// reader, and it takes the opened file only where it is a regular file with one name, as the
 /// runner's entry does; it writes through that open. A word that differs, a file in another place
 /// and a file that the guard does not take is the reason `guarded` returns, ahead of any write: a
@@ -2390,6 +2390,12 @@ fn guarded(
             "the file {file} is no tools.err of a directory under the case's TMPDIR"
         ));
     }
+    let directory = expected.parent().map(fs::symlink_metadata);
+    if !directory.is_some_and(|held| held.is_ok_and(|held| held.is_dir())) {
+        return Err(format!(
+            "the file {file} stands in no directory, or a link names its directory"
+        ));
+    }
     let unfit =
         |error: io::Error| format!("the stream's file does not stand and take a line: {error}");
     let mut seeded = OpenOptions::new()
@@ -2418,7 +2424,8 @@ fn guarded(
 ///
 /// The guard takes a file as the runner's entry does. A word and a file that agree with each other
 /// are refused where the file stands outside the `TMPDIR` the case gave the tool, or under
-/// another name than `tools.err`, and the file there holds its bytes. The case's own word is
+/// another name than `tools.err`, or in a directory under that `TMPDIR` that is a link to one
+/// outside it, and the file there holds its bytes. The case's own word is
 /// refused where the expected file has a second name, which holds no byte behind the refusal, and
 /// where a FIFO stands at the file's name: the guard returns with no reader on the FIFO, inside
 /// the case's limit, where an open that waits for a reader does not return.
@@ -2520,6 +2527,21 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
         assert_eq!(held, bytes, "{named}");
         fs::remove_file(&elsewhere).expect("the file elsewhere is removed");
     }
+    let linked = case.tmp.join("linked");
+    std::os::unix::fs::symlink(&outside, &linked).expect("the link to the directory is made");
+    let through = linked.join("tools.err");
+    fs::write(&through, bytes).expect("the file under the link is written");
+    let named = text(&through);
+    assert_eq!(
+        guard(&with(4, &named), &through),
+        Err(format!(
+            "the file {named} stands in no directory, or a link names its directory"
+        ))
+    );
+    let held = fs::read_to_string(&through).expect("the file under the link is read");
+    assert_eq!(held, bytes, "a file under a link to another directory");
+    fs::remove_file(&through).expect("the file under the link is removed");
+    fs::remove_file(&linked).expect("the link to the directory is removed");
     let second = home.join("second-name");
     fs::hard_link(&expected, &second).expect("the second name is made");
     assert_eq!(
