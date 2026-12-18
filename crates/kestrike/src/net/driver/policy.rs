@@ -24,7 +24,7 @@
 //!
 //! - No session opens, for as long as it lasts.
 //! - A late CHALLENGE that is still taken brings a CONFIRM, and a CONFIRM that the owner takes can activate a new session there, which retires the session that served and its work at the owner, while the client keeps its earlier epoch. The owner then refuses every frame of that epoch and answers none: a get ends `Expired` at its deadline, or `Failed` where the engine's wait ends it first, and a put ends `Expired` at its deadline, or `Unknown` where the engine's resends run out first.
-//! - The backoff spaces the openings the policy starts and not the handshakes a late CHALLENGE resumes, each of which the policy takes as the opening in flight: the client goes on sending bootstrap frames one resend interval apart, train behind train. It is not bounded by one backoff, and it ends at the first opening whose replies come inside the interval.
+//! - The backoff spaces the openings the policy starts and not the handshakes a late CHALLENGE resumes, each of which the policy takes as the opening in flight. Where the CHALLENGE to a train's last HELLO is read ahead of the next opening's HELLO, the client goes on sending bootstrap frames one resend interval apart, train behind train: that is not bounded by one backoff, and it ends at the first opening whose replies come inside the interval. A CHALLENGE read behind that HELLO is stale, and the openings then follow the backoff.
 //! - One get whose wait ends ahead of its reply is enough to start it beside a session that served: the get ends in silence, and where no accepted datagram clears the deadline the policy opens.
 //!
 //! # The flow an opening rides
