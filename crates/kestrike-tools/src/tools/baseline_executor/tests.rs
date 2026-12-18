@@ -789,6 +789,14 @@ fn no_line_two_lines_another_unit_count_and_a_count_stated_twice_are_refused_by_
         one_unit("pkg", &twice),
         refused_units(2, &format!("{one},{one}"))
     );
+    let unset = compiled_with("");
+    for two in [
+        format!("{COMPILED}\n{unset}\n"),
+        format!("{unset}\n{COMPILED}\n"),
+    ] {
+        let refused = refused_units(2, one);
+        assert_eq!(one_unit("pkg", &two), refused, "two lines with one setting");
+    }
 
     let spellings = [
         " -C codegen-units=",
