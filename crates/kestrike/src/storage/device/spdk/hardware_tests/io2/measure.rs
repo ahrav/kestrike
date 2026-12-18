@@ -588,10 +588,10 @@ pub(super) fn colliding_input(
 /// The names of the entries that the cell's release unlinks inside a handoff directory an earlier run left, as the cell's binding lists them: the copy's mappings file, its staging entry and its lock file.
 const HANDED: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 
-/// The device and inode numbers of the reserved entries, with the open descriptor of the device directory they were listed through, where one stands ([`reserved_numbers`]).
-type Reserved = (Vec<(u64, u64)>, Option<std::fs::File>);
+/// [`reserved_numbers`] returns reserved (device, inode) pairs and keeps each listed directory open through the caller's comparisons.
+type Reserved = (std::collections::HashSet<(u64, u64)>, Vec<std::fs::File>);
 
-/// The device and inode numbers of each reserved entry: the entries of the state directory `held`, and beside them those of the device directory `device`, that a step of a measure run or of a characterization removes, renames over, truncates or clears. With the numbers it returns the open descriptor of `device` they were listed through, where that directory stands, so that it stays open through its caller's comparisons. In `held` each entry is read at its name with no link followed, each name also in its `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; `binding::HANDOFF`, a directory that the release clears and removes, with the three entries of [`HANDED`] inside it, which the release unlinks when it clears a handoff directory that an earlier run left; and the soak store, `crate::soak::STORE_DIR`, with its `.kept` and `.removed` names, directories whose records the zeroing's cleanup of the store unlinks, and with its `.retiring` and `.keeping` names, the store's two markers, which the cell's publication renames over behind an unlink of the `.tmp` entry. The cell keeps the markers' names private, so they are spelled here. The store's names are read from the listing of `held` as well: the cell reserves every name whose part ahead of its first dot is the store's, so each such entry that stands is read, whatever follows the dot. The lookup by name finds an entry that a case-folding directory stores under another case of the name, which the listing's spelling leaves out. In `device`, which holds the authorization of each device's warm open and which the zeroing retires the run's own in, every entry of the listing is read, through one descriptor of the directory opened with no link followed; a device directory that does not stand has none. The cell reserves `cell-tape`, `cell-measures` and `bind.lock` by spelling, and no step removes or replaces an operator's file at them: the tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither name, and the owner lock opens `bind.lock` with no truncation and locks it. A name with no entry gives no numbers; another error of a lookup or of a listing is returned.
+/// The device and inode numbers of each reserved entry: the entries of the state directory `held`, and beside them those of the device directory `device`, that a step of a measure run or of a characterization removes, renames over, truncates or clears. With the numbers it returns the open descriptor of each directory whose entries it lists, the soak store's three and `device`, each where it stands, so that each stays open through its caller's comparisons. The numbers are a set, since a store can hold thousands of records and a caller compares each level of each input with them. In `held` each entry is read at its name with no link followed, each name also in its `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; `binding::HANDOFF`, a directory that the release clears and removes, with the three entries of [`HANDED`] inside it, which the release unlinks when it clears a handoff directory that an earlier run left; and the soak store, `crate::soak::STORE_DIR`, with its `.kept` and `.removed` names, directories whose records the zeroing's cleanup of the store unlinks, and with its `.retiring` and `.keeping` names, the store's two markers, which the cell's publication renames over behind an unlink of the `.tmp` entry. The cell keeps the markers' names private, so they are spelled here. The store's names are read from the listing of `held` as well: the cell reserves every name whose part ahead of its first dot is the store's, so each such entry that stands is read, whatever follows the dot. The lookup by name finds an entry that a case-folding directory stores under another case of the name, which the listing's spelling leaves out. The cleanup unlinks each record by its name in the store, so every entry of the listing of the store and of its `.kept` and `.removed` directories is read as well, each through one descriptor of the directory opened with no link followed: an input that is a hard link of a record has that record's numbers. A name of the three that holds a file or a link has no entry to read. In `device`, which holds the authorization of each device's warm open and which the zeroing retires the run's own in, every entry of the listing is read, through one descriptor of the directory opened with no link followed; a device directory that does not stand has none. The cell reserves `cell-tape`, `cell-measures` and `bind.lock` by spelling, and no step removes or replaces an operator's file at them: the tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither name, and the owner lock opens `bind.lock` with no truncation and locks it. A name with no entry gives no numbers; another error of a lookup or of a listing is returned.
 fn reserved_numbers(held: &Path, device: &Path) -> std::io::Result<Reserved> {
     reserved_numbers_by(held, device, &|dir| std::fs::read_dir(dir))
 }
@@ -663,20 +663,27 @@ pub(super) fn reserved_numbers_by(
         first == Some(store)
     };
     listed(held, &stored)?;
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(device);
-    let device = match opened {
-        Ok(device) => Some(device),
-        Err(error) if error.kind() == NotFound => None,
-        Err(error) => return Err(error),
-    };
-    if let Some(device) = &device {
-        let through = Path::new("/proc/thread-self/fd").join(device.as_raw_fd().to_string());
+    let stores = [store, &kept, &removed].map(|name| (held.join(name), true));
+    let mut through = Vec::new();
+    for (dir, of_store) in stores.into_iter().chain([(device.to_owned(), false)]) {
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(dir);
+        let other = |error: &std::io::Error| {
+            of_store && matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP))
+        };
+        match opened {
+            Ok(dir) => through.push(dir),
+            Err(error) if error.kind() == NotFound || other(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for dir in &through {
+        let through = Path::new("/proc/thread-self/fd").join(dir.as_raw_fd().to_string());
         listed(&through, &|_| true)?;
     }
-    Ok((named, device))
+    Ok((named.into_iter().collect(), through))
 }
 
 /// `aliased_input` returns the variable of the first input that is, or lies below, a reserved entry of the state directory `held` or of the cell's device directory, by device and inode ([`aliased_beside`]). The run makes this check under the owner lock inside [`probing`], before the admission removes the claim mark and ahead of the device's read, and again ahead of the retirement.
@@ -697,8 +704,8 @@ pub(super) fn aliased_beside(
     device: &Path,
 ) -> Option<&'static str> {
     use std::os::unix::fs::MetadataExt;
-    // The device directory's descriptor stays open through the comparisons.
-    let Ok((named, _device)) = reserved_numbers(held, device) else {
+    // Each listed directory's descriptor stays open through the comparisons.
+    let Ok((named, _listed)) = reserved_numbers(held, device) else {
         return Some("KESTRIKE_CELL_STATE");
     };
     let numbered = |read: std::io::Result<std::fs::Metadata>| match read {
