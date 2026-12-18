@@ -278,27 +278,45 @@ impl<T: Timer> Shared<T> {
         (now_us, table.closed())
     }
 
-    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and wakes the waiters of each request that got its terminal. `reports` is left empty. Returns the count of the reports the table refused: a terminal or a retirement whose key names no request its entry holds, or an entry that owes none. A refused terminal is dropped with the buffer it holds, so a polling thread that reports each start once reads zero here.
+    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and wakes the waiters of each request that got its terminal. Returns the count of the reports the table refused: a terminal or a retirement whose key names no request its entry holds, or an entry that owes none. A REFUSED REPORT COMES BACK WHOLE: every report the table took is consumed, and each refused one is left in `reports`, in order, a terminal with the buffer it carries, so the polling side can report it again under its right key or stop, and no entry loses its one buffer in this call. A polling thread that reports each start once reads zero here and finds `reports` empty. The section allocates nothing: a refused report is written back into a place of `reports` this call already emptied.
     pub(crate) fn publish(&self, reports: &mut Vec<Report>) -> usize {
         let mut table = self.lock();
         let end_us = self.timer.now_us();
         let mut refused = 0;
-        for report in reports.drain(..) {
-            match report {
+        for at in 0..reports.len() {
+            let (Report::Admitted { started, .. }
+            | Report::Ended { started, .. }
+            | Report::Retired { started }) = reports[at];
+            // The report leaves its place whole; the place holds a retirement of the same start until a refused report is written back or the tail is cut.
+            let back = match std::mem::replace(&mut reports[at], Report::Retired { started }) {
                 Report::Admitted {
                     started,
                     admitted_us,
-                } => table.admitted(started, admitted_us),
+                } => {
+                    table.admitted(started, admitted_us);
+                    None
+                }
                 Report::Ended { started, terminal } => {
                     match table.publish(started, terminal, end_us) {
-                        Ok(true) => self.waiters[started.entry as usize].notify_all(),
-                        Ok(false) => {}
-                        Err(_) => refused += 1,
+                        Ok(wrote) => {
+                            if wrote {
+                                self.waiters[started.entry as usize].notify_all();
+                            }
+                            None
+                        }
+                        Err(terminal) => Some(Report::Ended { started, terminal }),
                     }
                 }
-                Report::Retired { started } => refused += usize::from(!table.retired(started)),
+                Report::Retired { started } => {
+                    (!table.retired(started)).then_some(Report::Retired { started })
+                }
+            };
+            if let Some(report) = back {
+                reports[refused] = report;
+                refused += 1;
             }
         }
+        reports.truncate(refused);
         refused
     }
 
