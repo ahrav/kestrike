@@ -34,7 +34,7 @@ fn tenure_replay_binds_the_committed_traces() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = top.join("quint");
     let declared = replay_declaration().unwrap();
-    assert_eq!(declared.traces().len(), 22);
+    assert_eq!(declared.traces().len(), 23);
     verify_fixtures(
         &top.join(declared.directory()),
         &source,
