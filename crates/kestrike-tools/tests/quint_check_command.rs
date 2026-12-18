@@ -51,10 +51,10 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::red_green::tree::blob_id;
-use kestrike_tools::temp_dir::make_temp_dir;
 use regex::Regex;
 use sha1::Sha1;
 
+use crate::paths::tests::Scratch;
 use crate::pre_push_checks::push::top;
 use crate::quint_check::head_read;
 use crate::restart::{bounded, executable, shell_word};
@@ -388,15 +388,6 @@ fn recorded(document: &Value) -> Result<Recorded, String> {
 static RECORDED: LazyLock<Value> =
     LazyLock::new(|| json::parse_unique(DOCUMENT).expect("the recorded document is JSON"));
 
-/// `Scratch` removes its directory's tree on drop.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// The scratch copy the rows start in: `tree` is its top, `bin` holds the stand-in `rustup`, and
 /// `standins` maps each stand-in text of the rows to the one file that holds it.
 struct Launch {
@@ -448,12 +439,7 @@ fn copied(from: &Path, to: &Path) {
 /// test executable's binary with the tree as its top. `launch` writes each distinct stand-in text of
 /// `rows` once; [`start`] links a row's stand-ins to those files.
 fn launch(rows: &[&Row]) -> Launch {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let root = Scratch(
-        make_temp_dir("quint-check-command-", &root).expect("the scratch directory is made"),
-    );
+    let root = Scratch::within(scratch_root(), "quint-check-command");
     let (bin, toolchain) = (root.0.join("standin/bin"), root.0.join("standin/toolchain"));
     made(&bin);
     made(&toolchain);

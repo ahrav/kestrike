@@ -854,9 +854,15 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
 
 /// The owner exits while a unit write of the next capture is outstanding and its completion never arrives. The
 /// write was admitted only to the stage's reserved slot, so the named slot holds the bytes its own stage verified,
-/// the store names the same checkpoint, the exposed slot is quarantined, and a reader over the device's prefix loads
-/// every entry of the named checkpoint. A placement over no unavailable slot takes the named slot, which the
-/// named-slot byte comparison guards.
+/// the store holds the seeded record with the checkpoint that stage published, the cut 0 and an empty ancestry, the
+/// exposed slot is quarantined, and a reader of the checkpoint, cut and ancestry the store's record names loads every
+/// entry of the named checkpoint from the device's prefix. A placement over no unavailable slot takes the named slot,
+/// which the named-slot byte comparison guards.
+/// Once a raw exact-version write makes the record name the next slot, a reader built the same way from the store
+/// ends in a load other than the warm load of those entries, so the load follows the slot the store's record names.
+/// The record's cut is 0 and its ancestry is empty under both readers, which differ by the checkpoint's slot alone.
+/// The outstanding write starts at the reserved slot's first unit and each reader's first read at the first unit of
+/// the slot its record names, by the test's own slot arithmetic.
 #[test]
 fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     use super::super::checkpoint::tests::{Inline, SESSION, entry, load_limits};
@@ -872,8 +878,9 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     use super::bootstrap_tests::submitted;
     use super::checkpoint::UnitDone;
     use super::journal_tests::{poll, published};
-    use crate::failover::records::{Host, ShardRecord};
+    use crate::failover::records::{Host, NamedCheckpoint, ShardRecord};
     use crate::failover::retire::Target;
+    use crate::failover::takeover::tests::rewrite;
     use crate::storage::EngineBudget;
 
     let storage = storage_for_layout(|volume| volume.metadata_commands = 2);
@@ -968,7 +975,12 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         .stage_unit_write(&possible, &mut next, 0)
         .unwrap();
     poll(&mut dev);
-    let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    let (token, outstanding) = *submitted(&dev.control, Operation::Write).last().unwrap();
+    assert_eq!(
+        outstanding,
+        slot_range(&layout, next.slot()).start,
+        "the outstanding write went to the reserved slot's first unit"
+    );
     dev.control.fault(token, Fault::DropCompletion);
     for _ in 0..64 {
         step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
@@ -1012,21 +1024,65 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
     let prefix = dev
         .control
         .device(0, layout.units as usize * super::super::IO_UNIT);
-    let mut reader = SlotReader::new(
-        Crc32c::detect(),
-        &layout,
-        shard(),
-        (named, 0, &[]),
-        SESSION,
-        (load_limits(50), &EngineBudget::unlimited()),
-        routing(4),
-    )
-    .unwrap();
-    while let Some(range) = reader.next_read() {
-        let start = range.start() as usize;
-        reader.complete(range, &prefix[start..start + range.byte_len() as usize]);
-    }
-    assert_eq!(whole(reader.load()), GuardedLoad::Warm(entries));
+    assert_eq!(
+        stored(&store).1,
+        ShardRecord {
+            checkpoint: Some(named),
+            ..seeded
+        },
+        "the store holds the seeded record with the checkpoint the stage published, the cut 0 and an empty ancestry"
+    );
+    // The load of the checkpoint, cut and ancestry the store's record names, read from the device's prefix, with the
+    // device start of the reader's first read.
+    let recovered = || {
+        let record = stored(&store).1;
+        let checkpoint = record.checkpoint.expect("the record names a checkpoint");
+        let mut reader = SlotReader::new(
+            Crc32c::detect(),
+            &layout,
+            shard(),
+            (checkpoint, record.cut, record.ancestry.as_slice()),
+            SESSION,
+            (load_limits(50), &EngineBudget::unlimited()),
+            routing(4),
+        )
+        .unwrap();
+        let mut first_read = None;
+        while let Some(range) = reader.next_read() {
+            first_read = first_read.or(Some(range.start()));
+            let start = range.start() as usize;
+            reader.complete(range, &prefix[start..start + range.byte_len() as usize]);
+        }
+        (reader.load(), first_read)
+    };
+    let warm = GuardedLoad::Warm(entries);
+    let (slot_load, first_read) = recovered();
+    assert_eq!(
+        first_read,
+        Some(named_range.start),
+        "the reader's first read starts at the slot the record names"
+    );
+    assert_eq!(whole(slot_load), warm);
+    let redirected = (slot + 1) % layout.slots;
+    rewrite(&store, |record| ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot: redirected,
+            ..named
+        }),
+        ..record
+    });
+    // The control's two assertions: the reader of the rewritten record starts at the next slot and does not load the
+    // named checkpoint's entries.
+    let (slot_load, first_read) = recovered();
+    assert_eq!(
+        first_read,
+        Some(slot_range(&layout, redirected).start),
+        "control: a record that names the next slot does not load the named checkpoint's entries"
+    );
+    assert!(
+        slot_load.load() != warm,
+        "control: a record that names the next slot does not load the named checkpoint's entries"
+    );
 }
 
 /// Checkpoint-unit commands under a recovery I/O share of two units per ten ticks, whose bucket holds one unit of
