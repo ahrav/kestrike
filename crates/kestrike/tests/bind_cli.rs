@@ -24,12 +24,20 @@ fn scratch(name: &str) -> PathBuf {
     )
 }
 
+fn command(args: &[&OsStr]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-bind"));
+    command.env_clear().args(args);
+    command
+}
+
 fn bind(args: &[&OsStr]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_kestrike-bind"))
-        .env_clear()
-        .args(args)
-        .output()
-        .unwrap()
+    command(args).output().unwrap()
+}
+
+fn first_difference(printed: &[u8], file: &[u8]) -> Option<usize> {
+    (printed.iter().zip(file))
+        .position(|(a, b)| a != b)
+        .or_else(|| (printed.len() != file.len()).then(|| printed.len().min(file.len())))
 }
 
 /// After `--state-dir <dir>`, `--help` and `-h` take effect at once or
@@ -42,6 +50,7 @@ fn bind(args: &[&OsStr]) -> Output {
 fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     let dir = scratch("help");
     let state = dir.join("state");
+    let run = |args: &[&OsStr]| command(args).current_dir(&dir).output().unwrap();
     let text = fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/help/kestrike-bind.md"
@@ -53,30 +62,62 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "patch=<text>\n",
         "module=<name>:<file>:<sha256>:<srcversion>\n",
     ];
+    let synopsis = [
+        "kestrike-bind --wc-manifest <file> <devices>",
+        "kestrike-bind --release [--state-dir /run/kestrike]",
+        "kestrike-bind --help\n",
+        "--volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]",
+        "--eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...",
+        "identity: unverifiable what=processes",
+        "identity: unverifiable what=canary",
+    ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
-        for ahead in [
-            &[][..],
-            &["--release"],
-            &["--wc-manifest", "m", "--volume", "vol-0"],
-            &["--release", "--volume", "vol-0"],
+        for (ahead, behind) in [
+            (&[][..], &[][..]),
+            (&["--release"], &[]),
+            (&["--wc-manifest", "m", "--volume", "vol-0"], &[]),
+            (&["--release", "--volume", "vol-0"], &[]),
+            (&[], &["--bogus"]),
         ] {
             let mut args: Vec<&OsStr> = state_dir.to_vec();
             args.extend(ahead.iter().map(OsStr::new));
             args.push(help.as_ref());
-            let output = bind(&args);
+            args.extend(behind.iter().map(OsStr::new));
+            let output = run(&args);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(output.status.code(), Some(0), "{args:?}: {stderr}");
-            assert_eq!(output.stdout, text, "{args:?}");
+            assert_eq!(
+                first_difference(&output.stdout, &text),
+                None,
+                "{args:?}: {} bytes printed, {} in the file",
+                output.stdout.len(),
+                text.len()
+            );
             assert!(output.stderr.is_empty(), "{args:?}: {stderr}");
             let stdout = String::from_utf8_lossy(&output.stdout);
-            for form in forms {
-                assert!(stdout.contains(form), "{args:?}: {form}");
+            for fragment in forms.iter().chain(&synopsis) {
+                assert!(stdout.contains(fragment), "{args:?}: {fragment}");
             }
+            assert!(!stdout.contains("Identity(Unverifiable"), "{args:?}");
             assert!(!state.exists(), "{args:?} created the state directory");
         }
+        let refused = run(&[
+            state_dir[0],
+            state_dir[1],
+            "--bogus".as_ref(),
+            help.as_ref(),
+        ]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(2), "{help}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{help}");
+        assert!(
+            stderr.starts_with("kestrike-bind: unknown argument --bogus; give --wc-manifest"),
+            "{help}: {stderr}"
+        );
+        assert!(!state.exists(), "{help} created the state directory");
     }
-    let version = bind(&[state_dir[0], state_dir[1], "--version".as_ref()]);
+    let version = run(&[state_dir[0], state_dir[1], "--version".as_ref()]);
     let stderr = String::from_utf8_lossy(&version.stderr);
     assert_eq!(version.status.code(), Some(2), "{stderr}");
     assert!(
@@ -84,7 +125,21 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "{stderr}"
     );
     assert!(version.stdout.is_empty());
-    let valued = bind(&[
+    let serial = run(&[
+        state_dir[0],
+        state_dir[1],
+        "--release".as_ref(),
+        "--serial".as_ref(),
+        "--help".as_ref(),
+    ]);
+    let stderr = String::from_utf8_lossy(&serial.stderr);
+    assert_eq!(serial.status.code(), Some(2), "{stderr}");
+    assert!(serial.stdout.is_empty());
+    assert!(
+        stderr.starts_with("kestrike-bind: choose one action; give --wc-manifest"),
+        "{stderr}"
+    );
+    let valued = run(&[
         state_dir[0],
         state_dir[1],
         "--wc-manifest".as_ref(),
@@ -166,6 +221,47 @@ fn choose_one_action_names_the_condition_the_request_meets() {
         );
         assert!(!state.exists(), "{extra:?} created the state directory");
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writing help text to `/dev/full` fails with `ENOSPC`, and writing it to
+/// a read-only descriptor fails with `EBADF`. The binary exits 1 on either
+/// failure with one line beginning `kestrike-bind: the help text: ` on
+/// standard error, and exits 1 when standard error is `/dev/full` too.
+#[test]
+fn a_refused_help_write_exits_one() {
+    let dir = scratch("help-refused");
+    let state = dir.join("state");
+    let args: [&OsStr; 3] = ["--state-dir".as_ref(), state.as_os_str(), "--help".as_ref()];
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+    let read_only = dir.join("read-only");
+    fs::write(&read_only, b"").unwrap();
+    for (what, stdout) in [
+        ("/dev/full", full()),
+        ("a read-only file", fs::File::open(&read_only).unwrap()),
+    ] {
+        let output = command(&args).stdout(stdout).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{what}: {stderr}");
+        assert!(
+            stderr.starts_with("kestrike-bind: the help text: "),
+            "{what}: {stderr}"
+        );
+        assert!(stderr.ends_with('\n'), "{what}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{what}: {stderr}");
+        assert!(!state.exists(), "{what} created the state directory");
+    }
+    assert!(fs::read(&read_only).unwrap().is_empty());
+    let output = (command(&args).stdout(full()).stderr(full()))
+        .status()
+        .unwrap();
+    assert_eq!(output.code(), Some(1));
+    assert!(!state.exists());
     let _ = fs::remove_dir_all(&dir);
 }
 
