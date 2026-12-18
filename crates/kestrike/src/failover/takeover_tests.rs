@@ -177,6 +177,34 @@ pub(crate) fn with_c_and_b() -> VolumeRecord {
     lineage(&[(c_host(), c_pair()), (b_host(), b_pair())])
 }
 
+/// The fixture uses the production takeover fence.
+pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
+    use crate::failover::reconcile::{Listing, Reconciler, Settle, StandbyGate};
+    let gate = StandbyGate::qualified();
+    let client = crate::storage::store::Client::open(
+        crate::storage::store::sim::AsReconciler(store.clone()),
+        crate::storage::store::sim::MemLog::default(),
+    );
+    let mut steps = Reconciler::new(client.unwrap());
+    let record = restart_tests::shard_now_of(store, shard);
+    let standby = record.standby.expect("the fenced shard names a standby");
+    let target = Target::of(&record);
+    let witness = steps.deposition(&gate, shard, target, standby).unwrap();
+    let lookup = Some(instance_of(record.owner));
+    steps.end_deposed(&gate, &witness, lookup).unwrap();
+    let witness = steps.deposition(&gate, shard, target, standby).unwrap();
+    let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+    let timing = Settle {
+        requested: 0,
+        settle: 1,
+    };
+    steps.mark_deposed(&gate, &witness, &listings, timing).unwrap();
+}
+
+pub(crate) fn fence_owner(store: &Shared) {
+    fence_of(store, shard());
+}
+
 /// The takeover by `host` for the nomination of the target `store`'s shard record holds.
 pub(crate) fn takeover_of(store: &Shared, host: Host) -> Takeover<'static> {
     takeover(Target::of(&shard_now(store)), host)
@@ -552,6 +580,7 @@ pub(crate) fn volume_now(store: &Shared) -> VolumeRecord {
 fn the_named_standby_takes_over_the_retained_volume() {
     for registered in [true, false] {
         let store = restart_tests::store(shard_record(), with_c());
+        fence_owner(&store);
         let reservation = a_holds_c_registered();
         if !registered {
             reservation.borrow_mut().entries.pop();

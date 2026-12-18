@@ -36,7 +36,8 @@ use std::collections::BTreeMap;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::reconcile::{
-    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, end_binds,
+    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, bound as bound_instance,
+    end_binds,
 };
 use crate::failover::retire::Target;
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
@@ -248,12 +249,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(seq) = records.active.live(host) else {
             return (Verdict::Wait(Reason::Moved), None);
         };
-        let lookup = match Self::binding(tick.view, &records.active, host, seq) {
-            Ok(lookup) => lookup,
-            Err(verdict) => return (verdict, None),
-        };
         if host == records.record.owner {
-            let record = records.record;
+            let (record, held) = (records.record, &records.active);
+            let bound = held.event(seq).and_then(|event| event.instance);
+            let row = tick.view.directory.host(host).map(|row| row.instance);
+            let lookup = match (bound, row) {
+                (Some(_), _) => None,
+                (None, Some(row)) if !bound_instance(held, row) => Some(row),
+                (None, _) => return (Verdict::Alarm(Reason::Binding), None),
+            };
             let ended = (self.deposed(gate, &record)).and_then(|witness| {
                 let ended = self.reconciler.end_deposed(gate, &witness, lookup);
                 ended.map_err(|error| self.failed(error))
@@ -263,6 +267,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(verdict) => (verdict, None),
             };
         }
+        let lookup = match Self::binding(tick.view, &records.active, host, seq) {
+            Ok(lookup) => lookup,
+            Err(verdict) => return (verdict, None),
+        };
         let ended = (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, lookup);
         match ended {
             Ok(ended) if ended.named() => (Verdict::Wait(Reason::Moved), Some(Reclaim::EndedNamed)),

@@ -1397,7 +1397,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     let ended = next.event(seq);
                     ended.is_some_and(|ended| ended.instance.is_some())
                 };
-                if end_ready(held, host).is_none() {
+                if fenced.is_some() {
+                    let next = deposed_end(held, seq, lookup).ok_or(ReconcileError::Conflict)?;
+                    let twice = || lookup.is_some_and(|lookup| bound(held, lookup));
+                    (self.client.replace(&read, next))
+                        .map_err(|refused| binding_refusal(refused, twice))?;
+                } else if end_ready(held, host).is_none() {
                     let lookup = lookup.ok_or(ReconcileError::Conflict)?;
                     let next = ended_bound(held, host, lookup).ok_or(ReconcileError::Conflict)?;
                     debug_assert!(
@@ -3444,7 +3449,7 @@ pub(crate) fn end_unbound(held: &VolumeRecord, host: Host) -> Option<u32> {
 
 /// Whether an attach or ended entry of `held` binds `instance`. A gone entry binds none for this rule: two settled
 /// listings showed its instance detached.
-fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
+pub(crate) fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
     let binds = |other: &AttachmentEvent| {
         matches!(other.kind, EventKind::Attach | EventKind::Ended)
             && other.instance == Some(instance)
@@ -3456,6 +3461,13 @@ fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
 /// it admits none. Whether an attach or ended entry of `held` binds `lookup`, the last clause of [`end_binds`],
 /// is the successor rule's to judge of the write (`VolumeRecord::succeeds`), and [`Reconciler::end_attach_bound`]
 /// reads its refusal as its own ([`binding_refusal`]).
+fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Option<VolumeRecord> {
+    let mut next = moved(held, seq, EventKind::Ended)?;
+    let entry = next.events.iter_mut().find(|entry| entry.seq == seq)?;
+    entry.instance = Some(entry.instance.or(lookup)?);
+    Some(next)
+}
+
 fn ended_bound(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<VolumeRecord> {
     let seq = end_unbound(held, host)?;
     let mut next = held.clone();

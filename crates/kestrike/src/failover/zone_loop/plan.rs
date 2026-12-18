@@ -289,7 +289,7 @@ use std::sync::Arc;
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
-use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
+use crate::failover::reconcile::{self, end_binds, end_ready, relist_ready, reservable};
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
     VolumeId, VolumeRecord, VolumeState,
@@ -1737,8 +1737,11 @@ impl<'a> Zone<'a> {
         }
         let (seq, event) = volume.latest(owner)?;
         let deposes = self.lost(owner) && !self.lost(standby);
+        let listed = || self.view.directory.host(owner);
+        let binds = event.instance.is_some()
+            || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
         match event.kind {
-            EventKind::Attach if deposes && self.binds(volume, owner) => {
+            EventKind::Attach if deposes && binds => {
                 Some(Step::End { shard, host: owner })
             }
             EventKind::Attach if deposes => {
