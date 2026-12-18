@@ -358,7 +358,6 @@ pub const TAKEOVER_STEP: Schedule = Schedule {
     step: "takeoverStep",
     settings: &[("BOUND", "14")],
 };
-/// The witness searched from the fenced fresh owner, and the turns its search runs past that prefix.
 pub const FENCED_REACH: (&str, usize) = ("witnessSupersededPreempt", 12);
 
 pub static RESTART_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {

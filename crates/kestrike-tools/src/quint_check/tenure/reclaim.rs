@@ -77,7 +77,6 @@ pub fn r_reclaim(i: u64) -> Vec<String> {
     ]
 }
 
-/// `i` is the number of an attach entry the takeover fence ended and marked.
 #[rustfmt::skip]
 pub fn r_reclaim_deposed(i: u64) -> Vec<String> {
     vec!["reportPoll".into(), format!("dropPair({i})"), format!("markGone({i})")]
@@ -359,8 +358,12 @@ pub const SELF_PREEMPT_END: &str = concat!(
 );
 #[rustfmt::skip]
 pub static SELF_PREEMPT_NON_HOLDER: LazyLock<Vec<String>> = LazyLock::new(|| [
-    &SELF_PREEMPT_UNREGISTERED[..SELF_PREEMPT_UNREGISTERED.len() - 1], &["nameStandby(\"h1\")"].map(String::from),
-    &r_fenced_cas("h1", 4), &["takeoverReport1(4)"].map(String::from),
+    [
+        "midTenure(1, \"reset\", true)", "restartRecords(\"h1\")", "land", "restartReady(2)", "restartReport1(2)",
+        "restartBump(2)", "decideAny", "reply(2)",
+    ].map(String::from).as_slice(),
+    &r_takeover("h2", 3), &["nameStandby(\"h1\")"].map(String::from), &r_cas("h1", 4),
+    &["takeoverReport1(4)"].map(String::from),
 ].concat());
 pub const NON_HOLDER_PREEMPT_END: &str = concat!(
     "procs.get(2).phase == \"refused\" and not(fb.keys().contains(2)) and rc.regs == Set(\"h2\") ",
@@ -470,6 +473,20 @@ pub const ENDABLE: &str =
 pub const NAME_GUARD: &str =
     "HOSTS.contains(h), h != rec.owner, rec.standby != h, live(h), paired(attachKey(h)),";
 pub const NO_END: Replacement = (ENDABLE, "val endable = false");
+pub const STALE_REGISTER: [Replacement; 2] = [
+    ("rc' = if (liveKey(q.key)) withRegister(q.key) else rc,", "rc' = withRegister(q.key),"),
+    ("fencing' = if (liveKey(q.key)) fencing.union(Set(p)) else fencing", "fencing' = fencing.union(Set(p))"),
+];
+pub const UNFENCED: [Replacement; 1] = [(
+    "def deposed(h: str): bool = newest(h) > 0 and",
+    "def deposed(h: str): bool = true or newest(h) > 0 and",
+)];
+pub fn stale_register() -> Vec<(String, String)> {
+    STALE_REGISTER.iter().map(|&(old, new)| (old.into(), new.into())).collect()
+}
+pub fn unfenced() -> Vec<(String, String)> {
+    UNFENCED.iter().map(|&(old, new)| (old.into(), new.into())).collect()
+}
 pub const FENCEABLE: &str = "def fenceable: bool = rec.e > 0 and";
 pub const NO_FENCE: Replacement = (FENCEABLE, "def fenceable: bool = false and rec.e > 0 and");
 pub static REFUSES_ENDED_HOLDER: LazyLock<Replacement> = LazyLock::new(|| {

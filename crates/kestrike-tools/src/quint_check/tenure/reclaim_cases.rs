@@ -456,8 +456,8 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
     let witnesses = [
         ("witnessClosedAtLive", vec![attach("h4")], FOUR.clone()),
         ("witnessClosedAtEvents", closed_at_events.concat(), vec![hosts(5)]),
-        ("witnessEndedRegistrantKept", LATE_REGISTER.clone(), Vec::new()),
-        ("witnessEndedPreemptRemoves", [LATE_REGISTER.as_slice(), &ended_preempt].concat(), Vec::new()),
+        ("witnessEndedRegistrantKept", LATE_REGISTER.clone(), stale_register()),
+        ("witnessEndedPreemptRemoves", [REGISTERED_ENDED.as_slice(), &ended_preempt].concat(), Vec::new()),
         ("witnessReattach", reattach.to_vec(), FOUR.clone()),
         ("witnessKeptBesideEnded", kept_beside, Vec::new()),
         ("witnessOwnerEntryEnded", OWNER_ENDED.clone(), Vec::new()),

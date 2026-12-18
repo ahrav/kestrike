@@ -42,7 +42,7 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
     ].concat(), concat!(
         "rc.regs == Set(\"h3\") and preempts.contains((\"h3\", \"h2\", true)) and not(rc.attaches.get(2).pair) ",
         "and procs.get(2).phase == \"refused\" and ev.act == \"reportPoll\" and not(retired.contains(\"v1\"))",
-    ), Vec::new()),
+    ), stale_register()),
     ("failedAttachLandsLate", FAILED_LATE.clone(), concat!(
         "ev.act == \"enrollRefused\" and listed.get(\"v1\").contains(\"h4\") and not(rc.attaches.get(4).pair) ",
         "and kept.size() == 1 and not(retired.contains(\"v1\"))",
@@ -223,14 +223,14 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
     ("selfPreemptAfterOwnKeyRemovedRefuses", SELF_PREEMPT_UNREGISTERED.clone(), SELF_PREEMPT_END, Vec::new()),
     ("nonHolderSelfPreemptEndsOwnRegistration", [
         SELF_PREEMPT_NON_HOLDER.as_slice(), &["restartPreempt(2, false)", "restartReport2(2)"].map(String::from),
-    ].concat(), NON_HOLDER_PREEMPT_END, vec![(EMAX_FOUR.0.into(), EMAX_FOUR.1.into())]),
+    ].concat(), NON_HOLDER_PREEMPT_END, [vec![(EMAX_FOUR.0.into(), EMAX_FOUR.1.into())], unfenced()].concat()),
     ("unregisteringSelfPreemptAfterOwnKeyRemovedRefuses", [
         &SELF_PREEMPT_UNREGISTERED[..SELF_PREEMPT_UNREGISTERED.len() - 1],
         &["restartPreempt(2, true)"].map(String::from),
     ].concat(), SELF_PREEMPT_END, Vec::new()),
     ("unregisteringSelfPreemptByNonHolderKeepsHolder", [
         SELF_PREEMPT_NON_HOLDER.as_slice(), &["restartPreempt(2, true)"].map(String::from),
-    ].concat(), NON_HOLDER_UNREGISTERS_END, vec![(EMAX_FOUR.0.into(), EMAX_FOUR.1.into())]),
+    ].concat(), NON_HOLDER_UNREGISTERS_END, [vec![(EMAX_FOUR.0.into(), EMAX_FOUR.1.into())], unfenced()].concat()),
     ("absenceStaysWithItsTenure", [
         ABSENT_THEN_TAKEOVER.as_slice(), &["any { dropPair(3), reportPoll }"].map(String::from),
     ].concat(), concat!(
@@ -245,7 +245,7 @@ pub static RECLAIM_RUNS: LazyLock<[ReclaimRun; 54]> = LazyLock::new(|| [
     ].concat(), concat!(
         "ev.act == \"reportPoll\" and rc.attaches.get(2).pair and rc.regs.contains(\"h2\") ",
         "and rc.drops == Set()",
-    ), Vec::new()),
+    ), stale_register()),
     ("transferredReattachAdmitsNoTakeoverPreempt", TRANSFERRED_REATTACH.clone(), concat!(
         "rec.owner == \"h2\" and attachKey(\"h2\") == \"k4\" and handoffs.size() == 1 ",
         "and not(preemptAdmitted(\"h2\", \"h1\"))",
@@ -326,9 +326,9 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
             "    val written = { ...a, state: \"ended\", pair: false }\n".into(),
         ),
     ]),
-    ("reclaim-judges-ignore-ended-key", "EndedAttachNeverRetires", LATE_REGISTER.clone(), vec![
+    ("reclaim-judges-ignore-ended-key", "EndedAttachNeverRetires", LATE_REGISTER.clone(), [stale_register(), vec![
         ("and not(paired(k)) and not(endedKey(k)))".into(), "and not(paired(k)))".into()),
-    ]),
+    ]].concat()),
     ("reclaim-remove-while-listed", "EndedAttachNeverRetires", [
         r_end(3).as_slice(), &["markGone(3)", "readListing", "pollEntries"].map(String::from),
     ].concat(), vec![
@@ -375,8 +375,11 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
         ],
     ].concat()),
     ("reclaim-report-ignores-recorded-pair", "EndedAttachNeverRetires", [
-        RECLAIM_ROOTS_PAUSED.as_slice(), &["takeoverReport1(2)", "reportPoll"].map(String::from),
-    ].concat(), vec![("and not(paired(k)) and not(endedKey(k)))".into(), "and not(endedKey(k)))".into())]),
+        r_cas("h2", 2).as_slice(), &["nameStandby(\"h3\")"].map(String::from), &r_takeover("h3", 3),
+        &["takeoverReport1(2)", "reportPoll"].map(String::from),
+    ].concat(), [unfenced(), vec![
+        ("and not(paired(k)) and not(endedKey(k)))".into(), "and not(endedKey(k)))".into()),
+    ]].concat()),
     ("reclaim-late-land-after-detach", "EndedAttachNeverRetires", [
         RECLAIMED_3.as_slice(), &["lateLand(3)", "readListing", "pollEntries"].map(String::from),
     ].concat(), vec![
@@ -556,12 +559,12 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
     ("reclaim-gone-key-not-ended", "EndedAttachNeverRetires", [
         RECLAIM_ROOTS_PAUSED.as_slice(), &r_reclaim_deposed(2),
         &["takeoverReport1(2)", "reportPoll"].map(String::from),
-    ].concat(), vec![
+    ].concat(), [stale_register(), vec![
         (
             "Set(\"ended\", \"gone\").contains(rc.attaches.get(i).state)".into(),
             "rc.attaches.get(i).state == \"ended\"".into(),
         ),
-    ]),
+    ]].concat()),
     ("reclaim-reattach-before-gone", "AttachAfterGone", [
         r_end(3).as_slice(), &r_reclaim(3)[..4], &["recordAttach(\"h3\")"].map(String::from),
     ].concat(), vec![
@@ -696,9 +699,9 @@ pub static RECLAIM_MUTANTS: LazyLock<[ReclaimMutant; 65]> = LazyLock::new(|| [
     ]),
     ("reclaim-register-keeps-absence", "EndOrder", [
         PAUSED_ABSENT_REGISTERED.as_slice(), &["dropPair(2)"].map(String::from),
-    ].concat(), vec![
+    ].concat(), [stale_register(), vec![
         ("absent: rc.absent.filter(x => rc.attaches.get(x._1).key != k)".into(), "absent: rc.absent".into()),
-    ]),
+    ]].concat()),
     ("attach-before-binding-after-takeover", "RecordedAttachRetiresNothing", [
         r_fenced_takeover("h2", 2).as_slice(), &RACING_POLL,
     ].concat(), vec![
