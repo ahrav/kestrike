@@ -104,6 +104,7 @@ const MAKERS: &[(&str, &str)] = &[
         "src/restart/mod.rs",
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
+    ("src/restart/mod.rs", "quiet"),
     (
         "src/restart/mod.rs",
         "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",
