@@ -3140,10 +3140,12 @@ fn admits(limit: usize, longest: usize) {
 }
 
 /// The limit of the case of a report whose text finds no room: the report holds the waiver's reason
-/// twice and writes each `é` of it as six bytes, so the twin's record under [`RECORD_LIMIT`] of
-/// `1 << 20` bytes gives a report of 5,848,670 bytes at the most, and the case cannot make a report
-/// longer than `UNFIT_LIMIT`. The case's twin holds the committed catalog, so this value bounds
-/// that catalog's length as well: [`admits`] panics where the catalog no longer fits under it.
+/// twice and writes each `é` of it as six bytes, so a reason of `é` alone that keeps the twin's
+/// record under [`RECORD_LIMIT`] of `1 << 20` bytes gives a report of 5,848,670 bytes at the most,
+/// measured with the twin as it stands, and that is under `UNFIT_LIMIT`. The case's twin holds the
+/// committed catalog, so this value bounds that catalog's length as well: [`admits`] panics where
+/// the catalog no longer fits under it, and since a limit above the case's longest report loses
+/// the refusal, the remedy is then a longer report or a twin with a catalog of its own.
 const REPORT_UNFIT_LIMIT: usize = 5 << 20;
 
 /// The report writes each `é` (U+00E9) as the six-byte escape `\u00e9`, so a waiver's reason of
