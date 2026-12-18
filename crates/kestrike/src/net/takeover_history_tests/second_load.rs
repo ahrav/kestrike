@@ -17,14 +17,15 @@
 //! The history. Tenure A leaves objects 1 to 50 in its checkpoint, whose rows span both data units of the named
 //! slot, and is lost. C takes the shard over and loads warm, and the simulated device answers the load's read of
 //! the slot's first data unit with success and with every byte changed (`Fault::CorruptSuccess`), while the media
-//! keep the unit's bytes. The unit's record header fails on the bytes read, so the load opens, counts that one unit
-//! failed and installs only the entries with their row on the other data unit, and its loss record holds no other
-//! count and no cause. C's allocator then lists free the payload unit of each lost entry and of no other object of
-//! the cut, which the history requires from the allocator's free set and which leaves those units to C's fills. C
-//! opens its suffix and publishes a fill of [`FILLED`], the key of no object of the cut, and the history requires
-//! from C's resident set that the fill's record took the payload unit of a lost entry. C is lost with its device
-//! idle. The reconciler designates a fresh host D, which takes the shard over and loads warm with every read
-//! honest, and a client asks D for the lost entry's key.
+//! keep the unit's bytes. The unit's record header fails on the bytes read, at its magic word, so the load opens,
+//! counts that one unit failed, names that mismatch as the unit's damage and installs only the entries with their
+//! row on the other data unit, each on the payload unit its row names, and its loss record holds no other count and
+//! no cause. C's allocator then lists free the payload unit of each lost entry and of no other object of the cut,
+//! which the history requires from the allocator's free set and which leaves those units to C's fills. C opens its
+//! suffix and publishes a fill of [`FILLED`], the key of no object of the cut, and the history requires from C's
+//! resident set that the fill's record took the payload unit of a lost entry. C is lost with its device idle. The
+//! reconciler designates a fresh host D, which takes the shard over and loads warm with every read honest, and a
+//! client asks D for the lost entry's key.
 //!
 //! The arms ([`Arm`]) differ in what C's tenure leaves on the media, which the history reads back from the media
 //! behind C's end:
@@ -79,12 +80,16 @@
 use super::*;
 use crate::storage::checkpoint::UnitDamage;
 use crate::storage::owner_fixture::units_free;
+use crate::storage::record::HeaderMismatch;
 use crate::storage::warm_sim::{
     PREFIX, SuffixRecord, block_unit, invalidation_of, whole_block_records,
 };
 
 /// The object C fills: no object of tenure A's cut.
 const FILLED: u8 = 51;
+
+/// The byte that a read under `Fault::CorruptSuccess` XORs into each byte it returns.
+const CHANGED: u8 = 0x5A;
 
 /// What C's tenure does behind its load.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -155,6 +160,24 @@ fn attached_under_a_corrupt_read<'w>(
     serving
 }
 
+/// For each object of `objects`, in their order, the first device unit of the slot that `serving`'s storage holds
+/// resident for the object's key, and `None` where it holds none; beside them the count of the slots the storage
+/// holds resident. One copy of the storage's slot facts gives both.
+///
+/// # Panics
+///
+/// When the storage routes no key.
+fn units_of(serving: &Serving<'_>, objects: &[u8]) -> (Vec<(u8, Option<u64>)>, usize) {
+    let resident = serving.resident();
+    let unit = |&n: &u8| {
+        let route = serving.storage.fingerprint_of(&object_key(n));
+        let fingerprint = route.expect("premise: the key routes").2;
+        let held = (resident.iter()).find_map(|&(of, unit)| (of == fingerprint).then_some(unit));
+        (n, held)
+    };
+    (objects.iter().map(unit).collect(), resident.len())
+}
+
 /// The first device unit of the slot that `serving`'s storage holds resident for object `n`'s key, and `None` when
 /// it holds none.
 ///
@@ -162,10 +185,7 @@ fn attached_under_a_corrupt_read<'w>(
 ///
 /// When the storage routes no key.
 fn unit_of(serving: &Serving<'_>, n: u8) -> Option<u64> {
-    let route = serving.storage.fingerprint_of(&object_key(n));
-    let fingerprint = route.expect("premise: the key routes").2;
-    let resident = serving.resident();
-    (resident.iter()).find_map(|&(of, unit)| (of == fingerprint).then_some(unit))
+    units_of(serving, &[n]).0[0].1
 }
 
 /// C's tenure in `arm`: its takeover, its warm load under the corrupt read of the named slot's first data unit,
@@ -176,10 +196,13 @@ fn unit_of(serving: &Serving<'_>, n: u8) -> Option<u64> {
 /// # Panics
 ///
 /// - when C's load ends other than open with that one unit failed by its header;
-/// - when it loses other objects than those with a row on the unit;
-/// - when C's loss record holds a count or a cause beside the failed unit, its damage and one entry installed for
-///   each object the load did not lose. The record's `cold_root`, the cold attach's decision on the volume's root
-///   pair, is not compared;
+/// - when C holds an object of the cut otherwise than its checkpoint row gives: an object with its row on the unit
+///   resident, or another object elsewhere than on the payload unit its row names;
+/// - when C's loss record is other than the expected one: the one failed unit; as its damage the unit's header
+///   mismatch at the magic word, with the word that the unit's bytes on the media give once the fault has changed
+///   each byte; one entry installed for each object the load did not lose; and no other count and no cause. The
+///   expected record carries one member over from the report, `cold_root`, the cold attach's decision on the
+///   volume's root pair;
 /// - when C's allocator lists free the payload units of other objects of the cut than those the load lost;
 /// - in a fill arm, when the fill's unit is the payload unit of no lost object;
 /// - when a command waits on C's device at the tenure's end.
@@ -189,6 +212,16 @@ fn unit_of(serving: &Serving<'_>, n: u8) -> Option<u64> {
 /// acknowledged, and the control's object is one that the load lost.
 fn first_successor(world: &mut World, arm: Arm) -> u8 {
     let faulted = row_unit(world.a.named, 0);
+    // A load checks a unit's record header first at its magic word, the unit's first eight bytes, so the header of
+    // the bytes the faulted read returns fails there, with the changed word found.
+    let at_rest = world.unit(faulted);
+    let magic: [u8; 8] = std::array::from_fn(|at| at_rest[at] ^ CHANGED);
+    let damage = UnitDamage::Header {
+        unit: world.slot_unit(faulted),
+        mismatch: HeaderMismatch::Magic {
+            found: u64::from_le_bytes(magic),
+        },
+    };
     let grounds = Grounds::over(storage(1));
     let pools = Pools::new(&grounds);
     let mut serving = attached_under_a_corrupt_read(world, (&grounds, &pools), faulted);
@@ -204,28 +237,35 @@ fn first_successor(world: &mut World, arm: Arm) -> u8 {
             && by_header,
         "{arm:?}: C's load opens with the faulted unit alone failed, by its header: {outcome:?}, {report:?}"
     );
-    let lost: Vec<u8> = (world.objects.iter().map(|object| object.n))
-        .filter(|&n| unit_of(&serving, n).is_none())
+    let cut: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+    let lost: Vec<u8> = world.rows_on(faulted).map(|object| object.n).collect();
+    let (held, _) = units_of(&serving, &cut);
+    let rows: Vec<(u8, Option<u64>)> = (cut.iter())
+        .map(|&n| {
+            let payload = u64::from(world.units(n).1);
+            (n, (!lost.contains(&n)).then_some(payload))
+        })
         .collect();
-    let on_unit: Vec<u8> = world.rows_on(faulted).map(|object| object.n).collect();
     assert_eq!(
-        lost, on_unit,
-        "{arm:?}: C's load loses the objects with a row on the faulted unit"
+        held, rows,
+        "{arm:?}: C holds each object of the cut with its row off the faulted unit on the payload unit that row \
+         names, and no object with its row on the faulted unit"
     );
     assert!(
-        lost.len() < world.objects.len(),
+        lost.len() < cut.len(),
         "premise: an object of the cut has its row off the faulted unit"
     );
-    // `cold_root` is the cold attach's decision on the volume's root pair, which states no loss, so it is carried
-    // over.
+    // `cold_root` is the cold attach's decision on the volume's root pair, which states no loss, so it is the one
+    // member carried over from the report.
     let mut accounted = crate::storage::RecoveryReport::default().warm;
-    (accounted.failed_units, accounted.first_damage) = (1, report.first_damage);
-    accounted.installed = (world.objects.len() - lost.len()) as u64;
+    (accounted.failed_units, accounted.first_damage) = (1, Some(damage));
+    accounted.installed = (cut.len() - lost.len()) as u64;
     accounted.cold_root = report.cold_root;
     assert_eq!(
         report, accounted,
-        "{arm:?}: beside the failed unit, its damage and one entry installed for each object the load did not lose, \
-         C's loss record holds no count and no cause"
+        "{arm:?}: C's loss record holds the one failed unit, as its damage the header mismatch at the magic word \
+         that the unit's bytes on the media give under the fault, one entry installed for each object the load \
+         did not lose, and no other count and no cause"
     );
     // The allocator counts units from the pool's first, behind the volume's metadata prefix.
     let free: Vec<u8> = (world.objects.iter().map(|object| object.n))
