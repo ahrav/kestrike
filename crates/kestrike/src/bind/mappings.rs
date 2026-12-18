@@ -135,6 +135,10 @@ pub(crate) fn sweep_at(
 /// recognizes the record bytes as they stand and stripping [`STAGING_SUFFIX`] from the name yields them; for an
 /// exact match it delegates removal to [`removed_staging`]. It reports each retained
 /// recognized entry and each failed listing, unlink or sync. One directory sync follows the last unlink.
+///
+/// Where the listing holds a candidate, `swept` reads the kernel's overflow UID and retains each entry whose UID
+/// equals it, because every user that the caller's user namespace leaves unmapped reads as that UID. A failed
+/// read of the overflow UID reports `Failure::Owner` and removes nothing.
 pub(crate) fn swept(
     directory: &HeldDirectory,
     owner: u32,
@@ -145,6 +149,13 @@ pub(crate) fn swept(
         Ok(names) => names,
         Err(error) => return vec![KeptStaging(Kept::Sweep(Failure::Listing(error)))],
     };
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let overflow = match super::lock::overflow_uid() {
+        Ok(overflow) => overflow,
+        Err(error) => return vec![KeptStaging(Kept::Sweep(Failure::Owner(error)))],
+    };
     let mut kept = Vec::new();
     let mut removed = false;
     for name in names {
@@ -154,7 +165,7 @@ pub(crate) fn swept(
         let exact =
             spelled && name.as_bytes().strip_suffix(STAGING_SUFFIX.as_bytes()) == Some(record);
         let judged = match exact {
-            true => removed_staging(directory, &name, owner, family),
+            true => removed_staging(directory, &name, (owner, overflow), family),
             false => Err(Keeping::Spelling),
         };
         match judged {
@@ -189,11 +200,11 @@ fn matched<'n, 'f>(
 /// entry is a regular file of `owner` with one link and at most `family.bound` bytes, is empty or, read through a
 /// read-only open of the pinned file's `/proc/thread-self/fd` path, passes `family.whole`, and `name` still links
 /// it. `removed_staging` opens the pinned file for reading only after confirming its regular-file type, owner,
-/// single link, and size in `1..=family.bound`.
+/// single link, and size in `1..=family.bound`. It retains a file whose UID equals `overflow`.
 fn removed_staging(
     directory: &HeldDirectory,
     name: &OsStr,
-    owner: u32,
+    (owner, overflow): (u32, u32),
     family: &Family<'_>,
 ) -> Result<(), Keeping> {
     use std::os::fd::AsRawFd;
@@ -218,7 +229,7 @@ fn removed_staging(
     if !kind.is_file() {
         return Err(Keeping::Type("a special file"));
     }
-    if meta.uid() != owner {
+    if meta.uid() != owner || meta.uid() == overflow {
         return Err(Keeping::User(meta.uid()));
     }
     if meta.nlink() != 1 {

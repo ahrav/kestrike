@@ -416,6 +416,54 @@ fn the_owner_lock_s_sweep_removes_a_staging_file_of_the_calling_thread_s_user_wh
     assert_eq!(kept, ["authority.tmp", "bind.lock"]);
 }
 
+/// The kernel reports every user that the caller's user namespace leaves unmapped as the overflow UID, so a writer
+/// whose own UID reads as that value cannot tell its staging file from another user's: both sweeps keep the file.
+#[test]
+fn both_sweeps_keep_a_staging_file_of_the_overflow_uid_where_the_writer_s_uid_reads_as_it() {
+    use std::os::fd::AsFd;
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let dir = scratch("overflow-user");
+    let config = scratch("overflow-file");
+    let overflow = super::fixture::StandInOverflow::holding(&config, &format!("{user}\n"));
+    private(&dir.join("mappings.tmp"), b"");
+    let held = HeldDirectory::open(&dir).unwrap();
+    let at_thread = reports(&super::mappings::sweep(&held, &OWNER_RECORDS));
+    let opened = fs::File::open(&dir).unwrap();
+    let at_leader = reports(&super::mappings::sweep_at(opened.as_fd(), &OWNER_RECORDS));
+    let (names, bytes) = (listed(&dir), fs::read(dir.join("mappings.tmp")).unwrap());
+    drop(overflow);
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&config).unwrap();
+    let kept = format!("kept the staging entry \"mappings.tmp\": a file of user {user}");
+    assert_eq!((at_thread, at_leader), (vec![kept.clone()], vec![kept]));
+    assert_eq!((names, bytes), (vec!["mappings.tmp".to_owned()], vec![]));
+}
+
+#[test]
+fn a_sweep_whose_overflow_read_fails_keeps_every_candidate_and_a_sweep_with_none_reads_no_overflow()
+{
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let dir = scratch("overflow-unread");
+    let overflow = super::fixture::StandInOverflow::reading(&dir.join("absent"));
+    let empty = reports(&swept(
+        &HeldDirectory::open(&dir).unwrap(),
+        user,
+        &OWNER_RECORDS,
+    ));
+    private(&dir.join("mappings.tmp"), b"");
+    let kept = swept(&HeldDirectory::open(&dir).unwrap(), user, &OWNER_RECORDS);
+    drop(overflow);
+    let names = listed(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(empty, Vec::<String>::new());
+    let report = reports(&kept);
+    assert!(
+        matches!(&report[..], [line] if line.starts_with("the staging sweep read no owner: ")),
+        "{report:?}"
+    );
+    assert_eq!(names, ["mappings.tmp"]);
+}
+
 #[test]
 fn an_acquire_its_lock_check_refuses_leaves_the_staging_files_as_they_stand() {
     let _live = super::fixture::Live::enter();
