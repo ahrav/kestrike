@@ -1371,9 +1371,14 @@ fn replace(run: &mut Run<'_>, world: &mut World, serving: &mut Serving<'_>, repl
     if !roles_kept(run, world, &mut reconciler, host, &at) {
         return;
     }
-    match end_latest(&mut reconciler, world, replaced) {
-        Ok(ended) if !ended.named() => {}
-        ended => {
+    let ended = match volume_now(world).deposed(replaced) {
+        Some(_) => None,
+        None => Some(end_latest(&mut reconciler, world, replaced)),
+    };
+    match ended {
+        None => {}
+        Some(Ok(ended)) if !ended.named() => {}
+        Some(ended) => {
             let at = format!("{at}: {ended:?}");
             fail(
                 &mut run.progress,
@@ -1387,7 +1392,7 @@ fn replace(run: &mut Run<'_>, world: &mut World, serving: &mut Serving<'_>, repl
         fail(&mut run.containment, "a replaced host returned", at.clone());
     }
     run.replaced.push(replaced);
-    let seq = (volume_now(world).latest(replaced)).map(|(seq, _)| seq);
+    let seq = (volume_now(world).latest_entry(replaced)).map(|(seq, _)| seq);
     let seq = seq.expect("the ended entry is retained");
     if !ended_stays(run, world, &mut reconciler, (replaced, seq), &at) {
         return;
@@ -1582,7 +1587,7 @@ fn ended_stays(
         refused = matches!(recorded, Err(ReconcileError::Conflict));
     }
     let volume = volume_now(world);
-    let latest = volume.latest(replaced);
+    let latest = volume.latest_entry(replaced);
     let ended = latest.is_some_and(|(at, entry)| at == seq && entry.kind == EventKind::Ended);
     if !refused || !ended {
         let rule = "a host attached again before its ended entry was gone";

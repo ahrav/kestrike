@@ -1125,7 +1125,10 @@ impl<S: Store> Store for Fencing<S> {
     ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
         use crate::storage::store::Key;
         let read = self.inner.read(key);
-        let due = self.fence.as_ref().filter(|fence| *key == Key::Shard(fence.1));
+        let due = self
+            .fence
+            .as_ref()
+            .filter(|fence| *key == Key::Shard(fence.1));
         if let (Ok(Some(item)), Some((store, shard, standby, target))) = (&read, due) {
             let record = ShardRecord::decode(&item.value);
             if record.is_ok_and(|record| Target::of(&record) == *target) {
