@@ -1,14 +1,15 @@
 //! The journal tenure's plan: its layout beside the cell's, its bounds, and the blocks of a workload's records.
 
+use super::super::cell::binding::filtered;
 use super::super::cell::ops::Class;
-use super::super::cell::owner::Shape;
+use super::super::cell::owner::{Shape, cpus, cpus_of};
 use super::super::cell::shape::Record as Stated;
-use super::layout::{Planned, arena, blocks};
+use super::layout::{Planned, arena, blocks, volume_on};
 use super::tenure_tests::shape;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::delta::{Cause, Record, identity_of};
 use crate::storage::recovery::delta_tests::{packed, packed_sectored, wide};
-use crate::storage::{EXTENT_PAYLOAD, IO_UNIT, Storage};
+use crate::storage::{CpuSet, EXTENT_PAYLOAD, IO_UNIT, Storage};
 
 /// At the cell's thirty-two delta units the plan's layout is the cell's. At each count from 1 to 40 and at 1,000 the slots, slot units and entries are the cell's, and the prefix is the floor of the cell's slots, the journal blocks and the rounding to a root block.
 #[test]
@@ -80,12 +81,17 @@ fn the_plan_counts_the_sequence_arena_as_the_cell_counts_it() {
     assert_eq!(counted(&shape()).0, (0, 0));
 }
 
-/// At the cell's thirty-two delta units the storage that the plan initializes is the cell's cold storage of the shape. The two read alike in their root descriptors, which state the caps, the engine's limit, the lease limit, the object rights and the reader limit, in their command limits, their recovery limits, their record form and their fill records, in their validated index geometry, and in their root and pool images, in which the slots and the sequence arena each size a field and the allocator's search bound stands as a figure of the pool image. The case reads both under the cell's own values and under a record that states other values.
+/// At the cell's thirty-two delta units the storage that the plan initializes is the cell's cold storage of the shape. The two read alike in their root descriptors, which state the caps, the engine's limit, the lease limit, the object rights and the reader limit, in their command limits, their recovery limits, their record form and their fill records, in their validated index geometry, and in their root and pool images, in which the slots and the sequence arena each size a field and the allocator's search bound stands as a figure of the pool image. The case reads both under the cell's own values, under a record that states other values, and under a shape that states its CPU pair, whose recovery limits hold the pair's recovery CPUs in both.
 #[test]
 fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
     let stated = br#"{"read_ops":5,"read_commands":6,"read_ahead":2,"buffer_bytes":32768,"table_depth":12,"metadata_commands":2}"#;
     let recorded = Shape {
         record: Some(Stated::parse(stated).unwrap()),
+        ..shape()
+    };
+    let pair = cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap();
+    let paired = Shape {
+        cpus: Some(pair),
         ..shape()
     };
     let read = |storage: Storage<TestPlatform>| {
@@ -97,13 +103,114 @@ fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
         let limits = (storage.recovery, storage.record, storage.fill_records);
         (root, commands, metadata, limits, images, index)
     };
-    for shape in [shape(), recorded] {
+    for shape in [shape(), recorded, paired] {
         let plan = Planned::new(&shape, 32).unwrap();
         assert_eq!(plan.layout, shape.layout().unwrap());
         let own = read(plan.storage().unwrap());
         let cells = read(shape.storage(false).unwrap());
         assert!(own == cells, "{own:?}\n{cells:?}");
+        if shape.cpus.is_some() {
+            assert_eq!(own.3.0.cpus, pair.recovery(), "the pair's recovery CPUs");
+        }
     }
+}
+
+/// The volume that a plan takes for a shape that states its CPU pair is the storage's test volume, the fixture that a shape with no pair takes, in every value but the recovery CPUs it is handed: over the thread's own permitted CPUs the two are equal, at two sizes.
+#[test]
+fn the_volume_on_a_cpu_set_is_the_fixtures_volume_on_the_threads_cpus() {
+    let permitted = CpuSet::current().expect("the thread's affinity mask");
+    for (payload, units, slots) in [(64 << 20, 44, 25), (8 * IO_UNIT, 16, 1)] {
+        let fixture = crate::storage::test_volume_with(payload, units, slots);
+        assert_eq!(volume_on(permitted, payload, units, slots), fixture);
+    }
+}
+
+/// Installs on the calling thread, for the rest of its life, a filter that answers each read of a thread's affinity with `EINVAL` and admits every other call, and returns the error number that a read behind it gives.
+fn unread_affinity() -> Option<i32> {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt,
+        jf: 0,
+        k,
+    };
+    let read = u32::try_from(libc::SYS_sched_getaffinity).expect("a system call number");
+    let invalid = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).expect("an errno");
+    // The system call's number is the first word of `seccomp_data`: the read jumps over the admitting statement.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, read),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, invalid),
+    ];
+    filtered(&filter);
+    let unread = CpuSet::current().err();
+    unread.and_then(|error| error.raw_os_error())
+}
+
+/// The premise of a case under a filter, read as the cell's cases read it: a thread of its own installs a filter that admits every call. `Err` names a host that refuses the install with `EPERM` or `ENOSYS`; any other panic of that thread is resumed.
+fn filter_premise() -> Result<(), String> {
+    let admit = libc::sock_filter {
+        code: u16::try_from(libc::BPF_RET).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf: 0,
+        k: libc::SECCOMP_RET_ALLOW,
+    };
+    let Err(panic) = std::thread::spawn(move || filtered(&[admit])).join() else {
+        return Ok(());
+    };
+    let said = panic.downcast_ref::<String>().map(String::as_str);
+    let said = said.or_else(|| panic.downcast_ref::<&str>().copied());
+    let refusal = |code: i32| std::io::Error::from_raw_os_error(code).to_string();
+    let refused = |line: &str| {
+        let installs = line.contains("premise: this thread installs");
+        installs
+            && [libc::EPERM, libc::ENOSYS]
+                .map(refusal)
+                .iter()
+                .any(|text| line.ends_with(text))
+    };
+    match said {
+        Some(said) if said.lines().any(refused) => {
+            Err("this host refuses a seccomp filter".to_owned())
+        }
+        _ => std::panic::resume_unwind(panic),
+    }
+}
+
+/// A shape that states its CPU pair plans with no read of the thread's affinity. A thread of the case's own reads its pair once, as the cell reads it, and then installs a filter that answers every later read of a thread's affinity with `EINVAL`. Behind it the plan of a shape that states that pair is admitted, its configuration and the storage it builds hold the pair's recovery CPUs, and the filter still answers. A shape with no pair still takes the fixture's read: its plan ends in that read's panic. The case is skipped on a host that refuses a seccomp filter.
+#[test]
+fn a_shape_that_states_its_cpu_pair_plans_with_no_read_of_the_threads_affinity() {
+    if let Err(premise) = filter_premise() {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let planned = || {
+        let pair = cpus().unwrap_or_else(|why| panic!("premise: the thread's pair: {why}"));
+        let einval = Some(libc::EINVAL);
+        assert_eq!(unread_affinity(), einval, "premise: the filter's answer");
+        let paired = Shape {
+            cpus: Some(pair),
+            ..shape()
+        };
+        let plan = Planned::new(&paired, 32).unwrap_or_else(|why| panic!("{why}"));
+        let (config, _) = plan.configs().unwrap_or_else(|why| panic!("{why}"));
+        let held = config.volume().recovery.cpus;
+        assert_eq!(held, pair.recovery(), "the plan's configuration");
+        let storage = plan.storage().unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(storage.recovery.cpus, pair.recovery(), "the plan's storage");
+        let unpaired = std::panic::catch_unwind(|| Planned::new(&shape(), 32).map(drop));
+        let said = unpaired.expect_err("a shape with no pair reads the affinity");
+        let said = said.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(said.starts_with("the thread's affinity mask"), "{said}");
+        let unread = CpuSet::current().err();
+        let unread = unread.and_then(|error| error.raw_os_error());
+        assert_eq!(unread, einval, "premise: the filter stays behind the plans");
+    };
+    std::thread::scope(|scope| {
+        if let Err(panic) = scope.spawn(planned).join() {
+            std::panic::resume_unwind(panic);
+        }
+    });
 }
 
 /// The suffix's opening reserves the layout's journal blocks in one step and the uncertified bound is as many. The flush value is 1, above the age any block reaches on the tenure's clock, and the log holds 64 blocks unwritten at the most.

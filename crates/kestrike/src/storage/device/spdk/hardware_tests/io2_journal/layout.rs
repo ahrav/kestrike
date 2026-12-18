@@ -13,7 +13,8 @@ use crate::storage::device::BlockWrite;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::delta::{PART_HEADER, room_under};
 use crate::storage::{
-    EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
+    CpuSet, EXTENT_PAYLOAD, HostShare, IO_UNIT, NodeMask, PlacementConfig, RecordConfig,
+    RecoveryLimits, Storage, StorageConfig, TEST_CLOCK, TEST_FEED, ValidatedConfig, VolumeConfig,
 };
 
 /// The bytes of a REMOVE body and of an INSERT body ahead of its extent words, as the delta codec writes them. A fill that displaces a member, the visible object of its key's fingerprint, appends both in one REPLACE, the widest record of a fill; a fill that displaces none appends the INSERT alone. Working values: a case holds [`blocks`] to the product's packing of REPLACE records.
@@ -65,6 +66,41 @@ pub(super) fn arena(largest: usize, slots: usize, payload: usize) -> Result<usiz
     roots.ok_or_else(|| "classes: the sequence arena".to_owned())
 }
 
+/// The volume of a plan whose shape states its CPU pair: `payload` bytes behind `units` metadata units over a pool of `slots` slots, with the recovery helpers on `cpus`. Its values are those of the storage's test volume, the fixture that a shape with no pair takes, written out as the start form of the cell's binding writes its volume on a CPU set, so that the module builds on both forms of the cell; a case holds them to that fixture. No call of it reads the thread's affinity.
+pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig {
+    VolumeConfig {
+        raw_bytes: payload + units as usize * IO_UNIT,
+        metadata_units: units,
+        slot_count: slots,
+        alloc_search_words: crate::storage::work_bound((payload / IO_UNIT) as u64, slots, 1),
+        read_ops: 2,
+        read_commands: 2,
+        read_ahead: 0,
+        metadata_commands: 1,
+        metadata_retries: 2,
+        clock: TEST_CLOCK,
+        feed: TEST_FEED,
+        block_roots: 0,
+        reserve_units: 1,
+        record: RecordConfig { chunk_len: 8192 },
+        nodes: NodeMask::from_nodes(&[0]).expect("node zero fits"),
+        maintenance: None,
+        recovery: RecoveryLimits {
+            cpus,
+            helpers: 2,
+            jobs: 4,
+            input_bytes: 4 * 4096,
+            output_bytes: 4 * 4096 * 24,
+            adopt: 4,
+            io: HostShare {
+                bytes: 1 << 40,
+                interval: 1,
+                owners: 1,
+            },
+        },
+    }
+}
+
 /// The plan of a journal tenure: the cell's shape, whose keys size the pool, the layout with its journal blocks, and the bounds the tenure's suffix opens under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Planned {
@@ -113,7 +149,7 @@ impl Planned {
         delta_blocks(&self.layout)
     }
 
-    /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout, and its sequence arena counted over that payload by [`arena`].
+    /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout, and its sequence arena counted over that payload by [`arena`]. The volume's fixture is chosen ahead of any read of the thread's affinity, as the cell's plan chooses it: a shape that states its CPU pair takes [`volume_on`] over the pair's recovery CPUs, and its plan reads the thread's affinity nowhere; a shape with no pair takes the storage's test volume, which reads the thread's affinity for its recovery CPUs and panics where that read fails.
     ///
     /// # Errors
     ///
@@ -123,7 +159,10 @@ impl Planned {
         let payload = shape.payload(&layout)?;
         let largest = shape.largest()?;
         let slots = usize::try_from(shape.keys).map_err(|_| "keys: past usize")? + 1;
-        let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
+        let mut volume = match shape.cpus {
+            Some(cpus) => volume_on(cpus.recovery(), payload, layout.units, slots),
+            None => crate::storage::test_volume_with(payload, layout.units, slots),
+        };
         volume.record.chunk_len = CHUNK_LEN;
         let record_units = (largest / IO_UNIT) as u64 + 2;
         volume.alloc_search_words =
@@ -136,9 +175,6 @@ impl Planned {
         volume.block_roots = arena(largest, slots, payload)?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
-        if let Some(cpus) = shape.cpus {
-            volume.recovery.cpus = cpus.recovery();
-        }
         let recovery = &mut volume.recovery;
         let window =
             (values.buffer_bytes as usize).min(crate::storage::checkpoint::READ_LEN as usize);
