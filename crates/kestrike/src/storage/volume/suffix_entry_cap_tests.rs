@@ -83,10 +83,10 @@
 //!   counts the entry again, 65 units, and refuses `Units` for a limit, and the fallback of a restarting host drops
 //!   the checkpoint. Its test pins that end.
 //!
-//! Beside each road, a history with one checkpointed fill fewer ends at the capacity itself: the fill is
-//! acknowledged, and the next load counts 64 units, ends `Open` and serves the fill of 16 units with every judged
-//! key. One history runs that fill on the same pool under a reserve of two, a unit capacity of 63 below the 64
-//! slots, and the tenure refuses it.
+//! Beside each of the first two roads, a history with one checkpointed fill fewer ends at the capacity itself: the
+//! fill is acknowledged, and the next load counts 64 units, ends `Open` and serves the fill of 16 units with every
+//! judged key. One history runs that fill on the same pool under a reserve of two, a unit capacity of 63 below
+//! the 64 slots, and the tenure refuses it.
 //!
 //! The histories of the entry-cap list have siblings that run the same steps and end within the entry cap: 41
 //! fills and none after the checkpoint; 40 fills and one through the suffix; a successor that omits an entry and
@@ -2388,9 +2388,12 @@ fn claims(storage: &Storage<TestPlatform>) -> Claims {
         counted, held,
         "the membership's unit counter is the sum of its members' units"
     );
-    let index = (0..)
-        .map_while(|shard| storage.shard_report(crate::index::ShardIndex(shard)))
-        .map(|report| report.reserved)
+    let index = (0..2)
+        .map(|shard| {
+            (storage.shard_report(crate::index::ShardIndex(shard)))
+                .expect("premise: each of the fixture's two index shards reports")
+                .reserved
+        })
         .sum();
     Claims {
         free: units(storage).0,
@@ -2403,8 +2406,8 @@ fn claims(storage: &Storage<TestPlatform>) -> Claims {
 }
 
 /// The claims of a pool of the unit capacity whose every claim is a member's: `members` resident slots that hold
-/// `units` units between them, of 64 slots and 65 payload units, and nothing a fill holds, in the pool or in the
-/// index.
+/// `units` units between them, of 64 slots and 65 payload units, nothing a fill holds in the pool, and no
+/// additional-key claim of a fill in the index.
 fn members_alone(members: usize, units: u64) -> Claims {
     Claims {
         free: 65 - units,
@@ -2422,10 +2425,10 @@ fn members_alone(members: usize, units: u64) -> Claims {
 
 /// What a history of the unit capacity showed: where the first tenure's stored record places the key whose entry
 /// the second tenure's load left out; the second tenure, the records its suffix holds, where its pool holds the
-/// key of the fill it attempted alone and where the record it wrote places that key (`None` where it acknowledged
-/// a refill of a key the first tenure filled, which the record then names twice), and the claims its pool
-/// holds; the third tenure, the keys it was judged by and, where its load ended `Open`, the claims its pool holds;
-/// and the store's records and the media they ran over.
+/// key of the fill it attempted alone and where the stored record it left places that key (`None` where it
+/// acknowledged a refill of a key the first tenure filled, which the record then names twice), and the claims its
+/// pool holds; the third tenure, the keys it was judged by and, where its load ended `Open`, the claims its pool
+/// holds; and the store's records and the media they ran over.
 struct Capacity {
     absent: Located,
     second: Tenure,
@@ -2570,8 +2573,8 @@ fn further_tenure_on(
 /// Judges that the second tenure of a history of the unit capacity acknowledged the wide fill: its suffix holds
 /// the fill's record, `recorded` records with those of the tenure's removals, in blocks that landed, and the
 /// record, decoded from the media, names the fill's full key, one the first tenure never filled, in the slot and
-/// the units the tenure's pool holds it in. That slot and those units are none that the stored record names for
-/// the absent entry, so a replay of the record keeps both.
+/// the units the tenure's pool holds it in. That slot and those units are none that the first tenure's stored
+/// record names for the absent entry, so a replay of a record that still names that entry keeps both.
 fn judge_acknowledged(seen: &Capacity, recorded: u64) {
     assert_eq!(
         (seen.second.published, seen.recorded),
@@ -2657,7 +2660,7 @@ fn judge_dropped(seen: &Capacity) {
 /// Judges that the second tenure of a history of the unit capacity refused the fill it attempted `History` ahead
 /// of its acknowledgement: its suffix holds no record, no resident slot of its pool stores the fill's fingerprint,
 /// and the pool holds the claims of its 48 members of one unit each and no other, so the fill's slot, its units,
-/// its lease credits and its index place returned.
+/// its lease credits and its additional-key claim in the index returned.
 fn judge_refused(seen: &Capacity) {
     assert_eq!(
         (seen.second.published, seen.second.refusal),
@@ -2718,7 +2721,8 @@ fn a_successor_that_omitted_an_entry_refuses_a_fill_that_takes_the_next_load_pas
 /// (`publication::UNCHARGED`), the second tenure of the same history acknowledges the wide fill, the third
 /// tenure's load counts 49 + 16 units and refuses the record `Units`, and the retention rule fails by that load's
 /// end. The acknowledgement is judged ahead of the retention rule, so a tenure that refused the fill fails the
-/// control by another message than the one it expects.
+/// control by another message than the one it expects, and so does a third load that refused the record for
+/// another cause than a limit.
 #[test]
 #[should_panic(expected = "the third tenure's warm load ended Unloadable(Units)")]
 fn negative_control_a_unit_bound_that_charges_no_omitted_unit_loses_the_record_to_the_next_load() {
@@ -2727,6 +2731,15 @@ fn negative_control_a_unit_bound_that_charges_no_omitted_unit_loses_the_record_t
     let seen = capacity_history((49, First::default()), (&[1], 1), [wide(), Warm::default()]);
     UNCHARGED.with(|plant| plant.set(false));
     judge_acknowledged(&seen, 1);
+    assert_eq!(
+        seen.second.report.omitted, 1,
+        "premise: the second tenure's conversion omits the covered entry"
+    );
+    assert_eq!(
+        (seen.third.outcome, seen.third.report.cause),
+        refused_for_units(),
+        "premise: the third tenure's load refuses the record for its units, for a limit"
+    );
     judge_kept(&seen);
 }
 
@@ -3307,8 +3320,7 @@ fn a_fill_behind_a_misread_suffix_block_that_brings_the_next_load_to_the_unit_ca
 /// entry superseded that an earlier tenure's load omitted acknowledges the fill instead, once it removed the fill
 /// that superseded the entry, which takes the next load of its record past the unit capacity, and the host's
 /// fallback then drops the checkpoint. The unit bound charges the entries the tenure's own conversion omitted and
-/// no entry its replay found superseded, so the fill is acknowledged; the change that charges such an entry flips
-/// this case.
+/// no entry its replay found superseded, so the fill is acknowledged.
 ///
 /// The first tenure publishes a checkpoint of 49 fills of one unit each. The second loads under a coverage that
 /// holds key 1, omits that entry and acknowledges the fill of key 50 into the unit the entry names. A load of that
@@ -3317,9 +3329,9 @@ fn a_fill_behind_a_misread_suffix_block_that_brings_the_next_load_to_the_unit_ca
 /// its pool's service, as an owner does between its operations (without it the removed member's unit has not
 /// returned and the wide fill's reservation ends `CleanReserve`), and acknowledges a wide fill of 16 units in a
 /// slot and units that key 1's entry does not name. A later load, with no fault, excludes key 50's insert by its
-/// removal, counts key 1's entry again and 49 + 16 units against the capacity of 64. The road needs the removal
-/// and the fill in the tenure whose load found the entry superseded: where they fall in different tenures, the
-/// later tenure's own conversion sees the entry again, omits it and charges it.
+/// removal, counts key 1's entry again and 49 + 16 units against the capacity of 64. In this history the removal
+/// and the fill fall in the tenure whose load found the entry superseded. Where the removal falls in an earlier
+/// tenure than the fill, the later tenure's own conversion sees the entry again, omits it and charges it.
 #[test]
 fn a_successor_that_found_an_omitted_entry_superseded_acknowledges_a_fill_the_next_load_refuses_for_its_units()
  {
