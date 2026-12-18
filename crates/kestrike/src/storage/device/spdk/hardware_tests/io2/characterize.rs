@@ -153,6 +153,19 @@ record, cell-identity, either: a run of the cell that claimed the directory can 
 not yet bound the volume, and no mark installed behind that probe would refuse it, so the same pass comes
 first there as well. An owner file of another state directory is not read. The entry runs as root in the
 host's PID namespace.
+Under that lock and ahead of the volume's probe the run compares the device and inode of each level of each
+shared input path and of fio's program, and of each level of the target of a link a path leads through, with
+the reserved entries of the directory the lock holds and with every entry of the cell's device directory,
+/var/lib/kestrike-cell. An input that is such an entry, lies below one or is reached through a link that is
+one is refused by its variable, fio's program by KESTRIKE_CELL_FIO, with exit 2, whatever spelling leads
+there: a hard link, another mount of the state directory and a link at a staging name read the same numbers.
+The reserved entries of the state directory are cell-record, cell-samples, cell-samples-capture,
+cell-identity, mappings, cell-unstopped, cell-owner, cell-owner-scope, cell-release, soak-store,
+soak-store.kept and soak-store.removed, each also with .tmp behind its name; mappings, mappings.tmp and
+bind.lock inside cell-release; and every entry whose name ahead of its first dot is soak-store. An input with
+a level that cannot be read, otherwise than as a missing entry, or whose path leads through more than forty
+links nested one in another, is refused by its variable as well. A reserved entry that cannot be read, a
+device directory that stands and cannot be listed among them, refuses the run by KESTRIKE_CELL_STATE.
 The run writes the volume: fio's first job fills the first sizes.volume_gib GiB, and the jobs of two more
 sections write there.
 It starts two commands of the sealed tools, each under the command's limit:
