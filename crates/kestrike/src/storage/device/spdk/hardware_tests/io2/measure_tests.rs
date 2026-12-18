@@ -6311,7 +6311,8 @@ fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
                 }
             };
             let lent: (&dyn Steps, _) = (&binder, &admitted);
-            let released = released_in_by("vol0abc", Some(&binding), lent, u64::MAX, pause);
+            let released =
+                released_in_by("vol0abc", Some(&binding), lent, u64::MAX, clock_us, pause);
             (released, waits.get())
         };
         let holder = || Some(OwnerLock::acquire(state.path()).expect("the holder's lock"));
@@ -6324,6 +6325,96 @@ fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
         let left: Vec<_> = left.iter().map(|(name, ..)| name.as_path()).collect();
         assert_eq!(left, [Path::new("bind.lock")], "the lock file alone");
     });
+}
+
+#[test]
+fn a_release_s_retry_ends_with_the_last_busy_answer_where_its_pause_outlasts_the_limit() {
+    use super::measure::{RELEASE_ASKS, RELEASE_BUSY, released_in_by};
+    struct Busy(Releasing);
+    impl Reads for Busy {
+        fn host(&self) -> &Host {
+            self.0.host()
+        }
+
+        fn held(
+            &self,
+            lock: &OwnerLock,
+            host: (&str, &str),
+        ) -> Result<Option<(Recorded, bool)>, String> {
+            self.0.held(lock, host)
+        }
+
+        fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+            self.0.resolved(serial)
+        }
+    }
+    impl Steps for Busy {
+        fn attached(&self, kind: &str) -> Result<(), String> {
+            self.0.attached(kind)
+        }
+
+        fn state_dir(&self) -> &Path {
+            self.0.state_dir()
+        }
+
+        fn bind(
+            &self,
+            serial: &str,
+            manifest: &Manifest,
+            whole: bool,
+        ) -> Result<Option<Recorded>, Unbound> {
+            self.0.bind(serial, manifest, whole)
+        }
+
+        fn bound(
+            &self,
+            state: &Path,
+            whole: &Recorded,
+            serial: &str,
+            cpus: Option<Cpus>,
+        ) -> Result<(OwnerLock, crate::native::Environment), Untenured> {
+            self.0.bound(state, whole, serial, cpus)
+        }
+
+        fn release(
+            &self,
+            serial: &str,
+            whole: Option<&Recorded>,
+            left: Left<'_>,
+        ) -> Result<Recorded, String> {
+            self.0
+                .release(serial, whole, left)
+                .map_err(|_| RELEASE_BUSY.to_owned())
+        }
+    }
+    let state = Dir::new();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
+    let binder = Busy(Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+        asks: Default::default(),
+    });
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    const LIMIT_US: u64 = 1_000;
+    let (now, waits) = (Cell::new(0u64), Cell::new(0u32));
+    let asked = |step_us: u64| {
+        binder.0.asked.set(0);
+        now.set(0);
+        waits.set(0);
+        let pause = || {
+            waits.set(waits.get() + 1);
+            now.set(now.get() + step_us);
+        };
+        let (lent, clock): ((&dyn Steps, _), _) = ((&binder, &admitted), || Some(now.get()));
+        let released = released_in_by("vol0abc", Some(&binding), lent, LIMIT_US, clock, pause);
+        assert_eq!(released, Err(RELEASE_BUSY.to_owned()), "{step_us}");
+        (binder.0.asked.get(), waits.get())
+    };
+    assert_eq!(asked(LIMIT_US), (1, 1), "a pause that ends at the limit");
+    assert_eq!(asked(LIMIT_US + 1), (1, 1), "a pause that ends past it");
+    assert_eq!(asked(LIMIT_US / 2), (2, 2), "the second pause ends at it");
+    let bound = (RELEASE_ASKS, RELEASE_ASKS - 1);
+    assert_eq!(asked(0), bound, "an unmoved clock leaves the bound of asks");
 }
 
 /// Behind the admission the driver builds the steps of the bind, the tenure, the release and the hand-back over the path the admission's lock resolved (`steps_behind`), so a directory that takes the given state path behind the admission is neither bound nor released in. The given path here leads through a link, which is pointed at another private directory behind the admission: the bind, the release and the hand-back take their lock in the admitted directory, the bind writes no mapping, and the other directory keeps every entry, where the gate's own steps, built from the given path, are refused the release and take their lock in the other directory. The driver's source holds the order: the gate, the admission, the resolved path, the steps behind it, and each use of them.
