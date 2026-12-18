@@ -36,19 +36,30 @@ const DECOYS: usize = 8;
 /// thread group's leader holds the file `decoy` open under [`DECOYS`] numbers, and in the thread's
 /// table those numbers are free and every lower number is taken, so each descriptor that `work`
 /// opens, up to that count at once, takes a number under which the leader holds the decoy. `work`
-/// gets those numbers. `work` must return no value that owns a descriptor, must leave none in a
-/// place that outlives the thread, and must capture none that its caller opened. A descriptor that
-/// `work` opened is a number of the thread's table: it names the decoy in the caller's table while
-/// the caller holds the decoy there, and behind that whatever file next takes the number in the
-/// test process. A value that owns a descriptor of the caller's, dropped in the thread, closes the
-/// thread's copy and leaves the caller's open. `apart` is a safe function and holds its callers to
-/// none of this, so each caller keeps it.
+/// gets those numbers.
 ///
 /// The calling thread shares its table with the leader and opens the decoy there. The new thread
 /// takes a copy of that table with `unshare(CLONE_FILES)`, fills each free number below the highest
 /// of the decoy's in its copy with the null device, and closes the decoy's numbers in its copy
 /// alone.
-fn apart<T: Send + 'static>(decoy: &Path, work: impl FnOnce(&[i32]) -> T + Send + 'static) -> T {
+///
+/// # Safety
+///
+/// A descriptor is a number of one table, and `work` runs with a table that is a copy of its
+/// caller's. A value that owns a descriptor closes its number in the table of the thread that
+/// drops it. The caller keeps three things of `work`:
+///
+/// - It returns no value that owns a descriptor. A number that `work` opened names the decoy in
+///   the caller's table while the caller holds the decoy there, and behind that whatever file next
+///   takes the number in the test process: an owner that `work` returned would close that file.
+/// - It leaves no value that owns a descriptor in a place that outlives the thread, for the same
+///   reason.
+/// - It captures no value that owns a descriptor which its caller opened: dropped in the thread,
+///   such a value closes the thread's copy and leaves the caller's number open.
+unsafe fn apart<T: Send + 'static>(
+    decoy: &Path,
+    work: impl FnOnce(&[i32]) -> T + Send + 'static,
+) -> T {
     let held: Vec<File> = (0..DECOYS)
         .map(|_| File::open(decoy).expect("the decoy opens"))
         .collect();
@@ -111,7 +122,7 @@ fn a_thread_with_its_own_descriptor_table_reads_and_appends_to_its_own_files() {
     fs::write(&errors, "").unwrap();
     let (written, line) = ("a line of the work file\n", "a line of a test program\n");
     let (leader_s, stream) = (decoy.clone(), errors.clone());
-    let read = apart(&decoy, move |numbers| {
+    let on_thread = move |numbers: &[i32]| {
         let mut made = File::options()
             .write(true)
             .create_new(true)
@@ -129,7 +140,12 @@ fn a_thread_with_its_own_descriptor_table_reads_and_appends_to_its_own_files() {
             .write_all(line.as_bytes())
             .unwrap();
         read
-    });
+    };
+    // SAFETY: `on_thread` captures paths and texts and no value that owns a descriptor, and it returns
+    // a text. The work file, the file that `read_of` opens and the file that `appended` opens are
+    // opened in the thread and dropped there, ahead of its return, and it leaves none of them in
+    // a place that outlives the thread.
+    let read = unsafe { apart(&decoy, on_thread) };
     assert_eq!(read, written);
     assert_eq!(fs::read_to_string(&errors).unwrap(), line);
     assert_eq!(fs::read_to_string(&decoy).unwrap(), other);
@@ -280,7 +296,7 @@ fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_a
     let start = |program: OsString| {
         let words = [OsString::from(&stream), program];
         let own = said.clone();
-        apart(&decoy, move |_| {
+        let on_thread = move |_: &[i32]| {
             let sink = File::options()
                 .append(true)
                 .create(true)
@@ -292,7 +308,13 @@ fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_a
             let turned = unsafe { libc::dup2(sink.as_raw_fd(), 2) };
             assert_eq!(turned, 2, "{}", io::Error::last_os_error());
             entered(&words, Err(io::Error::other("no copy was made")))
-        })
+        };
+        // SAFETY: `on_thread` captures the entry's words and a path and no value that owns a
+        // descriptor, and it returns a status. The case's file is opened in the thread and
+        // dropped there; what the entry's steps open they drop ahead of their return, and what
+        // they leave under the number 2 is a number of the thread's own table, which ends with
+        // the thread.
+        unsafe { apart(&decoy, on_thread) }
     };
     let program = "p".repeat(300);
     let line =
