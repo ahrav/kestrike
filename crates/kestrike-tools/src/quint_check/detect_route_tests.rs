@@ -139,7 +139,7 @@ fn each_replay_binds_the_committed_traces_and_gives_its_model_whole() {
         let replay = case(name);
         let model = format!("{family}.qnt");
         let texts = DISPATCH.inputs(&replay, &source()).unwrap();
-        let whole = fs::read_to_string(source().join(&model)).unwrap();
+        let whole = crate::quint_check::sweep_tests::source_text(&source(), &model);
         assert_eq!(
             (texts[0].0.as_str(), texts[0].1.as_str()),
             (model.as_str(), whole.as_str())
@@ -162,13 +162,19 @@ fn a_drifted_committed_trace_refuses_the_replay() {
         let mut models = Vec::new();
         for trace in declared.traces() {
             let file = format!("{}.itf.json", trace.name());
-            put(&copy.join(&file), &fs::read(committed.join(&file)).unwrap());
+            put(
+                &copy.join(&file),
+                &crate::quint_check::sweep_tests::read_bytes(&committed, &file).unwrap(),
+            );
             if !models.contains(&trace.model()) {
                 models.push(trace.model());
             }
         }
         for model in models {
-            put(&quint.join(model), &fs::read(source().join(model)).unwrap());
+            put(
+                &quint.join(model),
+                &crate::quint_check::sweep_tests::read_bytes(&source(), model).unwrap(),
+            );
         }
         assert!(DISPATCH.inputs(&replay, &quint).is_ok(), "{name}");
         let target = declared.traces().iter().find(|t| t.name() == edited);
@@ -362,7 +368,7 @@ fn every_case_gives_its_texts_and_argv_on_the_tree() {
         };
         counts[at] += 1;
         let texts = DISPATCH.inputs(c, &source()).unwrap();
-        let model = fs::read_to_string(source().join(&texts[0].0)).unwrap();
+        let model = crate::quint_check::sweep_tests::source_text(&source(), &texts[0].0);
         assert_eq!(texts[0].1 == model, f.mutations.is_empty(), "{}", f.name);
         let bound = f
             .settings
@@ -471,7 +477,7 @@ fn a_case_with_no_property_a_repeated_target_or_an_unreadable_model_is_refused()
     );
     let with = argv(&made(Command::Simulate, Some("safety"), &[])).unwrap();
     assert_eq!(with[with.len() - 2..], ["--invariant", "safety"]);
-    let model = fs::read_to_string(source().join("detect.qnt")).unwrap();
+    let model = crate::quint_check::sweep_tests::source_text(&source(), "detect.qnt");
     for (old, count) in [
         ("val safety =", 1),
         ("turn", 2),

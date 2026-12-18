@@ -162,16 +162,18 @@ fn the_replay_binding_matches_each_recorded_refusal() {
         let staged = scratch.0.join(FIXTURES);
         fs::create_dir(&source).unwrap();
         fs::create_dir_all(&staged).unwrap();
-        fs::copy(top.join("quint").join(MODEL), source.join(MODEL)).unwrap();
+        crate::quint_check::sweep_tests::staged(&top.join("quint"), MODEL, &source).unwrap();
         let leaf = "create_then_replay.itf.json";
         for entry in fs::read_dir(&fixtures).unwrap() {
             let entry = entry.unwrap();
             if entry.file_name() != leaf {
-                fs::copy(entry.path(), staged.join(entry.file_name())).unwrap();
+                let file = entry.file_name();
+                let file = file.to_str().expect("a UTF-8 fixture name");
+                crate::quint_check::sweep_tests::staged(&fixtures, file, &staged).unwrap();
             }
         }
         if rule != "name" {
-            let raw = fs::read_to_string(fixtures.join(leaf)).unwrap();
+            let raw = crate::quint_check::sweep_tests::source_text(&fixtures, leaf);
             let Value::Object(mut trace) = json::parse_unique(&raw).unwrap() else {
                 panic!("trace is an object");
             };

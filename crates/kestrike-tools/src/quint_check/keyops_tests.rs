@@ -216,7 +216,7 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
     for trace in declared.traces() {
         let leaf = format!("{}.itf.json", trace.name());
         let candidate = fixtures.0.join(&leaf);
-        fs::copy(original.join(leaf), &candidate).unwrap();
+        crate::quint_check::sweep_tests::staged(&original, &leaf, &fixtures.0).unwrap();
         fs::set_permissions(candidate, fs::Permissions::from_mode(0o444)).unwrap();
     }
     let probes = rows(DOCUMENT, "trace_probes").unwrap();
