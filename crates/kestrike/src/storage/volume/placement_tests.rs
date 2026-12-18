@@ -854,9 +854,10 @@ fn a_unit_command_whose_submit_unwinds_fails_once() {
 
 /// The owner exits while a unit write of the next capture is outstanding and its completion never arrives. The
 /// write was admitted only to the stage's reserved slot, so the named slot holds the bytes its own stage verified,
-/// the store names the checkpoint that stage published, the exposed slot is quarantined, and a reader of the
-/// checkpoint, cut and ancestry the store's record names loads every entry of the named checkpoint from the device's
-/// prefix. A placement over no unavailable slot takes the named slot, which the named-slot byte comparison guards.
+/// the store holds the seeded record with the checkpoint that stage published, the cut 0 and an empty ancestry, the
+/// exposed slot is quarantined, and a reader of the checkpoint, cut and ancestry the store's record names loads every
+/// entry of the named checkpoint from the device's prefix. A placement over no unavailable slot takes the named slot,
+/// which the named-slot byte comparison guards.
 /// Once a raw exact-version write makes the record name the next slot, a reader built the same way from the store
 /// ends in a load other than the warm load of those entries, so the load follows the slot the store's record names.
 /// The record's cut is 0 and its ancestry is empty under both readers, which differ by the checkpoint's slot alone.
@@ -1024,9 +1025,12 @@ fn an_owner_exit_with_a_unit_write_outstanding_keeps_the_named_checkpoint() {
         .control
         .device(0, layout.units as usize * super::super::IO_UNIT);
     assert_eq!(
-        stored(&store).1.checkpoint,
-        Some(named),
-        "the store names the checkpoint the stage published"
+        stored(&store).1,
+        ShardRecord {
+            checkpoint: Some(named),
+            ..seeded
+        },
+        "the store holds the seeded record with the checkpoint the stage published, the cut 0 and an empty ancestry"
     );
     // The load of the checkpoint, cut and ancestry the store's record names, read from the device's prefix, with the
     // device start of the reader's first read.
