@@ -211,7 +211,7 @@ pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
 
-pub use config::{Config, ConfigError, Dataplane};
+pub use config::{Config, ConfigError, Dataplane, PrincipalKey};
 pub use handle::{
     Completion, Counters, Handle, Lent, Outcome, Refusal, Refused, Submitted, Taken, Ticket,
 };
