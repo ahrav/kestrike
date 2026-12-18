@@ -127,31 +127,49 @@ fn behind_trivia(mut source: &str) -> &str {
         if source.starts_with("//") {
             source = source.find('\n').map_or("", |end| &source[end..]);
         } else if source.starts_with("/*") {
-            let (mut depth, mut at) = (0_usize, 0);
-            loop {
-                let rest = &source[at..];
-                match (rest.find("/*"), rest.find("*/")) {
-                    (Some(open), Some(close)) if open < close => {
-                        depth += 1;
-                        at += open + 2;
-                    }
-                    (Some(open), None) => {
-                        depth += 1;
-                        at += open + 2;
-                    }
-                    (_, Some(close)) => {
-                        depth -= 1;
-                        at += close + 2;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    (None, None) => return "",
-                }
-            }
-            source = &source[at..];
+            let Some(end) = block_comment_end(source) else {
+                return "";
+            };
+            source = &source[end..];
         } else {
             return source;
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The bytes that [`block_comment_end`] has looked at on this thread.
+    static COMMENT_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The offset behind the block comment that opens `source`, whose first two bytes are `/*`,
+/// or `None` where it never closes. The read is one pass: from the place it stands at it
+/// steps to the next `/` or `*` and reads the two bytes there, so nested comments cost their
+/// length, where a search of the rest of the text for each mark at every level costs the
+/// square of the depth. Both marks are ASCII, so each offset is a character boundary.
+fn block_comment_end(source: &str) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let (mut depth, mut at) = (0_usize, 0);
+    loop {
+        let rest = &bytes[at..];
+        let mark = rest.iter().position(|byte| matches!(byte, b'/' | b'*'));
+        #[cfg(test)]
+        COMMENT_READ.with(|read| read.set(read.get() + mark.map_or(rest.len(), |mark| mark + 1)));
+        at += mark?;
+        match bytes.get(at..at + 2) {
+            Some(b"/*") => {
+                depth += 1;
+                at += 2;
+            }
+            Some(b"*/") => {
+                depth -= 1;
+                at += 2;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => at += 1,
         }
     }
 }
@@ -649,7 +667,44 @@ pub(super) fn declarations<'a>(
 mod tests {
     use crate::rust_text::code;
 
-    use super::{Depths, Scan, Walk, declarations};
+    use super::{COMMENT_READ, Depths, Scan, Walk, declarations, opens_inner};
+
+    /// The read of a scope's head steps from each comment mark to the next of either kind,
+    /// so the bytes it looks at for a head of nested block comments stay within twice the
+    /// head's length, where a search of the rest of the text for both marks at every level
+    /// looks at the square of the depth. The answer is the token check's own: a gate behind
+    /// the comments is found and a function behind them is none, as for a plain head, a
+    /// line comment, comments between `#` and `!`, and a block comment that never closes.
+    #[test]
+    fn a_head_of_nested_block_comments_is_read_in_one_pass() {
+        for (head, opens) in [
+            ("", false),
+            ("fn f() {}", false),
+            ("#[cfg(any())]", false),
+            ("#![cfg(any())]", true),
+            ("// note\n#![cfg(any())]", true),
+            ("// #![cfg(any())]", false),
+            ("/* a /* b */ c */ #![cfg(any())]", true),
+            ("/* a /* b */ c */ fn f() {}", false),
+            ("/**/#/*/ */ // b\n ! [cfg(any())]", true),
+            ("/* a */* b */ #![cfg(any())]", false),
+            ("/* never closed #![cfg(any())]", false),
+            ("/* /* closed once */ #![cfg(any())]", false),
+            ("/*/ #![cfg(any())]", false),
+            ("/* \u{e9}*\u{e9}/ */ #![cfg(any())]", true),
+        ] {
+            assert_eq!(opens_inner(head), opens, "{head}");
+        }
+        let levels = 4_096;
+        let nested = format!("{}{}", "/* a ".repeat(levels), "b */ ".repeat(levels));
+        for (tail, opens) in [("#![cfg(any())]\n", true), ("fn f() {}\n", false)] {
+            let text = format!("{nested}{tail}");
+            let before = COMMENT_READ.get();
+            assert_eq!(opens_inner(&text), opens, "{tail}");
+            let read = COMMENT_READ.get() - before;
+            assert!(read <= 2 * text.len(), "{read} of {}", text.len());
+        }
+    }
 
     /// The depth of every include of one root is read in one pass over the root: each call
     /// reads the bytes between the call before it and its own offset, for an include inside
