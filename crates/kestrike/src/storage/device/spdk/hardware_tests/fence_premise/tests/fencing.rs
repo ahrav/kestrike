@@ -914,6 +914,31 @@ fn a_wait_that_returns_behind_the_windows_end_submits_no_window_read() {
     );
 }
 
+/// An interval longer than the window plans slot 0 alone. On a window of 100 ms and an interval of 150 ms the
+/// baseline is taken on slot 0 and no later window read is submitted; no slot reads as missed, since none is
+/// planned inside the window behind it. A change that lands at 50 ms and persists is no window scan's: the
+/// closing comparison finds it against the window's last image, slot 0's.
+#[test]
+fn an_interval_longer_than_the_window_takes_the_baseline_alone_and_leaves_a_change_to_the_closing()
+{
+    let lines = slipped((100 * MS, 150 * MS), &[], Some(50 * MS));
+    let [_, line, closing, _] = lines.as_slice() else {
+        panic!("a header, a trial, a closing scan and an end: {lines:?}");
+    };
+    let scans = &line["scans"];
+    assert_eq!((slots(line), &scans["missed"]), (vec![0], &json!([])));
+    assert_eq!(
+        (&line["word"], &scans["landing"], &scans["failure"]),
+        (&json!("counted"), &json!(null), &json!(null))
+    );
+    let landing = &closing["scans"]["landing"];
+    assert_eq!(
+        (&closing["word"], &landing["block"]),
+        (&json!("landing"), &json!(10))
+    );
+    assert_eq!(landing["scans"][0]["scan"][0], json!(0));
+}
+
 /// A scan is credited by the start it samples and not by the slot it was planned for. On a window of 300 ms and
 /// an interval of 100 ms, the wait for slot 1 returns 110 ms late, at 210 ms: the scan is credited to slot 2 and
 /// slot 1 is missed. The wait for slot 3 then returns on the window's end, whose start is admitted. With that
