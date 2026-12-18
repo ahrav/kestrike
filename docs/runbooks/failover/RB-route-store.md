@@ -24,9 +24,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
-| `store-regression` | page | A host owner's store client withdrew under `regression` (a record went below its mark), `checkpoint` (the adopted checkpoint went back, or a shard record named no checkpoint in another form than that checkpoint's clear or contradicted the checkpoint field of the record the client last observed) or `log` (the watermark failed to record). | `entries.watermark`, `entries.withdrawal`; where the alarm's firing names all three values of step G1, the label is the value it names, also when a later report reads `clear` or holds no entry | `regression`, `checkpoint`: [RB-store-degraded](RB-store-degraded.md#store-restore). `log` (the host's own watermark log failed): [RB-store-degraded](RB-store-degraded.md#a-host-owners-failed-watermark-log). |
+| `store-regression` | page | A host owner's store client withdrew under `regression` (a record went below its mark), `checkpoint` (the adopted checkpoint went back, or a shard record named no checkpoint in another form than that checkpoint's clear or contradicted the checkpoint field of the record the client last observed) or `log` (the watermark failed to record). | `entries.watermark`, `entries.withdrawal`; where the alarm's firing names all three values of step G1, the label is the value it names, also when a later report reads `clear` or holds no entry; a later read that names another of the three labels adds that label and its procedure, as step G1 states | `regression`, `checkpoint`: [RB-store-degraded](RB-store-degraded.md#store-restore). `log` (the host's own watermark log failed): [RB-store-degraded](RB-store-degraded.md#a-host-owners-failed-watermark-log). |
 | `store-instance-change` | page | A host owner's client read a record naming another store instance (`namespace`): a restored or recreated table. | `entries.watermark` | [RB-store-degraded](RB-store-degraded.md#store-restore) |
-| `store-regression-reconciler` | page | The reconciler's own client withdrew under `regression`, `checkpoint` or `log`; the service exits 3 and stays stopped. | the journal's last `ClientWithdrawn` line of the stopped run (a `status.json` that disagrees is stale), then `client` and `store_alarm`; where the alarm's firing names all three values of step G1, the label is the value it names, also when a later `status.json` reads `Clear` | `regression`, `checkpoint`: [RB-store-degraded](RB-store-degraded.md#store-restore). `log`: [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3), which reads the alarm from the journal and starts the unit only over the watermark the service last wrote. |
+| `store-regression-reconciler` | page | The reconciler's own client withdrew under `regression`, `checkpoint` or `log`; the service exits 3 and stays stopped. | the journal's last `ClientWithdrawn` line of the stopped run (a `status.json` that disagrees is stale), then `client` and `store_alarm`; where the alarm's firing names all three values of step G1, the label is the value it names, also when a later `status.json` reads `Clear`; a later read that names another of the three labels, the journal line among the later reads, adds that label and its procedure, as step G1 states | `regression`, `checkpoint`: [RB-store-degraded](RB-store-degraded.md#store-restore). `log`: [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3), which reads the alarm from the journal and starts the unit only over the watermark the service last wrote. |
 | `store-instance-change-reconciler` | page | The reconciler's own client read a record naming another store instance (`namespace`); the service exits 3 and stays stopped, as it does under every alarm of its client (`Exit::Withdrawn` in `crates/kestrike-reconciler/src/run.rs`). | the journal's last `ClientWithdrawn` line of the stopped run (a `status.json` that disagrees is stale), then `client` and `store_alarm` | [RB-store-degraded](RB-store-degraded.md#store-restore) |
 | `coverage-saturated` | ticket | Half the shard's coverage pages read saturated once the tenure fenced every page. | `entries.coverage.saturated` | Observation; escalate to `{escalation_owner}`. |
 | `store-unread` | ticket | Shards left `Unobserved` by a store read that failed or a record that does not decode, a census slot with no shard record, or a shard whose active, spare or later-generation replacement volume has no record. | the shard rows with `source` `Store` | [A record that does not decode](#a-record-that-does-not-decode); for failed reads [RB-store-degraded](RB-store-degraded.md). |
@@ -44,13 +44,16 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   the row, the series, the time and the severity: the field its row reads, `entries.watermark` for
   `store-regression` and `zones.store.alarm` for `store-regression-reconciler`; the value that matched there,
   `regression`, `checkpoint` or `log`; and the writer host, writer boot and sequence of the accepted record that
-  raised it. What a deployed pager shows is unconfirmed. Where the alarm names all three, record them and take the
-  label from the value: it is the label the row fired on, also when a later read shows `clear`. Where a later read
-  names another of the three labels, record both, each with the read that gave it (the firing, a later report with
-  its sequence, a later `status.json` with its `tick`, or the journal line): for `store-regression` open the
-  procedure of each label, and for `store-regression-reconciler` the journal line decides, as the Deviation states.
-  The three say which label matched and which record, and nothing else of the entry or the zone. Where the alarm
-  does not name all three, take the label from the field read first.
+  raised it. What a deployed pager shows is unconfirmed. Where the alarm names all three values, record them and
+  take the label from the value: it is the label the row fired on, also when a later read shows `clear`. A later
+  read adds a label and replaces none, for both rows alike: where a later read names another of the three labels,
+  record both, each with the read that gave it (the firing, a later report with its writer boot and sequence, a
+  later `status.json` with its `tick` and `observed_at_us`, or the journal line), and open the procedure of each
+  label. For `store-regression-reconciler` the journal line outranks a `status.json` that disagrees with it, as
+  the Deviation states, and does not outrank the firing: the line names the client's alarm and no writer boot and
+  no sequence (`Exit` in `crates/kestrike-reconciler/src/run.rs`), so it is not shown to be of the run whose
+  status raised the firing. The three values say which label matched and which record, and nothing else of the
+  entry or the zone. Where the alarm does not name all three values, take the label from the field read first.
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it: the condition ended; record it. One read is no end:
@@ -60,14 +63,23 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   stands (`Client::open` in `storage/store/client.rs`), and an ended process that nothing reran leaves the
   report with no entry. Either read shows no repair of the log: open
   [RB-store-degraded](RB-store-degraded.md#step-l1-read-the-withdrawal) step L1, whose Deviation records it and
-  escalates. For the two reconciler rows the journal line decides. The service replaces `status.sealed`, which
+  escalates. Neither read is an end for a `store-regression` alarm whose firing names all three values of the
+  Action with `regression` or `checkpoint`: the next incarnation's client reads `clear` from its open and checks a
+  record against its watermark only when it reads or writes that record, and a report with no entry shows no
+  client, so neither read shows a repair of the store; record the later read beside the three values, each with
+  its read, and open the procedure the table names for that label in step G2, whose own steps decide, while for a
+  `store-regression` alarm whose firing names none the end this Deviation records stays that of a label read from
+  the field.
+  For the two reconciler rows the journal line decides. The service replaces `status.sealed`, which
   the alarm reads, before `status.json` (`publish` in `crates/kestrike-reconciler/src/status.rs`), and a
   publish that fails between the two on the withdrawing tick still exits 3. So a `status.json` that reads
   `Clear` beside that line is stale and shows no end of the condition.
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the field; for a `store-regression` or `store-regression-reconciler` alarm, the three values its
-  firing names, or the words that it does not name all three.
+  firing names, or the words that it does not name all three values, and each later read that the Action or the
+  Deviation has recorded beside them: the read, and the label it names, its `clear`, or the words that it holds no
+  entry.
 
 ### Step G2: Open the procedure
 
