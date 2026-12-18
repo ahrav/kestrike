@@ -31,7 +31,9 @@ use super::super::volume_fixture::{
     DEPTH, Device, MEDIA, ample_io, arena_with, device_byte, drive, read_back, settle, step,
 };
 use super::super::word;
-use super::super::writable_tests::{bytes, partition, reserve, reserve_at, wide, wide_over};
+use super::super::writable_tests::{
+    bytes, partition, reserve, reserve_at, reserve_until_refused, wide, wide_over,
+};
 use super::super::{CacheVersion, LookupError, RawPartition, ReserveError};
 use super::volume_tests::{TICK, TestVolume, arena, attach, storage, write, write_set};
 use super::write_guard::{self, Guarded};
@@ -1233,13 +1235,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         deliver_held(&mut dev, &mut siblings, &mut order);
         order.push(Reading::Pass(serve()));
     }
-    let mut others = Vec::new();
-    let refusal = loop {
-        match storage.reserve(Some(0), Some(IO_UNIT), &mut budget()) {
-            Ok(other) => others.push(other),
-            Err(refusal) => break refusal,
-        }
-    };
+    let (others, refusal) = reserve_until_refused(&storage);
     let shares = |bytes: Range<usize>| bytes.start < extent.end && extent.start < bytes.end;
     assert!(
         (others.iter())
