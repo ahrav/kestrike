@@ -484,6 +484,9 @@ a failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits
 0 whether or not standard output takes its `bound` or `released` line.
+Where standard output loses the `bound` line, the state directory's
+mappings file holds the mappings that line prints: the bind writes it
+before its first driver write and keeps it once the bind completes.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release applies the running
