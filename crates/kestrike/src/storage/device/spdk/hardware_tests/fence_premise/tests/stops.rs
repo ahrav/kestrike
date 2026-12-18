@@ -220,3 +220,43 @@ fn a_reservation_command_the_stop_ends_is_a_note_of_its_trial() {
         (0, false)
     );
 }
+
+/// The holder's stop follows its last meeting by the window and five seconds: the stop writes a controller
+/// disable, and a reset of the deposed host inside the fencing side's window would be a second act on the write
+/// attempts the fence is to end. A run of one trial, whose two writes the fence aborts past the twentieth
+/// millisecond, reads `counted`. The record alone shows the wait: its end line, written ahead of the stop, holds
+/// the side's clock the window and five seconds behind the meeting its trial's line holds.
+#[test]
+fn the_holders_stop_follows_its_last_meeting_by_the_window_and_five_seconds() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 2);
+    let (device, mut fenced) = (rig.pace.devices[0].clone(), false);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let ready = device.ready(Stage::Execute);
+        if now > 20 * MS && !fenced && ready.len() == 2 {
+            fenced = true;
+            for write in ready {
+                device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+            }
+        }
+    });
+    let owed = holding(&mut side, &mut table, &rig.arenas[0], 2, pair(2));
+    assert!(
+        owed.is_none(),
+        "every command of the trial has its terminal"
+    );
+    assert_eq!(settle(&mut side, &mut table, None, 50 * MS), Some(0));
+    assert!(side.end(), "a counted trial ends the side at status 0");
+    let (_, lines) = rig.record("holder");
+    let [_, line, end] = lines.as_slice() else {
+        panic!("a header, one trial and an end: {lines:?}");
+    };
+    let met = line["writes"]["fence_met"]["at"].as_u64();
+    let ended = end["end"]["clocks"]["monotonic_ns"].as_u64();
+    let behind = met.zip(ended).map(|(met, ended)| ended - met);
+    assert_eq!(
+        (&line["word"], behind),
+        (&json!("counted"), Some(PLAN.0 + 5_000 * MS))
+    );
+}

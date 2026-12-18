@@ -6,7 +6,12 @@
 //! `holder` is the writer of the other keys' form, on one host of a pair. It takes the reservation under its own
 //! pair and keeps stamped writes in flight over the trial's region. It stops at its first refused completion,
 //! which is where the fence of the pair's other host meets it, collects every terminal, and takes the
-//! reservation back for the next trial, no sooner than the window and five seconds later.
+//! reservation back for the next trial, no sooner than the window and five seconds later. Its stop follows its
+//! last meeting by no less than the window and five seconds as well. The stop writes a controller disable, and
+//! a reset of the deposed host inside the fencing side's window would be a second act on the write attempts the
+//! fence is to end, so a run with no landing would speak for the fence and the reset together. The record alone
+//! shows the wait, on the side's one clock: its end line, written ahead of the stop of the driver, holds
+//! `end.clocks.monotonic_ns`, and the last trial's line holds the meeting as `writes.fence_met.at`.
 //!
 //! The case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
 //! under another host identifier came first: a host keeps the host identifier of its first attach for a boot, so
@@ -17,7 +22,8 @@
 //! each trial's region, at most 268,435,456, since a scanning side keeps two scans of a region in memory;
 //! `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS` (120,000), the time behind a
 //! fence through which the fencing side scans, which sets how long the holder waits for its fence, the window
-//! and a minute, and how soon its next trial starts, the window and five seconds behind the fence's meeting;
+//! and a minute, and how soon its next trial or its stop follows, the window and five seconds behind the fence's
+//! meeting;
 //! and `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned scans. The region's first byte and its
 //! length are whole counts of 16,384 bytes, the length of one stamped write, and every trial's region lies
 //! whole on the volume. A variable that is set to other than a whole number is refused by its name.

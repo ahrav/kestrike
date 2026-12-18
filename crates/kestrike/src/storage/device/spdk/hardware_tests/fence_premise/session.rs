@@ -33,7 +33,8 @@ pub(super) struct Inputs {
     pub(super) region_bytes: u64,
     pub(super) trials: u32,
     /// The time behind a fence through which the fencing side scans. A holder waits the window and a minute for
-    /// its fence, and starts its next trial no sooner than the window and five seconds behind the last.
+    /// its fence, and starts its next trial, or its stop behind the last, no sooner than the window and five
+    /// seconds behind the fence's meeting.
     pub(super) window: u64,
     /// The time between two planned scans of the fencing side; a writer's steps read it nowhere.
     pub(super) interval: u64,
@@ -387,7 +388,10 @@ pub(super) fn hold<'a, D: Disk>(
 
 /// The holder's trials, one behind the other: each is recorded at its end, the next starts no sooner than the
 /// window and five seconds behind the fence's meeting, and none follows a landing, a failure or a line the
-/// record refused.
+/// record refused. The loop returns no sooner than that behind the last meeting either, so the case's stop,
+/// which writes a controller disable, stays out of the issuer's window: a reset of the deposed host inside the
+/// window would be a second act on the write attempts the fence is to end. A trial that stopped the run is
+/// followed by the stop at once.
 ///
 /// A trial that ends with a command of the table still owed its terminal, a write silent past the collection's
 /// bound or a reservation command past its step's, is the last and is not recorded at its end: the case's stop
@@ -415,10 +419,8 @@ pub(super) fn holding<'a, D: Disk>(
         let Some(met) = met.filter(|_| goes_on) else {
             break;
         };
-        if number + 1 < side.inputs.trials {
-            let pace = side.steps.pace;
-            pace.until(met.at + side.inputs.window + 5_000_000_000);
-        }
+        let pace = side.steps.pace;
+        pace.until(met.at + side.inputs.window + 5_000_000_000);
     }
     None
 }
