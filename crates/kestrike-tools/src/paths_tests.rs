@@ -1408,14 +1408,55 @@ fn a_scratch_given_up_through_disowned_removes_nothing_where_a_panic_unwinds_pas
     assert_eq!(names_in(&path), ["kept"]);
 }
 
-/// The constructor passes over a taken name and leaves it. The case reads the counter at the end
-/// of a first scratch's name and plants a directory with a file at each of the next `HELD` names.
-/// Other cases of the process draw counters between the two calls here, far fewer than `HELD`, so
-/// the second call meets a planted name. Its scratch lies past every planted name, its directory
-/// is gone behind its drop, and every planted file stands.
+const TAKEN: &str = "KESTRIKE_PATHS_TAKEN_ROLE";
+const TAKEN_FILTER: &str = "paths::tests::role_that_meets_a_taken_name";
+
+/// The constructor passes over a taken name and leaves it. The helper's counter is the process's,
+/// one for every label, and a taken name leaves no trace, so beside other cases no reading of
+/// counters tells a taken name met from a counter another thread drew. The case therefore runs
+/// its two makings in a child of this executable, [`role_that_meets_a_taken_name`], which is the
+/// one case of its process: there a second counter exactly two past the first shows that the call
+/// drew the planted name, left it and took the next. A filter that matches no case ends with
+/// success as well, so the case reads what the role left in its scratch: the planted directory
+/// with its file, and no other entry.
 #[test]
 fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
-    const HELD: usize = 512;
+    let scratch = Scratch::new("paths-taken");
+    let output = std::process::Command::new(std::env::current_exe().expect("the executable"))
+        .args(["--exact", TAKEN_FILTER, "--test-threads=1"])
+        .env(TAKEN, &scratch.0)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the role starts");
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{printed}");
+    let left = names_in(&scratch.0);
+    let [planted] = left.as_slice() else {
+        panic!("the role left {left:?}: {printed}");
+    };
+    assert!(planted.starts_with("kestrike-tools-taken-"), "{planted}");
+    assert_eq!(names_in(&scratch.0.join(planted)), ["kept"]);
+}
+
+/// The role of [`the_constructor_passes_over_a_taken_name_and_leaves_it`]: it returns at once
+/// unless it was started as that case starts it. Alone in its process, it makes a first scratch,
+/// plants a directory with a file at the one next name and makes a second scratch, whose counter
+/// must be exactly two past the first. The second is gone behind its drop and the planted file
+/// stands; the first goes with the role's end, so the planted directory is all the role leaves.
+#[test]
+fn role_that_meets_a_taken_name() {
+    let started: Vec<String> = std::env::args().skip(1).collect();
+    if started != ["--exact", TAKEN_FILTER, "--test-threads=1"] {
+        return;
+    }
+    let Some(parent) = std::env::var_os(TAKEN) else {
+        return;
+    };
+    let parent = Path::new(&parent);
     let counter = |path: &Path| -> (String, usize) {
         let name = path.file_name().and_then(OsStr::to_str);
         let (stem, at) = name
@@ -1423,17 +1464,14 @@ fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
             .expect("a counter");
         (stem.to_owned(), at.parse().expect("a counter"))
     };
-    let scratch = Scratch::new("paths-taken");
-    let first = Scratch::under(&scratch.0, "taken");
+    let first = Scratch::under(parent, "taken");
     let (stem, at) = counter(&first.0);
-    let planted = |next: usize| scratch.0.join(format!("{stem}-{next}"));
-    for next in at + 1..=at + HELD {
-        private(&planted(next));
-        fs::File::create_new(planted(next).join("kept")).expect("a file is planted");
-    }
-    let second = Scratch::under(&scratch.0, "taken");
+    let planted = parent.join(format!("{stem}-{}", at + 1));
+    private(&planted);
+    fs::File::create_new(planted.join("kept")).expect("a file is planted");
+    let second = Scratch::under(parent, "taken");
     let made = second.0.clone();
-    assert!(counter(&made).1 > at + HELD, "{}", made.display());
+    assert_eq!(counter(&made), (stem, at + 2), "{}", made.display());
     drop(second);
     let left = fs::symlink_metadata(&made).map_err(|error| error.kind());
     assert_eq!(
@@ -1442,9 +1480,7 @@ fn the_constructor_passes_over_a_taken_name_and_leaves_it() {
         "{}",
         made.display()
     );
-    for next in at + 1..=at + HELD {
-        assert!(planted(next).join("kept").is_file(), "{next}");
-    }
+    assert!(planted.join("kept").is_file(), "{}", planted.display());
 }
 
 /// Where the making fails for another reason than a taken name, `made` returns the error with the
