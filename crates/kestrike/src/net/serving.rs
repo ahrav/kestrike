@@ -299,13 +299,14 @@ impl LabStop {
     ///
     /// # Errors
     ///
-    /// `ErrorKind::Other`, with no error number, while the process's one registration is held: by another
-    /// install on its way, by a live guard, by a guard's drop that has not ended, or by the claim under which a
-    /// start of a hosted client's dataplane sets the signal's action. The refusal says nothing of that action,
-    /// which the holder may still install, fail to install or put back, and its caller holds no guard and no
-    /// flag. The error number of a refused `sigaction`, behind which the signal's action stands as it
-    /// stood; and the error number of a refused `pthread_sigmask`, behind which the close handler was
-    /// installed and the install has tried to put the replaced action back, with no report of that attempt.
+    /// - `ErrorKind::Other`, with no error number, while the process's one registration is held: by another
+    ///   install on its way, by a live guard, by a guard's drop that has not ended, or by the claim under which
+    ///   a start of a hosted client's dataplane sets the signal's action. The refusal says nothing of that
+    ///   action, which the holder may still install, fail to install or put back, and its caller holds no
+    ///   guard and no flag.
+    /// - The error number of a refused `sigaction`, behind which the signal's action stands as it stood.
+    /// - The error number of a refused `pthread_sigmask`, behind which the close handler was installed and
+    ///   the install has tried to put the replaced action back, with no report of that attempt.
     pub fn install() -> std::io::Result<Self> {
         Serving::try_installed().map(|serving| Self { _serving: serving })
     }
