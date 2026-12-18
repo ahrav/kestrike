@@ -467,9 +467,7 @@ impl Displacement {
     /// `entries` or `looked_up`, and `None` otherwise.
     pub fn bound(&self, listed: &str) -> Option<DisplacedInstance<'_>> {
         let instance = InstanceId::new(listed)?;
-        let binds = |entry: &BoundEntry| entry.2 == Some(instance);
-        let looked_up = |entry: &(Host, u32, InstanceId)| entry.2 == instance;
-        let bound = self.entries.iter().any(binds) || self.looked_up.iter().any(looked_up);
+        let bound = self.instances().any(|held| held == instance);
         bound.then_some(DisplacedInstance {
             witness: self,
             instance,
@@ -1547,12 +1545,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         nameable(made.value(), shard)?;
-        let lookup = |host: Host| peers.iter().find(|peer| peer.host == host);
+        let lookup = |host: Host| {
+            let mut named =
+                (peers.iter().filter(|peer| peer.host == host)).map(|peer| peer.instance);
+            let first = named.next()?;
+            named.all(|other| other == first).then_some(first)
+        };
         let unbound = |event: &&AttachmentEvent| {
             event.instance.is_none() && matches!(event.kind, EventKind::Attach | EventKind::Ended)
         };
         let looked_up = (held.events.iter().filter(unbound))
-            .filter_map(|event| Some((event.host, event.seq, lookup(event.host)?.instance)))
+            .filter_map(|event| Some((event.host, event.seq, lookup(event.host)?)))
             .collect();
         Ok(Displacement {
             shard,
@@ -2457,12 +2460,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// FLIP-FENCE: `flip_to` applies `Reconciler::flip` to `fence.witness.shard` when the shard and listings
     /// satisfy the witness checks. The shard read must equal the witness's target, active volume and spare.
     /// `flip_to` requires `fenced(&fence)` and a receipt matching both `witness.request` and `witness.attempt`.
+    /// On its first receipt read, `flip_to` also requires `Phase::Created(witness.spare.0)`.
     ///
     /// # Errors
     ///
     /// `flip_to` returns [`ReconcileError::Stale`] when `record.generation <= witness.target.generation` and
     /// `Target::of(record) != witness.target`, and [`ReconcileError::Conflict`] for another active volume or spare,
     /// or a fence `fenced` refuses.
+    /// `flip_to` also returns `Conflict` if the first receipt read yields a mismatched attempt or phase, or if the
+    /// displaced record's `bound_entries` differ from `witness.entries`.
     pub fn flip_to(
         &mut self,
         _gate: &StandbyGate,
@@ -2483,8 +2489,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         shared(record)?;
         let receipt = self.receipt(witness.shard)?;
-        let attempt = receipt.map(|held| (held.value().request, held.value().attempt));
-        if attempt != Some((witness.request, witness.attempt)) {
+        let attempt = receipt.map(|held| {
+            let current = held.value();
+            (current.request, current.attempt, current.phase)
+        });
+        let created = Phase::Created(witness.spare.0);
+        if attempt != Some((witness.request, witness.attempt, created)) {
             return Err(ReconcileError::Conflict);
         }
         self.flip_over(read, Some(witness))
@@ -2665,17 +2675,34 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(read.value().active))?;
         nameable(active.value(), after.shard)?;
-        let shard = Some(after.shard);
-        let mut activated = spare.value().clone();
-        activated.shard = shard;
-        self.client.replace(&spare, activated)?;
         let entries = witness.map(|witness| witness.entries.as_slice());
         if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
             return Err(ReconcileError::Conflict);
         }
-        let named = active.value().state >= VolumeState::Active && active.value().shard == shard;
-        if entries.is_some() && named {
-            self.client.replace(&active, active.value().clone())?;
+        let shard = Some(after.shard);
+        let mut activated = spare.value().clone();
+        activated.shard = shard;
+        self.client.replace(&spare, activated)?;
+        if let Some(witness) = witness {
+            let mut displaced = active.value().clone();
+            displaced.state = displaced.state.max(VolumeState::Active);
+            displaced.shard = shard;
+            // The exact-version replace rejects the flip if a binding changes `active` between the read and the
+            // version check.
+            self.client.replace(&active, displaced)?;
+            let held = self.unheld(after.shard, after.active)?;
+            let attempt = held.as_ref().map(|held| {
+                let current = held.value();
+                (current.request, current.attempt, current.phase)
+            });
+            let created = Phase::Created(witness.spare.0);
+            // The displaced-volume write precedes receipt validation, so a receipt mismatch can return
+            // `ReconcileError::Conflict` after the write succeeds.
+            if attempt != Some((witness.request, witness.attempt, created)) {
+                return Err(ReconcileError::Conflict);
+            }
+            self.fence(held.as_ref(), read.value().active)?;
+            return Ok(Flip::Flipped(self.client.flip(&read)?));
         }
         if active.value().state < VolumeState::Active || active.value().shard != shard {
             let mut displaced = active.value().clone();

@@ -458,6 +458,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         self.survey.admit(&directory);
+        let named: BTreeSet<_> = directory.shards().iter().map(|entry| entry.shard).collect();
+        self.fences.retain(|shard, _| named.contains(shard));
         let gap_us = (self.bounds.config().tick_us).saturating_mul(LISTING_GAP_TICKS);
         let gapped = (self.observed_us)
             .is_some_and(|observed_us| now_us.saturating_sub(observed_us) > gap_us);
@@ -475,8 +477,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let instances = (self.instances)
             .observe(&directory, listed, tick, now_us)
             .is_ok();
-        let volumes = (sources.volumes(zone))
-            .and_then(|listed| one_form(&listed).then_some(listed).ok_or(Unlisted));
+        let volumes = sources.volumes(zone);
+        if let Ok(listed) = &volumes {
+            self.forget_sighted(listed);
+        }
+        let volumes =
+            volumes.and_then(|listed| one_form(&listed).then_some(listed).ok_or(Unlisted));
         let conditions: Result<Vec<(_, VolumeCondition)>, Unlisted> = (volumes.as_ref())
             .map(|listed| listed.iter().map(|v| (v.volume, v.condition)).collect())
             .map_err(|&unlisted| unlisted);

@@ -134,6 +134,7 @@ pub(crate) mod fleet;
 mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
+mod live_only;
 mod stale_owner;
 
 /// The hypothesis the recovery rows are recorded under.
@@ -291,6 +292,12 @@ enum Event {
         accepted: bool,
         answer: Answer,
     },
+    /// The history's witness that the clock provider the test gave the publishing tenure read untrusted at the
+    /// publication of an object's label: the object's next `Publish` in the list carries it. Building the history
+    /// of a list that holds no such `Publish` behind the witness panics, and so does a second witness ahead of
+    /// the first one's `Publish`. The test records it from the reading it queued for that tenure; no report,
+    /// counter or stored pair of the product feeds it.
+    Untrusted { n: u8 },
 }
 
 impl Event {
@@ -303,6 +310,8 @@ impl Event {
             | Self::Evict { n, .. }
             | Self::Restore { n, .. }
             | Self::Read { n, .. } => Some(*n),
+            // The witness stays in the group of its object's publication.
+            Self::Untrusted { n } => Some(*n),
             Self::Cut { .. }
             | Self::Damaged { .. }
             | Self::VolumeLost
@@ -396,6 +405,7 @@ impl Event {
                 }
                 script.by_client(None);
             }
+            Self::Untrusted { n } => script.untrusted_next(KeyId(*n)),
         }
         script.in_tenure(None);
     }

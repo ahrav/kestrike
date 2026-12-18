@@ -595,6 +595,13 @@ impl ZoneBounds {
     }
 
     #[cfg(test)]
+    pub(crate) fn spent(mut self) -> Self {
+        self.config.writes_per_tick = 0;
+        self.config.calls_per_tick = 0;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn served(mut self) -> Self {
         self.config.controller = Controller::Serves;
         self
