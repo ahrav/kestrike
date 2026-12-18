@@ -1442,15 +1442,21 @@ impl World {
         Ok(total)
     }
 
-    /// The history rows' verdict: the client acceptances over the whole history, then for each group of `MAX_KEYS`
-    /// objects the checker's verdict and the positive-preservation judgment of each activation, summed over the
-    /// groups. A failing client judgment gives the verdict, then the first group's violation, then the first group's
-    /// other failure.
+    /// The key groups of the whole-history judgment: the objects the world lists, in listed order, `MAX_KEYS` a
+    /// group. [`World::judged_history`] judges one history for each.
+    fn key_groups(&self) -> Vec<Vec<u8>> {
+        let numbers: Vec<u8> = self.objects.iter().map(|object| object.n).collect();
+        numbers.chunks(MAX_KEYS).map(<[u8]>::to_vec).collect()
+    }
+
+    /// The history rows' verdict: the client acceptances over the whole history, then for each key group
+    /// ([`World::key_groups`]) the checker's verdict and the positive-preservation judgment of each activation,
+    /// summed over the groups. A failing client judgment gives the verdict, then the first group's violation, then
+    /// the first group's other failure.
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
         self.damage_outside_reads();
         check_clients(&self.history(None))?;
-        let numbers: Vec<u8> = self.objects.iter().map(|object| object.n).collect();
-        let judged: Vec<_> = (numbers.chunks(MAX_KEYS))
+        let judged: Vec<_> = (self.key_groups().iter())
             .map(|group| self.judged_group(group))
             .collect();
         let violation = judged
@@ -3583,9 +3589,9 @@ fn a_high_water_that_falls_across_key_groups_fails_the_client_judgment() {
         serve_taken(&mut world, c_host(), |world, serving, _| {
             assert_eq!(serving.read_all(world).len(), 4);
         });
-        let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+        let groups = world.key_groups();
         if fallen {
-            let second = numbers[MAX_KEYS];
+            let second = groups[1][0];
             let read = (world.events.iter_mut())
                 .find(|event| matches!(event, Event::Read { n, .. } if *n == second));
             let Some(Event::Read { high_water, .. }) = read else {
@@ -3593,7 +3599,7 @@ fn a_high_water_that_falls_across_key_groups_fails_the_client_judgment() {
             };
             *high_water = None;
         }
-        for group in numbers.chunks(MAX_KEYS) {
+        for group in &groups {
             let judged = world.judged_group(group);
             assert!(judged.is_ok(), "{fallen}: {group:?}: {judged:?}");
         }
@@ -3650,11 +3656,11 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
         world
     };
     // The seeded cut holds one entry of each object. Three objects make key groups of two and one, four make two
-    // groups of two; the account of the one activation sums the dropped count over the groups.
+    // groups of two; the account of the one activation sums the dropped count over the groups. The sizes are
+    // those of the groups the whole-history judgment judges.
     for (objects, groups, entries) in [(3, [2, 1], 3), (4, [2, 2], 4)] {
         let mut unused = refused(objects);
-        let numbers: Vec<u8> = unused.objects.iter().map(|object| object.n).collect();
-        let sizes: Vec<usize> = numbers.chunks(MAX_KEYS).map(<[u8]>::len).collect();
+        let sizes: Vec<usize> = unused.key_groups().iter().map(Vec::len).collect();
         assert_eq!(sizes, groups, "the key groups of {objects} objects");
         unused.events.push(Event::Read {
             n: 1,
@@ -3761,8 +3767,7 @@ fn a_drop_behind_a_hit_on_an_uncaptured_key_of_another_group_fails_the_whole_his
             units: None,
             later: None,
         });
-        let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
-        assert_eq!(numbers.chunks(MAX_KEYS).last(), Some(&[n][..]));
+        assert_eq!(world.key_groups().last(), Some(&vec![n]));
         let cut = Some(CUT);
         world.events.push(Event::Activate { tenure, cut });
         world.events.push(Event::Read {
@@ -3808,8 +3813,7 @@ fn an_activation_of_the_seeded_cut_is_judged_against_it_in_a_group_it_holds_no_k
             units: None,
             later: None,
         });
-        let numbers: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
-        assert_eq!(numbers.chunks(MAX_KEYS).last(), Some(&[n][..]));
+        assert_eq!(world.key_groups().last(), Some(&vec![n]));
         let seeded = world.checkpoint_named().expect("the seeded checkpoint");
         let other = NamedCheckpoint {
             capture: seeded.capture + 1,
