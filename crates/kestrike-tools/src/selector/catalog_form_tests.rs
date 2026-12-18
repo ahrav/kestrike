@@ -1,5 +1,10 @@
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
 use super::{REWRITE, form_problem};
+use crate::environ::Environ;
 use crate::json;
+use crate::paths::tests::Scratch;
 use crate::selector::registry::MAX_REGISTRY_DEPTH;
 use crate::selector::{CATALOG, Error};
 
@@ -75,6 +80,77 @@ fn refusal(text: &str) -> String {
 fn a_catalog_in_the_layout_with_its_records_in_the_order_of_their_ids_passes() {
     assert_eq!(judged(&formed()), None);
     assert_eq!(judged(&catalog(&[])), None);
+}
+
+/// A tracked path that the tree's attributes do not name.
+const UNNAMED: &str = "verification/control-less.json";
+
+/// The rule judges the bytes of the catalog's file, so a checkout must hold the bytes of the
+/// committed blob. A Git set to convert line endings writes a text file's lines with `\r\n`, which
+/// the rule refuses at line 1 with a line of `jq` that cures nothing, since the blob stands in the
+/// form. The tree's attributes take the catalog out of that conversion, leave its `diff` and
+/// `merge` attributes as they were, and name no other path. Git answers here by the tree's rules
+/// alone: it runs from the checkout's top with no inherited variable of its own, with the global
+/// and system configuration read from `/dev/null`, with no system and no user attribute rules,
+/// and with the directory of an empty scratch repository in the place of the clone's, whose
+/// `info/attributes` would outrank the tree's file.
+#[test]
+fn git_converts_no_line_ending_of_the_catalog_s_file_and_names_no_other_path() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = Scratch::new("selector-catalog-attributes");
+    let mut environ: Environ = std::env::vars_os()
+        .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_"))
+        .collect();
+    for (name, value) in [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_SYSTEM", "/dev/null"),
+        ("GIT_ATTR_NOSYSTEM", "1"),
+    ] {
+        environ.push((name.into(), value.into()));
+    }
+    let git = |args: &[&OsStr]| crate::git::output(&environ, args).expect("git starts");
+    let made = git(&["init".as_ref(), "--quiet".as_ref(), scratch.0.as_os_str()]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let mut directory = OsString::from("--git-dir=");
+    directory.push(scratch.0.join(".git"));
+    let mut tree = OsString::from("--work-tree=");
+    tree.push(&top);
+    let mut args: Vec<&OsStr> = vec!["-C".as_ref(), top.as_os_str(), &directory, &tree];
+    args.extend(
+        ["-c", "core.attributesFile=/dev/null", "check-attr"]
+            .iter()
+            .map(OsStr::new),
+    );
+    args.extend(
+        ["text", "diff", "merge", "--", CATALOG, UNNAMED]
+            .iter()
+            .map(OsStr::new),
+    );
+    let asked = git(&args);
+    let answer = String::from_utf8_lossy(&asked.stdout);
+    assert_eq!(
+        (
+            asked.status.code(),
+            String::from_utf8_lossy(&asked.stderr).as_ref()
+        ),
+        (Some(0), ""),
+        "Git answers:\n{answer}"
+    );
+    for attribute in [
+        format!("{CATALOG}: text: unset"),
+        format!("{CATALOG}: diff: unspecified"),
+        format!("{CATALOG}: merge: unspecified"),
+        format!("{UNNAMED}: text: unspecified"),
+    ] {
+        assert!(
+            answer.lines().any(|line| line == attribute),
+            "Git does not answer `{attribute}`; it answers:\n{answer}"
+        );
+    }
 }
 
 #[test]
