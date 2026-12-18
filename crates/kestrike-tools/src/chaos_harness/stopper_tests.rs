@@ -323,8 +323,14 @@ fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_grou
     );
 }
 
+/// Each command's fork counts against the run's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn the_deadline_bounds_the_commands_together_from_the_first_ones_start() {
+    let name = "the_deadline_bounds_the_commands_together_from_the_first_ones_start";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let body = r#"case "$1" in listing) /usr/bin/sleep 0.7;; *) exec /usr/bin/sleep 600;; esac"#;
     let bench = Bench::new(body);
     let interrupt = Interrupt::new();

@@ -701,8 +701,14 @@ fn a_command_that_cannot_start_or_prints_what_the_probe_cannot_read_is_exit_2() 
     assert_eq!(cause(&stand), "reach: id printed more than 65536 bytes\n");
 }
 
+/// The command's fork counts against the probe's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn the_deadline_kills_the_commands_group_and_no_later_command_starts() {
+    let name = "the_deadline_kills_the_commands_group_and_no_later_command_starts";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let stand = Stand::new();
     stand.program(
         "id",
@@ -735,8 +741,14 @@ fn the_deadline_kills_the_commands_group_and_no_later_command_starts() {
     );
 }
 
+/// The command's fork counts against the probe's deadline. The case runs in a process of its
+/// own, where a fork copies that process's page tables alone.
 #[test]
 fn a_stream_a_descendant_holds_open_past_the_deadline_ends_the_probe_with_2() {
+    let name = "a_stream_a_descendant_holds_open_past_the_deadline_ends_the_probe_with_2";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let stand = Stand::new();
     stand.program(
         "id",
