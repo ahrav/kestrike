@@ -19,7 +19,9 @@ the record's own path is a fault: its own line holds its words, so a search of t
 them whatever the record says elsewhere. The quotation
 `not stated` is the record's own word for a cell and is counted apart. The record names the
 commit its places were read at once, as a code span of a full commit id, in either case, behind
-the words `read at commit`, with any white space between them, a line break included. The word
+the words `read at commit`, with any white space between them, a line break included. The three
+words match in either letter case, with the asterisks of emphasis around a word taken off, and
+with one colon, comma or opening parenthesis between the last word and the span. The word
 `read` stands alone or behind a character that continues no identifier, as in `(read`; an
 underscore continues one, so `sys_read` opens no declaration. Each code
 span behind those words is a declaration: a second one, and a sole one that is no full commit

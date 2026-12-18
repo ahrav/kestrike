@@ -12,11 +12,19 @@ pub(super) const CELL: &str = "not stated";
 const READ_AT: [&str; 3] = ["read", "at", "commit"];
 
 fn marked(before: &str) -> bool {
-    let mut words = before.split_whitespace().rev();
+    let before = before.trim_end();
+    let before = before.strip_suffix([':', ',', '(']).unwrap_or(before);
+    let mut words = before
+        .split_whitespace()
+        .rev()
+        .map(|word| word.trim_matches('*'));
     let [commit, at, read] = [words.next(), words.next(), words.next()];
     let inside = |code: char| code.is_alphanumeric() || code == '_';
     let read = read.and_then(|word| word.rsplit(|code: char| !inside(code)).next());
-    [read, at, commit] == READ_AT.map(Some)
+    let same = |(word, expected): (Option<&str>, &str)| {
+        word.is_some_and(|word| word.eq_ignore_ascii_case(expected))
+    };
+    [read, at, commit].into_iter().zip(READ_AT).all(same)
 }
 
 /// `is_path` accepts a code span of two or more parts joined by `/`. Each part consists of one

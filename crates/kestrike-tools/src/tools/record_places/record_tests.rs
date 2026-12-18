@@ -137,6 +137,36 @@ fn a_word_that_ends_in_read_opens_no_commit_declaration() {
 }
 
 #[test]
+fn the_three_words_declare_in_either_case_with_emphasis_and_one_mark_behind_them() {
+    let commits = |text: &str| read(text).commits;
+    for words in [
+        "Read at commit",
+        "READ AT COMMIT",
+        "read at commit:",
+        "read at commit,",
+        "read at commit (",
+        "read at **commit**",
+        "**Read at commit**:",
+        "*read* at\ncommit ,",
+    ] {
+        let declared = format!("{words} `{ID}`\n");
+        let line = declared.lines().count();
+        assert_eq!(commits(&declared), [(line, ID.to_owned())], "{declared}");
+    }
+    for words in [
+        "read at commit;",
+        "read at commit::",
+        "read at commit (the",
+        "read at _commit_",
+        "read: at commit",
+        "read at commits",
+    ] {
+        let other = format!("{words} `{ID}`\n");
+        assert_eq!(commits(&other), [], "{other}");
+    }
+}
+
+#[test]
 fn a_faulted_mark_ends_the_words_a_commit_declaration_follows() {
     let inside = |span: &str| format!("the line ends inside {span}");
     let stray = "a closing quotation mark stands outside a quotation".to_owned();
