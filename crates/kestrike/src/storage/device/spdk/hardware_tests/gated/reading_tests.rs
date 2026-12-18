@@ -8856,3 +8856,45 @@ fn a_hold_s_line_behind_an_arming_that_ended_with_no_hold_refuses_the_replay() {
     let refused_twice = replayed(&record(&twice)).unwrap_err();
     assert!(refused_twice.contains(&sixth), "{refused_twice}");
 }
+
+/// The wrapper latches the record with its hold's line and begins no append behind it. So bytes behind a
+/// whole hold's line are no torn append of the wrapper's: one byte, the head of a line and a whole line
+/// there each refuse the replay, and the reading reads `check:reading`. A record that ends at the hold's
+/// line feed replays. A hold's line cut inside it reads as absent, as any torn last line does, and so
+/// does a torn line behind an `unheld` line, where the record was still written.
+#[test]
+fn bytes_behind_a_whole_hold_s_line_refuse_the_replay() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let medium = [piece(3), piece(4)].concat();
+    let lines = [write(0, 0, &piece(3)), completed(0, true)];
+    std::fs::write(dir.join(WRITES), record(&lines)).unwrap();
+    kept_beside(dir, &medium, UNIT);
+    let held = std::fs::read(dir.join(WRITES)).unwrap();
+    let parked = replay(&held).unwrap().parked;
+    assert!(parked.is_some(), "the record ends at its hold's line");
+    let whole = format!("{}\n", write(1, 2 * UNIT, &piece(5)));
+    for behind in ["x", "{\"write\":1,", whole.as_str()] {
+        let longer = [&held[..], behind.as_bytes()].concat();
+        let refused = replay(&longer).err().expect("bytes behind the hold's line");
+        assert!(refused.contains("line 6"), "{behind:?}: {refused}");
+    }
+    std::fs::write(dir.join(WRITES), [&held[..], b"x"].concat()).unwrap();
+    let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+    let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+    let why = report.observed.unread.clone().unwrap_or_default();
+    assert!(report.held.is_none() && why.contains("line 6"), "{why}");
+    let (result, _) = checked(dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNREAD));
+    for cut in [held.len() - 1, held.len() - 9] {
+        let torn = replay(&held[..cut]).unwrap();
+        assert!(torn.parked.is_none(), "a hold's line cut at {cut}");
+        assert_eq!(torn.plan, [settled_as(0, 0, &piece(3))]);
+    }
+    let ended = [&lines[..], &[unheld_at(UNIT)]].concat();
+    let written = [&record(&ended)[..], b"{\"write\":1,"].concat();
+    let ran_on = replay(&written).unwrap();
+    assert_eq!(ran_on.plan, [settled_as(0, 0, &piece(3))]);
+}

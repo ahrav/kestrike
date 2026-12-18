@@ -819,7 +819,8 @@ pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>, u64), Stri
 /// reading reads back, in the device's order, the count of the pieces under a write of the record that it
 /// leaves unjudged, the count of the pieces under two or more unresolved writes, the profile each attach's
 /// line states, in the record's order, and the digest of the bytes. A last line without its line feed reads
-/// as absent where it is no longer than a line the wrapper appends. It is [`replay_within`] under the budget of
+/// as absent where it is no longer than a line the wrapper appends and stands behind no hold's line. It is
+/// [`replay_within`] under the budget of
 /// [`PIECES_LIMIT`], [`ATTACHES_LIMIT`] and [`WRITES_LIMIT`].
 ///
 /// # Errors
@@ -976,7 +977,8 @@ impl Retained {
 ///
 /// The reason, for a first line that is no header of the record, for a whole line that passes
 /// [`LINE_LIMIT`] bytes, that is not the one text of its value or that [`lined`] refuses, for a last line
-/// with no line feed that passes [`LINE_LIMIT`] bytes, which is no torn line of the wrapper's, for a write's
+/// with no line feed that passes [`LINE_LIMIT`] bytes, which is no torn line of the wrapper's, or that
+/// begins behind a whole hold's line, where the wrapper begins no append, for a write's
 /// line that names no attach's line ahead of it, that names an attach whose line states no facts, or whose
 /// `qualified` is not what its attach's facts derive
 /// ([`Retained::take`]), for a record
@@ -1001,6 +1003,15 @@ pub(crate) fn replay_within(
                 let line = at + 2;
                 return Err(format!(
                     "line {line} of {WRITES} passes {LINE_LIMIT} bytes with no line feed"
+                ));
+            }
+            // The wrapper latches the record with its hold's line and begins no append behind it, so
+            // bytes behind a whole hold's line are no torn append of its own.
+            if retained.parked.is_some() {
+                let line = at + 2;
+                return Err(format!(
+                    "line {line} of {WRITES} begins behind the hold's line, which the wrapper appends \
+                     nothing behind"
                 ));
             }
             break;
